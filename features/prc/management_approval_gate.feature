@@ -4,7 +4,7 @@ Feature: PRC management approval gate
   So that no authorization is issued without documented management approval
 
   Background:
-    Given a tenant "tnt_example" with facility "fac_example"
+    Given a tenant "tnt_brokenrock" with facility "fac_main_clinic"
     And a patient "pt_001" with a PRC case
     And a PRC referral "rf_001" for that case
 
