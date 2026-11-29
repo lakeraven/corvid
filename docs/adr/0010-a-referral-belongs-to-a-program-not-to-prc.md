@@ -1,9 +1,10 @@
 # ADR 0010: A referral's eligibility checks belong to its program, not to PRC
 
-**Status:** Accepted
-**Date:** 2026-11-16
+**Status:** Accepted (2026-11-29), before counsel answered the questions under
+"Known risks / open questions for counsel"
+**Date:** 2026-11-16 (accepted by the owner 2026-11-29)
 **Issue:** #866
-**Depends on:** ADR 0005 (adapter injection), ADR 0007 (the engine owns the referral loop and reads any EHR, open as #605)
+**Depends on:** ADR 0005 (adapter injection), ADR 0007 (the engine owns the referral loop and reads any EHR; accepted 2026-11-29, #605)
 
 ## Context
 
@@ -34,8 +35,8 @@ What already exists to build on:
   ADR 0005 moves services to `adapter:` injection, but `AlternateResourceService.verify_all`
   takes no adapter, `AlternateResourceCheck#verify!` defaults to `Corvid.adapter`, and its
   Medicaid coverage lookup calls `Corvid.adapter` directly. Model decoupling is #264.
-- ADR 0007 proposes one FHIR client that reads any certified EHR. A partner that does not run
-  RPMS reaches Corvid through it.
+- ADR 0007, accepted, gives the engine one FHIR client that reads any certified EHR. A partner
+  that does not run RPMS reaches Corvid through it.
 
 ## Decision
 
@@ -89,7 +90,7 @@ What already exists to build on:
 - The polymorphic owner needs a migration on `corvid_alternate_resource_checks` (add owner
   type and id, backfill from `prc_referral_id`, then drop the old column in a separate release).
 - Payer-of-last-resort rules for urban programs need counsel's reading before `last_resort: true`
-  is shipped as a default for any program.
+  is shipped as a default for any program (see "Known risks / open questions for counsel").
 
 ### Alternatives considered
 - **Configure `PrcReferral` per program.** Rejected: PRC policy is spread through its state
@@ -117,11 +118,18 @@ What already exists to build on:
 Each slice is an eligibility or payment hard surface and gets a second-vendor review and a
 native read before merge.
 
-## Open questions
-- Do any urban Indian organizations operate PRC? If one does, it uses `PrcReferral` as it is.
-- Which payer-of-last-resort rules apply to a Title V program? Counsel.
-- Does a Corvid tenant for a program that does not run RPMS need its own tenancy ADR? ADR 0007
-  covers the EHR read, not tenancy.
+## Known risks / open questions for counsel
+
+The owner accepted this decision on 2026-11-29, before counsel answered the questions below.
+They are recorded as known risks. If counsel's answers change any part of the decision, this
+ADR is revisited and amended or superseded.
+
+- **Urban programs and PRC.** Do any urban Indian organizations operate PRC? This ADR assumes
+  most do not. If one does, it uses `PrcReferral` as it is.
+- **Title V payer of last resort.** Which payer-of-last-resort rules apply to a Title V program?
+  Until counsel answers, no program ships with `last_resort: true` as a default (Consequences).
+- **Tenancy for non-RPMS programs.** Does a Corvid tenant for a program that does not run RPMS
+  need its own tenancy ADR? ADR 0007 covers the EHR read, not tenancy.
 
 ## References
 - #866, #605 (ADR 0007), ADR 0005, #264
