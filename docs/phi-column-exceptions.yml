@@ -150,6 +150,21 @@
     coverage_start and coverage_end on the same row.
   safe_harbor_note: "Patient-attribute date rather than an internal workflow date."
 
+- table: corvid_alternate_resource_checks
+  column: eligibility_group_as_of
+  classification: accepted_workflow_date
+  adr: "0003 section 3"
+  why: >
+    When the source (eligibility response, state case data or registration)
+    stated the Medicaid eligibility group, so a newer stated group is kept
+    over an older EHR answer that commits later (#695). The same kind of
+    as-of date as corvid_prc_eligibility_decisions.as_of_date, and a
+    timestamp the guard would permit if it were named *_at. A CHECK allows
+    it only with a stated source.
+  safe_harbor_note: >
+    Would be a (C) identifier if linked to an identity; the row links to a
+    referral and carries policy and payer tokens, not a name or DOB.
+
 # --- patient_phi: real, dated, not in dispute ------------------------------
 
 - table: corvid_prc_obligations
@@ -246,23 +261,6 @@
   why: Import filename. Vendor file names sometimes carry a patient or batch identifier.
 
 - table: corvid_eligibility_checklists
-  column: application_completed_by
-  classification: unclassified
-  issue: "#706"
-  type: string
-  why: >
-    Holds a practitioner token in tests (pr_mgr_001). If it can only ever hold
-    a token it belongs in the guard allowlist; confirm it cannot hold a
-    typed-in name.
-
-- table: corvid_eligibility_checklists
-  column: management_approved_by
-  classification: unclassified
-  issue: "#706"
-  type: string
-  why: As application_completed_by.
-
-- table: corvid_eligibility_checklists
   column: identity_verification_source
   classification: unclassified
   issue: "#706"
@@ -337,9 +335,11 @@
   issue: "#703"
   type: string
   why: >
-    Programme code on a case-linked row. See program_name - for a SUD programme
-    this is 42 CFR Part 2 data in itself. #703 constrains it to the
-    ProgramRegistry codes.
+    Programme code on a case-linked row. For a SUD programme the code alone
+    is 42 CFR Part 2 data. #708 dropped the stored display name (resolved
+    from Corvid::ProgramRegistry on read); the model validates the code
+    against the registry, but no database constraint bounds it yet, which is
+    the part of #703 still open.
 
 # --- call 2, decided 2026-10-02: conservative -------------------------------
 
@@ -358,25 +358,6 @@
     a table of who was overpaid. Remove the vendor and the findings packet
     loses its actionable column.
   blocked_on: "#232 (VaultTextGateway), as for patient_dfn."
-
-- table: corvid_prc_payments
-  column: check_number
-  classification: patient_phi
-  issue: "#702"
-  hipaa: "(R) Any other unique identifying number - NOT (J); a cheque is not an account"
-  why: >
-    A cheque number identifies a disbursement rather than a person, and one
-    cheque can cover many obligations - so it is softer than the rest of this
-    list. Classified conservatively anyway: for a single-obligation cheque the
-    number is effectively a unique handle on one patient's episode of care.
-  remediation: >
-    Stop PERSISTING it. prc_report_parser reads it from the PRC file and
-    prc_importer passes it to Corvid.adapter.record_payment, which is the host's
-    own payment record - so it can flow through without being stored here.
-    Needs no vault and costs nothing the product uses.
-  # Landing as #702. The date passed and is kept, not moved: the guard stays
-  # red until #702 merges and this entry is removed.
-  remediate_by: "2026-10-20"
 
 # --- call 4, decided 2026-10-02 ---------------------------------------------
 
@@ -398,28 +379,11 @@
     the dashboard needs. Cost: the host must configure encryption keys, which
     corvid does not require today - a deliberate new requirement, decided
     2026-10-02.
-  remediate_by: "2026-11-14"
-
-- table: corvid_case_programs
-  column: program_name
-  classification: patient_phi
-  issue: "#703"
-  hipaa: "(A) Names - and more than PHI"
-  why: >
-    A programme label on a case-linked row is a fact about that patient's
-    enrolment. For a SUD programme that is 42 CFR Part 2 data in its own right,
-    not merely PHI - see ADR 0005 and the Part 2 segmentation work. This is the
-    entry I would least want published as a false positive.
-  remediation: >
-    DROP the column. Verified redundant: Corvid::ProgramRegistry holds a
-    display_name for every code, program_code is validated against that
-    registry (program_code_in_registry), is unique per case, and every query
-    uses the code - Case.joins(:case_programs).where(program_code:) and
-    scope :for_program. So the name is a denormalized label that can be
-    resolved from the registry on read. Needs no vault and no encryption keys.
-  # Landing as #703. The date passed and is kept, not moved: the guard stays
-  # red until #703 merges and this entry is removed.
-  remediate_by: "2026-10-20"
+  issue: "#897"
+  # Re-dated 2026-11-29 under the owner's re-date-short decision on #591: the
+  # 2026-11-14 date passed with the column still present. The new date is
+  # short on purpose; #897 owns the encryption.
+  remediate_by: "2026-12-15"
 
 # --- surfaced by the guard after merging main, 2026-10-23 -------------------
 # Each was checked against what writes it before being classified. Columns on
@@ -454,19 +418,6 @@
     supersede_with!, can hold anything.
 
 - table: corvid_fmap_determinations
-  column: missing_evidence
-  classification: unclassified
-  issue: "#704"
-  type: jsonb
-  why: >
-    Written by FmapClassificationService from a fixed vocabulary
-    (evidence_refs, aian_attestation, received_through_basis,
-    aian_status_evidence, care_coordination_agreement,
-    received_through_evidence) - not patient data by design. Nothing at the
-    database or model level bounds it; permit it in the guard once a CHECK
-    constraint does.
-
-- table: corvid_fmap_determinations
   column: claim_reference
   classification: unclassified
   issue: "#705"
@@ -479,30 +430,6 @@
     an (R) unique identifying number on a person-linked row.
 
 - table: corvid_fmap_determinations
-  column: best_available_rule_key
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: >
-    FmapClassificationService writes the key of a corvid_fmap_rules row, but
-    unlike rule_key nothing validates it, and supersede_with! or a direct
-    create can store any string. Not patient data by design; permit it once a
-    foreign key to corvid_fmap_rules.rule_key bounds it.
-
-- table: corvid_fmap_determinations
-  column: rule_key
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: >
-    The model requires it to name a corvid_fmap_rules row in force on the
-    date of service (or be blank when undetermined), but nothing in the
-    database does, so a direct insert or update_column can store any string.
-    Not patient data by design. The guard permits it (DB_BOUNDED_COLUMNS)
-    once a foreign key to corvid_fmap_rules.rule_key bounds it; then remove
-    this entry.
-
-- table: corvid_fmap_determinations
   column: rule_citations
   classification: unclassified
   issue: "#704"
@@ -513,17 +440,6 @@
     bound it. Not patient data by design. The guard permits it
     (DB_BOUNDED_COLUMNS) once a database constraint bounds it; then remove
     this entry.
-
-- table: corvid_fmap_determinations
-  column: jurisdiction
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: >
-    Caller-supplied state (or US) whose rules were applied. A state is not a
-    Safe Harbor identifier, but the model checks presence only, and an
-    unrecognised value is persisted (it simply matches no rules). Permit it
-    once a CHECK bounds it to a state-code shape.
 
 - table: corvid_facility_authorities
   column: four_walls_exception_basis
@@ -608,24 +524,17 @@
   hipaa: "(R) Any other unique identifying number"
   why: >
     String payment key from the PRC report, on a patient-linked payment row.
-    Classified conservatively, as check_number is.
+    Classified conservatively, as check_number was before #707 stopped
+    storing it.
   blocked_on: "The prc_obligations protection design (PR #591 open work) and #232 (VaultTextGateway)."
 
 # Enum by name, but no CHECK constraint bounds them, so the guard's enum
 # permit does not apply (ADR 0002 asks for string enums with CHECK
 # constraints). Not patient data by design; each needs a constraint - or, for a
-# column nothing writes, a drop - before it can be permitted (#704).
-# current_activity is the exception: it is free text in practice (#705).
-
-- table: corvid_cases
-  column: closure_reason
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: >
-    No constraint, no inclusion validation and no writer anywhere - an
-    unbounded string named "reason", which ADR 0003 section 1 lists among
-    never-stored free text. Drop or constrain.
+# column nothing writes, a drop - before it can be permitted (#704). #709
+# constrained or dropped the rest of this group; prc_obligations.status waits
+# on an owner decision there. current_activity and care_team_members.role are
+# the exceptions: they are free text in practice (#705).
 
 - table: corvid_prc_referrals
   column: current_activity
@@ -637,54 +546,25 @@
     via FHIR PAS" and a cucumber step writes "Assigned to reviewer <ien>".
     A free-text activity line on a referral can carry anything staff type.
 
-- table: corvid_prc_referrals
-  column: priority_system
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: "Names the priority scheme (corvid_v1). No constraint."
-
 - table: corvid_care_team_members
   column: role
   classification: unclassified
-  issue: "#704"
+  issue: "#705"
   type: string
   why: >
-    Role code; FhirAdapter reads it from the CareTeam participant role
-    coding, add_member! takes any string. Presence-validated only, no
-    constraint.
-
-- table: corvid_claim_submissions
-  column: provider_type
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: "No writer in the engine and no constraint."
-
-- table: corvid_prc_eligibility_decisions
-  column: provider_confidence
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: "Copied verbatim from the adapter enrollment response (confidence) by TribalEligibilityService; no constraint."
+    Free text in practice, not a role code: FhirAdapter reads it from the
+    CareTeam participant role coding, add_member! takes any string, and
+    callers write labels such as "Care Manager" and "Lead 1". Moved from
+    #704 to #705 by #709. Presence-validated only, no constraint.
 
 - table: corvid_prc_obligations
   column: status
   classification: unclassified
   issue: "#704"
   type: string
-  why: "Copied verbatim from a field of the PRC report file by prc_report_parser and prc_importer; no constraint."
+  why: >
+    Copied verbatim from a field of the PRC report file by prc_report_parser
+    and prc_importer; no constraint. #709 left it open for an owner decision
+    (an authoritative status list, normalising at import, or staying
+    disclosed).
 
-- table: corvid_prc_overpayment_analyses
-  column: payment_system
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: "Payment system symbol from the analyzer (pfs, ipps ...); no constraint."
-
-- table: corvid_prc_overpayment_analyses
-  column: recovery_confidence
-  classification: unclassified
-  issue: "#704"
-  type: string
-  why: "Recovery label from the analyzer (clear ...); presence-validated only, no constraint."

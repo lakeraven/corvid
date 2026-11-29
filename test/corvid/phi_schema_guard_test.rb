@@ -38,6 +38,10 @@ module Corvid
     # corvid_fmap_rules is the same kind of table: the statutory FMAP rule
     # set, global (no tenant), loaded from lib/corvid/data/fmap_rules.yml,
     # with no column that links a row to a person or an encounter.
+    #
+    # corvid_zip_cbsa_crosswalks is CMS's published ZIP-to-CBSA wage-area
+    # crosswalk (#371): global, keyed by fiscal year and ZIP, no tenant and no
+    # person or encounter column. A ZIP here is a row of a public table.
     REFERENCE_TABLES = %w[
       corvid_asc_conversion_factors
       corvid_asc_facilities
@@ -51,6 +55,7 @@ module Corvid
       corvid_npi_ccn_crosswalks
       corvid_opps_apc_weights
       corvid_opps_conversion_factors
+      corvid_zip_cbsa_crosswalks
       corvid_zip_localities
     ].freeze
 
@@ -90,6 +95,8 @@ module Corvid
         type == :string && db_bounded?(table, name)
       when DB_BOUNDED_COLUMNS.dig(table, name)
         type == DB_BOUNDED_COLUMNS.dig(table, name) && db_bounded?(table, name)
+      when SHAPE_BOUNDED_COLUMNS.dig(table, name)
+        type == :string && shape_bounded?(table, name, SHAPE_BOUNDED_COLUMNS.dig(table, name))
       when PROVENANCE_COLUMNS[table]&.include?(name)   then type == :string
       when polymorphic_type_column?(name, type, table) then true
       else false
@@ -98,9 +105,10 @@ module Corvid
 
     # An enum name is only safe if something actually bounds the values. When
     # this was written, 9 of the then 21 names in ENUM_COLUMNS had no check
-    # constraint on some table that uses them, and corvid_cases.closure_reason has no constraint, no inclusion validation
-    # and no writer anywhere — an unbounded string whose name is "reason",
-    # which ADR 0003 section 1 lists among free text that is never stored.
+    # constraint on some table that uses them, and corvid_cases.closure_reason
+    # had no constraint, no inclusion validation and no writer anywhere — an
+    # unbounded string whose name is "reason", which ADR 0003 section 1 lists
+    # among free text that is never stored (#709 dropped it).
     #
     # The constraint must confine THIS column to a value list — Postgres
     # stores `col IN (...)` as `col::text = ANY (ARRAY[...])`. Mentioning the
@@ -125,9 +133,31 @@ module Corvid
 
     # The cast is matched as a type name, not as any run of words, so
     # "status::text NOT IN (...)" cannot pass as "status::text ... IN (".
+    #
+    # Three renderings are a value list: `= ANY (ARRAY[...])` and `IN (...)`;
+    # `= 'literal'`, which is how Postgres stores an IN list of one value
+    # (priority_system IN ('corvid_v1') reads back as
+    # "priority_system::text = 'corvid_v1'::text"); and, for jsonb,
+    # `<@ '[...]'::jsonb`, which confines an array to a subset of a literal
+    # vocabulary. `<>`, `>=` and `NOT IN` are not matched.
     def confines_to_value_list?(expression, column)
       cast = /(?:::(?:text|character varying|varchar))?/
-      expression.match?(/(?<![\w"])"?#{Regexp.escape(column)}"?#{cast}\s*(?:=\s*ANY\s*\(|IN\s*\()/i)
+      bound = /=\s*ANY\s*\(|IN\s*\(|=\s*'|<@\s*'\[/
+      expression.match?(/(?<![\w"])"?#{Regexp.escape(column)}"?#{cast}\s*(?:#{bound})/i)
+    end
+
+    # A shape bound, for a column whose values are a published code rather
+    # than a closed list: a CHECK that the column matches exactly the pattern
+    # SHAPE_BOUNDED_COLUMNS names for it. Whether a shape is safe is a
+    # judgement about that column (a five-digit pattern is a ZIP code), so it
+    # is never inferred from the constraint; the pattern is reviewed as code.
+    def shape_bounded?(table, column, pattern)
+      expected = /\A"?#{Regexp.escape(column)}"?::text\s*~\s*'#{Regexp.escape(pattern)}'::text\z/
+      ActiveRecord::Base.connection.check_constraints(table).any? do |c|
+        c.expression.to_s.strip.match?(expected)
+      end
+    rescue NotImplementedError
+      false
     end
 
     # Rails polymorphic partner: a `*_type` string that has a matching `*_id`
@@ -182,13 +212,28 @@ module Corvid
 
     # Columns permitted only because their values are bounded, and only once
     # the DATABASE bounds them (db_bounded?) — model validation alone is not
-    # enough (owner decision on #591). On an FMAP determination, rule_key must
-    # name a corvid_fmap_rules row in force on the date of service and
-    # rule_citations must equal that rule's statutory citation, but only the
-    # model checks either today, so both are disclosed until #704 adds the
+    # enough (owner decision on #591). On an FMAP determination, rule_key and
+    # best_available_rule_key are foreign keys to corvid_fmap_rules.rule_key,
+    # and missing_evidence is CHECK-confined to a subset of the six-term
+    # vocabulary FmapClassificationService writes (all three since #709).
+    # rule_citations must equal the applied rule's statutory citation, but
+    # only the model checks that, so it stays disclosed until #704 adds a
     # constraint; the permit then applies without a further change here.
     DB_BOUNDED_COLUMNS = {
-      "corvid_fmap_determinations" => { "rule_key" => :string, "rule_citations" => :jsonb }
+      "corvid_fmap_determinations" => {
+        "rule_key" => :string,
+        "best_available_rule_key" => :string,
+        "missing_evidence" => :jsonb,
+        "rule_citations" => :jsonb
+      }
+    }.freeze
+
+    # Columns permitted because the database confines them to one exact
+    # shape (shape_bounded?). Each pattern is a judgement about that column:
+    # jurisdiction is a two-letter state or US code, which is not a Safe
+    # Harbor identifier, and the CHECK came from #709.
+    SHAPE_BOUNDED_COLUMNS = {
+      "corvid_fmap_determinations" => { "jurisdiction" => "^[A-Z]{2}$" }
     }.freeze
 
     # Workforce tenure, not a patient's dates. A care-team member is a
@@ -289,8 +334,9 @@ module Corvid
       # A scan that examined nothing also finds no violations, and that is
       # indistinguishable from a clean schema.
       #
-      # MEASURED, not guessed: 22 tables and 355 columns as of 2026-10-23 (35
-      # corvid tables less the 13 reference tables). The floors sit just under, so
+      # MEASURED, not guessed: 22 tables and 352 columns as of 2026-11-29 (36
+      # corvid tables less the 14 reference tables; #707, #708 and #709 dropped
+      # four columns since the 355 measured on 2026-10-23). The floors sit just under, so
       # losing a table or a dozen columns to a widened exemption fails here
       # rather than passing quietly. The first version used 20/150 against
       # 31/400 — loose enough to lose a third of the schema unnoticed — and the
@@ -377,26 +423,55 @@ module Corvid
       refute confines_to_value_list?("status::text <> ALL (ARRAY['a'::character varying])", "status")
     end
 
+    # Postgres renders an IN list of one value as plain equality, and a jsonb
+    # subset check as <@ against a literal array. Both are value lists; the
+    # inequalities beside them are not.
+    def test_a_single_value_list_and_a_jsonb_subset_are_bounds
+      assert confines_to_value_list?("priority_system IS NULL OR priority_system::text = 'corvid_v1'::text", "priority_system")
+      assert confines_to_value_list?("missing_evidence <@ '[\"a\", \"b\"]'::jsonb", "missing_evidence")
+      assert bounded?("corvid_prc_referrals", "priority_system")
+      assert bounded?("corvid_fmap_determinations", "missing_evidence")
+
+      refute confines_to_value_list?("status::text <> 'a'::text", "status")
+      refute confines_to_value_list?("status::text >= 'a'::text", "status")
+      refute confines_to_value_list?("missing_evidence @> '[\"a\"]'::jsonb", "missing_evidence")
+    end
+
+    # A shape bound counts only for a column the guard names, and only when
+    # the CHECK is exactly that pattern: the same constraint on an unlisted
+    # column, or a looser pattern on a listed one, permits nothing.
+    def test_a_shape_bound_needs_the_named_pattern
+      assert permitted_by_convention?("jurisdiction", :string, "corvid_fmap_determinations")
+      assert shape_bounded?("corvid_fmap_determinations", "jurisdiction", "^[A-Z]{2}$")
+
+      refute shape_bounded?("corvid_fmap_determinations", "jurisdiction", "^[A-Z]{3}$")
+      refute shape_bounded?("corvid_fmap_determinations", "claim_reference", "^[A-Z]{2}$")
+      refute permitted_by_convention?("claim_reference", :string, "corvid_fmap_determinations")
+    end
+
     # Owner decision on #591 (ADR 0002): a permit that rests on the column's
     # values being bounded needs the DATABASE to bound them. Model validation
     # alone is not enough — a direct insert, update_column or a later writer
-    # skips it. rule_key and rule_citations are bounded only by the model
-    # today, so they are not permitted until #704 adds the constraint.
+    # skips it. rule_citations is bounded only by the model today, so it is
+    # not permitted until #704 adds the constraint. rule_key is listed beside
+    # it and is permitted because #709 gave it a foreign key.
     def test_a_value_bound_permit_needs_a_database_constraint
-      refute permitted_by_convention?("rule_key", :string, "corvid_fmap_determinations"),
-        "rule_key is validated by the model only, not by a database constraint"
       refute permitted_by_convention?("rule_citations", :jsonb, "corvid_fmap_determinations"),
         "rule_citations is validated by the model only, not by a database constraint"
+      refute db_bounded?("corvid_fmap_determinations", "rule_citations")
 
+      assert permitted_by_convention?("rule_key", :string, "corvid_fmap_determinations"),
+        "a foreign-key-bounded column is permitted"
       assert permitted_by_convention?("category", :string, "corvid_fmap_determinations"),
         "a CHECK-bounded enum is still permitted"
     end
 
-    # A foreign key bounds a column to the keys of another table, which is
-    # the bound #704 proposes for best_available_rule_key.
+    # A foreign key bounds a column to the keys of another table (#704,
+    # added for both FMAP rule keys by #709).
     def test_a_foreign_key_is_a_database_bound
       assert db_bounded?("corvid_case_programs", "case_id")
-      refute db_bounded?("corvid_fmap_determinations", "best_available_rule_key")
+      assert db_bounded?("corvid_fmap_determinations", "best_available_rule_key")
+      refute db_bounded?("corvid_fmap_determinations", "claim_reference")
     end
 
     # Owner decision on #591: an open entry (unclassified or needs_decision)
