@@ -5,10 +5,12 @@ ENV["RAILS_ENV"] = "test"
 # Load the dummy app (engine test host), not cucumber/rails which
 # expects config/environment at project root.
 require_relative "../../test/dummy/config/environment"
+require "active_support/testing/time_helpers"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
 
 World(Minitest::Assertions)
+World(ActiveSupport::Testing::TimeHelpers)
 
 def assertions
   @assertions ||= 0
@@ -32,6 +34,9 @@ def clean_corvid_tables!
   Corvid::OppsApcWeight.unscoped.delete_all
   Corvid::OppsConversionFactor.unscoped.delete_all
   Corvid::ZipLocality.unscoped.delete_all
+  if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
+    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
+  end
   Corvid::LocalityLookup.clear_cache!
   Corvid::ApiCallLog.unscoped.delete_all
   Corvid::Payment.unscoped.delete_all
@@ -54,7 +59,12 @@ def clean_corvid_tables!
   Corvid::CareTeam.unscoped.delete_all
 end
 
+After do
+  travel_back
+end
+
 Before do
+  Corvid::PrcFacilityDictionary.reset!
   Corvid::TenantContext.reset!
   # Replace adapter with fresh instance to discard any singleton methods
   # added by scenarios (e.g., mocking submit_claim to raise).
