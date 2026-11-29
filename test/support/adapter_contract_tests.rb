@@ -4,8 +4,9 @@ require "corvid/adapters/base"
 require "corvid/value_objects"
 
 # Shared behavior contract for Corvid::Adapters::Base implementations.
-# Including classes must define contract_adapter, contract_seed!, and
-# contract_unsupported (Hash of method_name => reason). Optional
+# Including classes must define contract_adapter, contract_seed! (taking
+# coverage_answer_as_of:, the source answer time to seed on the active
+# coverage, nil for none), and contract_unsupported (Hash of method_name => reason). Optional
 # contract_fail_closed_stubs documents methods that return a fail-closed
 # stub instead of raising (Hash of method_name => reason, default {}).
 #
@@ -44,15 +45,43 @@ module AdapterContractTests
     dereference_tokens
   ].freeze
 
+  LIST_SEARCH_READS = %i[
+    search_patients
+    search_practitioners
+    list_referrals
+    list_claims
+    get_care_team
+  ].freeze
+
+  # Stub transport on the contract adapter instance so list/search reads see a failed search.
+  FHIR_SIMULATE_FAILED_LIST_SEARCH = lambda do |adapter|
+    adapter.define_singleton_method(:fhir_search) { |*_args, **_kwargs| nil }
+  end
+
   # Seed keys that used to switch seeded checks off. A seed that still
   # sends one is rejected: list the method in contract_unsupported instead.
   RETIRED_SEED_FLAGS = %i[care_team_seeded claims_listable obligation_seeded].freeze
+
+  # Seeded on the active coverage so every adapter must carry a known
+  # source answer time through, not only report nil.
+  KNOWN_COVERAGE_ANSWER_AS_OF = Time.utc(2026, 3, 15, 9, 0, 0)
+  COVERAGE_ANSWER_READS = %i[get_coverages verify_eligibility].freeze
 
   UPDATED_REFERRAL_STATUS = "on-hold"
   UPDATED_OBLIGATION_STATUS = "PARTIAL"
   RECORDED_PAYMENT_AMOUNT = 1.0
 
   REFUND_SUCCESS_STATUSES = %w[refunded succeeded].freeze
+
+  # verify_eligibility must not answer from an arbitrary coverage when the
+  # requested resource type is missing or blank (ADR 0005).
+  BLANK_VERIFY_ELIGIBILITY_RESOURCE_TYPES = [
+    nil,
+    "",
+    "   ",
+    "\t \n",
+    :""
+  ].freeze
 
   NO_IDENTIFIER_METHODS = %i[
     fetch_remittances
@@ -197,6 +226,15 @@ module AdapterContractTests
                      "unknown identifier policy lists methods that are not Base public API: #{unknown.inspect}"
       end
 
+      define_method(:test_contract_coverage_answer_as_of_known_time) do
+        validate_contract_hooks!
+        reads = AdapterContractTests::COVERAGE_ANSWER_READS.reject { |m| contract_unsupported.key?(m) }
+        next if reads.empty?
+
+        seed = contract_seed_with_known_answer_time!
+        assert_seeded_known_answer_time(reads, seed)
+      end
+
       base_methods.each do |method_name|
         define_method(:"test_contract_#{method_name}") do
           validate_contract_hooks!
@@ -221,9 +259,14 @@ module AdapterContractTests
       {}
     end
 
+    def contract_declined_list_read_failed_search
+      {}
+    end
+
     def validate_contract_hooks!
       validate_contract_unsupported!
       validate_contract_fail_closed_stubs!
+      validate_contract_declined_list_read_failed_search!
     end
 
     def validate_required_seed_keys!(seed)
@@ -277,6 +320,25 @@ module AdapterContractTests
       @contract_fail_closed_stubs_validated = true
     end
 
+    def validate_contract_declined_list_read_failed_search!
+      return if @contract_declined_list_read_failed_search_validated
+
+      base_methods = Corvid::Adapters::Base.public_instance_methods(false)
+      declined = contract_declined_list_read_failed_search
+      assert declined.is_a?(Hash), "contract_declined_list_read_failed_search must be a Hash"
+
+      declined.each do |method_name, reason|
+        assert AdapterContractTests::LIST_SEARCH_READS.include?(method_name),
+               "contract_declined_list_read_failed_search key #{method_name.inspect} must be a list/search read"
+        assert base_methods.include?(method_name),
+               "contract_declined_list_read_failed_search key #{method_name.inspect} is not a Base public method"
+        assert reason.is_a?(String) && !reason.strip.empty?,
+               "contract_declined_list_read_failed_search[#{method_name.inspect}] must be a non-empty String reason"
+      end
+
+      @contract_declined_list_read_failed_search_validated = true
+    end
+
     def contract_call_args(method_name, seed)
       builder = AdapterContractTests::CONTRACT_CALLS[method_name]
       flunk("add a CONTRACT_CALLS entry for #{method_name}") unless builder
@@ -310,6 +372,7 @@ module AdapterContractTests
       end
       assert_seeded_data_for_method(method_name, seed)
       assert_unknown_identifier_behavior(method_name, seed)
+      assert_list_read_failed_search_unknown(method_name, seed) if LIST_SEARCH_READS.include?(method_name)
     end
 
     def assert_fail_closed_stub_seeded_outcome(method_name, result)
@@ -538,8 +601,11 @@ module AdapterContractTests
           assert_equal adapter.dereference(token), result[token],
                        "dereference_many must return the same record as dereference for #{token.inspect}"
         end
+      when :get_coverages
+        assert_get_coverages_answer_as_of_policy(seed)
       when :verify_eligibility
         assert_coverage_resource_type_guards(seed)
+        assert_verify_eligibility_answer_as_of_policy(seed)
       when :check_eligibility_detailed
         wrong_payer = adapter.check_eligibility_detailed(
           seed[:patient_identifier],
@@ -575,8 +641,96 @@ module AdapterContractTests
                       "dereference(seeded patient) must return that patient's record"
     end
 
+    def contract_seed_with_known_answer_time!
+      unless method(:contract_seed!).parameters.include?([ :key, :coverage_answer_as_of ])
+        flunk("contract_seed! must take coverage_answer_as_of: and seed it on the active coverage")
+      end
+
+      known = AdapterContractTests::KNOWN_COVERAGE_ANSWER_AS_OF
+      seed = contract_seed!(coverage_answer_as_of: known)
+      validate_required_seed_keys!(seed)
+      seed.merge(coverage_answer_as_of: known)
+    end
+
+    def assert_seeded_known_answer_time(reads, seed)
+      # An adapter whose get_coverages returns [] (FhirAdapter) has no row to check.
+      assert_get_coverages_answer_as_of_policy(seed) if reads.include?(:get_coverages)
+      assert_verify_eligibility_answer_as_of_policy(seed) if reads.include?(:verify_eligibility)
+    end
+
+    def expected_coverage_answer_as_of(seed)
+      seed.fetch(:coverage_answer_as_of, nil)
+    end
+
+    def assert_coverage_answer_as_of_policy(seed)
+      assert_get_coverages_answer_as_of_policy(seed)
+      assert_verify_eligibility_answer_as_of_policy(seed)
+    end
+
+    def assert_get_coverages_answer_as_of_policy(seed)
+      adapter = contract_adapter
+      expected = expected_coverage_answer_as_of(seed)
+      patient = seed[:patient_identifier]
+      active_type = seed[:coverage_resource_type]
+      inactive_type = seed[:inactive_coverage_resource_type]
+
+      coverages = adapter.get_coverages(patient)
+      assert_instance_of Array, coverages
+      return if coverages.empty?
+
+      active_rows = coverages.select { |row| coverage_row_resource_type(row) == active_type.to_s }
+      refute_empty active_rows,
+                   "get_coverages must include a row for coverage_resource_type #{active_type.inspect}"
+      active_rows.each do |row|
+        assert_expected_answer_as_of(row[:as_of], expected,
+                                   "get_coverages active #{active_type.inspect} row must return the seeded answer time, nil when unset")
+      end
+
+      inactive_rows = coverages.select { |row| coverage_row_resource_type(row) == inactive_type.to_s }
+      inactive_rows.each do |row|
+        assert_nil row[:as_of],
+                   "get_coverages inactive #{inactive_type.inspect} row must have nil :as_of when unset in seed"
+      end
+    end
+
+    def assert_verify_eligibility_answer_as_of_policy(seed)
+      adapter = contract_adapter
+      expected = expected_coverage_answer_as_of(seed)
+      patient = seed[:patient_identifier]
+      active_type = seed[:coverage_resource_type]
+      inactive_type = seed[:inactive_coverage_resource_type]
+
+      match = adapter.verify_eligibility(patient, active_type)
+      assert_instance_of Hash, match
+      assert_expected_answer_as_of(match[:as_of], expected,
+                                   "verify_eligibility(#{active_type.inspect}) must return the seeded answer time, nil when unset")
+
+      inactive = adapter.verify_eligibility(patient, inactive_type)
+      assert_instance_of Hash, inactive
+      assert_nil inactive[:as_of],
+                 "verify_eligibility(#{inactive_type.inspect}) must have nil :as_of when unset in seed"
+    end
+
+    def coverage_row_resource_type(row)
+      if row.key?(:coverage_type)
+        row[:coverage_type].to_s
+      elsif row.key?(:resource_type)
+        row[:resource_type].to_s
+      else
+        row["coverage_type"] || row["resource_type"]
+      end.to_s
+    end
+
     def assert_coverage_resource_type_guards(seed)
       adapter = contract_adapter
+
+      AdapterContractTests::BLANK_VERIFY_ELIGIBILITY_RESOURCE_TYPES.each do |blank_type|
+        result = adapter.verify_eligibility(seed[:patient_identifier], blank_type)
+        assert_nil result,
+                   "verify_eligibility(#{blank_type.inspect}) must be nil (undetermined), " \
+                   "never a coverage answer, got #{result.inspect}"
+      end
+
       match = adapter.verify_eligibility(seed[:patient_identifier], seed[:coverage_resource_type])
       assert_instance_of Hash, match
       assert_equal true, match[:eligible],
@@ -598,6 +752,35 @@ module AdapterContractTests
       assert_instance_of Hash, result
       refute_equal true, result[:eligible],
                    "verify_eligibility(wrong resource type) must not return eligible: true"
+    end
+
+    def assert_list_read_failed_search_unknown(method_name, seed)
+      return if contract_declined_list_read_failed_search.key?(method_name)
+
+      simulator = seed[:simulate_failed_list_search]
+      unless simulator.is_a?(Proc)
+        flunk("contract seed must provide simulate_failed_list_search proc for #{method_name}, " \
+              "or list the method in contract_declined_list_read_failed_search with a reason")
+      end
+
+      adapter = contract_adapter
+      simulator.call(adapter)
+
+      case method_name
+      when :search_patients
+        query = seed[:patient_search_query]
+        result = adapter.search_patients(query)
+      when :search_practitioners
+        query = seed[:practitioner_search_query]
+        result = adapter.search_practitioners(query)
+      when :list_referrals, :list_claims, :get_care_team
+        result = adapter.public_send(method_name, seed[:patient_identifier])
+      else
+        flunk("no failed-search unknown assertion for #{method_name}")
+      end
+
+      assert_nil result,
+                 "#{method_name} must be nil (unknown) when underlying search fails, got #{result.inspect}"
     end
 
     def assert_unknown_identifier_behavior(method_name, seed)
@@ -786,7 +969,7 @@ module AdapterContractTests
       when :get_care_team
         assert_array_of(result, Corvid::CareTeamMemberReference)
       when :get_coverages
-        assert_instance_of Array, result
+        assert_get_coverages_shape(result)
       when :get_conditions
         assert_clinical_read_shape(result, Corvid::ConditionReference)
       when :get_medications
@@ -851,10 +1034,36 @@ module AdapterContractTests
       assert_includes [ true, false ], value.success?
     end
 
+    def assert_get_coverages_shape(value)
+      assert_instance_of Array, value
+      value.each do |row|
+        assert_instance_of Hash, row
+        assert row.key?(:as_of), "get_coverages row must include :as_of"
+        assert_answer_as_of(row[:as_of], context: "get_coverages row")
+      end
+    end
+
+    def assert_expected_answer_as_of(actual, expected, message)
+      if expected.nil?
+        assert_nil actual, message
+      else
+        assert_equal expected, actual, message
+      end
+    end
+
+    def assert_answer_as_of(value, context:)
+      return if value.nil?
+
+      assert value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone),
+             "#{context} :as_of must be Time or ActiveSupport::TimeWithZone, got #{value.class}"
+    end
+
     def assert_verify_eligibility_shape(value)
       return if value.nil?
 
       assert_instance_of Hash, value
+      assert value.key?(:as_of), "verify_eligibility must include :as_of"
+      assert_answer_as_of(value[:as_of], context: "verify_eligibility")
       # base.rb: these dates are Date or nil when present.
       %i[coverage_start coverage_end renewal_date].each do |key|
         next unless value.key?(key)

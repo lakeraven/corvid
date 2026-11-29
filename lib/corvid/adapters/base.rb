@@ -26,7 +26,8 @@ module Corvid
       end
 
       # Search patients by name or other criteria.
-      # Returns an array of PatientReference objects.
+      # Returns an Array of PatientReference, or nil when the source did
+      # not answer. nil means unknown. [] means the source answered "none".
       def search_patients(query)
         raise NotImplementedError, "#{self.class}#search_patients not implemented"
       end
@@ -39,6 +40,9 @@ module Corvid
         raise NotImplementedError, "#{self.class}#find_practitioner not implemented"
       end
 
+      # Search practitioners by name or other criteria.
+      # Returns an Array of PractitionerReference, or nil when the source
+      # did not answer. nil means unknown. [] means the source answered "none".
       def search_practitioners(query)
         raise NotImplementedError, "#{self.class}#search_practitioners not implemented"
       end
@@ -60,6 +64,8 @@ module Corvid
         raise NotImplementedError, "#{self.class}#update_referral not implemented"
       end
 
+      # Returns an Array of ReferralReference, or nil when the source did
+      # not answer. nil means unknown. [] means the source answered "none".
       def list_referrals(patient_identifier)
         raise NotImplementedError, "#{self.class}#list_referrals not implemented"
       end
@@ -152,6 +158,8 @@ module Corvid
       # Care team
       # ----------------------------------------------------------------------
 
+      # Returns an Array of CareTeamMemberReference, or nil when the source
+      # did not answer. nil means unknown. [] means the source answered "none".
       def get_care_team(patient_identifier)
         raise NotImplementedError, "#{self.class}#get_care_team not implemented"
       end
@@ -172,16 +180,25 @@ module Corvid
         nil
       end
 
+      # Returns an Array of coverage Hashes. [] means the source
+      # answered "none". Each row includes :as_of, when the source
+      # produced that answer: a Time or ActiveSupport::TimeWithZone,
+      # or nil. nil means the source did not say. That is unknown,
+      # never the current time. :as_of is not verified_at, which is
+      # when a check ran.
       def get_coverages(patient_identifier)
         []
       end
 
       # Read purchased/referred-care billed line items for a patient from
-      # stock FHIR `Claim` (or `ExplanationOfBenefit`) resources. Returns an
-      # array of Corvid::ClaimLineReference. Adapters that can't surface
-      # claims return an empty array so callers degrade gracefully.
+      # stock FHIR `Claim` (or `ExplanationOfBenefit`) resources.
+      # Returns an Array of ClaimLineReference, or nil when the source did
+      # not answer. nil means unknown, as with get_conditions and
+      # get_medications. Adapters that cannot read claims return nil.
+      # [] means the source answered "none". In memory only — never persist
+      # or log (ADR 0003).
       def list_claims(patient_identifier)
-        []
+        nil
       end
 
       # ----------------------------------------------------------------------
@@ -197,6 +214,16 @@ module Corvid
       # renewal_date as Date or nil. Any other type makes the answer
       # unreadable. Callers treat anything else as undetermined, never
       # as no coverage (42 CFR 136.61).
+      #
+      # An answer Hash includes :as_of, when the source produced it:
+      # a Time or ActiveSupport::TimeWithZone, or nil. nil means the
+      # source did not say. That is unknown, never the current time.
+      # :as_of is not verified_at, which is when a check ran.
+      #
+      # A nil, empty, or whitespace-only resource_type returns nil
+      # (undetermined) and never selects a coverage. A real resource
+      # type returns its matching coverage. Absence never verifies
+      # (42 CFR 136.61).
       def verify_eligibility(patient_identifier, resource_type)
         raise NotImplementedError, "#{self.class}#verify_eligibility not implemented"
       end
@@ -254,11 +281,19 @@ module Corvid
 
       # Check claim status (276/277). Returns { status: str, paid_amount: decimal,
       #   adjustment_amount: decimal, paid_date: date }
+      # Optional keys: rejection_reason_token (vault token for a front-end
+      # rejection reason) and denial_reason_codes (array of CARC/RARC codes,
+      # e.g. ["CO-97"]).
       def check_claim_status(claim_identifier)
         raise NotImplementedError, "#{self.class}#check_claim_status not implemented"
       end
 
-      # Fetch remittances (835 ERA). Returns array of remittance hashes.
+      # Fetch remittances (835 ERA). Returns array of remittance hashes:
+      #   { remittance_identifier:, payer_name:, payment_date:, total_paid:,
+      #     line_items: [ { claim_identifier:, paid_amount:, adjustment_amount:,
+      #                     patient_responsibility:, status:, adjustment_codes: } ] }
+      # A line item with status "denied" is an adjudicated denial; its
+      # adjustment_codes are CARC/RARC codes. Apply with Corvid::RemittanceProcessor.
       def fetch_remittances(date_range: nil)
         raise NotImplementedError, "#{self.class}#fetch_remittances not implemented"
       end

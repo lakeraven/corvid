@@ -9,6 +9,9 @@ require_relative "../features/support/alternate_resource_exhaustion_helper"
 # FK-correct table cleanup. Mirrors features/support/env.rb so minitest
 # and cucumber share the same deletion order.
 def clean_corvid_tables!
+  Corvid::FmapDetermination.unscoped.delete_all
+  Corvid::FacilityAuthority.unscoped.delete_all
+  Corvid::FmapRule.unscoped.delete_all
   Corvid::FeeSchedule.unscoped.delete_all
   Corvid::FeeScheduleEntry.unscoped.delete_all
   Corvid::IppsDrgWeight.unscoped.delete_all
@@ -16,6 +19,9 @@ def clean_corvid_tables!
   Corvid::OppsApcWeight.unscoped.delete_all
   Corvid::OppsConversionFactor.unscoped.delete_all
   Corvid::ZipLocality.unscoped.delete_all
+  if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
+    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
+  end
   Corvid::LocalityLookup.clear_cache!
   Corvid::ApiCallLog.unscoped.delete_all
   Corvid::Payment.unscoped.delete_all
