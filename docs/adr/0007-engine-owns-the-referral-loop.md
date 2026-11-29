@@ -1,8 +1,8 @@
 # ADR 0007: The engine owns the referral loop and reads any EHR
 
-**Status:** Proposed
+**Status:** Accepted (2026-11-29)
 **Date:** 2026-10-08 (revised 2026-10-22; owner decisions on key custody, patient lookup and
-audit failure recorded the same day)
+audit failure recorded the same day; accepted by the owner 2026-11-29)
 
 ## Context
 
