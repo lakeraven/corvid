@@ -77,6 +77,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
         assert result[:success]
         refute result[:blocked]
         refute_includes Array(result[:blockers]), "medicaid: not current"
+        assert fake.committee_decision_synced?
 
         medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid").reload
         assert_equal Time.current, medicaid.checked_at
