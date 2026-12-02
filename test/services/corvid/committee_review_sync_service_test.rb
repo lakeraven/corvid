@@ -38,10 +38,15 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
         exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
         referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
 
+        verify_calls = []
         fake = RecordingAdapter.new
-        fake.define_singleton_method(:verify_eligibility) { |_pid, _type| raise "unreadable" }
+        fake.define_singleton_method(:verify_eligibility) do |_pid, _type|
+          verify_calls << true
+          raise "unreadable"
+        end
         result = Corvid::CommitteeReviewSyncService.sync_decision(review, adapter: fake)
 
+        assert verify_calls.any?, "stale medicaid must re-verify through the injected adapter"
         refute result[:success]
         assert result[:blocked]
         assert_includes result[:blockers], "medicaid: not current"
@@ -59,15 +64,23 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
         exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
         referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
 
+        verify_calls = []
         fake = RecordingAdapter.new
-        fake.define_singleton_method(:verify_eligibility) do |_pid, _type|
+        fake.define_singleton_method(:verify_eligibility) do |patient_identifier, resource_type|
+          verify_calls << [ patient_identifier, resource_type ]
           # Ineligible with no stored period: not_enrolled stays current when fresh.
           { eligible: false, coverage_start: nil, coverage_end: nil, renewal_date: nil }
         end
         result = Corvid::CommitteeReviewSyncService.sync_decision(review, adapter: fake)
 
+        assert_equal [ [ referral.case.patient_identifier, "medicaid" ] ], verify_calls
+        assert result[:success]
+        refute result[:blocked]
         refute_includes Array(result[:blockers]), "medicaid: not current"
-        refute_equal result[:blockers], [ "medicaid: not current" ]
+
+        medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid").reload
+        assert_equal Time.current, medicaid.checked_at
+        assert_equal "not_enrolled", medicaid.status
       end
     end
   end
