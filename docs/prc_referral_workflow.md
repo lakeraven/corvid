@@ -40,7 +40,7 @@ claim.
 
 1. **Manual, paper-heavy process → audit findings.** Files end up missing an
    application, an ID, proof of residency, or a manager's sign-off. Auditors flag
-   these as "questioned costs." The single most common finding is
+   these as "questioned costs." A common finding is
    **authorizations issued without documented management approval.**
 2. **Overpaying outside claims.** Providers bill full charges, but the law lets
    PRC pay **Medicare-Like Rates** — often a fraction of the bill. Paying full

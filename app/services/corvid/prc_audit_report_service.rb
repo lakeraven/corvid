@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  # Generates PRC audit compliance reports matching the FY23 finding
+  # Generates PRC audit compliance reports by the seven documentation
   # categories. Operates on EligibilityChecklist records within tenant scope.
   class PrcAuditReportService
     class << self
@@ -44,7 +44,7 @@ module Corvid
       # Simulates an auditor pulling a random sample and scoring each
       # against the 7 documentation categories.
       # Returns { item: { passed: N, sampled: N, percentage: F }, ... }
-      def sample_audit(tenant:, sample_size: 60, date_range: nil)
+      def sample_audit(tenant:, sample_size:, date_range: nil)
         checklists = scoped_checklists(tenant, date_range).order(Arel.sql("RANDOM()")).limit(sample_size)
         sampled = checklists.to_a
         count = sampled.size
