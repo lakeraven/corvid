@@ -7,11 +7,11 @@
       "Bash(bin/seat gate:*)",
       "Bash(bin/seat gate2:*)",
       "Bash(bin/seat probe)",
-      "Bash(gh api repos/lakeraven/corvid/:*)",
-      "Bash(gh api -X POST repos/lakeraven/corvid/:*)",
-      "Bash(gh api -X PATCH repos/lakeraven/corvid/:*)",
-      "Bash(gh api -X PUT repos/lakeraven/corvid/:*)",
-      "Bash(gh api -X DELETE repos/lakeraven/corvid/issues/:*)"
+      "Bash(gh api repos/lakeraven/corvid/*)",
+      "Bash(gh api -X POST repos/lakeraven/corvid/*)",
+      "Bash(gh api -X PATCH repos/lakeraven/corvid/*)",
+      "Bash(gh api -X PUT repos/lakeraven/corvid/*)",
+      "Bash(gh api -X DELETE repos/lakeraven/corvid/issues/*)"
     ]
   }
 }
