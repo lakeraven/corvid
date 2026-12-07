@@ -131,6 +131,9 @@ module Corvid
       errors << "#{label} has no description" if text(entry["description"]).empty?
       errors << "#{label} has an invalid code flag" if entry.key?("code") && entry["code"] != true
       errors << "#{label} cannot be marked code" if entry["code"] == true && name_marking(table, column)
+      if entry.key?("adr_0003_exception") && text(entry["adr_0003_exception"]).empty?
+        errors << "#{label} has an invalid adr_0003_exception"
+      end
       if %i[code value].include?(marking(table, column)) && FORBIDDEN_FREE_TEXT_NAMES.include?(column) &&
          text(entry["adr_0003_exception"]).empty?
         errors << "#{label} is free text forbidden by ADR 0003"
