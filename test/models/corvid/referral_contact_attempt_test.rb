@@ -189,7 +189,13 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   test "the database rejects a missing tenant identifier" do
     with_tenant(TENANT) do
       referral = build_referral
-      assert_db_rejects { Corvid::ReferralContactAttempt.insert_all([ raw_row(referral, tenant_identifier: nil) ]) }
+      # unscoped: insert_all merges the TenantScoped default scope's create attributes into every
+      # row, which would silently replace the explicit nil with the current tenant and bypass the
+      # NOT NULL constraint this test exists to exercise.
+      assert_db_rejects do
+        Corvid::ReferralContactAttempt.unscoped.insert_all([ raw_row(referral, tenant_identifier: nil) ])
+      end
+      assert_equal 0, Corvid::ReferralContactAttempt.unscoped.count
     end
   end
 
