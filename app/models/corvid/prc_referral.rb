@@ -38,6 +38,9 @@ module Corvid
     # Cascading a destroy through it would let deleting a referral rewrite the
     # record of what happened.
     has_many :fulfilment_reports, dependent: :restrict_with_error, class_name: "Corvid::ReferralFulfilmentReport"
+    # restrict, not destroy: contact attempts are an append-only record of
+    # follow-up, so a referral with attempts cannot be deleted from under them.
+    has_many :contact_attempts, dependent: :restrict_with_error, class_name: "Corvid::ReferralContactAttempt"
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"
@@ -162,6 +165,18 @@ module Corvid
     # of the same transition publishes once.
     before_save :capture_referral_publication
     after_save :register_referral_publication
+
+    # Both read the database rather than a loaded association, so attempts
+    # recorded after this referral was loaded are counted.
+    def contact_attempt_count
+      contact_attempts.count
+    end
+
+    # nil when no attempt is recorded: absence of an attempt is never a
+    # default outcome.
+    def latest_contact_outcome
+      contact_attempts.reverse_chronological.pick(:outcome)
+    end
 
     def service_request
       @service_request ||= Corvid.adapter.find_referral(referral_identifier) if referral_identifier.present?
