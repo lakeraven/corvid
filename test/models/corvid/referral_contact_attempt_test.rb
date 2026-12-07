@@ -561,6 +561,98 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
     end
   end
 
+  # -- no cross-tenant oracle, malformed inputs, ambiguous dates (#976 review) --
+
+  def build_attempt(referral, **attrs)
+    Corvid::ReferralContactAttempt.new(
+      { prc_referral: referral, attempted_at: T0, channel: "phone", outcome: "reached",
+        confirmed_by_identifier: STAFF }.merge(attrs)
+    )
+  end
+
+  test "a correction naming another tenant's attempt gives the same errors whether it was corrected, not corrected, or missing" do
+    corrected = uncorrected = nil
+    with_tenant(OTHER_TENANT) do
+      referral = build_referral("oracle_a")
+      corrected = record(referral, at: T0)
+      record(referral, outcome: "reached", at: T0 + 1.hour, corrects_attempt: corrected)
+      uncorrected = record(build_referral("oracle_b"), at: T0)
+    end
+    missing_id = [ corrected.id, uncorrected.id ].max + 100_000
+
+    with_tenant(TENANT) do
+      referral = build_referral("oracle")
+      results = [ corrected.id, uncorrected.id, missing_id ].map do |id|
+        attempt = build_attempt(referral, attempted_at: T0 + 2.hours)
+        attempt.corrects_attempt_id = id
+        refute attempt.valid?
+        assert attempt.errors[:corrects_attempt].any?
+        attempt.errors.to_hash
+      end
+
+      assert_equal results[1], results[0], "corrected foreign id must look like an uncorrected one"
+      assert_equal results[1], results[2], "missing id must look like an existing foreign one"
+    end
+  end
+
+  test "a same-tenant correction of an already corrected attempt is still refused on corrects_attempt" do
+    with_tenant(TENANT) do
+      referral = build_referral("once")
+      original = record(referral, at: T0)
+      record(referral, at: T0 + 1.hour, corrects_attempt: original)
+
+      again = build_attempt(referral, attempted_at: T0 + 2.hours, corrects_attempt: original)
+      refute again.valid?
+      assert again.errors[:corrects_attempt].any?
+    end
+  end
+
+  test "malformed appointment_on and attempted_at values are validation errors, not exceptions" do
+    with_tenant(TENANT) do
+      referral = build_referral("malformed")
+      { appointment_on: [ 0, true ], attempted_at: [ 0 ] }.each do |attr, values|
+        values.each do |value|
+          attempt = build_attempt(referral, attr => value)
+          refute attempt.valid?, "#{attr}: #{value.inspect} should be invalid"
+          assert attempt.errors[attr].any?, "#{attr}: #{value.inspect} should error on #{attr}"
+          saved = nil
+          assert_nothing_raised { saved = attempt.save }
+          assert_equal false, saved
+        end
+      end
+      assert_equal 0, referral.contact_attempt_count
+    end
+  end
+
+  test "a string appointment date must be ISO-8601 and ambiguous forms are refused" do
+    with_tenant(TENANT) do
+      referral = build_referral("iso")
+      [ "03/04/2026", "1/2/3", "   " ].each do |value|
+        attempt = build_attempt(referral, appointment_on: value)
+        refute attempt.valid?, "#{value.inspect} should be refused"
+        assert attempt.errors[:appointment_on].any?
+      end
+
+      iso = build_attempt(referral, appointment_on: "2026-04-03")
+      assert iso.valid?, iso.errors.full_messages.inspect
+      assert_equal Date.new(2026, 4, 3), iso.appointment_on
+      assert build_attempt(referral, appointment_on: Date.new(2026, 4, 3)).valid?
+      assert build_attempt(referral, appointment_on: nil).valid?
+    end
+  end
+
+  test "an implausibly early attempted_at is refused as a mistyped date" do
+    with_tenant(TENANT) do
+      referral = build_referral("early")
+      [ "1/2/3", Time.zone.parse("1999-12-31") ].each do |value|
+        attempt = build_attempt(referral, attempted_at: value)
+        refute attempt.valid?, "#{value.inspect} should be refused"
+        assert attempt.errors[:attempted_at].any?
+      end
+      assert build_attempt(referral, attempted_at: Time.zone.parse("2000-01-01")).valid?
+    end
+  end
+
   # -- tenant isolation -------------------------------------------------------
 
   test "another tenant's attempts are invisible" do
