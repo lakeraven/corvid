@@ -11,10 +11,12 @@ module Corvid
   # corrections form a single chain and a corrected attempt is superseded:
   # it no longer counts as the referral's latest outcome, whatever the dates.
   #
-  # Inputs fail closed: an attempt dated in the future beyond clock skew or
-  # before ATTEMPTED_AT_FLOOR, an appointment date that is not an ISO-8601
-  # date, or a value that is not a date or time at all, is refused as a
-  # validation error rather than stored as a guess or a blank.
+  # Inputs fail closed: an attempted_at that is not an ISO-8601 timestamp
+  # with a zone (Z or +hh:mm) or a Time, that lies in the future beyond clock
+  # skew or before ATTEMPTED_AT_FLOOR (2000-01-01), an appointment date that
+  # is not an ISO-8601 date, or a value that is not a date or time at all, is
+  # refused as a validation error rather than stored as a guess or a blank.
+  # A zoned attempted_at is stored in UTC.
   #
   # Recording an attempt never changes the referral's status or fulfilment,
   # and no attempt row means no attempt is known, never a default outcome.
@@ -41,7 +43,18 @@ module Corvid
     # 03/04/2026, are ambiguous between day-first and month-first readings.
     ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
 
-    # Raw values a date or time attribute may be assigned. Anything else
+    # The only string form accepted for attempted_at: date, T, time with
+    # optional fractional seconds, then Z or an explicit offset. A bare date
+    # or a zone-less time would be read in the server's zone, a guess about
+    # when the attempt happened; locale forms are ambiguous; and "infinity"
+    # casts to a Float that is not a moment at all.
+    ZONED_ISO_TIME = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/
+
+    # Non-string values attempted_at may be assigned. A Date is refused: it
+    # carries no time of day, so midnight in some zone would be a guess.
+    TIME_TYPES = [ ::Time, ::ActiveSupport::TimeWithZone, ::DateTime ].freeze
+
+    # Raw values appointment_on may be assigned. Anything else
     # (an Integer, a boolean) does not cast to a date and is refused.
     TEMPORAL_TYPES = [ ::Date, ::Time, ::DateTime, ::ActiveSupport::TimeWithZone, ::String ].freeze
 
@@ -53,7 +66,7 @@ module Corvid
     validates :attempted_at, presence: true
     validates :confirmed_by_identifier, presence: true
     validate :prc_referral_in_same_tenant
-    validate :attempted_at_temporal
+    validate :attempted_at_zoned_time
     validate :attempted_at_in_plausible_range
     validate :appointment_on_parseable
     validate :corrects_attempt_on_same_referral
@@ -89,17 +102,37 @@ module Corvid
       raw.nil? || TEMPORAL_TYPES.any? { |type| raw.is_a?(type) }
     end
 
-    # A raw value that is not a date or time (an Integer, a boolean) would
-    # otherwise pass through the cast unchanged and fail later in a
-    # comparison or the database.
-    def attempted_at_temporal
-      return if temporal_input?(attempted_at_before_type_cast)
-
-      errors.add(:attempted_at, "is not a valid time")
+    def attempted_at_time?
+      attempted_at.is_a?(::Time) || attempted_at.is_a?(::ActiveSupport::TimeWithZone)
     end
 
+    # nil is left to the presence check. A String must be a zoned ISO-8601
+    # timestamp that casts to a time; any other raw value must already be a
+    # time. Anything else (a Date, an Integer, a locale string) would be
+    # cast by guessing, or pass through and fail later in a comparison or
+    # the database.
+    def attempted_at_zoned_time
+      raw = attempted_at_before_type_cast
+      return if raw.nil?
+
+      valid =
+        if raw.is_a?(::String)
+          raw.match?(ZONED_ISO_TIME) && attempted_at_time?
+        else
+          TIME_TYPES.any? { |type| raw.is_a?(type) } && attempted_at_time?
+        end
+      errors.add(:attempted_at, "is not a valid time") unless valid
+    end
+
+    # A cast value that is not a time (a Float infinity) cannot be placed in
+    # range, so it is refused here too rather than let through unchecked.
     def attempted_at_in_plausible_range
-      return unless attempted_at.is_a?(::Time) || attempted_at.is_a?(::ActiveSupport::TimeWithZone)
+      return if attempted_at.nil?
+
+      unless attempted_at_time?
+        errors.add(:attempted_at, "is not a valid time") unless errors.added?(:attempted_at, "is not a valid time")
+        return
+      end
 
       if attempted_at > Time.current + FUTURE_TOLERANCE
         errors.add(:attempted_at, "cannot be in the future")
