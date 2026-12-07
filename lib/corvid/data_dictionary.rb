@@ -7,14 +7,18 @@ module Corvid
   # value; the marking comes from the column name and foreign keys first, so a
   # description can never re-mark a *_token column (ADR 0003).
   #
-  # Fails closed: an undescribed table or column, a stale description, a bad
-  # code flag, or a free-text-named value column without a disclosed ADR 0003
-  # exception is an error, never a silent pass.
+  # Fails closed: an undescribed table or column, a stale description, an
+  # unknown key, a code flag that is not exactly true, a free-text-named code
+  # or value column without a disclosed ADR 0003 exception, or a schema with
+  # no corvid_ tables at all is an error, never a silent pass.
   class DataDictionary
     ROOT = File.expand_path("../..", __dir__)
     DESCRIPTIONS_PATH = File.join(ROOT, "db", "data_dictionary.yml")
     OUTPUT_PATH = File.join(ROOT, "docs", "data-dictionary.md")
     FORBIDDEN_FREE_TEXT_NAMES = %w[name notes reason rationale narrative].freeze
+    TABLE_KEYS = %w[description columns].freeze
+    COLUMN_KEYS = %w[description code adr_0003_exception].freeze
+    NO_TABLES_MESSAGE = "no corvid_ tables found; the schema lookup failed"
     REGENERATE_COMMAND = "bundle exec rake data_dictionary:generate"
     STALE_MESSAGE = "docs/data-dictionary.md is stale; regenerate it with #{REGENERATE_COMMAND}".freeze
 
@@ -54,7 +58,7 @@ module Corvid
     end
 
     def errors
-      errors = []
+      errors = tables.empty? ? [ NO_TABLES_MESSAGE ] : []
       tables.each { |table| errors.concat(table_errors(table)) }
       (@descriptions.keys - tables).sort.each { |table| errors << "#{table} is described but not in the schema" }
       errors
@@ -102,11 +106,18 @@ module Corvid
       end
     end
 
+    def unknown_keys(entry, allowed, label)
+      return [] unless entry.is_a?(Hash)
+
+      (entry.keys.map(&:to_s) - allowed).sort.map { |key| "#{label} has unknown key #{key}" }
+    end
+
     def table_errors(table)
-      return [ "#{table} has no description" ] if text(table_entry(table)["description"]).empty?
+      errors = unknown_keys(@descriptions[table], TABLE_KEYS, table)
+      return errors << "#{table} has no description" if text(table_entry(table)["description"]).empty?
 
       names = columns(table).map(&:name)
-      errors = names.flat_map { |column| column_errors(table, column) }
+      errors.concat(names.flat_map { |column| column_errors(table, column) })
       (described_columns(table).keys - names).sort.each do |column|
         errors << "#{table}.#{column} is described but not in the schema"
       end
@@ -115,12 +126,14 @@ module Corvid
 
     def column_errors(table, column)
       entry = column_entry(table, column)
-      errors = []
-      errors << "#{table}.#{column} has no description" if text(entry["description"]).empty?
-      errors << "#{table}.#{column} cannot be marked code" if entry["code"] == true && name_marking(table, column)
-      if marking(table, column) == :value && FORBIDDEN_FREE_TEXT_NAMES.include?(column) &&
+      label = "#{table}.#{column}"
+      errors = unknown_keys(described_columns(table)[column], COLUMN_KEYS, label)
+      errors << "#{label} has no description" if text(entry["description"]).empty?
+      errors << "#{label} has an invalid code flag" if entry.key?("code") && entry["code"] != true
+      errors << "#{label} cannot be marked code" if entry["code"] == true && name_marking(table, column)
+      if %i[code value].include?(marking(table, column)) && FORBIDDEN_FREE_TEXT_NAMES.include?(column) &&
          text(entry["adr_0003_exception"]).empty?
-        errors << "#{table}.#{column} is free text forbidden by ADR 0003"
+        errors << "#{label} is free text forbidden by ADR 0003"
       end
       errors
     end
@@ -167,7 +180,7 @@ module Corvid
         end
       end
       lines = [ "None." ] if lines.empty?
-      "## ADR 0003 exceptions\n\nColumns whose names ADR 0003 forbids for free text, with the disclosed reason.\n\n" \
+      "## ADR 0003 exceptions\n\nColumns that carry a disclosed ADR 0003 exception, with the reason.\n\n" \
         "#{lines.join("\n")}\n"
     end
 

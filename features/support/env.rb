@@ -12,15 +12,6 @@ require_relative "alternate_resource_exhaustion_helper"
 World(Minitest::Assertions)
 World(ActiveSupport::Testing::TimeHelpers)
 
-# ActiveSupport::TestCase defines assert_not_empty as an alias of refute_empty;
-# steps shared with minitest (data_dictionary_steps.rb) use that name.
-module CorvidAssertionAliases
-  def assert_not_empty(obj, msg = nil)
-    refute_empty(obj, msg)
-  end
-end
-World(CorvidAssertionAliases)
-
 def assertions
   @assertions ||= 0
 end

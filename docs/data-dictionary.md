@@ -745,7 +745,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 
 ## ADR 0003 exceptions
 
-Columns whose names ADR 0003 forbids for free text, with the disclosed reason.
+Columns that carry a disclosed ADR 0003 exception, with the reason.
 
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
