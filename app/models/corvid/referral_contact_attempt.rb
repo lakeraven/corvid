@@ -47,8 +47,12 @@ module Corvid
     # optional fractional seconds, then Z or an explicit offset. A bare date
     # or a zone-less time would be read in the server's zone, a guess about
     # when the attempt happened; locale forms are ambiguous; and "infinity"
-    # casts to a Float that is not a moment at all.
-    ZONED_ISO_TIME = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/
+    # casts to a Float that is not a moment at all. Time fields and the
+    # offset are range-checked here because the cast does not refuse them:
+    # it drops an out-of-range offset and stores the wall time as UTC.
+    ZONED_ISO_TIME = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})
+      T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?
+      (?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/x
 
     # Non-string values attempted_at may be assigned. A Date is refused: it
     # carries no time of day, so midnight in some zone would be a guess.
@@ -117,11 +121,18 @@ module Corvid
 
       valid =
         if raw.is_a?(::String)
-          raw.match?(ZONED_ISO_TIME) && attempted_at_time?
+          zoned_iso_time?(raw) && attempted_at_time?
         else
           TIME_TYPES.any? { |type| raw.is_a?(type) } && attempted_at_time?
         end
       errors.add(:attempted_at, "is not a valid time") unless valid
+    end
+
+    # The cast rolls an impossible date (30 February) forward to a real
+    # one, so the calendar date is checked before the cast is trusted.
+    def zoned_iso_time?(raw)
+      match = ZONED_ISO_TIME.match(raw)
+      !match.nil? && ::Date.valid_civil?(match[:year].to_i, match[:month].to_i, match[:day].to_i)
     end
 
     # A cast value that is not a time (a Float infinity) cannot be placed in
