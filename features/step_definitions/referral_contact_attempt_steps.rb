@@ -83,6 +83,15 @@ When("staff record a {string} contact attempt correcting it") do |outcome|
   end
 end
 
+When("staff record a {string} contact attempt correcting it, dated before it") do |outcome|
+  Corvid::TenantContext.with_tenant(@contact_tenant) do
+    @correction = record_contact_attempt(
+      outcome: contact_attempt_outcome_for(outcome), at: @first_attempt.attempted_at - 1.hour,
+      corrects_attempt: @first_attempt
+    )
+  end
+end
+
 When("the contact attempt is updated or destroyed") do
   @refusals = []
   Corvid::TenantContext.with_tenant(@contact_tenant) do

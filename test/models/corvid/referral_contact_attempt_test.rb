@@ -186,6 +186,14 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects a whitespace-only confirming staff identifier" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_db_rejects { Corvid::ReferralContactAttempt.insert_all([ raw_row(referral, confirmed_by_identifier: "   ") ]) }
+      assert_equal 0, Corvid::ReferralContactAttempt.count
+    end
+  end
+
   test "the database rejects a missing tenant identifier" do
     with_tenant(TENANT) do
       referral = build_referral
@@ -336,6 +344,153 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   test "corrects_attempt is optional" do
     with_tenant(TENANT) do
       assert_nil record(build_referral).corrects_attempt
+    end
+  end
+
+  test "a correction naming a different tenant's attempt is refused on corrects_attempt" do
+    other = nil
+    with_tenant(OTHER_TENANT) { other = record(build_referral("other_ce"), at: T0) }
+
+    with_tenant(TENANT) do
+      correction = Corvid::ReferralContactAttempt.new(
+        prc_referral: build_referral("ce"), attempted_at: T0 + 1.hour, channel: "phone", outcome: "reached",
+        confirmed_by_identifier: STAFF
+      )
+      correction.corrects_attempt_id = other.id
+      refute correction.save
+      assert correction.errors[:corrects_attempt].any?
+    end
+  end
+
+  test "a corrected attempt is superseded even when its correction is back-dated" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      original = record(referral, outcome: "not_reached", at: T0 + 2.hours)
+      record(referral, outcome: "reached", at: T0 + 1.hour, corrects_attempt: original)
+
+      assert_equal 2, referral.contact_attempt_count
+      assert_equal "reached", referral.latest_contact_outcome
+    end
+  end
+
+  test "corrections do not break normal ordering against an unrelated later attempt" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      original = record(referral, outcome: "reached", at: T0)
+      record(referral, outcome: "not_reached", at: T0 + 1.hour, corrects_attempt: original)
+      record(referral, outcome: "wrong_number", at: T0 + 2.hours)
+
+      assert_equal 3, referral.contact_attempt_count
+      assert_equal "wrong_number", referral.latest_contact_outcome
+    end
+  end
+
+  test "a correction of a correction supersedes the chain even when dated earliest" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      a = record(referral, outcome: "reached", at: T0 + 3.hours)
+      c1 = record(referral, outcome: "not_reached", at: T0 + 2.hours, corrects_attempt: a)
+      record(referral, outcome: "wrong_number", at: T0 + 1.hour, corrects_attempt: c1)
+
+      assert_equal 3, referral.contact_attempt_count
+      assert_equal "wrong_number", referral.latest_contact_outcome
+    end
+  end
+
+  # -- future-dated attempts --------------------------------------------------
+
+  test "an attempt dated more than five minutes in the future is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      attempt = Corvid::ReferralContactAttempt.new(
+        prc_referral: referral, attempted_at: Time.current + 10.minutes, channel: "phone", outcome: "reached",
+        confirmed_by_identifier: STAFF
+      )
+      refute attempt.save
+      assert attempt.errors[:attempted_at].any?
+      assert_equal 0, referral.contact_attempt_count
+    end
+  end
+
+  test "an attempt a minute ahead of the clock is accepted as clock skew" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      attempt = Corvid::ReferralContactAttempt.new(
+        prc_referral: referral, attempted_at: Time.current + 1.minute, channel: "phone", outcome: "reached",
+        confirmed_by_identifier: STAFF
+      )
+      assert attempt.valid?, attempt.errors.full_messages.inspect
+    end
+  end
+
+  test "the future tolerance follows the clock" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) do
+        too_far = Corvid::ReferralContactAttempt.new(
+          prc_referral: referral, attempted_at: T0 + 6.minutes, channel: "phone", outcome: "reached",
+          confirmed_by_identifier: STAFF
+        )
+        refute too_far.valid?
+        assert too_far.errors[:attempted_at].any?
+        assert record(referral, at: T0 + 4.minutes).persisted?
+      end
+    end
+  end
+
+  # -- appointment date -------------------------------------------------------
+
+  test "an unparseable appointment date is refused and nothing is saved" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      attempt = Corvid::ReferralContactAttempt.new(
+        prc_referral: referral, attempted_at: T0, channel: "phone", outcome: "reached",
+        confirmed_by_identifier: STAFF, appointment_on: "not a date"
+      )
+      refute attempt.save
+      assert attempt.errors[:appointment_on].any?
+      assert_equal 0, referral.contact_attempt_count
+    end
+  end
+
+  test "a nil appointment date stays valid" do
+    with_tenant(TENANT) do
+      attempt = record(build_referral, outcome: "reached", appointment_on: nil)
+      assert attempt.persisted?
+      assert_nil attempt.reload.appointment_on
+    end
+  end
+
+  # -- a correction is corrected at most once -----------------------------------
+
+  test "a correction may not be corrected twice" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      original = record(referral, outcome: "not_reached", at: T0)
+      record(referral, outcome: "reached", at: T0 + 1.hour, corrects_attempt: original)
+
+      second = Corvid::ReferralContactAttempt.new(
+        prc_referral: referral, attempted_at: T0 + 2.hours, channel: "phone", outcome: "wrong_number",
+        confirmed_by_identifier: STAFF, corrects_attempt: original
+      )
+      refute second.save
+      assert second.errors[:corrects_attempt].any?
+      assert_equal 2, referral.contact_attempt_count
+    end
+  end
+
+  test "the database rejects a second row correcting the same attempt" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      original = record(referral, at: T0)
+      Corvid::ReferralContactAttempt.insert_all([ raw_row(referral, corrects_attempt_id: original.id) ])
+
+      assert_db_rejects do
+        Corvid::ReferralContactAttempt.insert_all(
+          [ raw_row(referral, corrects_attempt_id: original.id, attempted_at: T0 + 1.hour) ]
+        )
+      end
+      assert_equal 2, Corvid::ReferralContactAttempt.count
     end
   end
 

@@ -24,6 +24,11 @@ Feature: Referral contact attempts
     And the first contact attempt is unchanged
     And the correction names the first contact attempt
 
+  Scenario: A back-dated correction supersedes the attempt it corrects
+    Given a referral with one "not reached" contact attempt
+    When staff record a "reached" contact attempt correcting it, dated before it
+    Then the referral shows 2 contact attempts, latest outcome "reached"
+
   Scenario: An attempt cannot be edited or deleted
     Given a referral with one "not reached" contact attempt
     When the contact attempt is updated or destroyed
