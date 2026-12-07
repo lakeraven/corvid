@@ -1,16 +1,18 @@
 # Corvid
 
-Open-source Rails engine for the coordination, adjudication, and billing layer that sits **between an EHR and its payers** — the connective tissue for programs that manage and pay for care delivered *outside* the clinic.
+Open-source Rails engine for **referrals and payments** between any provider and any payer: the coordination, adjudication and billing layer that sits **between an EHR and whoever pays for care** (see [ADR 0011](docs/adr/0011-product-scope-referrals-and-payments.md)).
 
-Corvid runs service authorization and referral workflows, eligibility and payer-of-last-resort verification, budget obligations, and **Medicare-Like-Rates repricing** of purchased/referred-care claims. It's **EHR-agnostic** (any FHIR R4 server via pluggable adapters) and **chart-free** — it stores **no PHI at rest**; all clinical and identifying data lives in the host's vault, resolved through the adapter interface.
+Corvid runs the referral loop end to end (creation, delivery, scheduling, fulfilment, and the notes, results and orders the receiving provider sends back) and the payment side (coverage and eligibility, authorization, budgets and obligations, pricing and repricing, claims, coordination of benefits, payment and remittance). Program-specific rules live in **program profiles**; IHS Purchased/Referred Care (PRC) is the first and most complete profile. It's **EHR-agnostic** (any FHIR R4 server via pluggable adapters) and **chart-free**: it stores **no PHI at rest**; all clinical and identifying data lives in the host's vault, resolved through the adapter interface.
 
 ## Use cases
 
-- **PRC/CHS** — IHS/tribal Purchased/Referred Care referral authorization **and Medicare-Like-Rates repricing** of outside claims
-- **State Medicaid** — prior authorization and care coordination across many tribes/facilities
-- **Cross-org coordination** — a de facto HIE control plane that lets programs share the right data without warehousing each other's records
-- **City homelessness** — housing placement and service delivery
-- **Foster care** — case management across counties and states
+- **Any referring and receiving provider**: closing the referral loop, including what comes back after the visit
+- **Health plans, self-funded employer plans and TPAs**: authorization, repricing, claims and payment
+- **State Medicaid**: prior authorization and care coordination across many facilities
+- **Capitated physician groups**: referral authorization against a budget
+- **PRC/CHS profile**: IHS/tribal Purchased/Referred Care eligibility, authorization **and Medicare-Like-Rates repricing** of outside claims
+- **Cross-org coordination**: a de facto HIE control plane that lets programs share the right data without warehousing each other's records
+- **Public health and social care**: program referrals, housing placement, foster care case management
 
 ## Status
 
@@ -194,6 +196,7 @@ Each `cms:import` writes a `Corvid::CmsFeeScheduleRelease` record capturing the 
 | [0001](docs/adr/0001-id-vs-identifier-naming.md) | Reserve `id`/`*_id` for Rails keys; use `identifier`/`*_identifier` for external references |
 | [0002](docs/adr/0002-architectural-foundations.md) | Tenancy, table prefixes, string enums, hooks, namespacing |
 | [0003](docs/adr/0003-phi-tokenization.md) | PHI tokenization (Stripe-style for HIPAA) |
+| [0011](docs/adr/0011-product-scope-referrals-and-payments.md) | Scope: referrals and payments for any provider and payer; PRC is one program profile |
 
 ## Demos
 
