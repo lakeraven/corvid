@@ -1,0 +1,753 @@
+# Corvid data dictionary
+
+This file is generated. Do not edit it by hand. Descriptions live in
+`db/data_dictionary.yml`; after a migration, describe new columns there and run
+`bundle exec rake data_dictionary:generate`. `bundle exec rake data_dictionary:check` (and the test
+suite) fails when a column has no description or this file is stale.
+
+Each column carries one marking, decided mechanically from its name and foreign keys
+before the descriptions file is consulted:
+
+- **token**: a reference into the host's vault, resolved through the adapter (ADR 0003).
+- **identifier**: a Rails key, a foreign key, or an opaque external `*_identifier` (ADR 0001).
+- **code**: a value from a closed set: a status enum or an external code system.
+- **value**: anything else: amounts, counts, dates, flags and reference-data values.
+
+## corvid_alternate_resource_checks
+
+One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| checked_at | timestamp(6) without time zone | yes |  | value | When eligibility was answered for this resource; null until verified. |
+| coverage_end | date | yes |  | value | Coverage end date returned by the eligibility check. |
+| coverage_start | date | yes |  | value | Coverage start date returned by the eligibility check. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| eligibility_group | character varying | yes |  | code | Medicaid eligibility group on a medicaid row (expansion_adult, waiver_adult, other, unknown); null otherwise. |
+| eligibility_group_as_of | timestamp(6) without time zone | yes |  | value | When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference. |
+| eligibility_group_set_at | timestamp(6) without time zone | yes |  | value | When the eligibility group was recorded; present exactly when the group is. |
+| eligibility_group_source | character varying | yes |  | code | Where the eligibility group came from (eligibility_response, state_case_data, registration, staff_entry, inferred); set together with the group. |
+| group_number | character varying | yes |  | value | Insurance group number for the coverage, stored as entered; the engine does not write it. |
+| payer_token | character varying | yes |  | token | Vault token for the payer name. |
+| policy_token | character varying | yes |  | token | Vault token for the insurance policy number returned by the eligibility check. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this check belongs to. |
+| renewal_date | date | yes |  | value | Coverage renewal date returned by the eligibility check. |
+| resource_type | character varying | no |  | code | Kind of alternate resource checked (Medicare part, Medicaid, VA, private insurance and so on). |
+| response_data_token | character varying | yes |  | token | Vault token for the raw eligibility response. |
+| status | character varying | no |  | code | Check outcome (not_checked, checking, enrolled, coordinated, not_enrolled, denied, exhausted, pending_enrollment). |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_api_call_logs
+
+One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| app_identifier | character varying | yes |  | identifier | Opaque identifier of the calling application, counted for unique-app metrics. |
+| called_at | timestamp(6) without time zone | no |  | value | When the call was made. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called, counted for calls-by-endpoint metrics. |
+| facility_identifier | character varying | yes |  | identifier | Facility the call was made under, when known. |
+| patient_identifier | character varying | yes |  | identifier | Opaque patient token the call concerned, counted for unique-patient metrics. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_asc_conversion_factors
+
+CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| calendar_year | integer | no |  | value | Calendar year the factor applies to. |
+| conversion_factor | numeric(12,4) | no |  | value | ASC conversion factor in dollars per unit of payment weight. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
+
+## corvid_asc_facilities
+
+CMS Ambulatory Surgical Center registry rows, effective-dated, used to route a vendor's outpatient claims to ASC pricing.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| ccn | character varying | yes |  | code | CMS Certification Number of the facility; at least one of ccn or npi is present. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | no |  | value | First date the ASC status applies. |
+| end_date | date | yes |  | value | Last date the ASC status applies; null when open-ended. |
+| facility_name | character varying | yes |  | value | Facility name as published in the CMS registry. |
+| npi | character varying | yes |  | code | National Provider Identifier of the facility; at least one of ccn or npi is present. |
+| source_release | character varying | yes |  | value | Label of the CMS source the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_asc_hcpcs_rates
+
+CMS ASC payment weight per HCPCS code by calendar year; reference data for ASC repricing.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| calendar_year | integer | no |  | value | Calendar year the weight applies to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| hcpcs_code | character varying | no |  | code | HCPCS procedure code. |
+| payment_indicator | character varying | yes |  | code | CMS ASC payment indicator for the code. |
+| payment_weight | numeric(10,4) | no |  | value | ASC relative payment weight, multiplied by the conversion factor and wage index. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_billing_transactions
+
+Audit log of clearinghouse and EDI interactions (eligibility, claims, claim status, remittance, payment); payloads are vault tokens.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| direction | character varying | no |  | code | Whether the transaction was inbound or outbound. |
+| error_message | character varying | yes |  | value | Error text recorded when the transaction failed. |
+| facility_identifier | character varying | yes |  | identifier | Facility the transaction belongs to, when known. |
+| patient_identifier | character varying | yes |  | identifier | Opaque patient token the transaction concerns. |
+| reference_identifier | character varying | yes |  | identifier | Opaque external reference for the transaction (for example a claim reference). |
+| request_token | character varying | yes |  | token | Vault token for the request payload. |
+| response_token | character varying | yes |  | token | Vault token for the response payload. |
+| status | character varying | no |  | code | Transaction state (pending, completed, failed). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the transaction belongs to. |
+| transaction_type | character varying | no |  | code | Kind of transaction (eligibility, claim, claim_status, remittance, payment). |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_cah_facilities
+
+CMS Critical Access Hospital registry rows, effective-dated; a matching vendor is priced at 101 percent of the computed rate.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| ccn | character varying | yes |  | code | CMS Certification Number of the facility; at least one of ccn or npi is present. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | no |  | value | First date the CAH status applies. |
+| end_date | date | yes |  | value | Last date the CAH status applies; null when open-ended. |
+| facility_name | character varying | yes |  | value | Facility name as published in the CMS registry. |
+| npi | character varying | yes |  | code | National Provider Identifier of the facility; at least one of ccn or npi is present. |
+| source_release | character varying | yes |  | value | Label of the CMS source the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_care_team_members
+
+Membership of a practitioner in an engine-owned care team.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| care_team_id | bigint | no | corvid_care_teams.id | identifier | The care team this member belongs to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| end_date | date | yes |  | value | Last day of membership; null while the member is active. |
+| lead | boolean | yes |  | value | Whether this member is the team lead; adding a new lead clears the flag on the others. |
+| practitioner_identifier | character varying | no |  | identifier | Opaque practitioner token, resolved through the adapter. |
+| role | character varying | yes |  | value | Member's role on the team, as supplied by the caller. |
+| start_date | date | yes |  | value | First day of membership, when known. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_care_teams
+
+An engine-owned care team within a tenant, optionally tied to a facility.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| description | text | yes |  | value | Optional text describing the team, written by the host app. |
+| facility_identifier | character varying | yes |  | identifier | Facility the team belongs to, when set. |
+| name | character varying | no |  | value | Label naming the team, required on save and exposed as the FHIR CareTeam name. |
+| status | character varying | no |  | code | Team state (active, inactive). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the team belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_case_programs
+
+A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| case_id | bigint | no | corvid_cases.id | identifier | The case that is enrolled. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| disenrollment_date | date | yes |  | value | Date enrollment ended; null while enrolled. |
+| enrollment_date | date | no |  | value | Date enrollment began. |
+| enrollment_status | character varying | no |  | code | Enrollment state (active, inactive, pending, terminated). |
+| facility_identifier | character varying | yes |  | identifier | Facility the enrollment belongs to, when set. |
+| program_code | character varying | no |  | code | Program code; must be registered in ProgramRegistry. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the enrollment belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_cases
+
+The core Case record holding workflow state for one person's authorization lifecycle; patient details stay in the vault.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| care_team_id | bigint | yes | corvid_care_teams.id | identifier | Engine-owned care team assigned to the case, if any. |
+| closed_at | timestamp(6) without time zone | yes |  | value | When the case was closed. |
+| conditions_token | character varying | yes |  | token | Vault token for the case's conditions blob. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the case belongs to, when set. |
+| intake_at | timestamp(6) without time zone | yes |  | value | When intake happened. |
+| lifecycle_status | character varying | no |  | code | Lifecycle stage (intake, active_followup, closure, closed). |
+| notes_token | character varying | yes |  | token | Vault token for case notes. |
+| patient_identifier | character varying | no |  | identifier | Opaque patient token, resolved through the adapter. |
+| program_data_token | character varying | yes |  | token | Vault token for program-specific case data. |
+| status | character varying | no |  | code | Case state (active, inactive, closed). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the case belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_claim_submissions
+
+An 837 professional, institutional or dental claim tracked from draft through payer adjudication.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| adjustment_amount_cents | bigint | yes |  | value | Payer adjustment amount, in integer cents. |
+| billed_amount_cents | bigint | yes |  | value | Billed amount in integer cents. |
+| claim_identifier | character varying | yes |  | identifier | Identifier the clearinghouse adapter returned for the claim; unique. |
+| claim_type | character varying | no |  | code | Claim form (professional, institutional, dental). |
+| county_share_cents | bigint | yes |  | value | County share of the claim amount, in integer cents. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of every amount on the row. |
+| denial_reason_codes | character varying[] | no |  | code | Payer denial reason codes (CARC/RARC) recorded from status checks and remittance. |
+| denial_reason_token | character varying | yes |  | token | Vault token for the payer's denial reason text. |
+| denied_at | timestamp(6) without time zone | yes |  | value | When the claim was first denied. |
+| diagnosis_codes_token | character varying | yes |  | token | Vault token for the claim's diagnosis codes. |
+| facility_identifier | character varying | yes |  | identifier | Facility the claim belongs to, when set. |
+| last_checked_at | timestamp(6) without time zone | yes |  | value | When claim status was last checked. |
+| paid_amount_cents | bigint | yes |  | value | Amount the payer paid, in integer cents. |
+| paid_date | date | yes |  | value | Date the payer paid. |
+| patient_identifier | character varying | no |  | identifier | Opaque patient token the claim is for. |
+| patient_responsibility_cents | bigint | yes |  | value | Patient responsibility amount, in integer cents. |
+| payer_identifier | character varying | yes |  | identifier | Opaque payer token. |
+| payer_name_token | character varying | yes |  | token | Vault token for the payer name. |
+| prc_referral_id | bigint | yes | corvid_prc_referrals.id | identifier | The PRC referral this claim bills, when one matched. |
+| procedure_codes_token | character varying | yes |  | token | Vault token for the claim's procedure codes. |
+| provider_identifier | character varying | yes |  | identifier | Opaque billing provider token. |
+| referral_identifier | character varying | yes |  | identifier | Opaque referral token the claim names, used to resolve prc_referral_id. |
+| rejected_at | timestamp(6) without time zone | yes |  | value | When the claim was first rejected. |
+| rejection_reason_token | character varying | yes |  | token | Vault token for the front-end rejection reason text. |
+| service_date | date | yes |  | value | Date of service billed. |
+| state_share_cents | bigint | yes |  | value | State share of the claim amount, in integer cents. |
+| status | character varying | no |  | code | Claim state (draft, submitted, accepted, rejected, paid, denied, appealed, error). |
+| submitted_at | timestamp(6) without time zone | yes |  | value | When the claim was submitted to the clearinghouse. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the claim belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_cms_fee_schedule_releases
+
+Provenance of each ingested CMS fee schedule year, one row per year.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| cms_release_tag | character varying | no |  | value | CMS release tag of the ingested files. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| ingested_at | timestamp(6) without time zone | no |  | value | When the release was ingested. |
+| parser_version | character varying | no |  | value | Version of the parser that ingested the release. |
+| row_count | integer | no |  | value | Number of rows ingested. |
+| source_checksum_sha256 | character varying | no |  | value | SHA-256 checksum of the source file. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Fee schedule year ingested; unique. |
+
+## corvid_committee_reviews
+
+A PRC committee review of a referral, with its decision and amounts; rationale and attendees are vault tokens.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appeal_deadline | date | yes |  | value | Last date to appeal, set on denial when blank. |
+| appeal_instructions_token | character varying | yes |  | token | Vault token for appeal instructions; required when denied. |
+| approved_amount_cents | bigint | yes |  | value | Approved amount in integer cents; required when approved or modified. |
+| attendees_token | character varying | yes |  | token | Vault token for the attendee list. |
+| committee_date | date | yes |  | value | Date of the committee meeting. |
+| conditions_token | character varying | yes |  | token | Vault token for conditions attached to the decision. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the amounts on the row. |
+| decision | character varying | no |  | code | Committee decision (pending, approved, denied, deferred, modified). |
+| documents_reviewed_token | character varying | yes |  | token | Vault token for the list of documents reviewed. |
+| facility_identifier | character varying | yes |  | identifier | Facility the review belongs to, when set. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral under review. |
+| rationale_token | character varying | yes |  | token | Vault token for the decision rationale; required when denied or deferred. |
+| requested_amount_cents | bigint | yes |  | value | Requested amount in integer cents. |
+| reviewer_identifier | character varying | yes |  | identifier | Opaque practitioner token of the reviewer. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the review belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_determinations
+
+A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| decision_method | character varying | no |  | code | How the decision was made (automated, staff_review, committee_review). |
+| determinable_id | bigint | no |  | identifier | Id of the record the determination is about. |
+| determinable_type | character varying | no |  | value | Class name of the record the determination is about. |
+| determination_data_token | character varying | yes |  | token | Vault token for supporting determination data. |
+| determined_at | timestamp(6) without time zone | yes |  | value | When the decision was made; defaults to creation time. |
+| determined_by_identifier | character varying | yes |  | identifier | Opaque practitioner token of who decided; required unless automated. |
+| facility_identifier | character varying | yes |  | identifier | Facility the determination belongs to, when set. |
+| outcome | character varying | no |  | code | Decision outcome (approved, denied, deferred, pending_review). |
+| reasons_token | character varying | yes |  | token | Vault token for the decision reasons; required when denied. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the determination belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_eligibility_checklists
+
+The seven PRC eligibility documentation items for one referral, each with when it was completed and its source or approver.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| application_complete | boolean | no |  | value | Whether the application is complete. |
+| application_completed_at | timestamp(6) without time zone | yes |  | value | When the application was marked complete. |
+| application_completed_by_identifier | character varying | yes |  | identifier | Opaque token of who marked the application complete. |
+| clinical_necessity_documentation_source | character varying | yes |  | value | Source of the clinical necessity documentation, as supplied by the caller. |
+| clinical_necessity_documented | boolean | no |  | value | Whether clinical necessity is documented. |
+| clinical_necessity_documented_at | timestamp(6) without time zone | yes |  | value | When clinical necessity was documented. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| enrollment_verification_source | character varying | yes |  | value | Source the enrollment verification relied on, as supplied by the caller. |
+| enrollment_verified | boolean | no |  | value | Whether tribal enrollment was verified. |
+| enrollment_verified_at | timestamp(6) without time zone | yes |  | value | When enrollment was verified. |
+| facility_identifier | character varying | yes |  | identifier | Facility the checklist belongs to, when set. |
+| identity_verification_source | character varying | yes |  | value | Source the identity verification relied on, as supplied by the caller. |
+| identity_verified | boolean | no |  | value | Whether identity was verified. |
+| identity_verified_at | timestamp(6) without time zone | yes |  | value | When identity was verified. |
+| insurance_verification_source | character varying | yes |  | value | Source the insurance verification relied on, as supplied by the caller. |
+| insurance_verified | boolean | no |  | value | Whether insurance was verified. |
+| insurance_verified_at | timestamp(6) without time zone | yes |  | value | When insurance was verified. |
+| management_approved | boolean | no |  | value | Whether management approved; cleared when another item is withdrawn. |
+| management_approved_at | timestamp(6) without time zone | yes |  | value | When management approved. |
+| management_approved_by_identifier | character varying | yes |  | identifier | Opaque token of the approving manager. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the checklist documents; one checklist per referral. |
+| residency_verification_source | character varying | yes |  | value | Source the residency verification relied on, as supplied by the caller. |
+| residency_verified | boolean | no |  | value | Whether residency was verified. |
+| residency_verified_at | timestamp(6) without time zone | yes |  | value | When residency was verified. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the checklist belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_facility_authorities
+
+The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| air_eligible | boolean | no |  | value | Whether the facility may bill the all-inclusive rate. |
+| authority_type | character varying | no |  | code | Authority the facility bills under (ihs_direct, contract_638, compact_638, uio, fqhc, other). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First date the authority is held; required. |
+| expires_on | date | yes |  | value | Last date the authority is held; null when open-ended. |
+| facility_identifier | character varying | no |  | identifier | Facility that holds the authority. |
+| four_walls_exception_basis | character varying | yes |  | value | Basis on which the facility may claim the all-inclusive rate outside its four walls. |
+| service_area | character varying | yes |  | value | Service area the authority covers. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the authority belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_fee_schedule_entries
+
+Medicare Physician Fee Schedule entry per CPT code, locality and effective date; public CMS reference data.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| conversion_factor | numeric(8,4) | yes |  | value | PFS conversion factor in dollars per RVU. |
+| cpt_code | character varying | no |  | code | CPT/HCPCS procedure code. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| description | character varying | yes |  | value | CMS short description of the procedure code. |
+| effective_date | date | no |  | value | First date the rate applies. |
+| locality | character varying | no |  | code | CMS Physician Fee Schedule locality code. |
+| mp_gpci | numeric(8,4) | yes |  | value | Malpractice geographic practice cost index for the locality. |
+| mp_rvu | numeric(8,4) | yes |  | value | Malpractice relative value units. |
+| pe_gpci | numeric(8,4) | yes |  | value | Practice expense geographic practice cost index for the locality. |
+| pe_rvu | numeric(8,4) | yes |  | value | Practice expense relative value units. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| work_gpci | numeric(8,4) | yes |  | value | Work geographic practice cost index for the locality. |
+| work_rvu | numeric(8,4) | yes |  | value | Work relative value units. |
+
+## corvid_fee_schedules
+
+A tenant's sliding-fee schedule for a program; discount tiers by poverty level are held in the vault.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| active | boolean | yes |  | value | Whether the schedule is active. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | yes |  | value | First date the schedule applies; required on save. |
+| end_date | date | yes |  | value | Last date the schedule applies; must be after effective_date. |
+| facility_identifier | character varying | yes |  | identifier | Facility the schedule applies to, when set. |
+| name | character varying | no |  | value | Label naming the schedule; required on save. |
+| program | character varying | yes |  | value | Program the schedule applies to; required on save. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the schedule belongs to. |
+| tiers_token | character varying | yes |  | token | Vault token for the discount tiers. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_fmap_determinations
+
+One FMAP classification of an encounter, with the rule applied, the evidence chain and the best-available category; corrections append a superseding row.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| aian_verified | boolean | no |  | value | Whether AI/AN status was verified for the classification. |
+| authority_type | character varying | yes |  | code | Authority type of that facility authority at classification time. |
+| best_available_category | character varying | yes |  | code | Category the encounter could reach with full evidence. |
+| best_available_rule_key | character varying | yes | corvid_fmap_rules.rule_key | identifier | Rule behind the best-available category. |
+| category | character varying | no |  | code | FMAP category determined, or undetermined when no rule applied. |
+| claim_reference | character varying | yes |  | value | Reference of the claim built from this determination; once set the row is immutable. |
+| coverage_group | character varying | yes |  | code | Medicaid coverage group the classification used (expansion_adult, waiver_adult, other, unknown). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| date_of_service | date | no |  | value | Encounter date of service; rules in force on it are applied. |
+| determination_reason | character varying | yes |  | code | Why the row is undetermined or below the suggested tier (no_rules_in_force, no_matching_rule, unevidenced_100_percent). |
+| determined_at | timestamp(6) without time zone | no |  | value | When the classification was made. |
+| encounter_identifier | character varying | no |  | identifier | Opaque encounter token. |
+| evidence_refs | jsonb | no |  | value | JSON array of evidence entries (what each supports and a vault reference). |
+| facility_authority_id | bigint | yes | corvid_facility_authorities.id | identifier | Facility authority the classification was decided on. |
+| facility_identifier | character varying | yes |  | identifier | Facility of the encounter, when known. |
+| fmap_percent | numeric(5,2) | yes |  | value | Federal match percent applied; null when undetermined. |
+| jurisdiction | character varying | no |  | code | Two-letter state or territory code. |
+| missing_evidence | jsonb | no |  | code | JSON array of evidence terms missing to reach the best-available category. |
+| person_identifier | character varying | yes |  | identifier | Opaque person token, when known. |
+| received_through_basis | character varying | yes |  | code | Basis for received-through status (facility_authority, cca). |
+| rule_citations | jsonb | no |  | value | JSON array of statutory citations of the applied rule. |
+| rule_key | character varying | yes | corvid_fmap_rules.rule_key | identifier | Rule applied; null when undetermined. |
+| state_share_delta_cents | bigint | yes |  | value | State share difference between the determined and best-available category, in integer cents. |
+| superseded_by_id | bigint | yes | corvid_fmap_determinations.id | identifier | The determination that corrects this one, if any. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the determination belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_fmap_rules
+
+Statutory FMAP rules as global reference data, effective-dated so a date of service is classified under the rules then in force.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| category | character varying | no |  | code | FMAP category the rule grants. |
+| coverage_group | character varying | yes |  | code | Medicaid coverage group the rule is limited to; null for any. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | yes |  | value | First date the rule is in force; null means dormant. |
+| expires_on | date | yes |  | value | Last date the rule is in force; null when open-ended. |
+| facility_authority_types | jsonb | no |  | value | JSON array of authority types the rule applies to; empty means any. |
+| fmap_percent | numeric(5,2) | yes |  | value | Federal match percent the rule grants. |
+| jurisdiction | character varying | no |  | code | US or a two-letter state code the rule applies in. |
+| notes | text | yes |  | value | Plain-language explanation of the rule, loaded from the shipped rule file. |
+| received_through_bases | jsonb | no |  | value | JSON array of received-through bases the rule accepts; empty means any. |
+| requires_aian | boolean | no |  | value | Whether the rule requires verified AI/AN status. |
+| requires_received_through | boolean | no |  | value | Whether the rule requires a received-through basis. |
+| rule_key | character varying | no |  | value | Stable unique key of the rule, referenced by determinations. |
+| statutory_citation | character varying | no |  | value | Statutory citation the rule rests on. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_ipps_drg_weights
+
+CMS IPPS DRG relative weight by federal fiscal year; reference data for inpatient repricing.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| drg_code | character varying | no |  | code | MS-DRG code. |
+| fiscal_year | integer | no |  | value | Federal fiscal year the weight applies to. |
+| relative_weight | numeric(8,4) | no |  | value | DRG relative weight. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_ipps_hospital_rates
+
+CMS IPPS hospital base rate and wage index by federal fiscal year and locality.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| base_rate | numeric(12,2) | no |  | value | IPPS base rate in dollars. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| fiscal_year | integer | no |  | value | Federal fiscal year the rate applies to. |
+| locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| wage_index | numeric(8,4) | no |  | value | Wage index applied with the base rate. |
+
+## corvid_npi_ccn_crosswalks
+
+NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| ccn | character varying | no |  | code | CMS Certification Number the NPI billed under. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | yes |  | value | First date of the mapping; null when unknown. |
+| end_date | date | yes |  | value | Last date of the mapping; null when open-ended. |
+| npi | character varying | no |  | code | National Provider Identifier. |
+| source_release | character varying | yes |  | value | Label of the source snapshot; the latest snapshot wins. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_opps_apc_weights
+
+CMS OPPS APC relative weight by calendar year; reference data for hospital outpatient repricing.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| apc_code | character varying | no |  | code | OPPS Ambulatory Payment Classification code. |
+| calendar_year | integer | no |  | value | Calendar year the weight applies to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| relative_weight | numeric(8,4) | no |  | value | APC relative weight. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_opps_conversion_factors
+
+CMS OPPS conversion factor and wage index by calendar year and locality.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| calendar_year | integer | no |  | value | Calendar year the factor applies to. |
+| conversion_factor | numeric(12,4) | no |  | value | OPPS conversion factor in dollars per unit of relative weight. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
+
+## corvid_payments
+
+A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | no |  | value | Payment amount in integer cents; must be positive. |
+| claim_submission_identifier | character varying | yes |  | identifier | Opaque reference to the claim the payment relates to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the amount. |
+| description | character varying | yes |  | value | Payment description passed to the payment adapter. |
+| facility_identifier | character varying | yes |  | identifier | Facility the payment belongs to, when set. |
+| patient_identifier | character varying | no |  | identifier | Opaque patient token the payment is for. |
+| payment_identifier | character varying | yes |  | identifier | Identifier the payment adapter returned; unique. |
+| receipt_url | character varying | yes |  | value | Receipt URL returned by the payment processor on success. |
+| status | character varying | no |  | code | Payment state (pending, processing, succeeded, failed, refunded). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the payment belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_prc_eligibility_decisions
+
+Audit record of one tribal PRC eligibility decision, written atomically with the decision.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_date | date | no |  | value | Date eligibility was decided as of. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| decided_at | timestamp(6) without time zone | no |  | value | When the decision was made. |
+| decided_by_identifier | character varying | yes |  | identifier | Opaque token of who requested the decision, when known. |
+| eligible | boolean | no |  | value | Whether the person was found eligible. |
+| facility_identifier | character varying | no |  | identifier | Facility the decision was made for. |
+| person_identifier | character varying | no |  | identifier | Opaque person token the decision is about. |
+| provider_confidence | character varying | yes |  | code | Confidence of the enrollment answer (verified, stale, unavailable). |
+| provider_source | character varying | yes |  | value | Class name of the adapter that answered. |
+| reason_codes | jsonb | no |  | code | JSON array of stable reason codes from TribalEligibilityService. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the decision belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| verification_snapshot_hash | character varying | yes |  | value | HMAC-SHA256 of the adapter responses (ADR 0008); write-once. |
+| verification_snapshot_key_version | character varying | yes |  | value | Version of the key used for the snapshot hash; write-once. |
+
+## corvid_prc_obligations
+
+One PRC obligation imported from an RPMS PRC export file (the O-record) with source-file provenance.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| balance_cents | bigint | yes |  | value | Balance amount in integer cents. |
+| billed_amount_cents | bigint | yes |  | value | Billed amount in integer cents. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the amounts on the row. |
+| facility_identifier | character varying | no |  | identifier | Facility code from the export. |
+| fiscal_year | integer | yes |  | value | Fiscal year of the obligation. |
+| imported_at | timestamp(6) without time zone | no |  | value | When the row was imported. |
+| obligation_id | character varying | no |  | identifier | Obligation number from the export; unique per tenant. |
+| paid_amount_cents | bigint | yes |  | value | Paid amount in integer cents. |
+| patient_dfn | character varying | yes |  | value | RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token. |
+| procedure_code | character varying | yes |  | code | Procedure code from the export, mapped through PrcProcedureDictionary. |
+| savings_cents | bigint | yes |  | value | Savings amount in integer cents. |
+| service_date | date | yes |  | value | Date of service. |
+| source_file | character varying | yes |  | value | Name of the export file the row was imported from. |
+| status | character varying | yes |  | value | Obligation status from the export. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the obligation belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| vendor_id | character varying | yes |  | identifier | Vendor key from the export (a CCN or an NPI, depending on the source). |
+
+## corvid_prc_overpayment_analyses
+
+One overpayment analysis pass over a PRC obligation; rows accumulate so earlier estimates stay visible.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| analyzed_at | timestamp(6) without time zone | no |  | value | When the analysis ran. |
+| analyzer_version | character varying | no |  | value | Version of PrcOverpaymentAnalyzer that wrote the row. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the amounts on the row. |
+| medicare_equivalent_cents | bigint | yes |  | value | Medicare-equivalent amount in integer cents. |
+| notes | text | yes |  | value | Explanation of how the obligation was priced or why it could not be. |
+| overpayment_cents | bigint | yes |  | value | Paid amount above the Medicare equivalent, in integer cents. |
+| payment_system | character varying | yes |  | code | Medicare payment system used to price (pfs, ipps, asc, opps); null when unmapped. |
+| prc_obligation_id | bigint | no | corvid_prc_obligations.id | identifier | The obligation analysed. |
+| rate_source | character varying | yes |  | value | Whether the rate came from real CMS data or a stub estimate. |
+| rate_source_release | character varying | yes |  | value | CMS release label of the rate used, when any. |
+| recovery_confidence | character varying | no |  | code | Confidence in the recovery estimate (clear, stub_estimate, no_rate_for_year, unmapped_procedure, unmapped_facility, missing_service_date). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the analysis belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_prc_payments
+
+One payment from a PRC export's P-record; an obligation may have several.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | yes |  | value | Payment amount in integer cents. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the amount. |
+| paid_date | date | yes |  | value | Date paid. |
+| payment_id | character varying | no |  | identifier | Payment number from the export; unique per tenant. |
+| prc_obligation_id | bigint | no | corvid_prc_obligations.id | identifier | The obligation paid. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the payment belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| vendor_name | character varying | yes |  | value | Vendor name from the export. |
+
+## corvid_prc_referrals
+
+The PRC authorization workflow for a service request that lives in the EHR; reasons and rationales are vault tokens.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| authorization_number | character varying | yes |  | value | Authorization number cached from the EHR. |
+| authorization_number_cached_at | timestamp(6) without time zone | yes |  | value | When authorization_number was last refreshed from the EHR. |
+| case_id | bigint | no | corvid_cases.id | identifier | The case the referral belongs to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |
+| current_activity | character varying | yes |  | value | Short label of the current workflow activity. |
+| deferred_reason_token | character varying | yes |  | token | Vault token for the deferral reason. |
+| emergency_flag | boolean | yes |  | value | Whether this is an emergency referral subject to the notification window. |
+| estimated_cost_cents | bigint | yes |  | value | Estimated cost in integer cents. |
+| exception_approved | boolean | yes |  | value | Outcome of the late-notification exception review; null until reviewed. |
+| exception_rationale_token | character varying | yes |  | token | Vault token for the exception review rationale. |
+| exception_reviewed_at | timestamp(6) without time zone | yes |  | value | When the exception was reviewed. |
+| exception_reviewed_by_identifier | character varying | yes |  | identifier | Opaque token of the exception reviewer. |
+| facility_identifier | character varying | yes |  | identifier | Facility the referral belongs to, when set. |
+| flagged_for_review | boolean | yes |  | value | Whether the referral needs committee review. |
+| late_notification_documented_at | timestamp(6) without time zone | yes |  | value | When the late notification was documented. |
+| late_notification_documented_by_identifier | character varying | yes |  | identifier | Opaque token of who documented the late notification. |
+| late_notification_reason_token | character varying | yes |  | token | Vault token for the late-notification reason. |
+| management_rejected_at | timestamp(6) without time zone | yes |  | value | When management rejected the referral. |
+| management_rejected_by_identifier | character varying | yes |  | identifier | Opaque token of the rejecting manager. |
+| management_rejection_reason_token | character varying | yes |  | token | Vault token for the management rejection reason. |
+| medical_priority | integer | yes |  | value | Medical priority level cached from the EHR. |
+| medical_priority_cached_at | timestamp(6) without time zone | yes |  | value | When medical_priority was last refreshed from the EHR. |
+| notification_date | timestamp(6) without time zone | yes |  | value | When the emergency notification was received. |
+| priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
+| referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
+| status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
+| submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_referral_fulfilment_reports
+
+Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| detail_token | character varying | yes |  | token | Vault token for the reported circumstance text. |
+| facility_identifier | character varying | yes |  | identifier | Facility the report belongs to, when set. |
+| outcome | character varying | no |  | code | Reported outcome (delivered, not_delivered). |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral reported on. |
+| reported_at | timestamp(6) without time zone | no |  | value | When the report was made. |
+| source | character varying | no |  | code | Who reported (receiving_specialist, patient, staff, other). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the report belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_tasks
+
+A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| assignee_identifier | character varying | yes |  | identifier | Opaque practitioner token of the assignee. |
+| completed_at | timestamp(6) without time zone | yes |  | value | When the task was completed. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| description | character varying | yes |  | value | What the task is; required on save. |
+| documentation_requirements_token | character varying | yes |  | token | Vault token for the documentation requirements. |
+| due_at | timestamp(6) without time zone | yes |  | value | When the task is due. |
+| facility_identifier | character varying | yes |  | identifier | Facility the task belongs to, when set. |
+| milestone_key | character varying | yes |  | value | Key of the workflow milestone; unique per record when set. |
+| milestone_position | integer | yes |  | value | Order of the milestone in its workflow. |
+| notes_token | character varying | yes |  | token | Vault token for task notes. |
+| priority | character varying | no |  | code | Task priority (routine, urgent, asap, stat). |
+| required | boolean | yes |  | value | Whether the milestone is required. |
+| status | character varying | no |  | code | Task state (pending, in_progress, completed, cancelled, on_hold). |
+| taskable_id | bigint | no |  | identifier | Id of the record the task is on. |
+| taskable_type | character varying | no |  | value | Class name of the record the task is on. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the task belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_zip_cbsa_crosswalks
+
+CMS ZIP code to wage area by federal fiscal year; one wage area per ZIP per year.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| cbsa | character varying | no |  | code | Wage area, a five-digit CBSA (urban) or two-digit CMS state code (rural). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| fiscal_year | integer | no |  | value | Federal fiscal year of the mapping. |
+| release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| zip | character varying | no |  | code | Five-digit ZIP code. |
+
+## corvid_zip_localities
+
+ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| locality | character varying | no |  | code | CMS Physician Fee Schedule locality code. |
+| locality_name | character varying | yes |  | value | CMS name of the locality. |
+| state | character varying | yes |  | code | State code of the locality. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| zip_code | character varying | no |  | code | Five-digit ZIP code; unique. |
+
+## ADR 0003 exceptions
+
+Columns whose names ADR 0003 forbids for free text, with the disclosed reason.
+
+- `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+- `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+- `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
+- `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.
