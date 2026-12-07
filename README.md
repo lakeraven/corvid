@@ -2,9 +2,13 @@
 
 Open-source Rails engine for **referrals and payments** between any provider and any payer: the coordination, adjudication and billing layer that sits **between an EHR and whoever pays for care** (see [ADR 0011](docs/adr/0011-product-scope-referrals-and-payments.md)).
 
-Corvid runs the referral loop end to end (creation, delivery, scheduling, fulfilment, and the notes, results and orders the receiving provider sends back) and the payment side (coverage and eligibility, authorization, budgets and obligations, pricing and repricing, claims, coordination of benefits, payment and remittance). Program-specific rules live in **program profiles**; IHS Purchased/Referred Care (PRC) is the first and most complete profile. It's **EHR-agnostic** (any FHIR R4 server via pluggable adapters) and **chart-free**: it stores **no PHI at rest**; all clinical and identifying data lives in the host's vault, resolved through the adapter interface.
+**Today** the engine is built around its first program, IHS Purchased/Referred Care (PRC): the referral aggregate is `Corvid::PrcReferral`, the prior-authorization API creates PRC referrals, and the eligibility, alternate-resource, budget and Medicare-Like-Rates repricing features are PRC's. It's **EHR-agnostic** (any FHIR R4 server via pluggable adapters) and **chart-free**: it stores **no PHI at rest**; all clinical and identifying data lives in the host's vault, resolved through the adapter interface.
+
+**Target scope** (ADR 0011): the whole referral loop (creation, delivery, scheduling, fulfilment, and the notes, results and orders the receiving provider sends back) and the payment side (coverage and eligibility, authorization, budgets and obligations, pricing and repricing, claims, coordination of benefits, payment and remittance) for any payer, with program-specific rules in **program profiles** and PRC as the first profile. The program-neutral authorization aggregate (#570), program referral checks (ADR 0010, #866) and returned orders and documents (#1003) are not built yet; do not assume program isolation outside PRC.
 
 ## Use cases
+
+Available today: the PRC/CHS profile. The rest are the target scope.
 
 - **Any referring and receiving provider**: closing the referral loop, including what comes back after the visit
 - **Health plans, self-funded employer plans and TPAs**: authorization, repricing, claims and payment
