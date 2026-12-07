@@ -3,7 +3,9 @@
 # corvid#976: one row per attempt to reach a client about a PRC referral,
 # holding codes only (channel, outcome, optional appointment date, the
 # confirming staff identifier). Rows are append-only; a correction is a new
-# row naming the attempt it corrects. Recording an attempt never changes the
+# row naming the attempt it corrects, and the unique index on
+# corrects_attempt_id lets an attempt be corrected at most once, so
+# corrections form a single chain. Recording an attempt never changes the
 # referral's status or fulfilment.
 class CreateCorvidReferralContactAttempts < ActiveRecord::Migration[8.1]
   CHANNELS = %w[phone text mail in_person outreach_app portal].freeze
@@ -20,7 +22,7 @@ class CreateCorvidReferralContactAttempts < ActiveRecord::Migration[8.1]
       t.string :outcome, null: false
       t.date :appointment_on
       t.string :confirmed_by_identifier, null: false
-      t.references :corrects_attempt, index: true,
+      t.references :corrects_attempt, index: { unique: true },
                     foreign_key: { to_table: :corvid_referral_contact_attempts }
 
       t.timestamps

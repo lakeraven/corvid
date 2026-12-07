@@ -173,9 +173,11 @@ module Corvid
     end
 
     # nil when no attempt is recorded: absence of an attempt is never a
-    # default outcome.
+    # default outcome. A corrected attempt is superseded by its correction,
+    # so only attempts no other attempt corrects are considered, latest by
+    # attempted_at. The count above still includes every attempt.
     def latest_contact_outcome
-      contact_attempts.reverse_chronological.pick(:outcome)
+      contact_attempts.not_superseded.reverse_chronological.pick(:outcome)
     end
 
     def service_request

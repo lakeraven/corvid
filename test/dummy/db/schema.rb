@@ -640,7 +640,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
     t.bigint "corrects_attempt_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["corrects_attempt_id"], name: "index_corvid_referral_contact_attempts_on_corrects_attempt_id"
+    t.index ["corrects_attempt_id"], name: "index_corvid_referral_contact_attempts_on_corrects_attempt_id", unique: true
     t.index ["prc_referral_id", "attempted_at"], name: "idx_corvid_contact_attempts_referral_attempted_at"
     t.index ["prc_referral_id"], name: "index_corvid_referral_contact_attempts_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_contact_attempts_tenant_referral"
