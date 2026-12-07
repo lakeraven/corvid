@@ -25,10 +25,13 @@ Some of the engine work this ADR depends on has already landed on main or is ope
 - **Fail-closed clinical reads are on main.** #658 added `FhirAdapter#get_conditions` and
   `#get_medications`, and #666 added same-origin paging to `fhir_search`
   (`lib/corvid/adapters/fhir_adapter.rb`). Clinical reads go through `clinical_search`, which
-  requires a `Bundle` of type `searchset`, treats a `next` link as unknown (one page only), and
-  refuses a page whose `total` disagrees with its entries (`consistent_search_total?`). General
-  searches follow only same-origin `next` links (`same_origin_url?`), stop at
-  `MAX_SEARCH_PAGES = 100`, and discard everything on a repeated link or the page cap.
+  requires a `Bundle` of type `searchset` and refuses a result whose `total` disagrees with its
+  entries (`consistent_search_total?`). Paging is shared with general searches: `fhir_search`
+  follows only same-origin `next` links (`same_origin_url?`), stops at `MAX_SEARCH_PAGES = 100`,
+  discards everything on a repeated link or the page cap, and merges a complete chain into one
+  bundle with its `next` links removed. So a complete, valid multipage clinical search succeeds;
+  a `next` link still present when `clinical_search` validates the bundle (an override that does
+  not merge pages) is treated as unknown.
 - **SMART Backend Services auth is on main via #531 (merged).** It added
   `Corvid::Auth::BackendServicesClient` (`lib/corvid/auth/backend_services_client.rb`: signed-JWT
   client credentials, RS384 and ES384, token caching with a refresh skew) and a `token_source:`
@@ -148,7 +151,7 @@ This ADR cannot be implemented in full until these land. Each can be built and m
      the engine now makes the access decision and is the only layer that knows which referral
      granted the view and which resource types went back. Host middleware sees a request, and the
      EHR's log sees only Corvid's client. All other read auditing stays with the host as §14
-     says. When this ADR is accepted, §14 gets a pointer to this decision.
+     says. ADR 0003 §14 carries a pointer to this decision.
    - **Revocation and expiry.** A dispatch can be revoked by the sending clinic and expires after
      a configurable period.
    - **Named clinician.** A dispatch may name a receiving clinician; when it does, only that user
