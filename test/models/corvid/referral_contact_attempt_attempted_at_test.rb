@@ -142,4 +142,74 @@ class Corvid::ReferralContactAttemptAttemptedAtTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # --- corvid#976 amendment: calendar-impossible dates and out-of-range offsets ---
+  # The shape regex alone is not enough: the Rails cast rolls impossible dates
+  # forward and drops an invalid offset, storing the wall time as UTC. Both
+  # must be refused outright.
+
+  IMPOSSIBLE_DATES = [
+    "2026-02-30T10:00:00Z", "2026-04-31T10:00:00Z", "2025-02-29T10:00:00Z"
+  ].freeze
+
+  INVALID_OFFSETS = [
+    "2026-03-04T10:15:00+99:99", "2026-03-04T10:15:00+25:00", "2026-03-04T10:15:00-07:60"
+  ].freeze
+
+  (IMPOSSIBLE_DATES + INVALID_OFFSETS).each do |value|
+    test "refuses #{value.inspect} (impossible date or offset) with an error on attempted_at and stores nothing" do
+      with_tenant(TENANT) do
+        travel_to(NOW) do
+          referral = build_referral
+          saved, flagged = refused?(referral, value)
+          refute saved, "#{value.inspect} must not be saved"
+          assert flagged, "expected an error on :attempted_at for #{value.inspect}"
+          assert_equal 0, Corvid::ReferralContactAttempt.count
+        end
+      end
+    end
+
+    test "a refused #{value.inspect} leaves the count and latest outcome unchanged" do
+      with_tenant(TENANT) do
+        travel_to(NOW) do
+          referral = build_referral
+          Corvid::ReferralContactAttempt.create!(attrs(referral, "2026-03-04T17:15:00Z", outcome: "reached"))
+
+          attempt = Corvid::ReferralContactAttempt.new(attrs(referral, value, outcome: "wrong_number"))
+          refute attempt.save
+          assert attempt.errors.key?(:attempted_at)
+
+          assert_equal 1, referral.contact_attempt_count
+          assert_equal "reached", referral.latest_contact_outcome
+          assert_equal 1, Corvid::ReferralContactAttempt.count
+        end
+      end
+    end
+  end
+
+  test "accepts a leap-day date in a leap year and stores that date" do
+    with_tenant(TENANT) do
+      travel_to(NOW) do
+        referral = build_referral
+        attempt = Corvid::ReferralContactAttempt.create!(attrs(referral, "2024-02-29T10:00:00Z"))
+        assert_equal Time.utc(2024, 2, 29, 10, 0, 0), Corvid::ReferralContactAttempt.find(attempt.id).attempted_at
+      end
+    end
+  end
+
+  {
+    "2026-03-04T10:15:00+14:00" => Time.utc(2026, 3, 3, 20, 15, 0),
+    "2026-03-04T10:15:00-12:00" => Time.utc(2026, 3, 4, 22, 15, 0),
+    "2026-03-04T10:15:00+05:30" => Time.utc(2026, 3, 4, 4, 45, 0)
+  }.each do |value, expected|
+    test "accepts offset #{value.inspect} and stores the correct UTC instant" do
+      with_tenant(TENANT) do
+        travel_to(NOW) do
+          referral = build_referral
+          attempt = Corvid::ReferralContactAttempt.create!(attrs(referral, value))
+          assert_equal expected, Corvid::ReferralContactAttempt.find(attempt.id).attempted_at
+        end
+      end
+    end
+  end
 end
