@@ -217,6 +217,28 @@ class Corvid::DataDictionaryTest < ActiveSupport::TestCase
     assert_includes section, "Synthetic allowed-name reason."
   end
 
+  test "a non-string or blank exception on an allowed-name column is an invalid exception error" do
+    [ [ "Synthetic reason" ], 5, nil, "", "   " ].each do |value|
+      entry = { "description" => "Synthetic.", "adr_0003_exception" => value }
+      d = fake_dictionary({ "corvid_fakes" => %w[id amount] }, fake_descriptions("corvid_fakes", "amount", entry))
+      assert_includes d.errors, "corvid_fakes.amount has an invalid adr_0003_exception",
+                      "adr_0003_exception: #{value.inspect}"
+    end
+  end
+
+  test "an invalid exception on a forbidden-name column keeps the free-text error too" do
+    entry = { "description" => "Synthetic.", "adr_0003_exception" => [ "Synthetic reason" ] }
+    d = fake_dictionary({ "corvid_fakes" => %w[id notes] }, fake_descriptions("corvid_fakes", "notes", entry))
+    assert_includes d.errors, "corvid_fakes.notes has an invalid adr_0003_exception"
+    assert_includes d.errors, "corvid_fakes.notes is free text forbidden by ADR 0003"
+  end
+
+  test "a non-blank string exception on an allowed-name column is not an invalid exception" do
+    entry = { "description" => "Synthetic.", "adr_0003_exception" => "Synthetic reason." }
+    d = fake_dictionary({ "corvid_fakes" => %w[id amount] }, fake_descriptions("corvid_fakes", "amount", entry))
+    assert_not_includes d.errors, "corvid_fakes.amount has an invalid adr_0003_exception"
+  end
+
   test "a code flag that is not exactly true is an invalid code flag error" do
     [ "true", 1, "yes", false, [ true ] ].each do |flag|
       descriptions = set_column(full_descriptions, "corvid_cases", "status",
