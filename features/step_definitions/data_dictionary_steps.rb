@@ -96,7 +96,7 @@ Then("no column marked value has a name ADR 0003 forbids for free text") do
 
       entry = descriptions.dig(table, "columns", col.name)
       reason = entry.is_a?(Hash) ? entry["adr_0003_exception"].to_s.strip : ""
-      assert_not_empty reason, "#{table}.#{col.name} needs an adr_0003_exception"
+      refute_empty reason, "#{table}.#{col.name} needs an adr_0003_exception"
     end
   end
 end

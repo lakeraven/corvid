@@ -144,6 +144,154 @@ class Corvid::DataDictionaryTest < ActiveSupport::TestCase
     assert_includes section, "corvid_care_teams"
   end
 
+  # --- amendment after gate round 1 ---
+
+  FakeColumn = Struct.new(:name, :sql_type, :null)
+  FakeForeignKey = Struct.new(:column, :to_table, :primary_key)
+
+  # Duck-typed connection: only the calls DataDictionary makes.
+  class FakeConnection
+    def initialize(schema)
+      @schema = schema
+    end
+
+    def tables
+      @schema.keys
+    end
+
+    def columns(table)
+      @schema.fetch(table).map { |name| FakeColumn.new(name, "character varying", true) }
+    end
+
+    def foreign_keys(_table)
+      []
+    end
+  end
+
+  def fake_dictionary(schema, descriptions)
+    DD.new(connection: FakeConnection.new(schema), descriptions: descriptions)
+  end
+
+  def fake_descriptions(table, column, entry)
+    { table => { "description" => "Synthetic table.",
+                 "columns" => { "id" => "Synthetic key.", column => entry } } }
+  end
+
+  DD::FORBIDDEN_FREE_TEXT_NAMES.each do |forbidden|
+    test "#{forbidden} marked value without an exception is an ADR 0003 error" do
+      d = fake_dictionary({ "corvid_fakes" => [ "id", forbidden ] },
+                          fake_descriptions("corvid_fakes", forbidden, "Synthetic."))
+      assert_includes d.errors, "corvid_fakes.#{forbidden} is free text forbidden by ADR 0003"
+    end
+
+    test "#{forbidden} with code: true and no exception still errors" do
+      entry = { "description" => "Synthetic.", "code" => true }
+      d = fake_dictionary({ "corvid_fakes" => [ "id", forbidden ] },
+                          fake_descriptions("corvid_fakes", forbidden, entry))
+      assert_includes d.errors, "corvid_fakes.#{forbidden} is free text forbidden by ADR 0003"
+    end
+
+    test "#{forbidden} with code: true and a blank exception still errors" do
+      entry = { "description" => "Synthetic.", "code" => true, "adr_0003_exception" => "  " }
+      d = fake_dictionary({ "corvid_fakes" => [ "id", forbidden ] },
+                          fake_descriptions("corvid_fakes", forbidden, entry))
+      assert_includes d.errors, "corvid_fakes.#{forbidden} is free text forbidden by ADR 0003"
+    end
+
+    test "#{forbidden} with code: true plus an exception passes and is listed in exceptions" do
+      entry = { "description" => "Synthetic.", "code" => true, "adr_0003_exception" => "Closed synthetic set." }
+      d = fake_dictionary({ "corvid_fakes" => [ "id", forbidden ] },
+                          fake_descriptions("corvid_fakes", forbidden, entry))
+      assert_equal [], d.errors
+      section = d.render.split("## ADR 0003 exceptions", 2).last
+      assert_includes section, "corvid_fakes.#{forbidden}"
+      assert_includes section, "Closed synthetic set."
+    end
+  end
+
+  test "an exception on a column with an allowed name is still listed in exceptions" do
+    entry = { "description" => "Synthetic.", "adr_0003_exception" => "Synthetic allowed-name reason." }
+    d = fake_dictionary({ "corvid_fakes" => %w[id amount] }, fake_descriptions("corvid_fakes", "amount", entry))
+    section = d.render.split("## ADR 0003 exceptions", 2).last
+    assert_includes section, "corvid_fakes.amount"
+    assert_includes section, "Synthetic allowed-name reason."
+  end
+
+  test "a code flag that is not exactly true is an invalid code flag error" do
+    [ "true", 1, "yes", false, [ true ] ].each do |flag|
+      descriptions = set_column(full_descriptions, "corvid_cases", "status",
+                                { "description" => "Workflow state.", "code" => flag })
+      assert_includes dictionary(descriptions).errors, "corvid_cases.status has an invalid code flag",
+                      "code: #{flag.inspect}"
+    end
+  end
+
+  test "code: true and an absent code key are not invalid code flags" do
+    descriptions = set_column(full_descriptions, "corvid_cases", "status",
+                              { "description" => "Workflow state.", "code" => true })
+    assert_equal [], dictionary(descriptions).errors
+    descriptions = set_column(full_descriptions, "corvid_cases", "status", { "description" => "Workflow state." })
+    assert_equal [], dictionary(descriptions).errors
+  end
+
+  test "an unknown column key is an error naming the key" do
+    descriptions = set_column(full_descriptions, "corvid_cases", "status",
+                              { "description" => "Workflow state.", "bogus" => "x" })
+    assert_includes dictionary(descriptions).errors, "corvid_cases.status has unknown key bogus"
+  end
+
+  test "an unknown table key is an error naming the key" do
+    descriptions = full_descriptions
+    descriptions["corvid_cases"]["bogus"] = "x"
+    assert_includes dictionary(descriptions).errors, "corvid_cases has unknown key bogus"
+  end
+
+  test "the known column and table keys are not unknown" do
+    assert(dictionary.errors.none? { |m| m.include?("unknown key") })
+  end
+
+  test "a blank table description is an error even when its columns are described" do
+    [ "  ", "", nil ].each do |blank|
+      descriptions = full_descriptions
+      descriptions["corvid_cases"]["description"] = blank
+      assert_includes dictionary(descriptions).errors, "corvid_cases has no description", blank.inspect
+    end
+    descriptions = full_descriptions
+    descriptions["corvid_cases"].delete("description")
+    assert_includes dictionary(descriptions).errors, "corvid_cases has no description"
+  end
+
+  test "descriptions that are not a Hash never raise and name every corvid table" do
+    tables = @connection.tables.grep(/\Acorvid_/)
+    assert tables.any?
+    [ nil, [], "x", 5 ].each do |bad|
+      messages = dictionary(bad).errors
+      tables.each do |table|
+        assert_includes messages, "#{table} has no description", "descriptions: #{bad.inspect}"
+      end
+    end
+  end
+
+  test "a connection with zero corvid_ tables reports the schema lookup failure" do
+    d = fake_dictionary({}, full_descriptions)
+    assert_includes d.errors, "no corvid_ tables found; the schema lookup failed"
+    d = fake_dictionary({ "users" => [ "id" ] }, {})
+    assert_includes d.errors, "no corvid_ tables found; the schema lookup failed"
+  end
+
+  test "the real schema does not report the schema lookup failure" do
+    assert_not_includes dictionary.errors, "no corvid_ tables found; the schema lookup failed"
+  end
+
+  test "a table that merely contains corvid_ is neither rendered nor reported" do
+    schema = { "corvid_fakes" => %w[id amount], "legacy_corvid_x" => %w[id amount] }
+    descriptions = fake_descriptions("corvid_fakes", "amount", "Synthetic.")
+    d = fake_dictionary(schema, descriptions)
+    assert_equal [], d.errors
+    assert_not_includes d.render, "legacy_corvid_x"
+    assert_includes d.render, "## corvid_fakes"
+  end
+
   # --- render ---
 
   test "render is deterministic and ends with exactly one newline" do
