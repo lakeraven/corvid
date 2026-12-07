@@ -486,7 +486,8 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
       Corvid::ReferralContactAttempt.insert_all([ raw_row(referral, corrects_attempt_id: original.id) ])
 
       assert_db_rejects do
-        Corvid::ReferralContactAttempt.insert_all(
+        # insert_all! raises on a unique conflict; plain insert_all adds ON CONFLICT DO NOTHING and skips silently.
+        Corvid::ReferralContactAttempt.insert_all!(
           [ raw_row(referral, corrects_attempt_id: original.id, attempted_at: T0 + 1.hour) ]
         )
       end
