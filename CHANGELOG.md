@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Corvid is licensed under the Apache License 2.0 instead of MIT. `LICENSE`
+  holds the Apache text, `NOTICE` names Lakeraven, LLC, and the gem packages
+  both.
+
 ### Changed (breaking)
 - `corvid_eligibility_checklists.application_completed_by` and
   `management_approved_by` are renamed to `application_completed_by_identifier`
