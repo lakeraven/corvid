@@ -703,6 +703,26 @@ corvid_prc_referrals:
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
 
+corvid_referral_contact_attempts:
+  description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the attempt belongs to.
+    facility_identifier: Facility the attempt belongs to, when set.
+    prc_referral_id: The PRC referral the attempt is about.
+    attempted_at: When the attempt was made, stored in UTC.
+    channel:
+      description: How contact was attempted (phone, text, mail, in_person, outreach_app, portal).
+      code: true
+    outcome:
+      description: What happened (reached, reached_declined, not_reached, wrong_number).
+      code: true
+    appointment_on: Appointment date arranged during the attempt, when one was.
+    confirmed_by_identifier: Opaque identifier of the staff member who confirmed the attempt.
+    corrects_attempt_id: The earlier attempt this row corrects, when it is a correction; each attempt is corrected at most once.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_fulfilment_reports:
   description: Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
   columns:

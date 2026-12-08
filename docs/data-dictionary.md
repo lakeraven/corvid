@@ -673,6 +673,25 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_referral_contact_attempts
+
+Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appointment_on | date | yes |  | value | Appointment date arranged during the attempt, when one was. |
+| attempted_at | timestamp(6) without time zone | no |  | value | When the attempt was made, stored in UTC. |
+| channel | character varying | no |  | code | How contact was attempted (phone, text, mail, in_person, outreach_app, portal). |
+| confirmed_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who confirmed the attempt. |
+| corrects_attempt_id | bigint | yes | corvid_referral_contact_attempts.id | identifier | The earlier attempt this row corrects, when it is a correction; each attempt is corrected at most once. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the attempt belongs to, when set. |
+| outcome | character varying | no |  | code | What happened (reached, reached_declined, not_reached, wrong_number). |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the attempt is about. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the attempt belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_fulfilment_reports
 
 Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
