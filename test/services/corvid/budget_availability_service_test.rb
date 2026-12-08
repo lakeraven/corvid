@@ -5,16 +5,20 @@ require "test_helper"
 class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   TENANT = "tnt_budget_test"
 
+  setup do
+    @adapter = Corvid::Adapters::MockAdapter.new
+  end
+
   test "fiscal_year_budget returns budget from adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.fiscal_year_budget
+      result = Corvid::BudgetAvailabilityService.fiscal_year_budget(adapter: @adapter)
       assert result.is_a?(Hash) || result.is_a?(Numeric) || result.nil?
     end
   end
 
   test "remaining_budget returns a value" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.remaining_budget
+      result = Corvid::BudgetAvailabilityService.remaining_budget(adapter: @adapter)
       assert result.is_a?(Hash) || result.is_a?(Numeric) || result.nil?
     end
   end
@@ -23,7 +27,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserved_funds returns a numeric value" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserved_funds
+      result = Corvid::BudgetAvailabilityService.reserved_funds(adapter: @adapter)
       assert result.is_a?(Numeric)
     end
   end
@@ -32,7 +36,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "current_quarter returns a quarter string" do
     with_tenant(TENANT) do
-      quarter = Corvid::BudgetAvailabilityService.current_quarter
+      quarter = Corvid::BudgetAvailabilityService.current_quarter(adapter: @adapter)
       assert quarter.present?
       assert_match(/\AFY\d{4}-Q[1-4]\z/, quarter)
     end
@@ -42,7 +46,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserve_funds_if_available delegates to adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_001", 10_000)
+      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_001", 10_000, adapter: @adapter)
       # MockAdapter returns true
       assert result
     end
@@ -64,7 +68,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check returns a result for a referral with cost" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       assert result.is_a?(Hash) || result.respond_to?(:funds_available?)
     end
@@ -73,7 +77,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check flags high-cost referrals for committee review" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 75_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       assert result.respond_to?(:requires_committee_review?) || result.is_a?(Hash)
     end
@@ -82,7 +86,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check flags nil cost as requiring estimate" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: nil)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       assert result.respond_to?(:requires_cost_estimate?) || result.is_a?(Hash)
     end
@@ -91,7 +95,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check includes fiscal year information" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 10_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       if result.respond_to?(:fiscal_year)
         assert result.fiscal_year.present?
@@ -104,7 +108,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check reports budget_sufficient when under budget" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       if result.respond_to?(:budget_sufficient?)
         assert result.budget_sufficient?
@@ -115,7 +119,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check reports valid_funding_source" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       if result.respond_to?(:valid_funding_source?)
         assert result.valid_funding_source?
@@ -128,7 +132,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check reports insufficient budget for very large cost" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 2_000_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       refute result.funds_available?
     end
@@ -138,7 +142,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "current_fiscal_year uses October start" do
     with_tenant(TENANT) do
-      fy = Corvid::BudgetAvailabilityService.current_quarter
+      fy = Corvid::BudgetAvailabilityService.current_quarter(adapter: @adapter)
       assert_match(/\AFY\d{4}-Q[1-4]\z/, fy)
     end
   end
@@ -147,7 +151,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserve_funds_if_available returns truthy for mock adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_test", 5_000)
+      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_test", 5_000, adapter: @adapter)
       assert result
     end
   end
@@ -157,7 +161,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check with zero cost reports requires_cost_estimate" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 0)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
       assert result.requires_cost_estimate?
     end
   end
@@ -168,7 +172,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       # The check result exposes fiscal_year
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
       assert_match(/\AFY\d{4}\z/, result.fiscal_year)
     end
   end
@@ -178,7 +182,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check result total_budget is positive" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
       assert result.total_budget > 0
     end
   end
@@ -189,7 +193,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       threshold = Corvid::BudgetAvailabilityService::COMMITTEE_REVIEW_THRESHOLD
       referral = create_referral(estimated_cost: threshold)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
       assert result.requires_committee_review?
     end
   end
@@ -198,7 +202,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       threshold = Corvid::BudgetAvailabilityService::COMMITTEE_REVIEW_THRESHOLD
       referral = create_referral(estimated_cost: threshold - 0.01)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
       refute result.requires_committee_review?
     end
   end
@@ -207,7 +211,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "remaining_budget returns a numeric" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.remaining_budget
+      result = Corvid::BudgetAvailabilityService.remaining_budget(adapter: @adapter)
       assert result.is_a?(Numeric)
     end
   end
@@ -217,7 +221,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   test "check result responds to all expected predicates" do
     with_tenant(TENANT) do
       referral = create_referral(estimated_cost: 5_000)
-      result = Corvid::BudgetAvailabilityService.check(referral)
+      result = Corvid::BudgetAvailabilityService.check(referral, adapter: @adapter)
 
       assert_respond_to result, :funds_available?
       assert_respond_to result, :budget_sufficient?
