@@ -206,6 +206,8 @@ If a future need emerges (e.g. encrypting `notes_token` itself), an opt-in `Corv
 
 Read audit logging is a host responsibility. Corvid exposes `Corvid.current_tenant_identifier` and `Corvid.current_user_identifier` for host middleware to record. The engine does not implement its own request audit log.
 
+**Exception: chart views.** For chart views served to a receiving provider, the engine writes the audit record itself before returning any chart content, and blocks the view if that write fails. See [ADR 0007](0007-engine-owns-the-referral-loop.md), Decision 5. All other read auditing stays with the host.
+
 ## Consequences
 
 ### Positive
