@@ -61,7 +61,7 @@ class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
 
   test "populate! marks enrollment_verified only when enrolled and confidence is verified" do
     with_tenant(TENANT) do
-      adapter = Corvid.adapter
+      adapter = Corvid::Adapters::MockAdapter.new
       patient_id = "pt_ecs_verified"
       adapter.add_patient(patient_id, display_name: "TEST", dob: Date.new(1980, 1, 1), sex: "F", ssn_last4: "1234")
       adapter.add_enrollment(patient_id,
@@ -77,7 +77,7 @@ class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
 
   test "populate! does not mark enrollment_verified when confidence is stale" do
     with_tenant(TENANT) do
-      adapter = Corvid.adapter
+      adapter = Corvid::Adapters::MockAdapter.new
       patient_id = "pt_ecs_stale"
       adapter.add_patient(patient_id, display_name: "TEST", dob: Date.new(1980, 1, 1), sex: "F", ssn_last4: "1234")
       adapter.add_enrollment(patient_id,
@@ -93,7 +93,7 @@ class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
 
   test "populate! does not mark enrollment_verified when confidence is unavailable" do
     with_tenant(TENANT) do
-      adapter = Corvid.adapter
+      adapter = Corvid::Adapters::MockAdapter.new
       patient_id = "pt_ecs_unavail"
       adapter.add_patient(patient_id, display_name: "TEST", dob: Date.new(1980, 1, 1), sex: "F", ssn_last4: "1234")
       adapter.add_enrollment(patient_id,
@@ -109,7 +109,7 @@ class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
 
   test "populate! does not mark enrollment_verified when confidence is missing from enrollment record" do
     with_tenant(TENANT) do
-      adapter = Corvid.adapter
+      adapter = Corvid::Adapters::MockAdapter.new
       patient_id = "pt_ecs_no_conf"
       adapter.add_patient(patient_id, display_name: "TEST", dob: Date.new(1980, 1, 1), sex: "F", ssn_last4: "1234")
       adapter.add_enrollment(patient_id,
