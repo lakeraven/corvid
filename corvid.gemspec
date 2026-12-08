@@ -12,7 +12,7 @@ Gem::Specification.new do |spec|
   spec.description = "EHR-agnostic Rails engine for managing service authorization workflows, " \
                      "referral tracking, eligibility verification, and budget obligations. " \
                      "PHI-tokenized at rest. Works with any FHIR R4 server via pluggable adapters."
-  spec.license     = "MIT"
+  spec.license     = "Apache-2.0"
   spec.metadata    = {
     "homepage_uri"      => "https://github.com/lakeraven/corvid",
     "source_code_uri"   => "https://github.com/lakeraven/corvid",
@@ -23,7 +23,7 @@ Gem::Specification.new do |spec|
   spec.required_ruby_version = ">= 4.0.0"
 
   spec.files = Dir.chdir(File.expand_path(__dir__)) do
-    Dir["{app,config,db,lib}/**/*", "MIT-LICENSE", "Rakefile", "README.md"]
+    Dir["{app,config,db,lib}/**/*", "LICENSE", "NOTICE", "Rakefile", "README.md"]
   end
 
   # >= 8.1.4 because json 3.x dropped support for passing parser options as a
