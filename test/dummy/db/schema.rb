@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_10_28_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -628,6 +628,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_28_000001) do
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'submitted'::character varying, 'eligibility_review'::character varying, 'management_approval'::character varying, 'alternate_resource_review'::character varying, 'priority_assignment'::character varying, 'committee_review'::character varying, 'exception_review'::character varying, 'authorized'::character varying, 'denied'::character varying, 'deferred'::character varying, 'cancelled'::character varying]::text[])", name: "corvid_prc_referrals_status_check"
   end
 
+  create_table "corvid_referral_contact_attempts", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.datetime "attempted_at", null: false
+    t.string "channel", null: false
+    t.string "outcome", null: false
+    t.date "appointment_on"
+    t.string "confirmed_by_identifier", null: false
+    t.bigint "corrects_attempt_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["corrects_attempt_id"], name: "index_corvid_referral_contact_attempts_on_corrects_attempt_id", unique: true
+    t.index ["prc_referral_id", "attempted_at"], name: "idx_corvid_contact_attempts_referral_attempted_at"
+    t.index ["prc_referral_id"], name: "index_corvid_referral_contact_attempts_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_contact_attempts_tenant_referral"
+    t.check_constraint "btrim(confirmed_by_identifier::text) <> ''::text", name: "corvid_contact_attempts_confirmed_by_present_check"
+    t.check_constraint "channel::text = ANY (ARRAY['phone'::character varying, 'text'::character varying, 'mail'::character varying, 'in_person'::character varying, 'outreach_app'::character varying, 'portal'::character varying]::text[])", name: "corvid_contact_attempts_channel_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['reached'::character varying, 'reached_declined'::character varying, 'not_reached'::character varying, 'wrong_number'::character varying]::text[])", name: "corvid_contact_attempts_outcome_check"
+  end
+
   create_table "corvid_referral_fulfilment_reports", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -710,5 +731,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_28_000001) do
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
+  add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
 end
