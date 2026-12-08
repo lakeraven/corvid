@@ -37,16 +37,51 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
         referral = review.prc_referral
         exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
         referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
-        Corvid.adapter.define_singleton_method(:verify_eligibility) { |_pid, _type| raise "unreadable" }
 
+        verify_calls = []
         fake = RecordingAdapter.new
+        fake.define_singleton_method(:verify_eligibility) do |_pid, _type|
+          verify_calls << true
+          raise "unreadable"
+        end
         result = Corvid::CommitteeReviewSyncService.sync_decision(review, adapter: fake)
 
+        assert verify_calls.any?, "stale medicaid must re-verify through the injected adapter"
         refute result[:success]
         assert result[:blocked]
         assert_includes result[:blockers], "medicaid: not current"
         refute_equal [ "referral: committee_review" ], result[:blockers]
         refute fake.committee_decision_synced?
+      end
+    end
+  end
+
+  test "sync_decision re-verifies stale medicaid through injected adapter when payer answers" do
+    with_tenant("tnt_test") do
+      travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+        review = create_approved_review_in_committee_review
+        referral = review.prc_referral
+        exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
+        referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+
+        verify_calls = []
+        fake = RecordingAdapter.new
+        fake.define_singleton_method(:verify_eligibility) do |patient_identifier, resource_type|
+          verify_calls << [ patient_identifier, resource_type ]
+          # Ineligible with no stored period: not_enrolled stays current when fresh.
+          { eligible: false, coverage_start: nil, coverage_end: nil, renewal_date: nil }
+        end
+        result = Corvid::CommitteeReviewSyncService.sync_decision(review, adapter: fake)
+
+        assert_equal [ [ referral.case.patient_identifier, "medicaid" ] ], verify_calls
+        assert result[:success]
+        refute result[:blocked]
+        refute_includes Array(result[:blockers]), "medicaid: not current"
+        assert fake.committee_decision_synced?
+
+        medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid").reload
+        assert_equal Time.current, medicaid.checked_at
+        assert_equal "not_enrolled", medicaid.status
       end
     end
   end
