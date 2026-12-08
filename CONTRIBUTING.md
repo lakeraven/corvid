@@ -50,6 +50,15 @@ workflow to keep those guarantees intact.
 - The `Corvid.sanitize_phi` default is fail-safe redact-all. Don't change
   this default in tests.
 
+## Data dictionary
+
+`docs/data-dictionary.md` is generated from the test schema and
+`db/data_dictionary.yml`. After any migration, describe each new table and
+column in `db/data_dictionary.yml` (add `code: true` for status enums and code
+systems) and run `bundle exec rake data_dictionary:generate`. CI fails
+otherwise: `bundle exec rake test` runs the same check as
+`bundle exec rake data_dictionary:check`.
+
 ## Adding an ADR
 
 If your change introduces a substantive design decision, add an ADR:
