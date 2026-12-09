@@ -64,4 +64,40 @@ namespace :changelog do
   end
 end
 
+# Generated data dictionary (corvid#977): docs/data-dictionary.md from the test schema
+# plus db/data_dictionary.yml. The dummy app loads inside the tasks so the rest of this
+# Rakefile stays Rails-free.
+namespace :data_dictionary do
+  load_dictionary = lambda do
+    ENV["RAILS_ENV"] ||= "test"
+    require File.expand_path("test/dummy/config/environment", __dir__)
+    require "yaml"
+    path = Corvid::DataDictionary::DESCRIPTIONS_PATH
+    abort "data_dictionary: #{path} is missing" unless File.exist?(path)
+    [ ActiveRecord::Base.connection, YAML.safe_load_file(path) || {} ]
+  end
+
+  desc "Write docs/data-dictionary.md from the test schema and db/data_dictionary.yml"
+  task :generate do
+    connection, descriptions = load_dictionary.call
+    dictionary = Corvid::DataDictionary.new(connection: connection, descriptions: descriptions)
+    errors = dictionary.errors
+    abort "data_dictionary:generate: fix db/data_dictionary.yml first:\n  #{errors.join("\n  ")}" if errors.any?
+
+    File.write(Corvid::DataDictionary::OUTPUT_PATH, dictionary.render)
+    puts "data_dictionary:generate: wrote #{Corvid::DataDictionary::OUTPUT_PATH}"
+  end
+
+  desc "Fail when a column is undescribed or docs/data-dictionary.md is stale"
+  task :check do
+    connection, descriptions = load_dictionary.call
+    output = Corvid::DataDictionary::OUTPUT_PATH
+    committed = File.exist?(output) ? File.read(output) : nil
+    messages = Corvid::DataDictionary.verify(connection: connection, descriptions: descriptions, committed: committed)
+    abort "data_dictionary:check: failed:\n  #{messages.join("\n  ")}" if messages.any?
+
+    puts "data_dictionary:check: ok"
+  end
+end
+
 task default: :test

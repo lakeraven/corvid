@@ -201,6 +201,7 @@ Each `cms:import` writes a `Corvid::CmsFeeScheduleRelease` record capturing the 
 | [0002](docs/adr/0002-architectural-foundations.md) | Tenancy, table prefixes, string enums, hooks, namespacing |
 | [0003](docs/adr/0003-phi-tokenization.md) | PHI tokenization (Stripe-style for HIPAA) |
 | [0007](docs/adr/0007-engine-owns-the-referral-loop.md) | The engine owns the referral loop and reads any EHR |
+| [0010](docs/adr/0010-a-referral-belongs-to-a-program-not-to-prc.md) | A referral's eligibility checks belong to its program, not to PRC |
 | [0011](docs/adr/0011-product-scope-referrals-and-payments.md) | Scope: referrals and payments for any provider and payer; PRC is one program profile |
 
 ## Demos
@@ -227,4 +228,4 @@ bundle exec rake test
 
 ## License
 
-MIT
+Apache-2.0. See `LICENSE` and `NOTICE`.

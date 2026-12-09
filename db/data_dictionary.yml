@@ -1,0 +1,800 @@
+# Descriptions for docs/data-dictionary.md (corvid#977). One entry per corvid_*
+# table and column in the test schema. After a migration, describe every new
+# column here and run `bundle exec rake data_dictionary:generate`; the test suite
+# fails while a column is undescribed or the generated file is stale.
+#
+# A column entry is a one-line String, or a Hash with `description` and optional
+# `code: true` (status enums and external code systems) and `adr_0003_exception:`
+# (required on a value column named name/notes/reason/rationale/narrative: say
+# truthfully what it holds). Markings token and identifier come from the column
+# name and foreign keys and cannot be overridden here.
+
+corvid_alternate_resource_checks:
+  description: One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
+  columns:
+    id: Primary key.
+    prc_referral_id: The PRC referral this check belongs to.
+    resource_type:
+      description: Kind of alternate resource checked (Medicare part, Medicaid, VA, private insurance and so on).
+      code: true
+    status:
+      description: Check outcome (not_checked, checking, enrolled, coordinated, not_enrolled, denied, exhausted, pending_enrollment).
+      code: true
+    checked_at: When eligibility was answered for this resource; null until verified.
+    policy_token: Vault token for the insurance policy number returned by the eligibility check.
+    group_number: Insurance group number for the coverage, stored as entered; the engine does not write it.
+    payer_token: Vault token for the payer name.
+    coverage_start: Coverage start date returned by the eligibility check.
+    coverage_end: Coverage end date returned by the eligibility check.
+    response_data_token: Vault token for the raw eligibility response.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    eligibility_group:
+      description: Medicaid eligibility group on a medicaid row (expansion_adult, waiver_adult, other, unknown); null otherwise.
+      code: true
+    eligibility_group_source:
+      description: Where the eligibility group came from (eligibility_response, state_case_data, registration, staff_entry, inferred); set together with the group.
+      code: true
+    eligibility_group_set_at: When the eligibility group was recorded; present exactly when the group is.
+    renewal_date: Coverage renewal date returned by the eligibility check.
+    eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
+
+corvid_api_call_logs:
+  description: One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the call was made under.
+    facility_identifier: Facility the call was made under, when known.
+    api_name:
+      description: Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer).
+      code: true
+    endpoint: API endpoint path that was called, counted for calls-by-endpoint metrics.
+    patient_identifier: Opaque patient token the call concerned, counted for unique-patient metrics.
+    app_identifier: Opaque identifier of the calling application, counted for unique-app metrics.
+    called_at: When the call was made.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_asc_conversion_factors:
+  description: CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+  columns:
+    id: Primary key.
+    calendar_year: Calendar year the factor applies to.
+    locality:
+      description: CMS wage area or locality code; NATIONAL is the fallback row.
+      code: true
+    conversion_factor: ASC conversion factor in dollars per unit of payment weight.
+    wage_index: Wage index applied with the conversion factor.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_asc_facilities:
+  description: CMS Ambulatory Surgical Center registry rows, effective-dated, used to route a vendor's outpatient claims to ASC pricing.
+  columns:
+    id: Primary key.
+    ccn:
+      description: CMS Certification Number of the facility; at least one of ccn or npi is present.
+      code: true
+    npi:
+      description: National Provider Identifier of the facility; at least one of ccn or npi is present.
+      code: true
+    facility_name: Facility name as published in the CMS registry.
+    effective_date: First date the ASC status applies.
+    end_date: Last date the ASC status applies; null when open-ended.
+    source_release: Label of the CMS source the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_asc_hcpcs_rates:
+  description: CMS ASC payment weight per HCPCS code by calendar year; reference data for ASC repricing.
+  columns:
+    id: Primary key.
+    calendar_year: Calendar year the weight applies to.
+    hcpcs_code:
+      description: HCPCS procedure code.
+      code: true
+    payment_indicator:
+      description: CMS ASC payment indicator for the code.
+      code: true
+    payment_weight: ASC relative payment weight, multiplied by the conversion factor and wage index.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_billing_transactions:
+  description: Audit log of clearinghouse and EDI interactions (eligibility, claims, claim status, remittance, payment); payloads are vault tokens.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the transaction belongs to.
+    facility_identifier: Facility the transaction belongs to, when known.
+    transaction_type:
+      description: Kind of transaction (eligibility, claim, claim_status, remittance, payment).
+      code: true
+    direction:
+      description: Whether the transaction was inbound or outbound.
+      code: true
+    status:
+      description: Transaction state (pending, completed, failed).
+      code: true
+    reference_identifier: Opaque external reference for the transaction (for example a claim reference).
+    patient_identifier: Opaque patient token the transaction concerns.
+    request_token: Vault token for the request payload.
+    response_token: Vault token for the response payload.
+    error_message: Error text recorded when the transaction failed.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_cah_facilities:
+  description: CMS Critical Access Hospital registry rows, effective-dated; a matching vendor is priced at 101 percent of the computed rate.
+  columns:
+    id: Primary key.
+    ccn:
+      description: CMS Certification Number of the facility; at least one of ccn or npi is present.
+      code: true
+    npi:
+      description: National Provider Identifier of the facility; at least one of ccn or npi is present.
+      code: true
+    facility_name: Facility name as published in the CMS registry.
+    effective_date: First date the CAH status applies.
+    end_date: Last date the CAH status applies; null when open-ended.
+    source_release: Label of the CMS source the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_care_team_members:
+  description: Membership of a practitioner in an engine-owned care team.
+  columns:
+    id: Primary key.
+    care_team_id: The care team this member belongs to.
+    practitioner_identifier: Opaque practitioner token, resolved through the adapter.
+    role: Member's role on the team, as supplied by the caller.
+    lead: Whether this member is the team lead; adding a new lead clears the flag on the others.
+    start_date: First day of membership, when known.
+    end_date: Last day of membership; null while the member is active.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_care_teams:
+  description: An engine-owned care team within a tenant, optionally tied to a facility.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the team belongs to.
+    facility_identifier: Facility the team belongs to, when set.
+    name:
+      description: Label naming the team, required on save and exposed as the FHIR CareTeam name.
+      adr_0003_exception: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+    description: Optional text describing the team, written by the host app.
+    status:
+      description: Team state (active, inactive).
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_case_programs:
+  description: A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the enrollment belongs to.
+    facility_identifier: Facility the enrollment belongs to, when set.
+    case_id: The case that is enrolled.
+    program_code:
+      description: Program code; must be registered in ProgramRegistry.
+      code: true
+    enrollment_status:
+      description: Enrollment state (active, inactive, pending, terminated).
+      code: true
+    enrollment_date: Date enrollment began.
+    disenrollment_date: Date enrollment ended; null while enrolled.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_cases:
+  description: The core Case record holding workflow state for one person's authorization lifecycle; patient details stay in the vault.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the case belongs to.
+    facility_identifier: Facility the case belongs to, when set.
+    care_team_id: Engine-owned care team assigned to the case, if any.
+    patient_identifier: Opaque patient token, resolved through the adapter.
+    status:
+      description: Case state (active, inactive, closed).
+      code: true
+    notes_token: Vault token for case notes.
+    conditions_token: Vault token for the case's conditions blob.
+    lifecycle_status:
+      description: Lifecycle stage (intake, active_followup, closure, closed).
+      code: true
+    program_data_token: Vault token for program-specific case data.
+    intake_at: When intake happened.
+    closed_at: When the case was closed.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_claim_submissions:
+  description: An 837 professional, institutional or dental claim tracked from draft through payer adjudication.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the claim belongs to.
+    facility_identifier: Facility the claim belongs to, when set.
+    patient_identifier: Opaque patient token the claim is for.
+    referral_identifier: Opaque referral token the claim names, used to resolve prc_referral_id.
+    claim_identifier: Identifier the clearinghouse adapter returned for the claim; unique.
+    claim_type:
+      description: Claim form (professional, institutional, dental).
+      code: true
+    status:
+      description: Claim state (draft, submitted, accepted, rejected, paid, denied, appealed, error).
+      code: true
+    billed_amount_cents: Billed amount in integer cents.
+    paid_amount_cents: Amount the payer paid, in integer cents.
+    adjustment_amount_cents: Payer adjustment amount, in integer cents.
+    patient_responsibility_cents: Patient responsibility amount, in integer cents.
+    state_share_cents: State share of the claim amount, in integer cents.
+    county_share_cents: County share of the claim amount, in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of every amount on the row.
+      code: true
+    payer_identifier: Opaque payer token.
+    payer_name_token: Vault token for the payer name.
+    diagnosis_codes_token: Vault token for the claim's diagnosis codes.
+    procedure_codes_token: Vault token for the claim's procedure codes.
+    service_date: Date of service billed.
+    paid_date: Date the payer paid.
+    submitted_at: When the claim was submitted to the clearinghouse.
+    last_checked_at: When claim status was last checked.
+    denial_reason_token: Vault token for the payer's denial reason text.
+    provider_identifier: Opaque billing provider token.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    prc_referral_id: The PRC referral this claim bills, when one matched.
+    rejection_reason_token: Vault token for the front-end rejection reason text.
+    denial_reason_codes:
+      description: Payer denial reason codes (CARC/RARC) recorded from status checks and remittance.
+      code: true
+    rejected_at: When the claim was first rejected.
+    denied_at: When the claim was first denied.
+
+corvid_cms_fee_schedule_releases:
+  description: Provenance of each ingested CMS fee schedule year, one row per year.
+  columns:
+    id: Primary key.
+    year: Fee schedule year ingested; unique.
+    cms_release_tag: CMS release tag of the ingested files.
+    source_checksum_sha256: SHA-256 checksum of the source file.
+    parser_version: Version of the parser that ingested the release.
+    ingested_at: When the release was ingested.
+    row_count: Number of rows ingested.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_committee_reviews:
+  description: A PRC committee review of a referral, with its decision and amounts; rationale and attendees are vault tokens.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the review belongs to.
+    facility_identifier: Facility the review belongs to, when set.
+    prc_referral_id: The PRC referral under review.
+    reviewer_identifier: Opaque practitioner token of the reviewer.
+    committee_date: Date of the committee meeting.
+    decision:
+      description: Committee decision (pending, approved, denied, deferred, modified).
+      code: true
+    rationale_token: Vault token for the decision rationale; required when denied or deferred.
+    approved_amount_cents: Approved amount in integer cents; required when approved or modified.
+    requested_amount_cents: Requested amount in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of the amounts on the row.
+      code: true
+    attendees_token: Vault token for the attendee list.
+    documents_reviewed_token: Vault token for the list of documents reviewed.
+    conditions_token: Vault token for conditions attached to the decision.
+    appeal_instructions_token: Vault token for appeal instructions; required when denied.
+    appeal_deadline: Last date to appeal, set on denial when blank.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_determinations:
+  description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the determination belongs to.
+    facility_identifier: Facility the determination belongs to, when set.
+    determinable_type: Class name of the record the determination is about.
+    determinable_id: Id of the record the determination is about.
+    determined_by_identifier: Opaque practitioner token of who decided; required unless automated.
+    decision_method:
+      description: How the decision was made (automated, staff_review, committee_review).
+      code: true
+    outcome:
+      description: Decision outcome (approved, denied, deferred, pending_review).
+      code: true
+    reasons_token: Vault token for the decision reasons; required when denied.
+    determination_data_token: Vault token for supporting determination data.
+    determined_at: When the decision was made; defaults to creation time.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_eligibility_checklists:
+  description: The seven PRC eligibility documentation items for one referral, each with when it was completed and its source or approver.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the checklist belongs to.
+    facility_identifier: Facility the checklist belongs to, when set.
+    prc_referral_id: The PRC referral the checklist documents; one checklist per referral.
+    application_complete: Whether the application is complete.
+    application_completed_at: When the application was marked complete.
+    application_completed_by_identifier: Opaque token of who marked the application complete.
+    identity_verified: Whether identity was verified.
+    identity_verified_at: When identity was verified.
+    identity_verification_source: Source the identity verification relied on, as supplied by the caller.
+    insurance_verified: Whether insurance was verified.
+    insurance_verified_at: When insurance was verified.
+    insurance_verification_source: Source the insurance verification relied on, as supplied by the caller.
+    residency_verified: Whether residency was verified.
+    residency_verified_at: When residency was verified.
+    residency_verification_source: Source the residency verification relied on, as supplied by the caller.
+    enrollment_verified: Whether tribal enrollment was verified.
+    enrollment_verified_at: When enrollment was verified.
+    enrollment_verification_source: Source the enrollment verification relied on, as supplied by the caller.
+    clinical_necessity_documented: Whether clinical necessity is documented.
+    clinical_necessity_documented_at: When clinical necessity was documented.
+    clinical_necessity_documentation_source: Source of the clinical necessity documentation, as supplied by the caller.
+    management_approved: Whether management approved; cleared when another item is withdrawn.
+    management_approved_at: When management approved.
+    management_approved_by_identifier: Opaque token of the approving manager.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_facility_authorities:
+  description: The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.
+  columns:
+    id: Primary key.
+    air_eligible: Whether the facility may bill the all-inclusive rate.
+    authority_type:
+      description: Authority the facility bills under (ihs_direct, contract_638, compact_638, uio, fqhc, other).
+      code: true
+    created_at: Row creation time.
+    effective_on: First date the authority is held; required.
+    expires_on: Last date the authority is held; null when open-ended.
+    facility_identifier: Facility that holds the authority.
+    four_walls_exception_basis: Basis on which the facility may claim the all-inclusive rate outside its four walls.
+    service_area: Service area the authority covers.
+    tenant_identifier: Tenant the authority belongs to.
+    updated_at: Row last-update time.
+
+corvid_fee_schedule_entries:
+  description: Medicare Physician Fee Schedule entry per CPT code, locality and effective date; public CMS reference data.
+  columns:
+    id: Primary key.
+    cpt_code:
+      description: CPT/HCPCS procedure code.
+      code: true
+    locality:
+      description: CMS Physician Fee Schedule locality code.
+      code: true
+    effective_date: First date the rate applies.
+    work_rvu: Work relative value units.
+    pe_rvu: Practice expense relative value units.
+    mp_rvu: Malpractice relative value units.
+    conversion_factor: PFS conversion factor in dollars per RVU.
+    work_gpci: Work geographic practice cost index for the locality.
+    pe_gpci: Practice expense geographic practice cost index for the locality.
+    mp_gpci: Malpractice geographic practice cost index for the locality.
+    description: CMS short description of the procedure code.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_fee_schedules:
+  description: A tenant's sliding-fee schedule for a program; discount tiers by poverty level are held in the vault.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the schedule belongs to.
+    facility_identifier: Facility the schedule applies to, when set.
+    name:
+      description: Label naming the schedule; required on save.
+      adr_0003_exception: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+    program: Program the schedule applies to; required on save.
+    effective_date: First date the schedule applies; required on save.
+    end_date: Last date the schedule applies; must be after effective_date.
+    tiers_token: Vault token for the discount tiers.
+    active: Whether the schedule is active.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_fmap_determinations:
+  description: One FMAP classification of an encounter, with the rule applied, the evidence chain and the best-available category; corrections append a superseding row.
+  columns:
+    id: Primary key.
+    aian_verified: Whether AI/AN status was verified for the classification.
+    best_available_category:
+      description: Category the encounter could reach with full evidence.
+      code: true
+    best_available_rule_key: Rule behind the best-available category.
+    category:
+      description: FMAP category determined, or undetermined when no rule applied.
+      code: true
+    claim_reference: Reference of the claim built from this determination; once set the row is immutable.
+    coverage_group:
+      description: Medicaid coverage group the classification used (expansion_adult, waiver_adult, other, unknown).
+      code: true
+    created_at: Row creation time.
+    date_of_service: Encounter date of service; rules in force on it are applied.
+    determination_reason:
+      description: Why the row is undetermined or below the suggested tier (no_rules_in_force, no_matching_rule, unevidenced_100_percent).
+      code: true
+    determined_at: When the classification was made.
+    encounter_identifier: Opaque encounter token.
+    evidence_refs: JSON array of evidence entries (what each supports and a vault reference).
+    facility_identifier: Facility of the encounter, when known.
+    fmap_percent: Federal match percent applied; null when undetermined.
+    jurisdiction:
+      description: Two-letter state or territory code.
+      code: true
+    missing_evidence:
+      description: JSON array of evidence terms missing to reach the best-available category.
+      code: true
+    person_identifier: Opaque person token, when known.
+    received_through_basis:
+      description: Basis for received-through status (facility_authority, cca).
+      code: true
+    rule_citations: JSON array of statutory citations of the applied rule.
+    rule_key: Rule applied; null when undetermined.
+    state_share_delta_cents: State share difference between the determined and best-available category, in integer cents.
+    superseded_by_id: The determination that corrects this one, if any.
+    tenant_identifier: Tenant the determination belongs to.
+    updated_at: Row last-update time.
+    facility_authority_id: Facility authority the classification was decided on.
+    authority_type:
+      description: Authority type of that facility authority at classification time.
+      code: true
+
+corvid_fmap_rules:
+  description: Statutory FMAP rules as global reference data, effective-dated so a date of service is classified under the rules then in force.
+  columns:
+    id: Primary key.
+    category:
+      description: FMAP category the rule grants.
+      code: true
+    coverage_group:
+      description: Medicaid coverage group the rule is limited to; null for any.
+      code: true
+    created_at: Row creation time.
+    effective_on: First date the rule is in force; null means dormant.
+    expires_on: Last date the rule is in force; null when open-ended.
+    facility_authority_types: JSON array of authority types the rule applies to; empty means any.
+    fmap_percent: Federal match percent the rule grants.
+    jurisdiction:
+      description: US or a two-letter state code the rule applies in.
+      code: true
+    notes:
+      description: Plain-language explanation of the rule, loaded from the shipped rule file.
+      adr_0003_exception: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
+    received_through_bases: JSON array of received-through bases the rule accepts; empty means any.
+    requires_aian: Whether the rule requires verified AI/AN status.
+    requires_received_through: Whether the rule requires a received-through basis.
+    rule_key: Stable unique key of the rule, referenced by determinations.
+    statutory_citation: Statutory citation the rule rests on.
+    updated_at: Row last-update time.
+
+corvid_ipps_drg_weights:
+  description: CMS IPPS DRG relative weight by federal fiscal year; reference data for inpatient repricing.
+  columns:
+    id: Primary key.
+    fiscal_year: Federal fiscal year the weight applies to.
+    drg_code:
+      description: MS-DRG code.
+      code: true
+    relative_weight: DRG relative weight.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_ipps_hospital_rates:
+  description: CMS IPPS hospital base rate and wage index by federal fiscal year and locality.
+  columns:
+    id: Primary key.
+    fiscal_year: Federal fiscal year the rate applies to.
+    locality:
+      description: CMS wage area or locality code; NATIONAL is the fallback row.
+      code: true
+    base_rate: IPPS base rate in dollars.
+    wage_index: Wage index applied with the base rate.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_npi_ccn_crosswalks:
+  description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
+  columns:
+    id: Primary key.
+    npi:
+      description: National Provider Identifier.
+      code: true
+    ccn:
+      description: CMS Certification Number the NPI billed under.
+      code: true
+    effective_date: First date of the mapping; null when unknown.
+    end_date: Last date of the mapping; null when open-ended.
+    source_release: Label of the source snapshot; the latest snapshot wins.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_opps_apc_weights:
+  description: CMS OPPS APC relative weight by calendar year; reference data for hospital outpatient repricing.
+  columns:
+    id: Primary key.
+    calendar_year: Calendar year the weight applies to.
+    apc_code:
+      description: OPPS Ambulatory Payment Classification code.
+      code: true
+    relative_weight: APC relative weight.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_opps_conversion_factors:
+  description: CMS OPPS conversion factor and wage index by calendar year and locality.
+  columns:
+    id: Primary key.
+    calendar_year: Calendar year the factor applies to.
+    locality:
+      description: CMS wage area or locality code; NATIONAL is the fallback row.
+      code: true
+    conversion_factor: OPPS conversion factor in dollars per unit of relative weight.
+    wage_index: Wage index applied with the conversion factor.
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_payments:
+  description: A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the payment belongs to.
+    facility_identifier: Facility the payment belongs to, when set.
+    patient_identifier: Opaque patient token the payment is for.
+    payment_identifier: Identifier the payment adapter returned; unique.
+    amount_cents: Payment amount in integer cents; must be positive.
+    currency_iso:
+      description: ISO 4217 currency of the amount.
+      code: true
+    status:
+      description: Payment state (pending, processing, succeeded, failed, refunded).
+      code: true
+    description: Payment description passed to the payment adapter.
+    claim_submission_identifier: Opaque reference to the claim the payment relates to.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    receipt_url: Receipt URL returned by the payment processor on success.
+
+corvid_prc_eligibility_decisions:
+  description: Audit record of one tribal PRC eligibility decision, written atomically with the decision.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the decision belongs to.
+    person_identifier: Opaque person token the decision is about.
+    facility_identifier: Facility the decision was made for.
+    decided_by_identifier: Opaque token of who requested the decision, when known.
+    decided_at: When the decision was made.
+    as_of_date: Date eligibility was decided as of.
+    eligible: Whether the person was found eligible.
+    reason_codes:
+      description: JSON array of stable reason codes from TribalEligibilityService.
+      code: true
+    provider_source: Class name of the adapter that answered.
+    provider_confidence:
+      description: Confidence of the enrollment answer (verified, stale, unavailable).
+      code: true
+    verification_snapshot_hash: HMAC-SHA256 of the adapter responses (ADR 0008); write-once.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    verification_snapshot_key_version: Version of the key used for the snapshot hash; write-once.
+
+corvid_prc_obligations:
+  description: One PRC obligation imported from an RPMS PRC export file (the O-record) with source-file provenance.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the obligation belongs to.
+    facility_identifier: Facility code from the export.
+    obligation_id: Obligation number from the export; unique per tenant.
+    patient_dfn: RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token.
+    vendor_id: Vendor key from the export (a CCN or an NPI, depending on the source).
+    procedure_code:
+      description: Procedure code from the export, mapped through PrcProcedureDictionary.
+      code: true
+    service_date: Date of service.
+    status: Obligation status from the export.
+    billed_amount_cents: Billed amount in integer cents.
+    paid_amount_cents: Paid amount in integer cents.
+    savings_cents: Savings amount in integer cents.
+    balance_cents: Balance amount in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of the amounts on the row.
+      code: true
+    fiscal_year: Fiscal year of the obligation.
+    source_file: Name of the export file the row was imported from.
+    imported_at: When the row was imported.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_prc_overpayment_analyses:
+  description: One overpayment analysis pass over a PRC obligation; rows accumulate so earlier estimates stay visible.
+  columns:
+    id: Primary key.
+    prc_obligation_id: The obligation analysed.
+    tenant_identifier: Tenant the analysis belongs to.
+    analyzer_version: Version of PrcOverpaymentAnalyzer that wrote the row.
+    rate_source_release: CMS release label of the rate used, when any.
+    payment_system:
+      description: Medicare payment system used to price (pfs, ipps, asc, opps); null when unmapped.
+      code: true
+    rate_source: Whether the rate came from real CMS data or a stub estimate.
+    recovery_confidence:
+      description: Confidence in the recovery estimate (clear, stub_estimate, no_rate_for_year, unmapped_procedure, unmapped_facility, missing_service_date).
+      code: true
+    medicare_equivalent_cents: Medicare-equivalent amount in integer cents.
+    overpayment_cents: Paid amount above the Medicare equivalent, in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of the amounts on the row.
+      code: true
+    notes:
+      description: Explanation of how the obligation was priced or why it could not be.
+      adr_0003_exception: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.
+    analyzed_at: When the analysis ran.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_prc_payments:
+  description: One payment from a PRC export's P-record; an obligation may have several.
+  columns:
+    id: Primary key.
+    prc_obligation_id: The obligation paid.
+    tenant_identifier: Tenant the payment belongs to.
+    payment_id: Payment number from the export; unique per tenant.
+    paid_date: Date paid.
+    amount_cents: Payment amount in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of the amount.
+      code: true
+    vendor_name: Vendor name from the export.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_prc_referrals:
+  description: The PRC authorization workflow for a service request that lives in the EHR; reasons and rationales are vault tokens.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    case_id: The case the referral belongs to.
+    referral_identifier: Opaque referral token, resolved through the adapter; unique per tenant and facility.
+    status:
+      description: Workflow state (draft through authorized, denied, deferred or cancelled).
+      code: true
+    current_activity: Short label of the current workflow activity.
+    authorization_number: Authorization number cached from the EHR.
+    medical_priority: Medical priority level cached from the EHR.
+    priority_system:
+      description: Priority scheme used (corvid_v1); null until a priority is assigned.
+      code: true
+    estimated_cost_cents: Estimated cost in integer cents.
+    currency_iso:
+      description: ISO 4217 currency of the estimated cost.
+      code: true
+    notification_date: When the emergency notification was received.
+    emergency_flag: Whether this is an emergency referral subject to the notification window.
+    deferred_reason_token: Vault token for the deferral reason.
+    flagged_for_review: Whether the referral needs committee review.
+    late_notification_reason_token: Vault token for the late-notification reason.
+    late_notification_documented_at: When the late notification was documented.
+    late_notification_documented_by_identifier: Opaque token of who documented the late notification.
+    exception_approved: Outcome of the late-notification exception review; null until reviewed.
+    exception_rationale_token: Vault token for the exception review rationale.
+    exception_reviewed_at: When the exception was reviewed.
+    exception_reviewed_by_identifier: Opaque token of the exception reviewer.
+    medical_priority_cached_at: When medical_priority was last refreshed from the EHR.
+    authorization_number_cached_at: When authorization_number was last refreshed from the EHR.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    submitted_by_identifier: Opaque token of who submitted the referral.
+    management_rejected_at: When management rejected the referral.
+    management_rejected_by_identifier: Opaque token of the rejecting manager.
+    management_rejection_reason_token: Vault token for the management rejection reason.
+
+corvid_referral_contact_attempts:
+  description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the attempt belongs to.
+    facility_identifier: Facility the attempt belongs to, when set.
+    prc_referral_id: The PRC referral the attempt is about.
+    attempted_at: When the attempt was made, stored in UTC.
+    channel:
+      description: How contact was attempted (phone, text, mail, in_person, outreach_app, portal).
+      code: true
+    outcome:
+      description: What happened (reached, reached_declined, not_reached, wrong_number).
+      code: true
+    appointment_on: Appointment date arranged during the attempt, when one was.
+    confirmed_by_identifier: Opaque identifier of the staff member who confirmed the attempt.
+    corrects_attempt_id: The earlier attempt this row corrects, when it is a correction; each attempt is corrected at most once.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_referral_fulfilment_reports:
+  description: Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the report belongs to.
+    facility_identifier: Facility the report belongs to, when set.
+    prc_referral_id: The PRC referral reported on.
+    source:
+      description: Who reported (receiving_specialist, patient, staff, other).
+      code: true
+    outcome:
+      description: Reported outcome (delivered, not_delivered).
+      code: true
+    reported_at: When the report was made.
+    detail_token: Vault token for the reported circumstance text.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_tasks:
+  description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the task belongs to.
+    facility_identifier: Facility the task belongs to, when set.
+    taskable_type: Class name of the record the task is on.
+    taskable_id: Id of the record the task is on.
+    description: What the task is; required on save.
+    notes_token: Vault token for task notes.
+    assignee_identifier: Opaque practitioner token of the assignee.
+    status:
+      description: Task state (pending, in_progress, completed, cancelled, on_hold).
+      code: true
+    priority:
+      description: Task priority (routine, urgent, asap, stat).
+      code: true
+    due_at: When the task is due.
+    completed_at: When the task was completed.
+    milestone_key: Key of the workflow milestone; unique per record when set.
+    milestone_position: Order of the milestone in its workflow.
+    required: Whether the milestone is required.
+    documentation_requirements_token: Vault token for the documentation requirements.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_zip_cbsa_crosswalks:
+  description: CMS ZIP code to wage area by federal fiscal year; one wage area per ZIP per year.
+  columns:
+    id: Primary key.
+    fiscal_year: Federal fiscal year of the mapping.
+    zip:
+      description: Five-digit ZIP code.
+      code: true
+    cbsa:
+      description: Wage area, a five-digit CBSA (urban) or two-digit CMS state code (rural).
+      code: true
+    release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_zip_localities:
+  description: ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
+  columns:
+    id: Primary key.
+    zip_code:
+      description: Five-digit ZIP code; unique.
+      code: true
+    locality:
+      description: CMS Physician Fee Schedule locality code.
+      code: true
+    state:
+      description: State code of the locality.
+      code: true
+    locality_name: CMS name of the locality.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
