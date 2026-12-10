@@ -4,8 +4,8 @@ require "test_helper"
 
 module Corvid
   # Authorization scope on PrcReferral: columns, constraints, readers, and
-  # record_authorized_usage! (issue #211). Tests specify the decided contract;
-  # production implementation is not present yet.
+  # record_authorized_usage! (issue #211). These tests specify the contract
+  # for issue #211.
   class PrcReferralAuthorizationScopeTest < ActiveSupport::TestCase
     TENANT = "tnt_authscope"
     FACILITY = "fac_authscope"
@@ -1005,6 +1005,92 @@ module Corvid
       end
     end
 
+    test "authorization dates outside years 0001 through 9999 are rejected on assignment" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+
+        referral.authorized_through = Date.new(10_000, 1, 1)
+        refute referral.valid?
+        assert referral.errors[:authorized_through].present?
+
+        referral.assign_attributes(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: Date.new(2026, 6, 30)
+        )
+        referral.authorized_from = Date.new(0, 1, 1)
+        refute referral.valid?
+        assert referral.errors[:authorized_from].present?
+
+        referral.assign_attributes(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: Date.new(9_999, 12, 31)
+        )
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+      end
+    end
+
+    test "garbage cap and usage counter assignments are invalid and do not persist" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 5, authorized_amount_cents: 100_000)
+
+        [
+          [ :authorized_units, Float::INFINITY, 5 ],
+          [ :authorized_units, Float::NAN, 5 ],
+          [ :authorized_units, [ 5 ], 5 ],
+          [ :authorized_units, false, 5 ],
+          [ :authorized_amount_cents, Float::INFINITY, 100_000 ],
+          [ :authorized_amount_cents, Float::NAN, 100_000 ],
+          [ :authorized_amount_cents, [ 5 ], 100_000 ],
+          [ :authorized_amount_cents, false, 100_000 ],
+          [ :used_units, false, 0 ],
+          [ :used_amount_cents, false, 0 ],
+          [ :used_amount_cents, Float::INFINITY, 0 ]
+        ].each do |attr, value, expected_db|
+          assert_garbage_assignment_rejected(referral, attr, value, expected_db)
+        end
+      end
+    end
+
+    test "record_authorized_usage! rollback restore does not mask the caller error when the referral is destroyed" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+
+          error = assert_raises(IOError) do
+            PrcReferral.transaction(requires_new: true) do
+              r.record_authorized_usage!(units: 1)
+              destroy_referral_for_usage_rollback!(r)
+              raise IOError, "original failure"
+            end
+          end
+
+          assert_equal "original failure", error.message
+        end
+      end
+    end
+
+    test "record_authorized_usage! rollback restore aligns surviving referral counters after ActiveRecord::Rollback" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+          s = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+
+          assert_nothing_raised do
+            PrcReferral.transaction(requires_new: true) do
+              s.record_authorized_usage!(units: 1)
+              r.record_authorized_usage!(units: 1)
+              destroy_referral_for_usage_rollback!(r)
+              raise ActiveRecord::Rollback
+            end
+          end
+
+          db_units = PrcReferral.find(s.id).used_units
+          assert_equal 0, db_units
+          assert_equal db_units, s.reload.used_units
+        end
+      end
+    end
+
     private
 
     def scoped_authorized_referral(**attrs)
@@ -1031,6 +1117,36 @@ module Corvid
         PrcReferral.transaction(requires_new: true) { yield }
       end
       assert_match(/check constraint|violates check constraint/i, raised.message)
+    end
+
+    def assert_garbage_assignment_rejected(referral, attr, value, expected_db)
+      referral.reload
+      referral.public_send(:"#{attr}=", value)
+      assert_nothing_raised { refute referral.valid?, "expected #{attr}=#{value.inspect} to be invalid" }
+      assert_attribute_error_for_garbage(referral, attr)
+
+      referral.reload
+      refute referral.update(attr => value)
+      referral.reload
+      assert_equal expected_db, referral.public_send(attr),
+                   "database #{attr} changed after update(#{attr}: #{value.inspect})"
+    end
+
+    def assert_attribute_error_for_garbage(referral, attr)
+      case attr
+      when :authorized_amount_cents
+        assert referral.errors[:authorized_amount].present? || referral.errors[:authorized_amount_cents].present?
+      when :used_amount_cents
+        assert referral.errors[:used_amount].present? || referral.errors[:used_amount_cents].present?
+      else
+        assert referral.errors[attr].present?
+      end
+    end
+
+    def destroy_referral_for_usage_rollback!(referral)
+      referral.eligibility_checklist&.destroy!
+      referral.alternate_resource_checks.destroy_all
+      referral.destroy!
     end
 
     def create_referral
