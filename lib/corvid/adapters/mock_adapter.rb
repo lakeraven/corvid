@@ -403,10 +403,12 @@ module Corvid
         @remittances.values
       end
 
-      # A blank request is undetermined. An unseeded patient or payer has no
-      # 271, which is undetermined. A seeded scenario is the matching synthetic
-      # 271, parsed for this service type and date of service. A 271 that does
-      # not parse is undetermined (:unparseable) and does not raise.
+      # A blank request, or a date of service that is not a Date, is
+      # undetermined. An unseeded patient or payer has no 271, which is
+      # undetermined. A seeded scenario is the matching synthetic 271, parsed
+      # for this service type and date of service. A 271 that does not parse
+      # is undetermined (:unparseable) and does not raise. A missing fixture
+      # file is undetermined (:no_response).
       def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
         if missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
           return Corvid::Rcm::EligibilityResponse.undetermined(:missing_request_data)
@@ -707,9 +709,8 @@ module Corvid
       end
 
       def missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
-        [ patient_identifier, payer_identifier, service_type_code, date_of_service ].any? do |value|
-          blank_request_value?(value)
-        end
+        [ patient_identifier, payer_identifier, service_type_code ].any? { |value| blank_request_value?(value) } ||
+          !date_of_service.is_a?(Date)
       end
 
       def blank_request_value?(value)
@@ -732,6 +733,8 @@ module Corvid
         )
       rescue Corvid::Rcm::Edi271Reader::ParseError
         Corvid::Rcm::EligibilityResponse.undetermined(:unparseable)
+      rescue Errno::ENOENT
+        Corvid::Rcm::EligibilityResponse.undetermined(:no_response)
       end
 
       # Frozen string copies so a caller cannot mutate stored clinical data.

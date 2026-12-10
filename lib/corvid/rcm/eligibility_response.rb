@@ -7,7 +7,9 @@ module Corvid
     # One eligibility answer. `active` true is determined coverage. `active`
     # false is a determined absence of coverage. `active` nil is
     # `:could_not_determine`: the check did not verify coverage, and `reason`
-    # says why. Top-level benefit amounts exist only on an active answer.
+    # says why. Amounts exist only on an active answer. A non-active answer
+    # is built with the four top-level amounts nil, `service_type_details`
+    # empty, and `benefits` empty, so no caller can attach them.
     #
     # The object never carries a person's name. Member id, plan, and group
     # are the identifiers a 271 is allowed to contribute.
@@ -52,6 +54,9 @@ module Corvid
         date_of_service_outside_plan_dates
         missing_request_data
         ambiguous_subscriber
+        no_subscriber
+        unrecognized_date
+        service_type_not_confirmed
       ].freeze
 
       def self.undetermined(reason)
@@ -68,6 +73,8 @@ module Corvid
           deductible = nil
           coinsurance = nil
           oop_max = nil
+          benefits = []
+          service_type_details = {}
         end
 
         super(
