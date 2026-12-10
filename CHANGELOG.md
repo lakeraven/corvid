@@ -28,14 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - PAS `Claim/$submit` accepts an idempotency key (#231). The same key and
-  the same request returns the original ClaimResponse and does not call
-  the external system again. A different request for that key is refused.
-  A pending key, including after an external error, is an unknown outcome
-  and is not submitted again. A keyed submit inside an already-open
+  the same request returns a ClaimResponse for the original referral,
+  reflecting that referral's current status, and does not call the
+  external system again. The response is not a stored copy of the first
+  response; the first response is not kept because it carries the patient
+  reference. A replay does not add another submit to the CMS-0057-F usage
+  count. A different request for that key is refused. A pending key,
+  including after an external error, is an unknown outcome and is not
+  submitted again. A pending key whose external submission was made but
+  not recorded locally raises `SubmissionNotRecorded` and needs manual
+  reconciliation in this slice. A keyed submit inside an already-open
   database transaction is refused before any external call. The pending
   claim is committed on its own before that call. The claim is a row in
   `corvid_sync_operations` (no patient identifier) with an HMAC of the
-  request.
+  request. Deleting the referral clears the row's referral link and leaves
+  the key claimed.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

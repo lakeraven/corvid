@@ -680,6 +680,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
     t.index ["prc_referral_id"], name: "index_corvid_sync_operations_on_prc_referral_id"
     t.index ["tenant_identifier", "operation", "idempotency_key"], name: "idx_corvid_sync_operations_tenant_op_key", unique: true
     t.check_constraint "btrim(idempotency_key) <> ''", name: "corvid_sync_operations_idempotency_key_present_check"
+    t.check_constraint "idempotency_key ~ '^[!-~]{1,255}$'", name: "corvid_sync_operations_idempotency_key_format_check"
     t.check_constraint "state <> 'completed' OR (result_identifier IS NOT NULL AND completed_at IS NOT NULL)", name: "corvid_sync_operations_completed_fields_check"
     t.check_constraint "state IN ('pending','completed')", name: "corvid_sync_operations_state_check"
   end
@@ -752,5 +753,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
-  add_foreign_key "corvid_sync_operations", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_sync_operations", "corvid_prc_referrals", column: "prc_referral_id", on_delete: :nullify
 end

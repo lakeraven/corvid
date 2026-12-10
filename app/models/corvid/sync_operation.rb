@@ -14,6 +14,11 @@ module Corvid
 
     STATES = %w[pending completed].freeze
 
+    # Printable ASCII, no spaces, 1..255. The service strips ASCII
+    # whitespace and then applies this rule. The database check matches.
+    IDEMPOTENCY_KEY_FORMAT = /\A[!-~]{1,255}\z/
+    IDEMPOTENCY_KEY_MESSAGE = "must be 1 to 255 printable ASCII characters"
+
     # A claim inside an open transaction is only a savepoint. A rollback
     # would drop the pending row and a retry could repeat the external
     # write. The message names the rule only.
@@ -22,16 +27,22 @@ module Corvid
 
     OPEN_TRANSACTION_MESSAGE = "idempotency claim cannot be recorded inside an open transaction"
 
+    # Nullified when the referral is deleted, so the claim and its key stay.
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral", optional: true
 
-    validates :operation, :idempotency_key, :request_digest, presence: true
+    validates :operation, :request_digest, presence: true
     validates :state, inclusion: { in: STATES }
     validates :result_identifier, :completed_at, presence: true, if: :completed?
+    validate :idempotency_key_printable_ascii
     validate :prc_referral_in_same_tenant
 
-    before_save :default_tenant_identifier_from_context
-
     class << self
+      def acceptable_idempotency_key?(key)
+        return false unless key.is_a?(String) && key.valid_encoding?
+
+        IDEMPOTENCY_KEY_FORMAT.match?(key.dup.force_encoding(Encoding::ASCII_8BIT))
+      end
+
       # Insert the pending claim in its own committed transaction. Refuse
       # when one is already open: requires_new would only be a savepoint,
       # so the row would not be durable before the external write. A
@@ -99,6 +110,12 @@ module Corvid
       return if prc_referral.tenant_identifier == tenant_identifier
 
       errors.add(:prc_referral, "must belong to the same tenant")
+    end
+
+    def idempotency_key_printable_ascii
+      return if self.class.acceptable_idempotency_key?(idempotency_key)
+
+      errors.add(:idempotency_key, IDEMPOTENCY_KEY_MESSAGE)
     end
   end
 end

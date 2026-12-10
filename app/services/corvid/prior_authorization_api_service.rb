@@ -47,17 +47,25 @@ module Corvid
 
     PAS_SUBMIT_OPERATION = "pas_submit"
     REQUEST_DIGEST_SALT = "corvid/sync_operations/request_digest"
-    IDEMPOTENCY_KEY_ARGUMENT = "idempotency key must be a non-blank string"
+    IDEMPOTENCY_KEY_ARGUMENT =
+      "idempotency key must be a string of 1 to 255 printable ASCII characters"
     IDEMPOTENCY_CONFLICT_MESSAGE = "idempotency key already belongs to a different request"
     OUTCOME_UNKNOWN_MESSAGE = "prior authorization submission outcome is unknown"
+    SUBMISSION_NOT_RECORDED_MESSAGE =
+      "the external submission was made but not recorded locally and needs reconciliation"
 
     # Same key, different request. The message names the rule only.
     class IdempotencyKeyConflict < StandardError
     end
 
     # Pending claim, or a completed claim whose referral cannot be loaded.
-    # A pending row is an unknown outcome, never a success.
+    # A pending row is an unknown outcome, never a success. A pending row
+    # that already holds an external identifier is SubmissionNotRecorded:
+    # the submission was made and was not recorded locally.
     class SubmissionOutcomeUnknown < StandardError
+    end
+
+    class SubmissionNotRecorded < SubmissionOutcomeUnknown
     end
 
     class << self
@@ -233,18 +241,26 @@ module Corvid
         )
         return create_idempotent_submission(sync, values, app_identifier) if fresh
 
-        replay_submission(sync, digest, app_identifier)
+        replay_submission(sync, digest)
       end
 
+      # Fail closed before a claim row or an adapter call. ASCII whitespace
+      # is stripped first; what remains must be printable ASCII, 1..255,
+      # with no spaces. The message names the rule and never the key.
       def required_idempotency_key(idempotency_key)
-        unless idempotency_key.is_a?(String)
-          raise ArgumentError, IDEMPOTENCY_KEY_ARGUMENT
-        end
+        key = normalized_idempotency_key(idempotency_key)
+        raise ArgumentError, IDEMPOTENCY_KEY_ARGUMENT if key.nil?
+
+        key
+      end
+
+      def normalized_idempotency_key(idempotency_key)
+        return nil unless idempotency_key.is_a?(String) && idempotency_key.valid_encoding?
 
         stripped = idempotency_key.strip
-        raise ArgumentError, IDEMPOTENCY_KEY_ARGUMENT if stripped.empty?
+        return nil unless Corvid::SyncOperation.acceptable_idempotency_key?(stripped)
 
-        stripped
+        stripped.encode(Encoding::UTF_8)
       end
 
       # claim! commits the pending row before the adapter call, and refuses
@@ -271,17 +287,26 @@ module Corvid
 
       # Digest is compared before the state branch. A pending row is an
       # unknown outcome even when this request's digest differs: do not
-      # submit again, and do not treat the key as a finished claim.
-      def replay_submission(sync, digest, app_identifier)
+      # submit again, and do not treat the key as a finished claim. A
+      # replay records no submit metric. The ClaimResponse is built from
+      # the referral's current status, not from a stored first response.
+      def replay_submission(sync, digest)
         digest_matches = same_request_digest?(sync.request_digest, digest)
-        return unknown_outcome! if sync.pending?
+        return pending_outcome!(sync) if sync.pending?
         raise IdempotencyKeyConflict, IDEMPOTENCY_CONFLICT_MESSAGE unless digest_matches
 
         referral = sync.prc_referral
         return unknown_outcome! if referral.nil?
 
-        record_submit_metric(referral.case.patient_identifier, app_identifier)
         build_claim_response(referral)
+      end
+
+      def pending_outcome!(sync)
+        if sync.result_identifier.present?
+          raise SubmissionNotRecorded, SUBMISSION_NOT_RECORDED_MESSAGE
+        end
+
+        unknown_outcome!
       end
 
       def unknown_outcome!

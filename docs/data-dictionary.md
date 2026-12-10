@@ -718,9 +718,9 @@ Idempotency claim for an external write. A pending row is an unknown outcome, ne
 | id | bigint | no |  | identifier | Primary key. |
 | completed_at | timestamp(6) without time zone | yes |  | value | When the local records and this row were committed together. Null while the outcome is unknown. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| idempotency_key | character varying | no |  | value | Caller-supplied key. Unique per tenant and operation. A blank key is rejected. |
+| idempotency_key | character varying | no |  | value | Caller-supplied key. Unique per tenant and operation. One to 255 printable ASCII characters with no spaces. A blank key is rejected. |
 | operation | character varying | no |  | value | Name of the external write this key guards, such as pas_submit. |
-| prc_referral_id | bigint | yes | corvid_prc_referrals.id | identifier | PRC referral created for a completed pas_submit, when this operation has one. |
+| prc_referral_id | bigint | yes | corvid_prc_referrals.id | identifier | PRC referral created for a completed pas_submit, when this operation has one. Deleting the referral clears this column and leaves the claim row so the key stays claimed. |
 | request_digest | character varying | no |  | value | HMAC-SHA256 hex of the canonical request. The inputs are not recoverable from this value. |
 | result_identifier | character varying | yes |  | identifier | Opaque identifier returned by the external write, recorded as soon as the call returns, including while the row is still pending. |
 | state | character varying | no |  | code | pending or completed. Pending means the external outcome is unknown, not that it succeeded. |
