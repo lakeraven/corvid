@@ -45,53 +45,47 @@ module Corvid
       "or a Corvid pt_ token (a single underscore, then FHIR id characters, " \
       "64 characters total)"
 
+    PAS_SUBMIT_OPERATION = "pas_submit"
+    REQUEST_DIGEST_SALT = "corvid/sync_operations/request_digest"
+    IDEMPOTENCY_KEY_ARGUMENT =
+      "idempotency key must be a string of 1 to 255 printable ASCII characters"
+    IDEMPOTENCY_CONFLICT_MESSAGE = "idempotency key already belongs to a different request"
+    OUTCOME_UNKNOWN_MESSAGE = "prior authorization submission outcome is unknown"
+    SUBMISSION_NOT_RECORDED_MESSAGE =
+      "the external submission was made and the local record has not been committed; " \
+      "it may still be in progress; do not resubmit"
+
+    # Same key, different request. The message names the rule only.
+    class IdempotencyKeyConflict < StandardError
+    end
+
+    # Pending claim, or a completed claim whose referral cannot be loaded.
+    # A pending row is an unknown outcome, never a success. A pending row
+    # that already holds an external identifier is SubmissionNotRecorded.
+    class SubmissionOutcomeUnknown < StandardError
+    end
+
+    # The external referral is known to exist. The external submission was
+    # made and the local record has not been committed. It may still be in
+    # progress. Do not resubmit.
+    class SubmissionNotRecorded < SubmissionOutcomeUnknown
+    end
+
     class << self
       # POST /Claim/$submit handler. Accepts a FHIR Claim (as hash) and
       # creates a PrcReferral. Returns a ClaimResponse hash.
       #
       # Hosts pass app_identifier (the authenticated OAuth client_id) so
       # CMS-0057-F annual usage metrics (#46) can count distinct apps.
-      def submit_from_claim(fhir_claim, app_identifier: nil)
+      # idempotency_key nil keeps that behaviour. A non-nil key is claimed
+      # before the external write so a retry cannot submit twice.
+      def submit_from_claim(fhir_claim, app_identifier: nil, idempotency_key: nil)
         patient_id = extract_patient_identifier(fhir_claim)
         # Fail closed before a Case row or an adapter referral exists.
         raise ArgumentError, PATIENT_REFERENCE_ERROR if patient_id.nil?
+        return submit_without_idempotency(fhir_claim, patient_id, app_identifier) if idempotency_key.nil?
 
-        provider_id = extract_provider_identifier(fhir_claim)
-        service_description = extract_service_description(fhir_claim)
-        estimated_cost = extract_estimated_cost(fhir_claim)
-
-        # Scope the find by facility so patients with cases at multiple
-        # facilities in the same tenant don't attach a PA to the wrong case.
-        # Tenant is applied automatically by TenantScoped#default_scope.
-        facility_id = Corvid::TenantContext.current_facility_identifier
-        kase = Corvid::Case.find_or_create_by!(
-          patient_identifier: patient_id,
-          facility_identifier: facility_id
-        )
-
-        referral_id = Corvid.adapter.create_referral(patient_id, {
-          service_requested: service_description,
-          reason: service_description,
-          estimated_cost: estimated_cost,
-          requesting_provider_identifier: provider_id
-        })
-
-        referral = Corvid::PrcReferral.create!(
-          case: kase,
-          referral_identifier: referral_id,
-          estimated_cost: estimated_cost,
-          facility_identifier: kase.facility_identifier,
-          current_activity: "Submitted via FHIR PAS"
-        )
-        Corvid::ReferralWorkflow.new(referral).fire!(:submit)
-
-        Corvid::ApiMetricsService.record!(
-          api: :pas, endpoint: "submit",
-          patient_identifier: patient_id,
-          app_identifier: app_identifier
-        )
-
-        build_claim_response(referral)
+        submit_with_idempotency(fhir_claim, patient_id, app_identifier, idempotency_key)
       end
 
       # GET /ClaimResponse/{id} handler. Records a "read" metrics event
@@ -230,6 +224,191 @@ module Corvid
       end
 
       private
+
+      def submit_without_idempotency(fhir_claim, patient_id, app_identifier)
+        values = extracted_claim(fhir_claim, patient_id)
+        kase = find_or_create_case(values)
+        referral = persist_referral(kase, values, external_referral_id(values))
+        record_submit_metric(patient_id, app_identifier)
+        build_claim_response(referral)
+      end
+
+      def submit_with_idempotency(fhir_claim, patient_id, app_identifier, idempotency_key)
+        key = required_idempotency_key(idempotency_key)
+        values = extracted_claim(fhir_claim, patient_id)
+        digest = request_digest(values)
+        sync, fresh = Corvid::SyncOperation.claim!(
+          operation: PAS_SUBMIT_OPERATION,
+          idempotency_key: key,
+          request_digest: digest
+        )
+        return create_idempotent_submission(sync, values, app_identifier) if fresh
+
+        replay_submission(sync, digest)
+      end
+
+      # Fail closed before a claim row or an adapter call. Only ASCII
+      # whitespace (space, tab, newline, vertical tab, form feed, carriage
+      # return) is stripped from both ends. What remains must be printable
+      # ASCII, 1..255, with no spaces. A string that is not valid, not
+      # ASCII-compatible, or a dummy encoding is rejected before stripping.
+      # The message names the rule and never the key.
+      def required_idempotency_key(idempotency_key)
+        key = normalized_idempotency_key(idempotency_key)
+        raise ArgumentError, IDEMPOTENCY_KEY_ARGUMENT if key.nil?
+
+        key
+      end
+
+      def normalized_idempotency_key(idempotency_key)
+        return nil unless idempotency_key.is_a?(String)
+        return nil unless acceptable_key_encoding?(idempotency_key)
+
+        stripped = strip_ascii_whitespace(idempotency_key)
+        return nil unless Corvid::SyncOperation.acceptable_idempotency_key?(stripped)
+
+        stripped.encode(Encoding::UTF_8)
+      end
+
+      def acceptable_key_encoding?(key)
+        encoding = key.encoding
+        key.valid_encoding? && encoding.ascii_compatible? && !encoding.dummy?
+      end
+
+      def strip_ascii_whitespace(key)
+        key.sub(/\A[ \t\n\v\f\r]+/, "").sub(/[ \t\n\v\f\r]+\z/, "")
+      end
+
+      # claim! commits the pending row before the adapter call, and refuses
+      # an already-open transaction because that insert would only be a
+      # savepoint. An adapter error leaves the row pending. The external
+      # identifier is stored before the local transaction. The case,
+      # referral, submit, and completion commit together. Until that
+      # commit, the local record may still be in progress.
+      def create_idempotent_submission(sync, values, app_identifier)
+        referral_id = external_referral_id(values)
+        sync.record_result_identifier!(referral_id)
+        referral = commit_idempotent_submission(sync, values, referral_id)
+        record_submit_metric(values[:patient_identifier], app_identifier)
+        build_claim_response(referral)
+      end
+
+      def commit_idempotent_submission(sync, values, referral_id)
+        Corvid::SyncOperation.transaction(requires_new: true) do
+          referral = persist_referral(find_or_create_case(values), values, referral_id)
+          sync.complete!(prc_referral: referral)
+          referral
+        end
+      end
+
+      # Digest is compared before the state branch. A pending row is an
+      # unknown outcome even when this request's digest differs: do not
+      # submit again, and do not treat the key as a finished claim. A
+      # replay records no submit metric. The ClaimResponse is built from
+      # the referral's current status, not from a stored first response.
+      def replay_submission(sync, digest)
+        digest_matches = same_request_digest?(sync.request_digest, digest)
+        return pending_outcome!(sync) if sync.pending?
+        raise IdempotencyKeyConflict, IDEMPOTENCY_CONFLICT_MESSAGE unless digest_matches
+
+        referral = sync.prc_referral
+        return unknown_outcome! if referral.nil?
+
+        build_claim_response(referral)
+      end
+
+      def pending_outcome!(sync)
+        if sync.result_identifier.present?
+          raise SubmissionNotRecorded, SUBMISSION_NOT_RECORDED_MESSAGE
+        end
+
+        unknown_outcome!
+      end
+
+      def unknown_outcome!
+        raise SubmissionOutcomeUnknown, OUTCOME_UNKNOWN_MESSAGE
+      end
+
+      def extracted_claim(fhir_claim, patient_id)
+        {
+          patient_identifier: patient_id,
+          provider_identifier: extract_provider_identifier(fhir_claim),
+          service_description: extract_service_description(fhir_claim),
+          estimated_cost: extract_estimated_cost(fhir_claim),
+          facility_identifier: Corvid::TenantContext.current_facility_identifier
+        }
+      end
+
+      # Scope the find by facility so patients with cases at multiple
+      # facilities in the same tenant don't attach a PA to the wrong case.
+      # Tenant is applied automatically by TenantScoped#default_scope.
+      def find_or_create_case(values)
+        Corvid::Case.find_or_create_by!(
+          patient_identifier: values[:patient_identifier],
+          facility_identifier: values[:facility_identifier]
+        )
+      end
+
+      def external_referral_id(values)
+        Corvid.adapter.create_referral(values[:patient_identifier], {
+          service_requested: values[:service_description],
+          reason: values[:service_description],
+          estimated_cost: values[:estimated_cost],
+          requesting_provider_identifier: values[:provider_identifier]
+        })
+      end
+
+      def persist_referral(kase, values, referral_id)
+        referral = Corvid::PrcReferral.create!(
+          case: kase,
+          referral_identifier: referral_id,
+          estimated_cost: values[:estimated_cost],
+          facility_identifier: kase.facility_identifier,
+          current_activity: "Submitted via FHIR PAS"
+        )
+        Corvid::ReferralWorkflow.new(referral).fire!(:submit)
+        referral
+      end
+
+      def record_submit_metric(patient_id, app_identifier)
+        Corvid::ApiMetricsService.record!(
+          api: :pas, endpoint: "submit",
+          patient_identifier: patient_id,
+          app_identifier: app_identifier
+        )
+      end
+
+      def request_digest(values)
+        OpenSSL::HMAC.hexdigest("SHA256", request_digest_key, canonical_request_json(values))
+      end
+
+      def request_digest_key
+        Rails.application.key_generator.generate_key(REQUEST_DIGEST_SALT, 32)
+      end
+
+      def canonical_request_json(values)
+        JSON.generate(canonical_request_payload(values))
+      rescue JSON::GeneratorError
+        raise ArgumentError.new("request digest cannot be computed"), cause: nil
+      end
+
+      def canonical_request_payload(values)
+        {
+          "estimated_cost" => values[:estimated_cost],
+          "facility_identifier" => values[:facility_identifier],
+          "patient_identifier" => values[:patient_identifier],
+          "provider_identifier" => values[:provider_identifier],
+          "service_description" => values[:service_description]
+        }
+      end
+
+      def same_request_digest?(stored, computed)
+        ActiveSupport::SecurityUtils.secure_compare(digest_bytes(stored), digest_bytes(computed))
+      end
+
+      def digest_bytes(value)
+        Digest::SHA256.digest(value.to_s)
+      end
 
       def extract_patient_identifier(fhir_claim)
         Corvid::FhirReference.id_from(element_reference(fhir_claim, :patient), type: "Patient")
