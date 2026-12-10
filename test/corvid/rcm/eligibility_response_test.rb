@@ -26,7 +26,7 @@ class Corvid::Rcm::EligibilityResponseTest < Minitest::Test
       payer_timeout payer_unavailable invalid_member_id subscriber_not_found
       request_rejected unparseable no_response pending_investigation conflicting_status
       no_status no_plan_dates date_of_service_outside_plan_dates missing_request_data
-      ambiguous_subscriber
+      ambiguous_subscriber no_subscriber unrecognized_date service_type_not_confirmed
     ].each do |reason|
       response = Corvid::Rcm::EligibilityResponse.undetermined(reason)
       assert_equal :could_not_determine, response.determination, reason

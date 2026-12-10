@@ -938,6 +938,12 @@ module AdapterContractTests
     end
 
     def assert_check_eligibility_unknown(result)
+      assert_instance_of Corvid::Rcm::EligibilityResponse, result,
+                         "check_eligibility(unknown) must return EligibilityResponse, got #{result.inspect}"
+      assert_nil result.active,
+                 "check_eligibility(unknown) must have active nil, got #{result.active.inspect}"
+      assert_equal :could_not_determine, result.determination,
+                   "check_eligibility(unknown) must be could_not_determine, got #{result.determination.inspect}"
       refute response_active_true?(response: result),
              "check_eligibility(unknown) must not return active: true, got #{result.inspect}"
     end

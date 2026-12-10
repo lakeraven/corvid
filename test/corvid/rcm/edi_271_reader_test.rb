@@ -416,6 +416,294 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     refute_includes inspected, "BETA"
   end
 
+  def test_inactive_answer_with_benefit_rows_omits_service_type_details_and_benefits
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0023",
+      "EB*6*IND*#{SERVICE_TYPE}",
+      "EB*B*IND*#{SERVICE_TYPE}****25*****Y",
+      "EB*C*IND*#{SERVICE_TYPE}****500*****Y"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_empty_benefit_surface(response)
+  end
+
+  def test_aaa_rejected_answer_with_benefit_row_omits_service_type_details_and_benefits
+    body = Documents.wrap(
+      "AAA*N**72",
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0024",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+      "EB*B*IND*#{SERVICE_TYPE}****25*****Y"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :invalid_member_id, response.reason
+    assert_empty_benefit_surface(response)
+  end
+
+  def test_ambiguous_subscriber_with_benefit_row_omits_service_type_details_and_benefits
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0025",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+      "EB*B*IND*#{SERVICE_TYPE}****25*****Y",
+      "NM1*IL*1*EXAMPLEPATIENT*BETA****MI*MBR0026",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :ambiguous_subscriber, response.reason
+    assert_empty_benefit_surface(response)
+  end
+
+  def test_missing_nm1_il_is_undetermined_no_subscriber
+    body = Documents.wrap(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :could_not_determine, response.determination
+    assert_equal :no_subscriber, response.reason
+  end
+
+  def test_blank_subscriber_member_id_is_undetermined_no_subscriber
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :no_subscriber, response.reason
+  end
+
+  def test_plan_begin_and_end_outside_date_of_service_with_health_plan_status
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0027",
+      "DTP*346*D8*20260101",
+      "DTP*357*D8*20260331",
+      "EB*1*IND*30*HM*EXAMPLE SHORT PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :date_of_service_outside_plan_dates, response.reason
+  end
+
+  def test_eligibility_benefit_range_outside_date_of_service
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0028",
+      "DTP*307*RD8*20250101-20251231",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :date_of_service_outside_plan_dates, response.reason
+  end
+
+  def test_policy_expiration_before_date_of_service
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0029",
+      "DTP*540*D8*20260201",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :date_of_service_outside_plan_dates, response.reason
+  end
+
+  def test_eligibility_end_after_date_of_service_keeps_active_coverage
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0030",
+      "DTP*346*D8*20260101",
+      "DTP*357*D8*20261231",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    assert response.active?
+    assert_equal :determined, response.determination
+  end
+
+  def test_unrecognized_dtp_qualifier_is_undetermined
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0031",
+      "DTP*442*D8*20260201",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :unrecognized_date, response.reason
+  end
+
+  def test_last_update_dtp_does_not_block_active_coverage
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0032",
+      "DTP*291*RD8*20260101-20261231",
+      "DTP*636*D8*20260601",
+      "EB*1*IND*30*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  def test_rd8_on_plan_begin_single_date_qualifier_raises
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0033",
+      "DTP*346*RD8*20260101-20261231",
+      "EB*1*IND*30"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_rd8_on_plan_end_single_date_qualifier_raises
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0034",
+      "DTP*347*RD8*20260101-20261231",
+      "EB*1*IND*30"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_rejects_d8_values_that_are_not_eight_digits
+    [
+      [ "346", "2026010199" ],
+      [ "346", "2026061" ],
+      [ "346", "20260615T" ]
+    ].each do |qualifier, raw_date|
+      body = Documents.wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0035",
+        "DTP*#{qualifier}*D8*#{raw_date}",
+        "EB*1*IND*30"
+      )
+      assert_raises(Corvid::Rcm::Edi271Reader::ParseError,
+                    "expected ParseError for DTP*#{qualifier}*D8*#{raw_date}") { parse(body) }
+    end
+  end
+
+  def test_rejects_rd8_range_that_is_not_two_eight_digit_dates
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0036",
+      "DTP*291*RD8*20260101-20261231-20270101",
+      "EB*1*IND*30"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_dtp_after_other_payer_nm1_does_not_confirm_plan_dates
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0037",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+      "EB*R*IND*30*MC",
+      "DTP*291*RD8*20260101-20261231",
+      "NM1*PR*2*EXAMPLE OTHER PAYER*****PI*PAYER002"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :no_plan_dates, response.reason
+  end
+
+  def test_dtp_after_non_requested_status_eb_does_not_confirm_plan_dates
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0038",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+      "EB*1*IND*88*HM*EXAMPLE OTHER SERVICE",
+      "DTP*291*RD8*20260101-20261231"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :no_plan_dates, response.reason
+  end
+
+  def test_dtp_directly_after_applicable_status_eb_confirms_active
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0039",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+      "DTP*291*RD8*20260101-20261231"
+    )
+    response = parse(body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  %w[I V U E].each do |info_code|
+    define_method(:"test_eb_#{info_code}_on_requested_service_type_blocks_active") do
+      body = Documents.wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0040",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+        "EB*#{info_code}*IND*#{SERVICE_TYPE}"
+      )
+      response = parse(body)
+
+      refute response.active?
+      assert_equal :service_type_not_confirmed, response.reason
+    end
+
+    define_method(:"test_eb_#{info_code}_on_other_service_type_does_not_block_requested") do
+      body = Documents.wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0041",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+        "EB*#{info_code}*IND*88"
+      )
+      response = parse(body)
+
+      assert response.active?
+      assert_nil response.reason
+    end
+  end
+
+  def test_insurance_types_come_from_active_status_rows_only
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0042",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*MA*EXAMPLE MEDICARE PLAN",
+      "EB*R*IND*#{SERVICE_TYPE}*MC*EXAMPLE MEDICAID PLAN"
+    )
+    response = parse(body)
+
+    assert response.active?
+    refute response.dual_eligible?
+    assert_equal [ "MA" ], response.insurance_types
+  end
+
+  def test_non_covered_other_insurance_type_blocks_without_dual_eligible
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0043",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*MA*EXAMPLE MEDICARE PLAN",
+      "EB*I*IND*#{SERVICE_TYPE}*MC"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :service_type_not_confirmed, response.reason
+    refute response.dual_eligible?
+  end
+
   # -- parse errors (mirror 835 envelope guards) ------------------------------
 
   def test_raises_when_there_are_no_segments
@@ -459,5 +747,29 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     source = Documents.active_with_benefits.sub(/SE\*.*~/, "")
     error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
     assert_match(/SE/, error.message)
+  end
+
+  def test_raises_when_se02_does_not_match_st02
+    source = Documents.active_with_benefits.sub(/SE\*(\d+)\*0001/, 'SE*\1*9999')
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+  end
+
+  def test_raises_on_invalid_utf8_bytes_not_argument_error
+    invalid_name = +"EXAMPLEPATIENT"
+    invalid_name.setbyte(7, 0xFF)
+    body = Documents.wrap(
+      "NM1*IL*1*#{invalid_name}*ALPHA****MI*MBR0044",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30"
+    )
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body.dup.force_encoding("ASCII-8BIT")) }
+    assert_instance_of Corvid::Rcm::Edi271Reader::ParseError, error
+  end
+
+  private
+
+  def assert_empty_benefit_surface(response)
+    assert_equal({}, response.service_type_details)
+    assert_equal([], response.benefits)
   end
 end

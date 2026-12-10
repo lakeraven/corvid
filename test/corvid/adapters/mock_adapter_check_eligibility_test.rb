@@ -141,6 +141,16 @@ class Corvid::Adapters::MockAdapterCheckEligibilityTest < Minitest::Test
     end
   end
 
+  def test_non_date_date_of_service_is_missing_request_data
+    @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
+
+    [ "2026-06-15", 20_260_615 ].each do |date_of_service|
+      response = check(date_of_service: date_of_service)
+      refute response.active?, date_of_service.inspect
+      assert_equal :missing_request_data, response.reason, date_of_service.inspect
+    end
+  end
+
   def test_reset_clears_eligibility_scenarios
     @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
     assert check.active?
