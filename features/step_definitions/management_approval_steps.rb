@@ -78,6 +78,17 @@ When("manager {string} approves the referral") do |manager_id|
   @referral.approve_management!
 end
 
+When("manager {string} attempts to approve the referral") do |manager_id|
+  @transition_error = nil
+  @referral.pending_approval_by = manager_id
+  begin
+    @referral.approve_management!
+  rescue AASM::InvalidTransition => e
+    @transition_error = e
+  end
+  @referral.reload
+end
+
 When("manager {string} returns the referral with reason {string}") do |manager_id, reason|
   @referral.rejecting_by = manager_id
   @referral.rejection_reason = reason
