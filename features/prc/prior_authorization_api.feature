@@ -47,6 +47,14 @@ Feature: CMS-0057-F Prior Authorization API (Da Vinci PAS)
     Then a PrcReferral should be created
     And the PrcReferral should record the requesting provider as absent
 
+  Scenario: A PAS submission retried with the same idempotency key is not sent twice
+    Given a tenant "tnt_idem" with facility "fac_idem"
+    And a patient "pt-idem-001" with a PRC case
+    When a provider submits a FHIR PA request for service "MRI" with estimated cost 3000 and idempotency key "550e8400-e29b-41d4-a716-446655440010"
+    And the provider retries the same FHIR PA request with the same idempotency key
+    Then the retry ClaimResponse id should match the first submission
+    And the external system should have received exactly one referral for the patient
+
   # =============================================================================
   # PA DECISION (ClaimResponse)
   # =============================================================================

@@ -20,6 +20,33 @@ When("a provider submits a FHIR PA request for service {string} with estimated c
   @referral = Corvid::PrcReferral.find_by!(referral_identifier: @claim_response[:id])
 end
 
+When("a provider submits a FHIR PA request for service {string} with estimated cost {int} and idempotency key {string}") do |service, cost, idempotency_key|
+  @idempotency_key = idempotency_key
+  @fhir_claim = build_fhir_claim(patient_id: @case.patient_identifier, service: service, cost: cost)
+  @claim_response = Corvid::PriorAuthorizationApiService.submit_from_claim(
+    @fhir_claim,
+    idempotency_key: idempotency_key
+  )
+  @referral = Corvid::PrcReferral.find_by!(referral_identifier: @claim_response[:id])
+end
+
+When("the provider retries the same FHIR PA request with the same idempotency key") do
+  @retry_claim_response = Corvid::PriorAuthorizationApiService.submit_from_claim(
+    @fhir_claim,
+    idempotency_key: @idempotency_key
+  )
+end
+
+Then("the retry ClaimResponse id should match the first submission") do
+  refute_nil @retry_claim_response
+  assert_equal @claim_response[:id], @retry_claim_response[:id]
+end
+
+Then("the external system should have received exactly one referral for the patient") do
+  referrals = Corvid.adapter.list_referrals(@case.patient_identifier)
+  assert_equal 1, referrals.size, "expected exactly one external referral"
+end
+
 When("a provider submits a FHIR PA request with provider reference {string}") do |provider_reference|
   @fhir_claim = build_fhir_claim(patient_id: @case.patient_identifier, service: "MRI").merge(
     provider: { reference: provider_reference }
