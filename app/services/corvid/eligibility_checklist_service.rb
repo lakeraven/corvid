@@ -7,14 +7,17 @@ module Corvid
   # stored as nil. The adapter is injected (`adapter:`, default
   # `Corvid.adapter`). `#populate!`, `#verify_item!`, `#approve!`, and
   # `#check_payer_eligibility!` raise CrossTenantAccessError before any
-  # adapter call when the referral tenant is blank or different, when a
-  # facility is set and does not match, when the persisted referral row is
-  # missing or disagrees with the service or the in-memory values, or when
-  # the ambient tenant conflicts, then run inside TenantContext.with_tenant
-  # so model scopes use this service's tenant. `#populate!` on
-  # RecordNotUnique reloads, re-runs the guard, and retries once, still
-  # inside that tenant; a second RecordNotUnique propagates. Class methods
-  # take tenant and facility from the referral's own columns.
+  # adapter call when the referral tenant is blank or different, when this
+  # service has a facility and the referral facility does not match, when a
+  # referral that is not a new record is missing its persisted row (a
+  # destroyed referral is refused) or the persisted tenant disagrees with
+  # the service or the in-memory value, or when the ambient tenant
+  # conflicts, then run inside TenantContext.with_tenant so model scopes use
+  # this service's tenant. Facility is checked only when the service is
+  # scoped to a facility. `#populate!` on RecordNotUnique reloads, re-runs
+  # the guard, and retries once, still inside that tenant; a second
+  # RecordNotUnique propagates. Class methods are tenant-scoped only: they
+  # pass the referral's tenant and `facility: nil`.
   class EligibilityChecklistService
     include ExplicitTenantScope
 
@@ -62,14 +65,14 @@ module Corvid
       with_service_tenant { check_payer_eligibility_within_tenant!(referral) }
     end
 
-    # Class-method shims. Each builds from the referral's tenant and
-    # facility columns, so a blank referral tenant raises
-    # MissingTenantContextError from the constructor.
+    # Class-method shims. Each is tenant-scoped only: it builds from the
+    # referral's tenant with `facility: nil`, so a blank referral tenant
+    # raises MissingTenantContextError from the constructor.
     class << self
       def populate!(referral, adapter: Corvid.adapter)
         new(
           tenant: referral.tenant_identifier,
-          facility: referral.facility_identifier,
+          facility: nil,
           adapter: adapter
         ).populate!(referral)
       end
@@ -77,7 +80,7 @@ module Corvid
       def verify_item!(referral, item, source: nil, by: nil, adapter: Corvid.adapter)
         new(
           tenant: referral.tenant_identifier,
-          facility: referral.facility_identifier,
+          facility: nil,
           adapter: adapter
         ).verify_item!(referral, item, source: source, by: by)
       end
@@ -85,7 +88,7 @@ module Corvid
       def approve!(referral, by:, adapter: Corvid.adapter)
         new(
           tenant: referral.tenant_identifier,
-          facility: referral.facility_identifier,
+          facility: nil,
           adapter: adapter
         ).approve!(referral, by: by)
       end
@@ -93,7 +96,7 @@ module Corvid
       def check_payer_eligibility!(referral, adapter: Corvid.adapter)
         new(
           tenant: referral.tenant_identifier,
-          facility: referral.facility_identifier,
+          facility: nil,
           adapter: adapter
         ).check_payer_eligibility!(referral)
       end

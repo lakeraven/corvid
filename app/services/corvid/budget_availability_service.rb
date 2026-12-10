@@ -7,17 +7,20 @@ module Corvid
   # The adapter is injected (`adapter:`, default `Corvid.adapter`) and
   # `get_budget_summary` is called with no arguments. `#check` raises
   # CrossTenantAccessError before any adapter call when the referral tenant
-  # is blank or different, when a facility is set and does not match, when
-  # the persisted referral row is missing or disagrees with the service or
-  # the in-memory values, or when the ambient tenant conflicts, then runs
-  # inside TenantContext.with_tenant so model scopes use this service's
-  # tenant. Inside that block `#check` still reads the summary only through
+  # is blank or different, when this service has a facility and the referral
+  # facility does not match, when a referral that is not a new record is
+  # missing its persisted row (a destroyed referral is refused) or the
+  # persisted tenant disagrees with the service or the in-memory value, or
+  # when the ambient tenant conflicts, then runs inside
+  # TenantContext.with_tenant so model scopes use this service's tenant.
+  # Facility is checked only when the service is scoped to a facility.
+  # Inside that block `#check` still reads the summary only through
   # `remaining_budget` and `fiscal_year_budget`; a nested `with_tenant` for
   # the same tenant does not add a fetch. Those two, `reserved_funds`, and
   # `reserve_funds_if_available` each refuse a conflicting ambient tenant
   # before any adapter call and then run inside `with_service_tenant`.
-  # `current_quarter` does neither. `check` takes tenant and facility from
-  # the referral; the other class methods require `tenant:`.
+  # `current_quarter` does neither. `check` is tenant-scoped only
+  # (`facility: nil`); the other class methods require `tenant:`.
   class BudgetAvailabilityService
     include ExplicitTenantScope
 
@@ -74,9 +77,9 @@ module Corvid
       with_service_tenant { check_within_tenant(referral) }
     end
 
-    # Class-method shims. `check` builds from the referral's tenant and
-    # facility columns. The other shims require `tenant:` and accept
-    # `facility:`.
+    # Class-method shims. `check` is tenant-scoped only: it builds from the
+    # referral's tenant with `facility: nil`. The other shims require
+    # `tenant:` and accept `facility:`.
     class << self
       def fiscal_year_budget(tenant:, facility: nil, adapter: Corvid.adapter)
         new(tenant: tenant, facility: facility, adapter: adapter).fiscal_year_budget
@@ -102,7 +105,7 @@ module Corvid
       def check(referral, adapter: Corvid.adapter)
         new(
           tenant: referral.tenant_identifier,
-          facility: referral.facility_identifier,
+          facility: nil,
           adapter: adapter
         ).check(referral)
       end

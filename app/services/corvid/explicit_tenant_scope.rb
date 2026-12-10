@@ -2,16 +2,19 @@
 
 module Corvid
   # Shared fail-closed scope for services that take an explicit tenant and
-  # facility. Including classes expose `tenant` and `facility`. Referral
-  # methods call `guard_referral!` before any adapter call. The guard checks
-  # the referral in memory and, for a persisted referral, reads
-  # `tenant_identifier` and `facility_identifier` from the database with
-  # default scopes ignored. A missing row fails closed. A blank persisted
-  # tenant, or one that differs from the service tenant or the in-memory
-  # value, raises CrossTenantAccessError. When the service has a facility,
-  # a blank persisted facility or one that differs from that facility is
-  # refused the same way, and an in-memory facility that differs from the
-  # persisted one is refused whether or not the service has a facility.
+  # an optional facility. Including classes expose `tenant` and `facility`.
+  # Referral methods call `guard_referral!` before any adapter call. The
+  # guard checks the referral in memory and, for every referral that is not
+  # a new record, reads `tenant_identifier` and `facility_identifier` from
+  # the database with default scopes ignored. A destroyed referral is not a
+  # new record, so its row is looked up and a missing row fails closed. A
+  # blank persisted tenant, or one that differs from the service tenant or
+  # the in-memory value, raises CrossTenantAccessError. Facility is not a
+  # tenant boundary: it is checked only when the service was built with a
+  # facility. Then `guard_referral!` refuses an in-memory facility that
+  # differs, and a blank persisted facility or one that differs from the
+  # service facility is refused the same way. When the service has no
+  # facility, the in-memory facility is not compared to the persisted one.
   # `guard_ambient_tenant!` refuses a conflicting ambient tenant; referral
   # guards and the budget reads both call it. Callers then use
   # `with_service_tenant` so model default scopes use that tenant. A blank
@@ -38,7 +41,7 @@ module Corvid
         raise CrossTenantAccessError, "referral facility does not match service facility"
       end
 
-      guard_persisted_referral!(referral) if referral.persisted?
+      guard_persisted_referral!(referral) unless referral.new_record?
       guard_ambient_tenant!
     end
 
@@ -58,7 +61,7 @@ module Corvid
 
       persisted_tenant, persisted_facility = persisted
       guard_persisted_tenant!(referral, persisted_tenant)
-      guard_persisted_facility!(referral, persisted_facility)
+      guard_persisted_facility!(persisted_facility)
     end
 
     def guard_persisted_tenant!(referral, persisted_tenant)
@@ -69,14 +72,14 @@ module Corvid
       raise CrossTenantAccessError, "referral tenant does not match service tenant"
     end
 
-    def guard_persisted_facility!(referral, persisted_facility)
-      if facility && (persisted_facility.blank? || persisted_facility != facility)
+    # Checked only when this service was built with a facility. In-memory and
+    # persisted facilities are not compared to each other.
+    def guard_persisted_facility!(persisted_facility)
+      return unless facility
+
+      if persisted_facility.blank? || persisted_facility != facility
         raise CrossTenantAccessError, "referral facility does not match service facility"
       end
-
-      return if persisted_facility == referral.facility_identifier
-
-      raise CrossTenantAccessError, "referral facility does not match service facility"
     end
 
     def with_service_tenant(&block)
