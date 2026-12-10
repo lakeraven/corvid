@@ -6,13 +6,13 @@ class Corvid::ServicesTest < ActiveSupport::TestCase
   TENANT = "tnt_svc"
 
   test "BudgetAvailabilityService reads from adapter" do
-    assert_equal 1_000_000.00, Corvid::BudgetAvailabilityService.fiscal_year_budget
-    assert_equal 250_000.00, Corvid::BudgetAvailabilityService.reserved_funds
-    assert_equal 750_000.00, Corvid::BudgetAvailabilityService.remaining_budget
+    assert_equal 1_000_000.00, Corvid::BudgetAvailabilityService.fiscal_year_budget(tenant: TENANT)
+    assert_equal 250_000.00, Corvid::BudgetAvailabilityService.reserved_funds(tenant: TENANT)
+    assert_equal 750_000.00, Corvid::BudgetAvailabilityService.remaining_budget(tenant: TENANT)
   end
 
   test "BudgetAvailabilityService.current_quarter returns FY-Qn" do
-    assert_match(/\AFY\d{4}-Q[1-4]\z/, Corvid::BudgetAvailabilityService.current_quarter)
+    assert_match(/\AFY\d{4}-Q[1-4]\z/, Corvid::BudgetAvailabilityService.current_quarter(tenant: TENANT))
   end
 
   test "ChsReportingService.financial_report uses adapter" do
