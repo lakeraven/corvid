@@ -68,12 +68,17 @@ class Corvid::CommitteeEligibilityPolicyTest < ActiveSupport::TestCase
     assert policy.over_threshold?
   end
 
-  test "over_threshold does not resolve threshold callable when cost nil" do
+  test "over_threshold treats nil cost as zero and resolves the threshold callable" do
     called = false
-    threshold = -> { called = true; 50_000 }
+    threshold = -> { called = true; 0 }
     policy = Policy.new(cost: nil, priority: nil, flagged: false, threshold: threshold)
+    assert policy.over_threshold?
+    assert called, "threshold callable must run when nil cost is coerced to zero"
+  end
+
+  test "over_threshold false for nil cost against a positive threshold" do
+    policy = Policy.new(cost: nil, priority: nil, flagged: false, threshold: 50_000)
     refute policy.over_threshold?
-    refute called, "threshold callable must not run when cost is nil"
   end
 
   test "over_threshold resolves threshold callable when cost present" do

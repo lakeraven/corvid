@@ -57,6 +57,30 @@ class Corvid::CommitteeEligibilityCharacterizationTest < ActiveSupport::TestCase
     end
   end
 
+  test "prc referral nil cost requires committee when site threshold is zero" do
+    with_tenant(TENANT) do
+      with_adapter_site_params(committee_threshold: 0) do
+        assert build_referral(estimated_cost: nil).requires_committee?
+      end
+    end
+  end
+
+  test "prc referral nil cost requires committee when site threshold is not a number" do
+    with_tenant(TENANT) do
+      with_adapter_site_params(committee_threshold: "not-a-number") do
+        assert build_referral(estimated_cost: nil).requires_committee?
+      end
+    end
+  end
+
+  test "prc referral site threshold that is not a number sends any cost to committee" do
+    with_tenant(TENANT) do
+      with_adapter_site_params(committee_threshold: "not-a-number") do
+        assert build_referral(estimated_cost: 100).requires_committee?
+      end
+    end
+  end
+
   test "prc referral uses service request estimated cost over referral estimated cost" do
     with_tenant(TENANT) do
       referral = build_referral(estimated_cost: 75_000)
@@ -97,6 +121,15 @@ class Corvid::CommitteeEligibilityCharacterizationTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = build_referral(estimated_cost: nil)
       refute Corvid::CommitteeReview.requires_committee_review?(referral)
+    end
+  end
+
+  test "committee review nil cost requires committee when site threshold is zero" do
+    with_tenant(TENANT) do
+      with_adapter_site_params(committee_threshold: 0) do
+        referral = build_referral(estimated_cost: nil)
+        assert Corvid::CommitteeReview.requires_committee_review?(referral)
+      end
     end
   end
 
