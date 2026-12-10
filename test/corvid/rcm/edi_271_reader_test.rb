@@ -1,0 +1,422 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "bigdecimal"
+require "date"
+require "corvid/rcm"
+
+class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
+  SERVICE_TYPE = "98"
+  DATE_OF_SERVICE = Date.new(2026, 6, 15)
+
+  module Documents
+    REQUESTED_SERVICE = SERVICE_TYPE
+
+    module_function
+
+    def wrap(*body_segments)
+      transaction = [ "ST*271*0001" ] + body_segments
+      count = transaction.size + 1
+      (transaction + [ "SE*#{count}*0001" ]).join("~") + "~"
+    end
+
+    def active_with_benefits
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+        "REF*6P*GRP0001",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30^#{REQUESTED_SERVICE}*HM*EXAMPLE GOLD PLAN",
+        "EB*B*IND*#{REQUESTED_SERVICE}****25*****Y",
+        "EB*A*IND*#{REQUESTED_SERVICE}*****0.2****Y",
+        "EB*C*IND*#{REQUESTED_SERVICE}****500*****Y",
+        "EB*G*IND*#{REQUESTED_SERVICE}****2000*****Y"
+      )
+    end
+
+    def inactive
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0002",
+        "EB*6*IND*#{REQUESTED_SERVICE}"
+      )
+    end
+
+    def invalid_member_aaa
+      wrap("AAA*N**72")
+    end
+
+    def payer_unavailable_aaa
+      wrap("AAA*N**42")
+    end
+
+    def subscriber_not_found_aaa
+      wrap("AAA*N**75")
+    end
+
+    def request_rejected_aaa
+      wrap("AAA*N**99")
+    end
+
+    def pending_investigation
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0003",
+        "EB*5*IND*#{REQUESTED_SERVICE}"
+      )
+    end
+
+    def conflicting_status
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0004",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*#{REQUESTED_SERVICE}",
+        "EB*6*IND*#{REQUESTED_SERVICE}"
+      )
+    end
+
+    def no_status_for_requested_service
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0005",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*33",
+        "EB*B*IND*#{REQUESTED_SERVICE}****25*****Y"
+      )
+    end
+
+    def date_of_service_outside_plan
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0006",
+        "DTP*346*D8*20260101",
+        "DTP*347*D8*20260331",
+        "EB*1*IND*#{REQUESTED_SERVICE}*HM*EXAMPLE SHORT PLAN"
+      )
+    end
+
+    def ambiguous_copay
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0007",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*#{REQUESTED_SERVICE}",
+        "EB*B*IND*#{REQUESTED_SERVICE}****20*****Y",
+        "EB*B*IND*#{REQUESTED_SERVICE}****40*****N"
+      )
+    end
+
+    def dual_eligible
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0008",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*#{REQUESTED_SERVICE}*MA*EXAMPLE MEDICARE PLAN",
+        "EB*1*IND*#{REQUESTED_SERVICE}*MC*EXAMPLE MEDICAID PLAN"
+      )
+    end
+
+    def coordination_of_benefits
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0009",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*#{REQUESTED_SERVICE}*HM*EXAMPLE GOLD PLAN",
+        "EB*R*IND*#{REQUESTED_SERVICE}*HM*PRIMARY PLAN",
+        "NM1*PR*2*EXAMPLE OTHER PAYER*****PI*PAYER002"
+      )
+    end
+
+    def active_status_without_plan_dates
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0013",
+        "EB*1*IND*#{REQUESTED_SERVICE}*HM*EXAMPLE GOLD PLAN"
+      )
+    end
+
+    def plan_begin_only
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0014",
+        "DTP*346*D8*20260101",
+        "EB*1*IND*#{REQUESTED_SERVICE}*HM*EXAMPLE BEGIN ONLY PLAN"
+      )
+    end
+
+    def plan_begin_after_date_of_service
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0015",
+        "DTP*346*D8*20260701",
+        "EB*1*IND*#{REQUESTED_SERVICE}*HM*EXAMPLE FUTURE BEGIN PLAN"
+      )
+    end
+
+    def invalid_member_with_conflicting_active_status
+      wrap(
+        "AAA*N**72",
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0016",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+      )
+    end
+
+  end
+
+  def parse(source, service_type_code: SERVICE_TYPE, date_of_service: DATE_OF_SERVICE)
+    Corvid::Rcm::Edi271Reader.new(source).parse(
+      service_type_code: service_type_code,
+      date_of_service: date_of_service
+    )
+  end
+
+  def test_active_with_benefits_extracts_member_group_plan_and_amounts
+    response = parse(Documents.active_with_benefits)
+
+    assert response.active?
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+    assert_equal "MBR0001", response.member_identifier
+    assert_equal "GRP0001", response.group_number
+    assert_equal "EXAMPLE GOLD PLAN", response.plan_name
+    assert_equal Date.new(2026, 1, 1), response.coverage_start
+    assert_equal Date.new(2026, 12, 31), response.coverage_end
+    assert_equal BigDecimal("25"), response.copay
+    assert_equal BigDecimal("500"), response.deductible
+    assert_equal BigDecimal("0.2"), response.coinsurance
+    assert_equal BigDecimal("2000"), response.oop_max
+    assert_includes response.insurance_types, "HM"
+
+    detail = response.service_type_details[SERVICE_TYPE]
+    assert_equal BigDecimal("25"), detail[:copay]
+    assert_equal BigDecimal("0.2"), detail[:coinsurance]
+
+    refute_empty response.benefits
+    copay_rows = response.benefits.select { |row| row[:info_code] == "B" }
+    assert_equal 1, copay_rows.size
+    assert_equal BigDecimal("25"), copay_rows.first[:amount]
+    assert_nil copay_rows.first[:percent]
+    assert_equal "Y", copay_rows.first[:in_network]
+
+    coinsurance_rows = response.benefits.select { |row| row[:info_code] == "A" }
+    assert_equal 1, coinsurance_rows.size
+    assert_nil coinsurance_rows.first[:amount]
+    assert_equal BigDecimal("0.2"), coinsurance_rows.first[:percent]
+    assert_equal "Y", coinsurance_rows.first[:in_network]
+  end
+
+  def test_inactive_coverage_is_explicitly_false
+    response = parse(Documents.inactive)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_nil response.copay
+  end
+
+  def test_inactive_status_without_plan_dates_stays_determined_inactive
+    response = parse(Documents.inactive)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+  end
+
+  def test_active_status_without_plan_dates_is_undetermined
+    response = parse(Documents.active_status_without_plan_dates)
+
+    refute response.active?
+    assert_nil response.active
+    assert_equal :no_plan_dates, response.reason
+    assert_nil response.copay
+  end
+
+  def test_plan_with_only_begin_date_is_active_when_date_of_service_on_or_after
+    response = parse(Documents.plan_begin_only)
+
+    assert response.active?
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+    assert_equal Date.new(2026, 1, 1), response.coverage_start
+    assert_nil response.coverage_end
+  end
+
+  def test_plan_with_only_begin_date_is_undetermined_when_date_of_service_before_begin
+    response = parse(Documents.plan_begin_after_date_of_service)
+
+    refute response.active?
+    assert_equal :date_of_service_outside_plan_dates, response.reason
+    assert_nil response.copay
+  end
+
+  def test_aaa_rejection_never_reads_as_active_even_with_active_status_eb
+    response = parse(Documents.invalid_member_with_conflicting_active_status)
+
+    refute response.active?
+    refute_equal true, response.active
+    assert_equal :invalid_member_id, response.reason
+  end
+
+  def test_aaa_invalid_member_id
+    response = parse(Documents.invalid_member_aaa)
+
+    refute response.active?
+    assert_equal :invalid_member_id, response.reason
+    assert_nil response.member_identifier
+  end
+
+  def test_aaa_payer_unavailable
+    response = parse(Documents.payer_unavailable_aaa)
+    assert_equal :payer_unavailable, response.reason
+  end
+
+  def test_aaa_subscriber_not_found
+    response = parse(Documents.subscriber_not_found_aaa)
+    assert_equal :subscriber_not_found, response.reason
+  end
+
+  def test_aaa_other_reject_reason
+    response = parse(Documents.request_rejected_aaa)
+    assert_equal :request_rejected, response.reason
+  end
+
+  def test_pending_codes_are_undetermined
+    %w[5 7 8].each do |code|
+      body = Documents.wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0010",
+        "EB*#{code}*IND*#{Documents::REQUESTED_SERVICE}"
+      )
+      response = parse(body)
+      refute response.active?
+      assert_equal :pending_investigation, response.reason
+      assert_nil response.copay
+    end
+  end
+
+  def test_conflicting_active_and_inactive_is_undetermined
+    response = parse(Documents.conflicting_status)
+
+    refute response.active?
+    assert_equal :conflicting_status, response.reason
+    assert_nil response.copay
+  end
+
+  def test_no_status_eb_for_requested_service_type_is_undetermined
+    response = parse(Documents.no_status_for_requested_service)
+
+    refute response.active?
+    assert_equal :no_status, response.reason
+  end
+
+  def test_date_of_service_outside_plan_dates_is_undetermined
+    response = parse(Documents.date_of_service_outside_plan)
+
+    refute response.active?
+    assert_equal :date_of_service_outside_plan_dates, response.reason
+    assert_nil response.copay
+  end
+
+  def test_ambiguous_benefit_amounts_surface_as_nil_at_top_level
+    response = parse(Documents.ambiguous_copay)
+
+    assert response.active?
+    assert_nil response.copay
+    assert_equal 2, response.benefits.count { |row| row[:info_code] == "B" }
+  end
+
+  def test_eb03_repetition_separator_applies_both_service_types
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0011",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30^#{Documents::REQUESTED_SERVICE}*HM*EXAMPLE GOLD PLAN"
+    )
+    response = parse(body, service_type_code: SERVICE_TYPE)
+    assert response.active?
+  end
+
+  def test_status_applies_when_eb03_includes_health_benefit_plan_30
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0012",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+    )
+    response = parse(body, service_type_code: SERVICE_TYPE)
+    assert response.active?
+  end
+
+  def test_dual_eligible_when_medicare_and_medicaid_types_present
+    response = parse(Documents.dual_eligible)
+
+    assert response.active?
+    assert response.dual_eligible?
+    assert_includes response.insurance_types, "MA"
+    assert_includes response.insurance_types, "MC"
+  end
+
+  def test_coordination_of_benefits_from_eb_r_and_following_nm1_pr
+    response = parse(Documents.coordination_of_benefits)
+
+    assert response.coordination_of_benefits?
+    assert_equal 1, response.other_payers.size
+    assert_equal "HM", response.other_payers.first[:insurance_type]
+    assert_equal "EXAMPLE OTHER PAYER", response.other_payers.first[:name]
+  end
+
+  def test_read_parses_from_a_file_path
+    path = File.join(Dir.mktmpdir, "eligibility.271")
+    File.write(path, Documents.active_with_benefits)
+    response = Corvid::Rcm::Edi271Reader.read(
+      path,
+      service_type_code: SERVICE_TYPE,
+      date_of_service: DATE_OF_SERVICE
+    )
+    assert response.active?
+  ensure
+    File.delete(path) if defined?(path) && path && File.exist?(path)
+  end
+
+  def test_member_identifier_is_kept_and_subscriber_names_never_appear
+    response = parse(Documents.active_with_benefits)
+    inspected = response.inspect
+
+    assert_equal "MBR0001", response.member_identifier
+    refute_includes inspected, "EXAMPLEPATIENT"
+    refute_includes inspected, "ALPHA"
+  end
+
+  # -- parse errors (mirror 835 envelope guards) ------------------------------
+
+  def test_raises_when_there_are_no_segments
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse("")
+    end
+  end
+
+  def test_raises_when_there_is_no_st_header
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse("EB*1*IND*30~")
+    end
+  end
+
+  def test_raises_when_st01_is_not_271
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse("ST*835*0001~SE*1*0001~")
+    end
+  end
+
+  def test_raises_on_more_than_one_st_transaction
+    source = Documents.active_with_benefits.sub("SE*", "ST*271*0002~SE*")
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse(source)
+    end
+  end
+
+  def test_raises_when_se01_segment_count_is_wrong
+    source = Documents.active_with_benefits.sub(/SE\*\d+\*/, "SE*99*")
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    assert_match(/SE01/, error.message)
+  end
+
+  def test_raises_when_a_transaction_segment_appears_outside_st_se
+    source = "EB*1*IND*30~#{Documents.active_with_benefits}"
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    assert_match(/outside the ST\/SE transaction/, error.message)
+  end
+
+  def test_raises_when_se_trailer_is_missing
+    source = Documents.active_with_benefits.sub(/SE\*.*~/, "")
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    assert_match(/SE/, error.message)
+  end
+end

@@ -97,6 +97,12 @@ class Corvid::Adapters::AdapterContractSuiteTest < Minitest::Test
     end
   end
 
+  class No271EligibilityAdapter < Corvid::Adapters::MockAdapter
+    def check_eligibility(**)
+      raise NotImplementedError, "#{self.class}#check_eligibility not implemented"
+    end
+  end
+
   # A source that cannot answer clinical reads returns nil (base.rb).
   class UnknownClinicalReadsAdapter < Corvid::Adapters::MockAdapter
     def get_conditions(_patient_identifier)
@@ -173,6 +179,15 @@ class Corvid::Adapters::AdapterContractSuiteTest < Minitest::Test
 
     run_contract(probe, :verify_eligibility)
     run_contract(probe, :check_eligibility_detailed)
+  end
+
+  def test_suite_accepts_check_eligibility_listed_as_unsupported
+    probe = probe_for(No271EligibilityAdapter)
+    probe.define_singleton_method(:contract_unsupported) do
+      { check_eligibility: "no 270/271 exchange in this probe" }
+    end
+
+    run_contract(probe, :check_eligibility)
   end
 
   def test_suite_accepts_nil_conditions_and_medications_as_unknown

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require "date"
 require "corvid/adapters/base"
+require "corvid/rcm"
 require "corvid/value_objects"
 
 # Shared behavior contract for Corvid::Adapters::Base implementations.
@@ -102,6 +104,7 @@ module AdapterContractTests
 
   UNKNOWN_IDENTIFIER_RULES = {
     check_claim_status: "unknown claim identifier yields nil status hash",
+    check_eligibility: "unknown patient or payer must not return active: true",
     check_eligibility_detailed: "unknown patient or payer must not return eligible: true",
     dereference: "unknown token yields nil",
     dereference_many: "unknown tokens omitted or empty batch yields {}",
@@ -132,8 +135,22 @@ module AdapterContractTests
     verify_tribal_enrollment: "unknown patient is enrolled nil (undetermined), never :verified confidence"
   }.freeze
 
+  CHECK_ELIGIBILITY_SERVICE_TYPE = "98"
+  CHECK_ELIGIBILITY_DATE_OF_SERVICE = Date.new(2026, 6, 15)
+
   CONTRACT_CALLS = {
     check_claim_status: ->(seed) { [ [ seed[:claim_identifier] ], {} ] },
+    check_eligibility: lambda do |seed|
+      [
+        [],
+        {
+          patient_identifier: seed[:patient_identifier],
+          payer_identifier: seed[:payer_identifier],
+          service_type_code: CHECK_ELIGIBILITY_SERVICE_TYPE,
+          date_of_service: CHECK_ELIGIBILITY_DATE_OF_SERVICE
+        }
+      ]
+    end,
     check_eligibility_detailed: lambda do |seed|
       [ [ seed[:patient_identifier], seed[:payer_identifier] ], {} ]
     end,
@@ -385,6 +402,8 @@ module AdapterContractTests
         assert_billing_mutation_fail_closed(result, id_key: :payment_identifier)
       when :check_claim_status
         assert_check_claim_status_fail_closed(result)
+      when :check_eligibility
+        assert_check_eligibility_unknown(result)
       when :check_eligibility_detailed
         assert_eligibility_detailed_unknown(result)
       when :search_payers
@@ -430,6 +449,9 @@ module AdapterContractTests
         assert_open_struct_success(result, method_name)
       when :refund_payment
         assert_refund_success(result)
+      when :check_eligibility
+        assert result.active?,
+               "check_eligibility(seeded patient, seeded payer) must return active coverage"
       when :check_eligibility_detailed
         assert_equal true, result[:eligible],
                      "check_eligibility_detailed(seeded patient, seeded payer) must return eligible: true"
@@ -606,6 +628,14 @@ module AdapterContractTests
       when :verify_eligibility
         assert_coverage_resource_type_guards(seed)
         assert_verify_eligibility_answer_as_of_policy(seed)
+      when :check_eligibility
+        wrong_payer = adapter.check_eligibility(
+          patient_identifier: seed[:patient_identifier],
+          payer_identifier: seed[:unknown_payer_identifier],
+          service_type_code: CHECK_ELIGIBILITY_SERVICE_TYPE,
+          date_of_service: CHECK_ELIGIBILITY_DATE_OF_SERVICE
+        )
+        assert_check_eligibility_unknown(wrong_payer)
       when :check_eligibility_detailed
         wrong_payer = adapter.check_eligibility_detailed(
           seed[:patient_identifier],
@@ -848,6 +878,14 @@ module AdapterContractTests
       when :verify_eligibility
         result = adapter.verify_eligibility(seed[:unknown_patient_identifier], seed[:coverage_resource_type])
         assert_verify_eligibility_unknown(result)
+      when :check_eligibility
+        result = adapter.check_eligibility(
+          patient_identifier: seed[:unknown_patient_identifier],
+          payer_identifier: seed[:payer_identifier],
+          service_type_code: CHECK_ELIGIBILITY_SERVICE_TYPE,
+          date_of_service: CHECK_ELIGIBILITY_DATE_OF_SERVICE
+        )
+        assert_check_eligibility_unknown(result)
       when :check_eligibility_detailed
         result = adapter.check_eligibility_detailed(seed[:unknown_patient_identifier], seed[:payer_identifier])
         assert_eligibility_detailed_unknown(result)
@@ -899,11 +937,26 @@ module AdapterContractTests
       refute_equal true, result[:eligible], "verify_eligibility(unknown) must not return eligible: true"
     end
 
+    def assert_check_eligibility_unknown(result)
+      refute response_active_true?(response: result),
+             "check_eligibility(unknown) must not return active: true, got #{result.inspect}"
+    end
+
     def assert_eligibility_detailed_unknown(result)
       return if result.nil?
 
       assert_instance_of Hash, result
       refute_equal true, result[:eligible], "check_eligibility_detailed(unknown payer) must not return eligible: true"
+    end
+
+    def response_active_true?(response:)
+      if response.respond_to?(:active?)
+        response.active?
+      elsif response.is_a?(Hash)
+        response[:active] == true || response["active"] == true
+      else
+        false
+      end
     end
 
     def assert_tribal_enrollment_unknown(result)
@@ -986,6 +1039,8 @@ module AdapterContractTests
         assert_billing_mutation_shape(result, id_key: :claim_identifier)
       when :check_claim_status
         assert_check_claim_status_shape(result)
+      when :check_eligibility
+        assert_instance_of Corvid::Rcm::EligibilityResponse, result
       when :check_eligibility_detailed
         assert_keys(result, %i[eligible])
         assert_includes [ true, false ], result[:eligible]
