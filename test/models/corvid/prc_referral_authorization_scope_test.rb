@@ -1,0 +1,673 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+module Corvid
+  # Authorization scope on PrcReferral: columns, constraints, readers, and
+  # record_authorized_usage! (issue #211). Tests specify the decided contract;
+  # production implementation is not present yet.
+  class PrcReferralAuthorizationScopeTest < ActiveSupport::TestCase
+    TENANT = "tnt_authscope"
+    FACILITY = "fac_authscope"
+
+    setup do
+      Corvid.adapter.reset! if Corvid.adapter.respond_to?(:reset!)
+    end
+
+    test "AUTHORIZATION_TYPES lists prospective concurrent and retrospective" do
+      assert_equal %w[prospective concurrent retrospective], PrcReferral::AUTHORIZATION_TYPES
+    end
+
+    test "scoped columns default used counters to zero on a new authorized referral" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 5, authorized_amount_cents: 50_000)
+        assert_equal 0, referral.used_units
+        assert_equal 0, referral.used_amount_cents
+        assert_equal Money.from_cents(0, referral.currency_iso), referral.used_amount
+      end
+    end
+
+    # -- remaining_units / remaining_amount ------------------------------------
+
+    test "remaining_units is nil when authorized_units is nil" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: nil)
+        assert_nil referral.remaining_units
+      end
+    end
+
+    test "remaining_units subtracts used_units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 10, used_units: 3)
+        assert_equal 7, referral.remaining_units
+      end
+    end
+
+    test "remaining_amount is nil when authorized_amount is not recorded" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: nil)
+        assert_nil referral.remaining_amount
+      end
+    end
+
+    test "remaining_amount is exact cent arithmetic in referral currency" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_amount_cents: 100_000,
+          used_amount_cents: 33_333
+        )
+        assert_equal Money.from_cents(66_667, "USD"), referral.remaining_amount
+      end
+    end
+
+    # -- expiration readers ----------------------------------------------------
+
+    test "days_until_expiration is nil without authorized_through" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_through: nil)
+        assert_nil referral.days_until_expiration
+      end
+    end
+
+    test "days_until_expiration is authorized_through minus on" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-10 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_from: Date.new(2026, 6, 1),
+            authorized_through: Date.new(2026, 6, 20)
+          )
+          assert_equal 10, referral.days_until_expiration
+          assert_equal 5, referral.days_until_expiration(Date.new(2026, 6, 15))
+        end
+      end
+    end
+
+    test "days_until_expiration is negative once past authorized_through" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_through: Date.new(2026, 1, 1))
+        assert_operator referral.days_until_expiration(Date.new(2026, 6, 1)), :<, 0
+      end
+    end
+
+    test "expired? is false when authorized_through is absent" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_through: nil)
+        refute referral.expired?
+      end
+    end
+
+    test "expired? is false on the last valid day" do
+      with_tenant(TENANT) do
+        through = Date.new(2026, 6, 30)
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: through
+        )
+        refute referral.expired?(through)
+      end
+    end
+
+    test "expired? is true the day after authorized_through" do
+      with_tenant(TENANT) do
+        through = Date.new(2026, 6, 30)
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: through
+        )
+        assert referral.expired?(through + 1)
+      end
+    end
+
+    test "units_exhausted? is false when authorized_units is nil" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: nil, used_units: 0)
+        refute referral.units_exhausted?
+      end
+    end
+
+    test "units_exhausted? is true when used_units reaches authorized_units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 4, used_units: 4)
+        assert referral.units_exhausted?
+      end
+    end
+
+    # -- authorization_validity --------------------------------------------------
+
+    test "authorization_validity is undetermined when a date bound is missing" do
+      with_tenant(TENANT) do
+        missing_through = scoped_authorized_referral(authorized_through: nil)
+        assert_equal :undetermined, missing_through.authorization_validity
+
+        missing_from = scoped_authorized_referral(authorized_from: nil)
+        assert_equal :undetermined, missing_from.authorization_validity
+      end
+    end
+
+    test "authorization_validity is not_yet_valid before authorized_from" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-05-31 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_from: Date.new(2026, 6, 1),
+            authorized_through: Date.new(2026, 6, 30)
+          )
+          assert_equal :not_yet_valid, referral.authorization_validity
+        end
+      end
+    end
+
+    test "authorization_validity is valid on inclusive bounds" do
+      with_tenant(TENANT) do
+        from = Date.new(2026, 6, 1)
+        through = Date.new(2026, 6, 30)
+        referral = scoped_authorized_referral(authorized_from: from, authorized_through: through)
+        assert_equal :valid, referral.authorization_validity(from)
+        assert_equal :valid, referral.authorization_validity(through)
+      end
+    end
+
+    test "authorization_validity is expired after authorized_through" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: Date.new(2026, 6, 30)
+        )
+        assert_equal :expired, referral.authorization_validity(Date.new(2026, 7, 1))
+      end
+    end
+
+    # -- model validations -----------------------------------------------------
+
+    test "authorized_units rejects a non-integer string without casting" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_units = "12abc"
+        refute referral.valid?
+        assert referral.errors[:authorized_units].present?
+      end
+    end
+
+    test "authorized_units rejects a decimal string" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_units = "1.5"
+        refute referral.valid?
+        assert referral.errors[:authorized_units].present?
+      end
+    end
+
+    test "unparseable authorized_from makes the record invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_from = "not-a-date"
+        refute referral.valid?
+        assert referral.errors[:authorized_from].present?
+        refute_nil referral.authorized_from_before_type_cast
+      end
+    end
+
+    test "unparseable authorized_through makes the record invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_through = "2026-13-45"
+        refute referral.valid?
+        assert referral.errors[:authorized_through].present?
+      end
+    end
+
+    test "authorized_from after authorized_through is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 7, 1),
+          authorized_through: Date.new(2026, 6, 1)
+        )
+        refute referral.valid?
+        assert referral.errors[:authorized_from].present? || referral.errors[:authorized_through].present?
+      end
+    end
+
+    test "authorization_type outside AUTHORIZATION_TYPES is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorization_type: "retrospective")
+        referral.authorization_type = "open_ended"
+        refute referral.valid?
+        assert referral.errors[:authorization_type].present?
+      end
+    end
+
+    test "negative authorized_amount is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_amount = Money.from_cents(-1, "USD")
+        refute referral.valid?
+        assert referral.errors[:authorized_amount].present?
+      end
+    end
+
+    test "used_units greater than authorized_units is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 2, used_units: 3)
+        refute referral.valid?
+        assert referral.errors[:used_units].present?
+      end
+    end
+
+    test "used_units positive with nil authorized_units is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: nil, used_units: 1)
+        refute referral.valid?
+        assert referral.errors[:used_units].present?
+      end
+    end
+
+    test "used_amount greater than authorized_amount is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_amount_cents: 1_000,
+          used_amount_cents: 1_001
+        )
+        refute referral.valid?
+        assert referral.errors[:used_amount].present?
+      end
+    end
+
+    test "used_amount positive with nil authorized_amount is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: nil, used_amount_cents: 100)
+        refute referral.valid?
+        assert referral.errors[:used_amount].present?
+      end
+    end
+
+    # -- database check constraints --------------------------------------------
+
+    test "database rejects negative authorized_units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 1)
+        assert_db_check_violation { referral.update_columns(authorized_units: -1) }
+      end
+    end
+
+    test "database rejects negative used_units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        assert_db_check_violation { referral.update_columns(used_units: -1) }
+      end
+    end
+
+    test "database rejects negative authorized_amount_cents" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100)
+        assert_db_check_violation { referral.update_columns(authorized_amount_cents: -1) }
+      end
+    end
+
+    test "database rejects negative used_amount_cents" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        assert_db_check_violation { referral.update_columns(used_amount_cents: -1) }
+      end
+    end
+
+    test "database rejects used_units above authorized_units when capped" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 2, used_units: 0)
+        assert_db_check_violation { referral.update_columns(used_units: 3) }
+      end
+    end
+
+    test "database rejects used_units when authorized_units is null" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: nil, used_units: 0)
+        assert_db_check_violation { referral.update_columns(used_units: 1) }
+      end
+    end
+
+    test "database rejects used_amount_cents above authorized_amount_cents when capped" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 500, used_amount_cents: 0)
+        assert_db_check_violation { referral.update_columns(used_amount_cents: 501) }
+      end
+    end
+
+    test "database rejects used_amount_cents when authorized_amount_cents is null" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: nil, used_amount_cents: 0)
+        assert_db_check_violation { referral.update_columns(used_amount_cents: 1) }
+      end
+    end
+
+    test "database rejects authorized_from after authorized_through" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 2, 1),
+          authorized_through: Date.new(2026, 1, 31)
+        )
+        assert_db_check_violation do
+          referral.update_columns(
+            authorized_from: Date.new(2026, 3, 1),
+            authorized_through: Date.new(2026, 2, 1)
+          )
+        end
+      end
+    end
+
+    test "database rejects authorization_type outside allowed values" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorization_type: "prospective")
+        assert_db_check_violation { referral.update_columns(authorization_type: "invalid_type") }
+      end
+    end
+
+    # -- record_authorized_usage! success paths --------------------------------
+
+    test "record_authorized_usage! increments used_units and returns the referral" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 5, used_units: 1)
+          result = referral.record_authorized_usage!(units: 2)
+          assert_same referral, result
+          referral.reload
+          assert_equal 3, referral.used_units
+        end
+      end
+    end
+
+    test "record_authorized_usage! increments used_amount when amount is given" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_amount_cents: 10_000,
+            used_amount_cents: 1_000
+          )
+          draw = Money.from_cents(2_500, referral.currency_iso)
+          referral.record_authorized_usage!(units: 0, amount: draw)
+          referral.reload
+          assert_equal 3_500, referral.used_amount_cents
+        end
+      end
+    end
+
+    test "record_authorized_usage! allows drawing the exact remaining balance then refuses further units" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 1, used_units: 0)
+          referral.record_authorized_usage!(units: 1)
+          assert referral.reload.units_exhausted?
+
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 1) }
+          assert_equal :insufficient_units, error.reason
+          assert_equal 1, referral.reload.used_units
+        end
+      end
+    end
+
+    # -- record_authorized_usage! refusals (ordered contract) ------------------
+
+    test "record_authorized_usage! refuses when referral is not authorized" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 3)
+          referral.update_column(:status, "draft")
+          referral.reload
+
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 1) }
+          assert_equal :not_authorized, error.reason
+          assert_equal 0, referral.reload.used_units
+        end
+      end
+    end
+
+    test "record_authorized_usage! refuses validity_undetermined when a date is missing" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_through: nil, authorized_units: 2)
+        error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 1) }
+        assert_equal :validity_undetermined, error.reason
+        assert_equal 0, referral.reload.used_units
+      end
+    end
+
+    test "record_authorized_usage! refuses expired usage on the as-of date" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: Date.new(2026, 6, 30),
+          authorized_units: 5
+        )
+        error = assert_raises(PrcReferral::AuthorizationUsageRefused) do
+          referral.record_authorized_usage!(units: 1, on: Date.new(2026, 7, 1))
+        end
+        assert_equal :expired, error.reason
+      end
+    end
+
+    test "record_authorized_usage! refuses not_yet_valid usage on the as-of date" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2026, 6, 1),
+          authorized_through: Date.new(2026, 6, 30),
+          authorized_units: 5
+        )
+        error = assert_raises(PrcReferral::AuthorizationUsageRefused) do
+          referral.record_authorized_usage!(units: 1, on: Date.new(2026, 5, 15))
+        end
+        assert_equal :not_yet_valid, error.reason
+      end
+    end
+
+    test "record_authorized_usage! refuses units when authorized_units is undetermined" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: nil)
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 1) }
+          assert_equal :units_undetermined, error.reason
+        end
+      end
+    end
+
+    test "record_authorized_usage! refuses units above remaining" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 2, used_units: 1)
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 2) }
+          assert_equal :insufficient_units, error.reason
+          assert_equal 1, referral.reload.used_units
+        end
+      end
+    end
+
+    test "record_authorized_usage! refuses amount when authorized_amount is undetermined" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: nil)
+          draw = Money.from_cents(100, referral.currency_iso)
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 0, amount: draw) }
+          assert_equal :amount_undetermined, error.reason
+        end
+      end
+    end
+
+    test "record_authorized_usage! refuses amount above remaining" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_amount_cents: 5_000,
+            used_amount_cents: 4_000
+          )
+          draw = Money.from_cents(2_000, referral.currency_iso)
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 0, amount: draw) }
+          assert_equal :insufficient_amount, error.reason
+          assert_equal 4_000, referral.reload.used_amount_cents
+        end
+      end
+    end
+
+    test "record_authorized_usage! is all-or-nothing when amount is refused" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_units: 5,
+            used_units: 0,
+            authorized_amount_cents: 1_000,
+            used_amount_cents: 0
+          )
+          too_much = Money.from_cents(1_500, referral.currency_iso)
+          assert_raises(PrcReferral::AuthorizationUsageRefused) { referral.record_authorized_usage!(units: 1, amount: too_much) }
+          referral.reload
+          assert_equal 0, referral.used_units
+          assert_equal 0, referral.used_amount_cents
+        end
+      end
+    end
+
+  # -- record_authorized_usage! argument errors --------------------------------
+
+    test "record_authorized_usage! raises ArgumentError for non-integer units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 2)
+        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 1.5) }
+        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: "2") }
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError for negative units" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 2)
+        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: -1) }
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError when amount is not Money" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0, amount: 100) }
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError for negative amount" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+        assert_raises(ArgumentError) do
+          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(-1, "USD"))
+        end
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError for amount in a different currency" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 1_000, currency_iso: "USD")
+        assert_raises(ArgumentError) do
+          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(100, "CAD"))
+        end
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError when nothing would be recorded" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 2, authorized_amount_cents: 1_000)
+        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0) }
+        assert_raises(ArgumentError) do
+          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(0, referral.currency_iso))
+        end
+      end
+    end
+
+    private
+
+    def scoped_authorized_referral(**attrs)
+      referral = referral_in(:authorized)
+      currency = attrs.delete(:currency_iso)
+      referral.currency_iso = currency if currency
+
+      defaults = {
+        authorized_from: Date.new(2026, 6, 1),
+        authorized_through: Date.new(2026, 6, 30),
+        authorized_units: 10,
+        used_units: 0,
+        authorized_amount_cents: 100_000,
+        used_amount_cents: 0,
+        authorization_type: "prospective"
+      }
+      referral.assign_attributes(defaults.merge(attrs))
+      referral.save!
+      referral
+    end
+
+    def assert_db_check_violation
+      raised = assert_raises(ActiveRecord::StatementInvalid) do
+        PrcReferral.transaction(requires_new: true) { yield }
+      end
+      assert_match(/check constraint|violates check constraint/i, raised.message)
+    end
+
+    def create_referral
+      kase = Case.create!(patient_identifier: "pt_authscope", facility_identifier: FACILITY)
+      PrcReferral.create!(
+        case: kase,
+        referral_identifier: "ref-authscope-#{SecureRandom.hex(3)}",
+        facility_identifier: FACILITY,
+        estimated_cost: 5_000
+      )
+    end
+
+    def referral_in(target)
+      r = create_referral
+      seed_adapter(r)
+      return r if target == :draft
+
+      r.submit!
+      return r if target == :submitted
+
+      r.begin_eligibility_review!
+      return r if target == :eligibility_review
+
+      complete_non_approval_checklist!(r)
+      r.request_management_approval!
+      return r if target == :management_approval
+
+      r.pending_approval_by = "pr_mgr_auth"
+      r.approve_management!
+      return r if target == :alternate_resource_review
+
+      exhaust_alternate_resources!(r)
+      r.verify_alternate_resources!
+      return r if target == :priority_assignment
+
+      case target
+      when :authorized
+        exhaust_alternate_resources!(r)
+        r.complete_priority_assignment!
+        r
+      else
+        raise ArgumentError, "unknown target state: #{target}"
+      end
+    end
+
+    def complete_non_approval_checklist!(referral)
+      checklist = referral.eligibility_checklist || referral.create_eligibility_checklist!(
+        tenant_identifier: referral.tenant_identifier,
+        facility_identifier: referral.facility_identifier
+      )
+
+      checklist.verify_item!(:application_complete, by: "clerk_auth")
+      checklist.verify_item!(:identity_verified, source: "manual")
+      checklist.verify_item!(:insurance_verified, source: "manual")
+      checklist.verify_item!(:residency_verified, source: "manual")
+      checklist.verify_item!(:enrollment_verified, source: "manual")
+      checklist.verify_item!(:clinical_necessity_documented, source: "manual")
+    end
+
+    def seed_adapter(referral)
+      Corvid.adapter.add_referral(
+        referral.referral_identifier,
+        patient_identifier: "pt_authscope",
+        status: "pending",
+        estimated_cost: 5_000,
+        emergent: false,
+        urgent: false,
+        chs_approval_status: "P",
+        service_requested: "TEST"
+      )
+    end
+  end
+end
