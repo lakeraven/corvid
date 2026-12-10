@@ -20,6 +20,29 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
       (transaction + [ "SE*#{count}*0001" ]).join("~") + "~"
     end
 
+    # Fixed-width ISA (105 characters before the segment terminator), matching
+    # lib/corvid/rcm/fixtures/{835,271} envelopes.
+    def isa_segment(repetition_separator: "^")
+      segment = "ISA*00*          *00*          *ZZ*EXAMPLECLRHOUSE*ZZ*EXAMPLECLINIC  *260901*1200*" \
+                "#{repetition_separator}*00501*000000001*0*P*>"
+      raise "ISA fixture length drifted" unless segment.length == 105
+
+      segment
+    end
+
+    def wrap_envelope(*body_segments, repetition_separator: "^")
+      transaction_segments = [ "ST*271*0001" ] + body_segments
+      count = transaction_segments.size + 1
+      transaction_segments << "SE*#{count}*0001"
+      [
+        isa_segment(repetition_separator: repetition_separator),
+        "GS*HB*EXAMPLECLRHOUSE*EXAMPLECLINIC*20260901*1200*1*X*005010X279A1",
+        *transaction_segments,
+        "GE*1*1",
+        "IEA*1*000000001"
+      ].join("~") + "~"
+    end
+
     def active_with_benefits
       wrap(
         "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
@@ -764,6 +787,176 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     )
     error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body.dup.force_encoding("ASCII-8BIT")) }
     assert_instance_of Corvid::Rcm::Edi271Reader::ParseError, error
+  end
+
+  # -- spec seat amendment 4 (gate round 2) ------------------------------------
+
+  def active_requested_service_plan_base(*extra_eb_rows)
+    Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN",
+      *extra_eb_rows
+    )
+  end
+
+  %w[I V U E].each do |info_code|
+    define_method(:"test_restricting_eb_#{info_code}_blank_eb03_blocks_active_requested_service") do
+      body = active_requested_service_plan_base("EB*#{info_code}*IND**MC")
+      response = parse(body)
+
+      refute response.active?
+      assert_equal :service_type_not_confirmed, response.reason
+    end
+
+    define_method(:"test_restricting_eb_#{info_code}_health_plan_30_blocks_active_requested_service") do
+      body = active_requested_service_plan_base("EB*#{info_code}*IND*30")
+      response = parse(body)
+
+      refute response.active?
+      assert_equal :service_type_not_confirmed, response.reason
+    end
+  end
+
+  def test_isa11_must_be_caret_when_isa_present_wrong_repetition_separator_raises
+    body = Documents.wrap_envelope(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN",
+      "EB*6*IND*#{SERVICE_TYPE}|35",
+      repetition_separator: "|"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_valid_isa_envelope_with_active_document_stays_active
+    body = Documents.wrap_envelope(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "REF*6P*GRP0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30^#{SERVICE_TYPE}*HM*EXAMPLE GOLD PLAN",
+      "EB*B*IND*#{SERVICE_TYPE}****25*****Y"
+    )
+    response = parse(body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  def test_inactive_status_with_plan_end_covering_date_of_service_is_conflicting_status
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0045",
+      "EB*6*IND*30",
+      "DTP*347*D8*20260630"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :conflicting_status, response.reason
+  end
+
+  def test_inactive_status_for_requested_service_with_subscriber_plan_dates_is_conflicting_status
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0046",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*6*IND*#{SERVICE_TYPE}"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :conflicting_status, response.reason
+  end
+
+  def test_inactive_status_with_plan_dates_excluding_date_of_service_stays_inactive
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0047",
+      "DTP*291*RD8*20250101-20251231",
+      "EB*6*IND*#{SERVICE_TYPE}"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+  end
+
+  def test_second_se_trailer_raises_parse_error
+    transaction = Documents.active_with_benefits.chomp("~").split("~")
+    first_se_index = transaction.index { |segment| segment.start_with?("SE*") }
+    through_first_se = transaction[0..first_se_index]
+    second_se_count = through_first_se.size + 2
+    source = (through_first_se + [ "MSG*X", "SE*#{second_se_count}*0001" ]).join("~") + "~"
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+  end
+
+  def test_lowercase_aaa_segment_id_raises_parse_error
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0048",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN",
+      "aaa*N**72"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_lowercase_eb_segment_id_raises_parse_error
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0049",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN",
+      "eb*6*IND*#{SERVICE_TYPE}"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_eb_segment_id_with_trailing_space_raises_parse_error
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0050",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN",
+      "EB *6*IND*#{SERVICE_TYPE}"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(body) }
+  end
+
+  def test_ins_not_subscriber_indicator_makes_ambiguous_subscriber
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0051",
+      "INS*N*19",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :ambiguous_subscriber, response.reason
+  end
+
+  def test_ins_non_self_relationship_makes_ambiguous_subscriber
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0052",
+      "INS*Y*19",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    refute response.active?
+    assert_equal :ambiguous_subscriber, response.reason
+  end
+
+  def test_ins_self_subscriber_relationship_keeps_active_coverage
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0053",
+      "INS*Y*18",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*HM*EXAMPLE PLAN"
+    )
+    response = parse(body)
+
+    assert response.active?
+    assert_nil response.reason
   end
 
   private
