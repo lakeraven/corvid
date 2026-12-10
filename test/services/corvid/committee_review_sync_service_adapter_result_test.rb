@@ -8,6 +8,7 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
 
   class ConfigurableAdapter
     attr_accessor :update_referral_return, :update_referral_raise
+    attr_reader :calls
 
     def initialize(return_value: true)
       @update_referral_return = return_value
@@ -166,7 +167,22 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
     end
   end
 
-  test "sync_decision failure logs warning with code and no synthetic marker" do
+  test "sync_decision exception failure logs warning with code and no synthetic marker" do
+    with_tenant(TENANT) do
+      review = create_denied_review
+      fake = ConfigurableAdapter.new
+      fake.update_referral_raise = RuntimeError.new("sync failed #{SYNTHETIC_MARKER}")
+      service = Corvid::CommitteeReviewSyncService.new(adapter: fake)
+
+      service.sync_decision(review)
+
+      log = @log_output.string
+      assert_match(/exception/, log)
+      refute_includes log, SYNTHETIC_MARKER
+    end
+  end
+
+  test "sync_decision rejected false path logs warning with code and no synthetic marker" do
     with_tenant(TENANT) do
       review = create_denied_review
       fake = ConfigurableAdapter.new(return_value: false)
@@ -177,6 +193,26 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
       log = @log_output.string
       assert_match(/rejected/, log)
       refute_includes log, SYNTHETIC_MARKER
+    end
+  end
+
+  test "sync_decision adapter exception result sanitizes error and log message" do
+    with_tenant(TENANT) do
+      review = create_denied_review
+      fake = ConfigurableAdapter.new(
+        return_value: Corvid::AdapterResult.failure(
+          code: :exception,
+          message: "raw #{SYNTHETIC_MARKER}",
+          context: { note: "x" }
+        )
+      )
+      service = Corvid::CommitteeReviewSyncService.new(adapter: fake)
+
+      result = service.sync_decision(review)
+
+      refute result[:success]
+      refute_includes result[:error].to_s, SYNTHETIC_MARKER
+      refute_includes @log_output.string, SYNTHETIC_MARKER
     end
   end
 
@@ -209,6 +245,11 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
       refute result[:backend_synced]
       assert result[:sync_pending]
       refute result[:success]
+      assert_equal true, result[:referral_updated]
+      assert_equal 1, fake.calls.size
+      update_call = fake.calls.find { |entry| entry.first == :update_referral }
+      assert update_call
+      assert update_call[2].key?(:committee_decision)
     end
   end
 
