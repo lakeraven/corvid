@@ -152,6 +152,44 @@ module Corvid
       end
     end
 
+    test "PrcReferral deny_exception_review! routes mark_denied through ReferralWorkflow from exception_review" do
+      with_tenant(TENANT) do
+        referral = referral_in_exception_review
+
+        with_workflow_fire_recording do |fire_calls|
+          referral.deny_exception_review!(
+            rationale: "Synthetic rationale",
+            denied_by: "usr_wf_reviewer"
+          )
+
+          assert_equal "denied", referral.reload.status
+          assert_equal [ :mark_denied ], fire_calls
+        end
+      end
+    end
+
+    test "PrcReferral deny_exception_review! does not route mark_denied when transition not allowed" do
+      with_tenant(TENANT) do
+        referral = create_referral_record
+        assert_equal "draft", referral.status
+
+        with_workflow_fire_recording do |fire_calls|
+          referral.deny_exception_review!(
+            rationale: "Synthetic rationale",
+            denied_by: "usr_wf_reviewer"
+          )
+
+          referral.reload
+          assert_equal "draft", referral.status
+          refute referral.exception_approved?
+          assert referral.exception_rationale_token.present?
+          assert_not_nil referral.exception_reviewed_at
+          assert_equal "usr_wf_reviewer", referral.exception_reviewed_by_identifier
+          assert_empty fire_calls
+        end
+      end
+    end
+
     test "eligibility checklist change after management approval routes return_to_eligibility_review" do
       with_tenant(TENANT) do
         referral = referral_in_alternate_resource_review
@@ -251,6 +289,20 @@ module Corvid
       referral.update!(flagged_for_review: true)
       assert referral.complete_priority_assignment!
       assert_equal "committee_review", referral.status
+      referral
+    end
+
+    def referral_in_exception_review
+      referral = create_referral_record(
+        emergency_flag: true,
+        notification_date: 100.hours.ago,
+        status: "exception_review"
+      )
+      referral.document_late_notification!(
+        reason: "Synthetic late notification reason",
+        documented_by: "usr_wf_documenter"
+      )
+      assert_equal "exception_review", referral.reload.status
       referral
     end
 

@@ -63,6 +63,25 @@ module Corvid
       end
     end
 
+    test "fire! and can_fire? ArgumentError omits record inspect when referral passed as event" do
+      with_tenant(TENANT) do
+        referral = create_referral_record
+        referral_identifier = referral.referral_identifier
+        workflow = ReferralWorkflow.new(referral)
+
+        %i[fire! can_fire?].each do |method|
+          error = assert_raises(ArgumentError) { workflow.public_send(method, referral) }
+          message = error.message
+          refute_includes message, referral_identifier
+          refute_includes message, "#<Corvid::PrcReferral"
+          assert_includes message, "Corvid::PrcReferral"
+        end
+
+        destroy_error = assert_raises(ArgumentError) { workflow.fire!(:destroy) }
+        assert_includes destroy_error.message, "destroy"
+      end
+    end
+
     # -- characterization: submit --------------------------------------------
 
     test "fire! submit from draft transitions to submitted" do
