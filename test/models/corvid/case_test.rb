@@ -271,4 +271,135 @@ class Corvid::CaseTest < ActiveSupport::TestCase
     assert_includes patients, "pt_us_a"
     assert_includes patients, "pt_us_b"
   end
+
+  # -- patient(adapter:) and display_name(adapter:) injection (#264) --------
+
+  class RecordingPatientAdapter
+    attr_reader :calls
+
+    def initialize(return_value)
+      @return_value = return_value
+      @calls = []
+    end
+
+    def find_patient(patient_identifier)
+      @calls << [ :find_patient, patient_identifier ]
+      @return_value
+    end
+  end
+
+  test "patient(adapter:) routes find_patient through the injected adapter" do
+    patient_ref = Corvid::PatientReference.new(
+      identifier: "pt_case_inj", display_name: "SYN,INJECTED", dob: nil, sex: nil, ssn_last4: nil
+    )
+    injected = RecordingPatientAdapter.new(patient_ref)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_case_inj")
+
+        assert_equal patient_ref, kase.patient(adapter: injected)
+        assert_equal [ [ :find_patient, "pt_case_inj" ] ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "patient memoization is scoped per adapter, not shared across adapters" do
+    ref_a = Corvid::PatientReference.new(
+      identifier: "pt_memo", display_name: "SYN,ADAPTER A", dob: nil, sex: nil, ssn_last4: nil
+    )
+    ref_b = Corvid::PatientReference.new(
+      identifier: "pt_memo", display_name: "SYN,ADAPTER B", dob: nil, sex: nil, ssn_last4: nil
+    )
+    adapter_a = RecordingPatientAdapter.new(ref_a)
+    adapter_b = RecordingPatientAdapter.new(ref_b)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_memo")
+
+        assert_equal ref_a, kase.patient(adapter: adapter_a)
+        assert_equal ref_b, kase.patient(adapter: adapter_b),
+                     "second adapter must win; memoization must not leak across adapters"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "patient(adapter:) memoizes per adapter instance" do
+    ref = Corvid::PatientReference.new(
+      identifier: "pt_once", display_name: "SYN,ONCE", dob: nil, sex: nil, ssn_last4: nil
+    )
+    injected = RecordingPatientAdapter.new(ref)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_once")
+
+        kase.patient(adapter: injected)
+        kase.patient(adapter: injected)
+        assert_equal 1, injected.calls.size,
+                     "find_patient should run once per adapter instance when memoized"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "display_name(adapter:) resolves through the injected adapter" do
+    patient_ref = Corvid::PatientReference.new(
+      identifier: "pt_disp_inj", display_name: "SYN,DISPLAY INJ", dob: nil, sex: nil, ssn_last4: nil
+    )
+    injected = RecordingPatientAdapter.new(patient_ref)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_disp_inj")
+
+        assert_equal "SYN,DISPLAY INJ", kase.display_name(adapter: injected)
+        assert_equal [ [ :find_patient, "pt_disp_inj" ] ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "display_name(adapter:) returns Unknown Patient when injected adapter finds no patient" do
+    injected = RecordingPatientAdapter.new(nil)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_disp_nil")
+
+        assert_equal "Unknown Patient", kase.display_name(adapter: injected)
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  def poison_global_adapter
+    Object.new.tap do |o|
+      def o.method_missing(name, *_a, **_kw)
+        flunk "Corvid.adapter (the global) was used unexpectedly: ##{name}"
+      end
+
+      def o.respond_to_missing?(_n, _p = false)
+        true
+      end
+    end
+  end
 end
