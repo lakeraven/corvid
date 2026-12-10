@@ -744,9 +744,10 @@ module Corvid
       )
     end
 
-    # The bang event has already saved the new status inside AASM's
-    # requires_new transaction (aasm 6 default). Store before update! so a
-    # StoreError skips this write and rolls that status change back.
+    # The reject_management! bang event runs this after-callback inside
+    # AASM's requires_new transaction, so a StoreError raised here rolls
+    # back the already-saved status. Storing before update! keeps the
+    # store failure from writing the rejection fields.
     def record_management_rejection
       attrs = {
         management_rejected_at: Time.current,
