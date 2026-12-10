@@ -41,19 +41,24 @@ module Corvid
     end
 
     def self.requires_committee_review?(referral)
-      threshold = referral.respond_to?(:committee_threshold) ? referral.committee_threshold : 50_000
+      threshold =
+        if referral.respond_to?(:committee_threshold)
+          referral.committee_threshold
+        else
+          CommitteeEligibilityPolicy::DEFAULT_THRESHOLD
+        end
       # estimated_cost is now a Money; coerce to BigDecimal-of-dollars for
       # comparison against the numeric threshold. Multi-currency thresholds
       # would belong on the tenant config alongside default_currency_iso —
       # not yet a real requirement.
       cost_dollars = referral.estimated_cost ? referral.estimated_cost.to_d : 0
-      priority = referral.medical_priority
 
-      return true if cost_dollars >= threshold
-      return true if priority.present? && priority >= 3
-      return true if referral.respond_to?(:flagged_for_review?) && referral.flagged_for_review?
-
-      false
+      CommitteeEligibilityPolicy.new(
+        cost: cost_dollars,
+        priority: referral.medical_priority,
+        flagged: referral.respond_to?(:flagged_for_review?) && referral.flagged_for_review?,
+        threshold: threshold
+      ).required?
     end
 
     def reviewer

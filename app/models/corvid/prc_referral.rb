@@ -235,16 +235,16 @@ module Corvid
       # Money's `>=` is currency-aware (raises across mismatched currencies);
       # the threshold is a numeric (USD-equivalent dollar amount) by
       # convention, so coerce Money → BigDecimal-of-dollars for comparison.
-      cost = service_request&.estimated_cost || estimated_cost
-      cost_dollars = cost.respond_to?(:to_d) ? cost.to_d : cost
-      priority = medical_priority
-      (cost_dollars.present? && cost_dollars >= committee_threshold) ||
-        (priority.present? && priority >= 3) ||
-        flagged_for_review?
+      CommitteeEligibilityPolicy.new(
+        cost: service_request&.estimated_cost || estimated_cost,
+        priority: medical_priority,
+        flagged: flagged_for_review?,
+        threshold: -> { committee_threshold }
+      ).required?
     end
 
     def committee_threshold
-      Corvid.adapter.get_site_params&.dig(:committee_threshold)&.to_d || 50_000
+      CommitteeEligibilityPolicy.site_threshold
     end
 
     # Transient attribute for the manager who approved. Set before
