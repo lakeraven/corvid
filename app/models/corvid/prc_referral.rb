@@ -423,28 +423,43 @@ module Corvid
       )
     end
 
-    # The rationale is stored first, then the referral is updated. That
-    # update and the determination share a savepoint, so a StoreError from
-    # the determination's "Denied" store rolls the referral update back.
+    # Both vault tokens are resolved before any database write, so a
+    # StoreError cannot roll a savepoint back after this instance's
+    # attributes were applied. The update and the denied determination
+    # then share a savepoint; the determination is recorded with the
+    # token stored for a denied outcome that has no reasons.
     # mark_denied stays outside that savepoint so its own transition
-    # transaction is unchanged.
+    # transaction is unchanged. A raise inside the savepoint leaves the
+    # in-memory record stale, so reload it and re-raise.
     def deny_exception_review!(rationale:, denied_by:)
-      transaction(requires_new: true) do
-        update!(
-          exception_approved: false,
-          exception_rationale_token: Corvid.vault_text_gateway.store(
-            case_token: self.case&.id&.to_s || "unknown",
-            kind: :rationale,
-            text: rationale
-          ),
-          exception_reviewed_at: Time.current,
-          exception_reviewed_by_identifier: denied_by
-        )
-        record_determination!(
-          outcome: "denied",
-          decision_method: "staff_review",
-          determined_by_identifier: denied_by
-        )
+      rationale_token = Corvid.vault_text_gateway.store(
+        case_token: self.case&.id&.to_s || "unknown",
+        kind: :rationale,
+        text: rationale
+      )
+      denial_token = Corvid.vault_text_gateway.store(
+        case_token: id.to_s,
+        kind: :reason,
+        text: "Denied"
+      )
+      begin
+        transaction(requires_new: true) do
+          update!(
+            exception_approved: false,
+            exception_rationale_token: rationale_token,
+            exception_reviewed_at: Time.current,
+            exception_reviewed_by_identifier: denied_by
+          )
+          record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: denied_by,
+            reasons_token: denial_token
+          )
+        end
+      rescue StandardError
+        reload
+        raise
       end
       if may_mark_denied?
         Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)

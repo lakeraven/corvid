@@ -10,7 +10,10 @@ module Corvid
   #     c.adapter = Corvid::Adapters::FhirAdapter.new(base_url: ENV["FHIR_BASE_URL"])
   #     # Optional. When unset, Corvid.vault_text_gateway builds a
   #     # VaultTextGateway that resolves Corvid.adapter on each call.
-  #     c.vault_text_gateway = Corvid::VaultTextGateway.new
+  #     # The gateway must be assigned from
+  #     # Rails.application.config.to_prepare { ... } (or omitted for the
+  #     # default), not directly in the initializer. The class lives in
+  #     # app/services and is not loadable there.
   #     c.phi_sanitizer = ->(msg) { PhiSanitizer.redact(msg) }
   #     c.on_provenance = ->(**attrs) { Provenance.create!(**attrs) }
   #     c.fetch_provenance = ->(**attrs) { Provenance.where(**attrs).to_a }

@@ -3,9 +3,9 @@
 module Corvid
   # Free-text vault boundary. A failed store raises StoreError instead of
   # returning a token a model could persist. The error names the operation
-  # and, at most, the kind and the adapter exception's class — never the
-  # text, the token, or the adapter's message (ADR 0003). Nothing here is
-  # logged.
+  # and, at most, the kind and the adapter exception's class name when
+  # that name is present — never the text, the token, or the adapter's
+  # message (ADR 0003). Nothing here is logged.
   class VaultTextGateway
     class Error < StandardError; end
     class StoreError < Error; end
@@ -55,19 +55,24 @@ module Corvid
       adapter = current_adapter
       raise_gateway_error(operation, kind, "no adapter configured") if adapter.nil?
 
-      result, error_class = invoke { yield adapter }
-      raise_gateway_error(operation, kind, error_class) if error_class
+      failed, result, detail = invoke { yield adapter }
+      raise_gateway_error(operation, kind, detail) if failed
 
       result
     end
 
-    # Rescue only to capture the class name. The gateway error is raised by
-    # the caller, outside this rescue, so it does not chain the adapter
-    # exception (whose message may contain the text).
+    # Rescue only to record an explicit failure. The gateway error is
+    # raised by the caller, outside this rescue, so it does not chain the
+    # adapter exception (whose message may contain the text). The failed
+    # flag is the signal: an anonymous class has a nil name, and that nil
+    # must not look like success. Fetch may legitimately return nil.
+    # The message includes the class name only when it is non-nil.
+    # NotImplementedError is a ScriptError, not a StandardError; the base
+    # and FHIR adapters raise it for an unimplemented vault.
     def invoke
-      [ yield, nil ]
-    rescue StandardError => error
-      [ nil, error.class.name ]
+      [ false, yield, nil ]
+    rescue NotImplementedError, StandardError => error
+      [ true, nil, error.class.name.presence || "anonymous error" ]
     end
 
     def raise_gateway_error(operation, kind, detail)
