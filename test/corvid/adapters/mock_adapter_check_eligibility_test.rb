@@ -151,6 +151,18 @@ class Corvid::Adapters::MockAdapterCheckEligibilityTest < Minitest::Test
     end
   end
 
+  # -- spec seat amendment 5 (gate round 3) ------------------------------------
+
+  def test_invalid_requested_service_type_codes_are_missing_request_data
+    @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
+
+    %w[al 098].each do |service_type_code|
+      response = check(service_type_code: service_type_code)
+      refute response.active?, service_type_code.inspect
+      assert_equal :missing_request_data, response.reason, service_type_code.inspect
+    end
+  end
+
   def test_reset_clears_eligibility_scenarios
     @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
     assert check.active?

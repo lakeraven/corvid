@@ -959,7 +959,130 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     assert_nil response.reason
   end
 
+  # -- spec seat amendment 5 (gate round 3) ------------------------------------
+
+  UTF8_BOM = "\uFEFF".freeze
+  PARSE_ERROR_ECHO_FORBIDDEN = %w[EXAMPLEPATIENT ALPHA MBR0001].freeze
+
+  def pipe_isa_envelope_with_health_plan_and_inactive_pipe_suffix
+    Documents.wrap_envelope(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM",
+      "EB*6*IND*#{SERVICE_TYPE}|35",
+      repetition_separator: "|"
+    )
+  end
+
+  def test_utf8_bom_before_pipe_isa_envelope_raises_parse_error
+    source = UTF8_BOM + pipe_isa_envelope_with_health_plan_and_inactive_pipe_suffix
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    assert_match(/ISA11/, error.message)
+  end
+
+  {
+    "form feed" => "\f",
+    "vertical tab" => "\v",
+    "no-break space" => "\u00A0",
+    "nul byte" => "\0"
+  }.each do |label, prefix|
+    define_method(:"test_#{label.tr(' ', '_')}_before_envelope_raises_parse_error") do
+      source = prefix + pipe_isa_envelope_with_health_plan_and_inactive_pipe_suffix
+      assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    end
+  end
+
+  def test_utf8_bom_before_valid_caret_isa_active_envelope_stays_active
+    body = Documents.wrap_envelope(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "REF*6P*GRP0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30^#{SERVICE_TYPE}*HM*EXAMPLE GOLD PLAN",
+      "EB*B*IND*#{SERVICE_TYPE}****25*****Y"
+    )
+    response = parse(UTF8_BOM + body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  def lowercase_al_requested_service_type_body
+    Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM",
+      "EB*6*IND*AL"
+    )
+  end
+
+  def test_lowercase_al_requested_service_type_raises_parse_error
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse(lowercase_al_requested_service_type_body, service_type_code: "al")
+    end
+  end
+
+  def test_three_digit_requested_service_type_raises_parse_error
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM",
+      "EB*6*IND*98"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse(body, service_type_code: "098")
+    end
+  end
+
+  def test_spaced_requested_service_type_raises_parse_error
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*30*HM",
+      "EB*6*IND*98"
+    )
+    assert_raises(Corvid::Rcm::Edi271Reader::ParseError) do
+      parse(body, service_type_code: "9 8")
+    end
+  end
+
+  def test_unknown_segment_parse_error_does_not_echo_271_content
+    body = Documents.wrap(
+      "MSG*SEE NOTE",
+      "EXAMPLEPATIENT ALPHA MBR0001 DOB 19700101",
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    assert_parse_error_message_never_echoes_271_content(body)
+  end
+
+  def test_bad_benefit_amount_parse_error_does_not_echo_271_content
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "EB*B*IND*#{SERVICE_TYPE}****MBR0001X"
+    )
+    assert_parse_error_message_never_echoes_271_content(body)
+  end
+
+  def test_bad_dtp_range_parse_error_does_not_echo_271_content
+    body = Documents.wrap(
+      "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0001",
+      "DTP*291*RD8*MBR00010-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    assert_parse_error_message_never_echoes_271_content(body)
+  end
+
   private
+
+  def assert_parse_error_message_never_echoes_271_content(source)
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
+    PARSE_ERROR_ECHO_FORBIDDEN.each do |fragment|
+      refute_includes error.message, fragment, error.message
+    end
+  end
 
   def assert_empty_benefit_surface(response)
     assert_equal({}, response.service_type_details)
