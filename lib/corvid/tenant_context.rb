@@ -8,7 +8,8 @@ module Corvid
 
   # Raised when a service bound to an explicit tenant is asked to operate
   # on a referral from another tenant or facility, or while a different
-  # tenant is already set. Refused before any adapter call or database access.
+  # tenant is already set. Refused before any adapter call. The referral
+  # guard may read the persisted row, ignoring default scopes, before refusing.
   class CrossTenantAccessError < StandardError; end
 
   # Thread-local tenant and facility context.

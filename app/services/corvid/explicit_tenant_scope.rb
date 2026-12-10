@@ -3,10 +3,20 @@
 module Corvid
   # Shared fail-closed scope for services that take an explicit tenant and
   # facility. Including classes expose `tenant` and `facility`. Referral
-  # methods call `guard_referral!` before any adapter call or database
-  # access, then `with_service_tenant` so model default scopes use that
-  # tenant. A blank tenant is refused here and is never filled from
-  # TenantContext. A blank facility is stored as nil.
+  # methods call `guard_referral!` before any adapter call. The guard checks
+  # the referral in memory and, for a persisted referral, reads
+  # `tenant_identifier` and `facility_identifier` from the database with
+  # default scopes ignored. A missing row fails closed. A blank persisted
+  # tenant, or one that differs from the service tenant or the in-memory
+  # value, raises CrossTenantAccessError. When the service has a facility,
+  # a blank persisted facility or one that differs from that facility is
+  # refused the same way, and an in-memory facility that differs from the
+  # persisted one is refused whether or not the service has a facility.
+  # `guard_ambient_tenant!` refuses a conflicting ambient tenant; referral
+  # guards and the budget reads both call it. Callers then use
+  # `with_service_tenant` so model default scopes use that tenant. A blank
+  # tenant is refused here and is never filled from TenantContext. A blank
+  # facility is stored as nil.
   module ExplicitTenantScope
     private
 
@@ -28,10 +38,45 @@ module Corvid
         raise CrossTenantAccessError, "referral facility does not match service facility"
       end
 
+      guard_persisted_referral!(referral) if referral.persisted?
+      guard_ambient_tenant!
+    end
+
+    # Present and different is a conflict. Unset, or already this service's
+    # tenant (including a nested with_service_tenant), is not.
+    def guard_ambient_tenant!
       ambient = TenantContext.current_tenant_identifier
       return unless ambient.present? && ambient != tenant
 
       raise CrossTenantAccessError, "ambient tenant does not match service tenant"
+    end
+
+    def guard_persisted_referral!(referral)
+      persisted = referral.class.unscoped.where(id: referral.id).pick(:tenant_identifier, :facility_identifier)
+      # Absence is not a match. A deleted row must not pass on in-memory values.
+      raise CrossTenantAccessError, "persisted referral row is missing" if persisted.nil?
+
+      persisted_tenant, persisted_facility = persisted
+      guard_persisted_tenant!(referral, persisted_tenant)
+      guard_persisted_facility!(referral, persisted_facility)
+    end
+
+    def guard_persisted_tenant!(referral, persisted_tenant)
+      same_service = persisted_tenant.present? && persisted_tenant == tenant
+      same_memory = persisted_tenant == referral.tenant_identifier
+      return if same_service && same_memory
+
+      raise CrossTenantAccessError, "referral tenant does not match service tenant"
+    end
+
+    def guard_persisted_facility!(referral, persisted_facility)
+      if facility && (persisted_facility.blank? || persisted_facility != facility)
+        raise CrossTenantAccessError, "referral facility does not match service facility"
+      end
+
+      return if persisted_facility == referral.facility_identifier
+
+      raise CrossTenantAccessError, "referral facility does not match service facility"
     end
 
     def with_service_tenant(&block)

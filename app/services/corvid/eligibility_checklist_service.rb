@@ -7,11 +7,14 @@ module Corvid
   # stored as nil. The adapter is injected (`adapter:`, default
   # `Corvid.adapter`). `#populate!`, `#verify_item!`, `#approve!`, and
   # `#check_payer_eligibility!` raise CrossTenantAccessError before any
-  # adapter call or database access when the referral tenant is blank or
-  # different, when a facility is set and does not match, or when the
-  # ambient tenant conflicts, then run inside TenantContext.with_tenant so
-  # model scopes use this service's tenant. Class methods take tenant and
-  # facility from the referral's own columns.
+  # adapter call when the referral tenant is blank or different, when a
+  # facility is set and does not match, when the persisted referral row is
+  # missing or disagrees with the service or the in-memory values, or when
+  # the ambient tenant conflicts, then run inside TenantContext.with_tenant
+  # so model scopes use this service's tenant. `#populate!` on
+  # RecordNotUnique reloads, re-runs the guard, and retries once, still
+  # inside that tenant; a second RecordNotUnique propagates. Class methods
+  # take tenant and facility from the referral's own columns.
   class EligibilityChecklistService
     include ExplicitTenantScope
 
@@ -98,9 +101,18 @@ module Corvid
 
     private
 
-    # The RecordNotUnique retry stays inside with_service_tenant and does
-    # not re-run the guard.
+    # A concurrent create raises RecordNotUnique. Reload, re-run the guard,
+    # and try once more, still inside with_service_tenant. The second
+    # RecordNotUnique is not rescued.
     def populate_checklist!(referral)
+      fill_checklist!(referral)
+    rescue ActiveRecord::RecordNotUnique
+      referral.reload
+      guard_referral!(referral)
+      fill_checklist!(referral)
+    end
+
+    def fill_checklist!(referral)
       checklist = referral.eligibility_checklist ||
         referral.create_eligibility_checklist!(
           tenant_identifier: referral.tenant_identifier,
@@ -116,10 +128,6 @@ module Corvid
       populate_insurance!(checklist, patient_id, adapter_name)
 
       checklist.reload
-    rescue ActiveRecord::RecordNotUnique
-      # Concurrent call already created the checklist; reload and populate
-      referral.reload
-      retry
     end
 
     def check_payer_eligibility_within_tenant!(referral)

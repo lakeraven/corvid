@@ -6,12 +6,18 @@ module Corvid
   # one in. `facility:` is optional and a blank value is stored as nil.
   # The adapter is injected (`adapter:`, default `Corvid.adapter`) and
   # `get_budget_summary` is called with no arguments. `#check` raises
-  # CrossTenantAccessError before any adapter call or database access when
-  # the referral tenant is blank or different, when a facility is set and
-  # does not match, or when the ambient tenant conflicts, then runs inside
-  # TenantContext.with_tenant so model scopes use this service's tenant.
-  # `check` takes tenant and facility from the referral; the other class
-  # methods require `tenant:`.
+  # CrossTenantAccessError before any adapter call when the referral tenant
+  # is blank or different, when a facility is set and does not match, when
+  # the persisted referral row is missing or disagrees with the service or
+  # the in-memory values, or when the ambient tenant conflicts, then runs
+  # inside TenantContext.with_tenant so model scopes use this service's
+  # tenant. Inside that block `#check` still reads the summary only through
+  # `remaining_budget` and `fiscal_year_budget`; a nested `with_tenant` for
+  # the same tenant does not add a fetch. Those two, `reserved_funds`, and
+  # `reserve_funds_if_available` each refuse a conflicting ambient tenant
+  # before any adapter call and then run inside `with_service_tenant`.
+  # `current_quarter` does neither. `check` takes tenant and facility from
+  # the referral; the other class methods require `tenant:`.
   class BudgetAvailabilityService
     include ExplicitTenantScope
 
@@ -28,32 +34,28 @@ module Corvid
     # stand-in figure. Callers surface unavailability rather than a
     # fictional total.
     def fiscal_year_budget
-      summary = @adapter.get_budget_summary
-      return nil unless summary
-
-      total = (summary[:total_budget] || summary[:total]).to_f
-      total.positive? ? total : nil
+      guard_ambient_tenant!
+      with_service_tenant { fiscal_year_budget_within_tenant }
     end
 
     def reserved_funds
-      summary = @adapter.get_budget_summary
-      return 0.0 unless summary
-
-      summary[:obligated]&.to_f || 0.0
+      guard_ambient_tenant!
+      with_service_tenant { reserved_funds_within_tenant }
     end
 
     def remaining_budget
-      summary = @adapter.get_budget_summary
-      return 0.0 unless summary
-
-      summary[:remaining]&.to_f || 0.0
+      guard_ambient_tenant!
+      with_service_tenant { remaining_budget_within_tenant }
     end
 
     def reserve_funds_if_available(referral_identifier, amount, params = {})
+      guard_ambient_tenant!
       # Adapter wire format expects a numeric amount; convert at the
       # boundary so callers can pass either a Money or a Numeric.
       numeric_amount = amount.respond_to?(:to_d) ? amount.to_d : amount
-      @adapter.create_obligation(referral_identifier, numeric_amount, params)
+      with_service_tenant do
+        @adapter.create_obligation(referral_identifier, numeric_amount, params)
+      end
     end
 
     def current_quarter
@@ -107,6 +109,28 @@ module Corvid
     end
 
     private
+
+    def fiscal_year_budget_within_tenant
+      summary = @adapter.get_budget_summary
+      return nil unless summary
+
+      total = (summary[:total_budget] || summary[:total]).to_f
+      total.positive? ? total : nil
+    end
+
+    def reserved_funds_within_tenant
+      summary = @adapter.get_budget_summary
+      return 0.0 unless summary
+
+      summary[:obligated]&.to_f || 0.0
+    end
+
+    def remaining_budget_within_tenant
+      summary = @adapter.get_budget_summary
+      return 0.0 unless summary
+
+      summary[:remaining]&.to_f || 0.0
+    end
 
     def check_within_tenant(referral)
       # Budget figures are still numeric (USD-equivalent dollars). Coerce

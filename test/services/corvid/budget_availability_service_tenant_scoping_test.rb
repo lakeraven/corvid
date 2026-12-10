@@ -165,6 +165,35 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
     assert_empty @fake.calls
   end
 
+  test "check raises CrossTenantAccessError when the persisted referral row is missing" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 10_000)
+    end
+    Corvid::TenantContext.reset!
+    Corvid::PrcReferral.unscoped.where(id: referral.id).delete_all
+
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.check(referral) }
+    assert_empty @fake.calls
+  end
+
+  test "check calls get_budget_summary twice when the summary reads are nested" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 50_000_00)
+    end
+    Corvid::TenantContext.reset!
+
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+    result = service.check(referral)
+
+    assert_equal 900_000.0, result.remaining_budget
+    assert_equal 1_000_000.0, result.total_budget
+    assert_equal 2, @fake.calls.count { |call| call == [ :get_budget_summary ] }
+  end
+
   test "check raises CrossTenantAccessError when ambient tenant conflicts with service tenant" do
     referral = nil
     Corvid::TenantContext.with_tenant(TENANT_A) do
