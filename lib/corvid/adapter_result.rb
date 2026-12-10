@@ -3,6 +3,7 @@
 require "net/protocol"
 require "socket"
 require "timeout"
+require "corvid/configuration"
 
 module Corvid
   # Fail-closed outcome of one adapter write.
@@ -33,6 +34,8 @@ module Corvid
       end
       raise ArgumentError, "code must be a Symbol" unless code.is_a?(Symbol)
       raise ArgumentError, "context must be a Hash" unless context.is_a?(Hash)
+      raise ArgumentError, "success is true only when code is :ok" unless true.equal?(success) == code.equal?(:ok)
+      raise ArgumentError, "message must be nil or a String" unless nil.equal?(message) || message.is_a?(String)
 
       super(success:, code:, message:, retryable:, context: context.dup.freeze)
     end
@@ -47,15 +50,16 @@ module Corvid
       new(success: false, code: code, message: message, retryable: retryable, context: context)
     end
 
-    # `true` is the only success. An AdapterResult is returned unchanged.
-    # Any other object is a failure, and only its class name is kept.
+    # `true` is the only success. Only an exact AdapterResult passes through.
+    # Identity and the real class decide, so the value cannot override them.
+    # Subclasses and impostors are failures. Only the real class name is kept.
     def self.from_write(value, operation:)
-      return value if value.is_a?(self)
+      return value if real_class(value).equal?(self)
 
       context = { operation: operation }
-      return success(context: context) if value.equal?(true)
-      return rejected_write(context) if value.equal?(false)
-      return unanswered_write(context) if value.nil?
+      return success(context: context) if true.equal?(value)
+      return rejected_write(context) if false.equal?(value)
+      return unanswered_write(context) if nil.equal?(value)
 
       unexpected_write(value, operation)
     end
@@ -69,16 +73,23 @@ module Corvid
       )
     end
 
-    def success? = success == true
+    def success? = true.equal?(success)
 
     def failure? = !success?
 
     def retryable? = retryable == true
 
-    # Flat hash for a log line. Context is merged as-is; callers must not
-    # have put the raw adapter value in it.
+    # Flat hash for a log line. Base keys overwrite context, and a non-nil
+    # message is passed through the PHI sanitizer. Callers must not have put
+    # the raw adapter value in context.
     def to_log_h
-      { success: success, code: code, message: message, retryable: retryable }.merge(context)
+      base = {
+        success: success,
+        code: code,
+        message: nil.equal?(message) ? nil : Corvid.sanitize_phi(message),
+        retryable: retryable
+      }
+      context.merge(base)
     end
 
     def self.rejected_write(context)
@@ -98,13 +109,24 @@ module Corvid
       failure(
         code: :unexpected_return,
         message: "Unexpected adapter return",
-        context: { operation: operation, returned_class: value.class.name }
+        context: { operation: operation, returned_class: real_class_name(value) }
       )
+    end
+
+    # `bind_call` reads the class without sending `class` to the value, so a
+    # BasicObject or an impostor cannot hide its real class.
+    def self.real_class(value)
+      Kernel.instance_method(:class).bind_call(value)
+    end
+
+    def self.real_class_name(value)
+      Module.instance_method(:name).bind_call(real_class(value))
     end
 
     def self.transient_network_error?(error)
       self::TRANSIENT_NETWORK_ERRORS.any? { |klass| error.is_a?(klass) }
     end
-    private_class_method :rejected_write, :unanswered_write, :unexpected_write, :transient_network_error?
+    private_class_method :rejected_write, :unanswered_write, :unexpected_write,
+      :real_class, :real_class_name, :transient_network_error?
   end
 end
