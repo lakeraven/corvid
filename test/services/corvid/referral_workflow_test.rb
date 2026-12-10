@@ -141,6 +141,8 @@ module Corvid
     test "fire! authorize refused from priority_assignment when alternate resources not exhausted" do
       with_tenant(TENANT) do
         referral = referral_in_priority_assignment
+        referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(status: "enrolled")
+        refute referral.alternate_resources_exhausted?
         workflow = ReferralWorkflow.new(referral)
 
         refute workflow.fire!(:authorize)
