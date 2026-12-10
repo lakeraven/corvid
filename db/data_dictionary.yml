@@ -675,13 +675,22 @@ corvid_prc_referrals:
       code: true
     current_activity: Short label of the current workflow activity.
     authorization_number: Authorization number cached from the EHR.
+    authorized_from: First day the authorization covers, inclusive. Null means the start was not recorded.
+    authorized_through: Last day the authorization covers, inclusive. Null means the end was not recorded.
+    authorized_units: Approved units or visits. Null means no unit bound was recorded, so no remaining units can be computed.
+    used_units: Units already drawn against authorized_units. Zero when nothing has been drawn; stays zero while authorized_units is null.
+    authorized_amount_cents: Approved amount cap in integer cents of the referral currency. Null means no amount bound was recorded, so no remaining amount can be computed.
+    used_amount_cents: Cents already drawn against authorized_amount_cents. Zero when nothing has been drawn; stays zero while authorized_amount_cents is null.
+    authorization_type:
+      description: When authorization was requested relative to the service (prospective, concurrent, retrospective).
+      code: true
     medical_priority: Medical priority level cached from the EHR.
     priority_system:
       description: Priority scheme used (corvid_v1); null until a priority is assigned.
       code: true
     estimated_cost_cents: Estimated cost in integer cents.
     currency_iso:
-      description: ISO 4217 currency of the estimated cost.
+      description: ISO 4217 currency of this referral's monetary amounts.
       code: true
     notification_date: When the emergency notification was received.
     emergency_flag: Whether this is an emergency referral subject to the notification window.
