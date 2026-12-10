@@ -203,7 +203,7 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
         return_value: Corvid::AdapterResult.failure(
           code: :exception,
           message: "raw #{SYNTHETIC_MARKER}",
-          context: { note: "x" }
+          context: { note: SYNTHETIC_MARKER }
         )
       )
       service = Corvid::CommitteeReviewSyncService.new(adapter: fake)
@@ -212,7 +212,24 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
 
       refute result[:success]
       refute_includes result[:error].to_s, SYNTHETIC_MARKER
+      refute_includes result.inspect, SYNTHETIC_MARKER
       refute_includes @log_output.string, SYNTHETIC_MARKER
+    end
+  end
+
+  test "sync_decision allocated forged adapter result fails closed" do
+    with_tenant(TENANT) do
+      review = create_denied_review
+      forged = Corvid::AdapterResult.allocate
+      forged.singleton_class.class_eval { def success? = true }
+      fake = ConfigurableAdapter.new(return_value: forged)
+      service = Corvid::CommitteeReviewSyncService.new(adapter: fake)
+
+      result = service.sync_decision(review)
+
+      assert_equal false, result[:success]
+      refute result.key?(:synced_at)
+      refute result.key?(:backend_status)
     end
   end
 

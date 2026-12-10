@@ -150,9 +150,63 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     end
   end
 
-  test "from_write returns an AdapterResult argument unchanged" do
-    original = Corvid::AdapterResult.success(context: { operation: :update_referral })
-    assert_same original, Corvid::AdapterResult.from_write(original, operation: :other_op)
+  test "from_write rebuilds an AdapterResult argument" do
+    original = Corvid::AdapterResult.failure(
+      code: :rejected,
+      message: "denied",
+      retryable: true,
+      context: { operation: :update_referral }
+    )
+    rebuilt = Corvid::AdapterResult.from_write(original, operation: :other_op)
+
+    assert_equal original.success?, rebuilt.success?
+    assert_equal original.code, rebuilt.code
+    assert_equal original.retryable, rebuilt.retryable
+    refute_same original, rebuilt
+    assert_equal :other_op, rebuilt.context[:operation]
+    assert rebuilt.frozen?
+  end
+
+  test "from_write rebuild sanitizes message and string context values" do
+    original = Corvid::AdapterResult.failure(
+      code: :rejected,
+      message: "m #{SYNTHETIC_MARKER}",
+      context: { note: "n #{SYNTHETIC_MARKER}", count: 2 }
+    )
+    rebuilt = Corvid::AdapterResult.from_write(original, operation: :update_referral)
+
+    refute_includes rebuilt.message, SYNTHETIC_MARKER
+    refute_includes rebuilt.context[:note], SYNTHETIC_MARKER
+    assert_equal 2, rebuilt.context[:count]
+    refute_includes rebuilt.inspect, SYNTHETIC_MARKER
+  end
+
+  test "from_write raises ArgumentError for allocated forged AdapterResult" do
+    forged = Corvid::AdapterResult.allocate
+    forged.singleton_class.class_eval { def success? = true }
+
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.from_write(forged, operation: :update_referral)
+    end
+  end
+
+  test "from_write rebuild uses stored fields not success? override" do
+    inst = Marshal.load(
+      Marshal.dump(
+        Corvid::AdapterResult.failure(code: :rejected, message: "x", retryable: false, context: {})
+      )
+    )
+    assert inst.frozen?
+    begin
+      inst.singleton_class.class_eval { def success? = true }
+    rescue FrozenError
+      skip "cannot attach singleton to frozen Data"
+    end
+
+    rebuilt = Corvid::AdapterResult.from_write(inst, operation: :update_referral)
+
+    assert rebuilt.failure?
+    assert_equal :rejected, rebuilt.code
   end
 
   test "from_write object with equal? always true is unexpected_return" do
@@ -273,6 +327,60 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     assert_equal "denied", log_h[:message]
   end
 
+  test "to_log_h drops string-keyed base field names from context" do
+    result = Corvid::AdapterResult.failure(
+      code: :rejected,
+      message: "denied",
+      retryable: false,
+      context: {
+        "success" => true,
+        "code" => :ok,
+        "message" => "spoof",
+        "retryable" => true,
+        operation: :update_referral
+      }
+    )
+
+    log_h = result.to_log_h
+
+    assert_equal false, log_h[:success]
+    assert_equal :rejected, log_h[:code]
+    assert_equal "denied", log_h[:message]
+    assert_equal false, log_h[:retryable]
+    refute log_h.key?("success")
+    refute log_h.key?("code")
+    refute log_h.key?("message")
+    refute log_h.key?("retryable")
+    assert_equal :update_referral, log_h[:operation]
+  end
+
+  test "message is frozen and survives caller string mutation after construction" do
+    mutable = +"caller message"
+    result = Corvid::AdapterResult.failure(
+      code: :rejected,
+      message: mutable,
+      retryable: false,
+      context: {}
+    )
+    mutable.replace("mutated after build")
+
+    assert_equal "caller message", result.message
+    assert result.message.frozen?
+    refute_same mutable, result.message
+  end
+
+  test "success cannot be retryable" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: true,
+        code: :ok,
+        message: nil,
+        retryable: true,
+        context: {}
+      )
+    end
+  end
+
   test "to_log_h sanitizes message through phi sanitizer" do
     result = Corvid::AdapterResult.failure(
       code: :exception,
@@ -307,6 +415,20 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     refute_includes result.context.inspect, SYNTHETIC_MARKER
     assert_equal "RuntimeError", result.context[:error_class]
     assert_equal :update_referral, result.context[:operation]
+  end
+
+  test "from_exception error_class is real class name not overridden self.name" do
+    anonymous_error_class = Class.new(RuntimeError) do
+      def self.name = SYNTHETIC_MARKER
+    end
+    error = anonymous_error_class.new("synthetic failure")
+
+    result = Corvid::AdapterResult.from_exception(error, operation: :update_referral)
+
+    refute_equal SYNTHETIC_MARKER, result.context[:error_class]
+    if result.context[:error_class]
+      refute_includes result.context[:error_class], SYNTHETIC_MARKER
+    end
   end
 
   test "from_exception marks transient network errors retryable" do
