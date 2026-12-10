@@ -314,7 +314,7 @@ module Corvid
         )
 
         create_alternate_resource_checks
-        @prc_referral.submit!
+        Corvid::ReferralWorkflow.new(@prc_referral).fire!(:submit)
       end
 
       message = if requires_committee_review?

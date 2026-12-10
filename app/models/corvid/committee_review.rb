@@ -116,8 +116,8 @@ module Corvid
 
       case decision
       when "approved", "modified" then authorize_exhausted_referral!(adapter: adapter)
-      when "denied"               then prc_referral.mark_denied!
-      when "deferred"             then prc_referral.mark_deferred!
+      when "denied"               then Corvid::ReferralWorkflow.new(prc_referral).fire!(:mark_denied)
+      when "deferred"             then Corvid::ReferralWorkflow.new(prc_referral).fire!(:mark_deferred)
       end
     end
 
@@ -134,7 +134,7 @@ module Corvid
       blockers = prc_referral.committee_approval_blockers
       raise AuthorizationBlockedError.new(blockers) if blockers.any?
 
-      return if prc_referral.authorize!
+      return if Corvid::ReferralWorkflow.new(prc_referral).fire!(:authorize)
 
       blockers = prc_referral.committee_approval_blockers
       blockers = [ "referral: #{prc_referral.status}" ] if blockers.empty?

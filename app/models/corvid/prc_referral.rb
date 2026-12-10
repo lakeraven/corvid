@@ -289,7 +289,9 @@ module Corvid
     # Called by the checklist when a non-approval eligibility item changes
     # after approval — invalidates the approval by returning to review.
     def reopen_for_eligibility_change!
-      return_to_eligibility_review! if may_return_to_eligibility_review?
+      if may_return_to_eligibility_review?
+        Corvid::ReferralWorkflow.new(self).fire!(:return_to_eligibility_review)
+      end
     end
 
     # ----------------------------------------------------------------
