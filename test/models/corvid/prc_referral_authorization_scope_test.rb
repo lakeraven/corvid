@@ -764,8 +764,8 @@ module Corvid
 
           assert_equal db_units, referral.used_units
           assert_equal db_amount, referral.used_amount_cents
-          refute referral.changed?(:used_units)
-          refute referral.changed?(:used_amount_cents)
+          refute referral.used_units_changed?
+          refute referral.used_amount_cents_changed?
         end
       end
     end
