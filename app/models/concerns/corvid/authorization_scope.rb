@@ -27,6 +27,15 @@ module Corvid
     # it here so valid? records an error instead of raising.
     SIGNED_BIGINT_MAX = 9_223_372_036_854_775_807
     ISO_DATE = /\A(\d{4})-(\d{2})-(\d{2})\z/
+    # Optional sign and digits only. Floats, booleans, and arrays are not
+    # integers, including values whose to_i would be nil or 0.
+    INTEGER_DIGITS = /\A[+-]?\d+\z/
+    INTEGER_COLUMNS = {
+      authorized_units: { allow_nil: true, maximum: SIGNED_INTEGER_MAX }.freeze,
+      used_units: { allow_nil: false }.freeze,
+      authorized_amount_cents: { allow_nil: true, maximum: SIGNED_BIGINT_MAX }.freeze,
+      used_amount_cents: { allow_nil: false, maximum: SIGNED_BIGINT_MAX }.freeze
+    }.freeze
 
     # Raised when a draw is refused. #reason is the first failing check.
     class AuthorizationUsageRefused < StandardError
@@ -38,14 +47,44 @@ module Corvid
       end
     end
 
-    # Integer columns truncate 100.9 to 100 via to_i. A fractional assignment
-    # has to stay fractional so validation can reject it instead of storing
-    # a different amount.
+    # Integer columns turn true into 1, false into 0, and call to_i, which
+    # rescues Infinity, NaN, and arrays into nil. A fractional assignment
+    # has to stay fractional, and any other non-integer has to stay as
+    # given, so validation can reject it instead of storing nil, 0, or a
+    # truncated amount. An empty string is still nil.
     class UntruncatedInteger < ActiveRecord::Type::Integer
       def cast(value)
-        return value if value.is_a?(::Float) || value.is_a?(::BigDecimal)
+        case value
+        when nil, ::Integer
+          value
+        when ::String
+          cast_integer_string(value)
+        else
+          value
+        end
+      end
 
-        super
+      # Range checks compare with <=, which raises for an Array. Garbage
+      # never becomes a database integer; an out-of-range Integer still does.
+      def serialize(value)
+        return super if value.nil? || value.is_a?(::Integer)
+
+        value
+      end
+
+      def serialize_cast_value(value)
+        return super if value.is_a?(::Integer)
+
+        value
+      end
+
+      private
+
+      def cast_integer_string(value)
+        return if value.blank?
+        return value unless value.match?(INTEGER_DIGITS)
+
+        value.to_i
       end
     end
 
@@ -86,51 +125,43 @@ module Corvid
         const_set(:AuthorizationUsageRefused, AuthorizationUsageRefused)
       end
 
-      decorate_attributes(%w[authorized_amount_cents used_amount_cents]) do |_name, type|
+      decorate_attributes(
+        %w[authorized_units used_units authorized_amount_cents used_amount_cents]
+      ) do |_name, type|
         UntruncatedInteger.new(limit: type.limit)
       end
       decorate_attributes(%w[authorized_from authorized_through]) do |_name, _type|
         AuthorizationDate.new
       end
 
-      monetize :authorized_amount_cents, with_model_currency: :currency_iso, allow_nil: true
-      # allow_nil: the column is NOT NULL, but money-rails treats 0 cents as
-      # blank. Zero is a recorded amount (nothing drawn yet), so it must validate.
-      monetize :used_amount_cents, with_model_currency: :currency_iso, allow_nil: true
+      # money-rails numericality parses with Float and then Money.new, which
+      # raises on NaN or Infinity. Reject raw cents in authorization_integers_strict
+      # instead. allow_nil stays: money-rails treats 0 cents as blank, and zero
+      # is a recorded amount (nothing drawn yet).
+      monetize :authorized_amount_cents,
+               with_model_currency: :currency_iso,
+               allow_nil: true,
+               numericality: false,
+               subunit_numericality: false
+      monetize :used_amount_cents,
+               with_model_currency: :currency_iso,
+               allow_nil: true,
+               numericality: false,
+               subunit_numericality: false
 
-      # money-rails' generated reader returns nil for 0 cents. Build Money from
-      # the integer cents so zero stays zero and nil stays "not recorded".
+      # money-rails' generated reader returns nil for 0 cents, and Money.new
+      # raises when cents are not a finite number. Integer cents only: zero
+      # stays zero, nil stays "not recorded", anything else stays nil.
       define_method(:authorized_amount) do
         cents = authorized_amount_cents
-        cents.nil? ? nil : Money.from_cents(cents, currency_iso)
+        cents.is_a?(::Integer) ? Money.from_cents(cents, currency_iso) : nil
       end
       define_method(:used_amount) do
         cents = used_amount_cents
-        cents.nil? ? nil : Money.from_cents(cents, currency_iso)
+        cents.is_a?(::Integer) ? Money.from_cents(cents, currency_iso) : nil
       end
 
-      validates :authorized_units,
-                numericality: {
-                  only_integer: true,
-                  greater_than_or_equal_to: 0,
-                  less_than_or_equal_to: SIGNED_INTEGER_MAX
-                },
-                allow_nil: true
-      validates :used_units,
-                numericality: { only_integer: true, greater_than_or_equal_to: 0 }
-      validates :authorized_amount_cents,
-                numericality: {
-                  only_integer: true,
-                  greater_than_or_equal_to: 0,
-                  less_than_or_equal_to: SIGNED_BIGINT_MAX
-                },
-                allow_nil: true
-      validates :used_amount_cents,
-                numericality: {
-                  only_integer: true,
-                  greater_than_or_equal_to: 0,
-                  less_than_or_equal_to: SIGNED_BIGINT_MAX
-                }
+      validate :authorization_integers_strict
       validates :authorization_type, inclusion: { in: AUTHORIZATION_TYPES }, allow_nil: true
       validate :authorization_dates_parseable
       validate :authorization_dates_in_order
@@ -183,10 +214,11 @@ module Corvid
 
     private
 
-    # A Date, or a real ISO calendar day. Anything else (a locale string, an
-    # Integer, a boolean, an impossible multiparameter hash) must not become
-    # a silent nil or a rolled-over day. Comparison waits until both sides
-    # are Dates, so a failed cast cannot raise out of valid?.
+    # A Date, or a real ISO calendar day in years 1 through 9999. Anything
+    # else (a locale string, an Integer, a boolean, an impossible
+    # multiparameter hash, a date the YYYY-MM-DD pattern cannot express)
+    # must not become a silent nil or a rolled-over day. Comparison waits
+    # until both sides are Dates, so a failed cast cannot raise out of valid?.
     def authorization_dates_parseable
       %i[authorized_from authorized_through].each do |name|
         raw = public_send(:"#{name}_before_type_cast")
@@ -198,11 +230,19 @@ module Corvid
 
     def authorization_date_accepted?(raw, cast)
       return true if raw.nil? || blank_date_string?(raw, cast)
-      return true if raw.instance_of?(::Date) && cast.instance_of?(::Date)
+      return iso_expressible_date?(raw, cast) if raw.instance_of?(::Date) && cast.instance_of?(::Date)
       return iso_calendar_date?(raw, cast) if raw.is_a?(::String)
       return multiparameter_calendar_date?(raw, cast) if raw.is_a?(::Hash)
 
       false
+    end
+
+    # Year 10000 formats with more than four digits, so it cannot match
+    # ISO_DATE. Year 0 formats as 0000, which the pattern allows and the
+    # 1..9999 bound rejects.
+    def iso_expressible_date?(raw, cast)
+      formatted = format("%04d-%02d-%02d", raw.year, raw.month, raw.day)
+      iso_calendar_date?(formatted, cast) && raw == cast
     end
 
     def blank_date_string?(raw, cast)
@@ -226,10 +266,49 @@ module Corvid
     end
 
     def calendar_date?(year, month, day, cast)
+      return false unless year.between?(1, 9999)
       return false unless ::Date.valid_civil?(year, month, day)
       return false unless cast.instance_of?(::Date)
 
       cast == ::Date.new(year, month, day)
+    end
+
+    # Integer or a string of an optional sign plus digits. Empty string on
+    # an allow_nil column is nil, same as an unset bound. Anything else is
+    # an error on that attribute and is not coerced to nil or 0.
+    def authorization_integers_strict
+      INTEGER_COLUMNS.each do |name, rule|
+        message = strict_integer_message(
+          public_send(:"#{name}_before_type_cast"),
+          rule[:allow_nil],
+          rule[:maximum]
+        )
+        errors.add(name, message) if message
+      end
+    end
+
+    def strict_integer_message(raw, allow_nil, maximum)
+      return if missing_integer_input?(raw, allow_nil)
+
+      number = strict_integer(raw)
+      return "is not an integer" if number.nil?
+      return "must be greater than or equal to 0" if number.negative?
+      return "must be less than or equal to #{maximum}" if maximum && number > maximum
+
+      nil
+    end
+
+    def missing_integer_input?(raw, allow_nil)
+      return false unless allow_nil
+
+      raw.nil? || (raw.is_a?(::String) && raw.blank?)
+    end
+
+    def strict_integer(raw)
+      return raw if raw.is_a?(::Integer)
+      return unless raw.is_a?(::String) && raw.match?(INTEGER_DIGITS)
+
+      raw.to_i
     end
 
     def authorization_dates_in_order
@@ -335,8 +414,13 @@ module Corvid
 
     # `id` only, so the tenant default scope is not required and must not
     # hide the row. A missing row is left untouched: there is no baseline
-    # to invent.
+    # to invent. A destroyed or frozen record cannot take the write; skipping
+    # it, and swallowing any other restore error, leaves the counters as they
+    # are so the caller's exception (or ActiveRecord::Rollback) is what
+    # escapes and every other after_rollback hook in the transaction still runs.
     def restore_usage_counters_from_database
+      return if destroyed? || frozen?
+
       row = self.class.unscoped.where(id: id).pick(:used_units, :used_amount_cents, :updated_at)
       return if row.nil?
 
@@ -345,6 +429,8 @@ module Corvid
       self.used_amount_cents = cents
       self.updated_at = updated_at
       clear_attribute_changes(%w[used_units used_amount_cents updated_at])
+    rescue StandardError
+      Rails.logger.error("#{self.class.name} id=#{id} usage counter restore failed")
     end
 
     def restore_usage_counters(units, cents)
