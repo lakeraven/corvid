@@ -430,7 +430,7 @@ module Corvid
     # token stored for a denied outcome that has no reasons.
     # mark_denied stays outside that savepoint so its own transition
     # transaction is unchanged. A raise inside the savepoint leaves the
-    # in-memory record stale, so reload it and re-raise.
+    # in-memory record stale, so reload it and re-raise the original.
     def deny_exception_review!(rationale:, denied_by:)
       rationale_token = Corvid.vault_text_gateway.store(
         case_token: self.case&.id&.to_s || "unknown",
@@ -457,9 +457,13 @@ module Corvid
             reasons_token: denial_token
           )
         end
-      rescue StandardError
-        reload
-        raise
+      rescue StandardError => error
+        begin
+          reload
+        rescue ActiveRecord::ActiveRecordError
+          # Ignore a reload failure; the database is already rolled back.
+        end
+        raise error
       end
       if may_mark_denied?
         Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)
