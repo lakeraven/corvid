@@ -44,7 +44,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
 
   test "instance routes get_budget_summary through the injected adapter" do
     Corvid.configure { |c| c.adapter = poison_adapter }
-    service = Corvid::BudgetAvailabilityService.new(adapter: @fake)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: @fake)
 
     assert_equal 900_000.0, service.remaining_budget
     assert_equal 100_000.0, service.reserved_funds
@@ -54,7 +54,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
 
   test "instance routes create_obligation through the injected adapter" do
     Corvid.configure { |c| c.adapter = poison_adapter }
-    service = Corvid::BudgetAvailabilityService.new(adapter: @fake)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: @fake)
 
     service.reserve_funds_if_available("rf_inj", 5_000)
 
@@ -65,15 +65,17 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
   test "class method accepts adapter: kwarg without touching the global" do
     Corvid.configure { |c| c.adapter = poison_adapter }
 
-    Corvid::BudgetAvailabilityService.reserve_funds_if_available("rf_cls", 1_000, {}, adapter: @fake)
+    Corvid::BudgetAvailabilityService.reserve_funds_if_available(
+      "rf_cls", 1_000, {}, tenant: TENANT, adapter: @fake
+    )
 
     assert_equal :create_obligation, @fake.calls.last[0]
   end
 
-  test "class .remaining_budget without kwarg falls back to Corvid.adapter (backward-compat)" do
+  test "class .remaining_budget without adapter kwarg falls back to Corvid.adapter (backward-compat)" do
     Corvid.configure { |c| c.adapter = @fake }
 
-    Corvid::BudgetAvailabilityService.remaining_budget
+    Corvid::BudgetAvailabilityService.remaining_budget(tenant: TENANT)
 
     assert_includes @fake.calls.map(&:first), :get_budget_summary
   end
@@ -88,7 +90,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
         currency_iso: "USD"
       )
 
-      result = Corvid::BudgetAvailabilityService.new(adapter: @fake).check(ref)
+      result = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: @fake).check(ref)
 
       assert_equal 900_000.0, result.remaining_budget
       refute result.budget_unavailable?, "a real adapter summary must not read as unavailable"
@@ -138,18 +140,18 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
   end
 
   test "remaining_budget falls back to 0.0 when adapter returns nil" do
-    service = Corvid::BudgetAvailabilityService.new(adapter: NilSummaryAdapter.new)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: NilSummaryAdapter.new)
     assert_equal 0.0, service.remaining_budget
     assert_equal 0.0, service.reserved_funds
   end
 
   test "fiscal_year_budget is unavailable (nil) when adapter returns nil" do
-    service = Corvid::BudgetAvailabilityService.new(adapter: NilSummaryAdapter.new)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: NilSummaryAdapter.new)
     assert_nil service.fiscal_year_budget
   end
 
   test "fiscal_year_budget is unavailable (nil) when adapter returns an empty payload" do
-    service = Corvid::BudgetAvailabilityService.new(adapter: EmptySummaryAdapter.new)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: EmptySummaryAdapter.new)
     assert_nil service.fiscal_year_budget
     assert_equal 0.0, service.remaining_budget
     assert_equal 0.0, service.reserved_funds
@@ -164,7 +166,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
         currency_iso: "USD"
       )
 
-      result = Corvid::BudgetAvailabilityService.new(adapter: NilSummaryAdapter.new).check(ref)
+      result = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: NilSummaryAdapter.new).check(ref)
 
       assert result.budget_unavailable?, "no adapter data must read as unavailable, not as a budget"
       refute result.funds_available?
@@ -182,7 +184,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
         currency_iso: "USD"
       )
 
-      result = Corvid::BudgetAvailabilityService.new(adapter: RemainingOnlyAdapter.new).check(ref)
+      result = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: RemainingOnlyAdapter.new).check(ref)
 
       assert result.budget_unavailable?
       refute result.funds_available?,
@@ -193,7 +195,7 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
   end
 
   test "a negative total reads as unavailable, not as budget data" do
-    service = Corvid::BudgetAvailabilityService.new(adapter: NegativeTotalAdapter.new)
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT, adapter: NegativeTotalAdapter.new)
     assert_nil service.fiscal_year_budget
 
     Corvid::TenantContext.with_tenant(TENANT) do

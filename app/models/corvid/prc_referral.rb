@@ -719,7 +719,10 @@ module Corvid
 
     def auto_populate_checklist
       Corvid::EligibilityChecklistService.populate!(self)
-      create_exception_review_task_if_needed
+      # Safe only because populate! has just passed the service guard (ambient tenant unset or equal to the referral's tenant; persisted row's tenant equal to it).
+      Corvid::TenantContext.with_tenant(tenant_identifier) do
+        create_exception_review_task_if_needed
+      end
     rescue => e
       Rails.logger.warn("PrcReferral: Failed to auto-populate checklist: #{e.message}")
     end

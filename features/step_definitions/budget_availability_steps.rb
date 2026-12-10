@@ -18,7 +18,10 @@ end
 When("I reserve funds for the referral") do
   @reservation_success = Corvid::BudgetAvailabilityService.reserve_funds_if_available(
     @referral.referral_identifier,
-    @referral.estimated_cost
+    @referral.estimated_cost,
+    {},
+    tenant: @tenant,
+    facility: @facility
   )
 end
 
