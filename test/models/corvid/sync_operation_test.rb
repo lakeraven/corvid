@@ -22,7 +22,8 @@ class Corvid::SyncOperationTest < ActiveSupport::TestCase
         idempotency_key: "idem-uuid-first",
         state: "completed",
         request_digest: "digest-b",
-        result_identifier: "rf_idem_dup"
+        result_identifier: "rf_idem_dup",
+        completed_at: Time.current
       )
 
       assert_raises(ActiveRecord::RecordNotUnique) { duplicate.save!(validate: false) }
