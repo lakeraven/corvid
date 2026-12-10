@@ -11,14 +11,14 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "fiscal_year_budget returns budget from adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.fiscal_year_budget(adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.fiscal_year_budget(tenant: TENANT, adapter: @adapter)
       assert result.is_a?(Hash) || result.is_a?(Numeric) || result.nil?
     end
   end
 
   test "remaining_budget returns a value" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.remaining_budget(adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.remaining_budget(tenant: TENANT, adapter: @adapter)
       assert result.is_a?(Hash) || result.is_a?(Numeric) || result.nil?
     end
   end
@@ -27,7 +27,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserved_funds returns a numeric value" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserved_funds(adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.reserved_funds(tenant: TENANT, adapter: @adapter)
       assert result.is_a?(Numeric)
     end
   end
@@ -36,7 +36,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "current_quarter returns a quarter string" do
     with_tenant(TENANT) do
-      quarter = Corvid::BudgetAvailabilityService.current_quarter(adapter: @adapter)
+      quarter = Corvid::BudgetAvailabilityService.current_quarter(tenant: TENANT, adapter: @adapter)
       assert quarter.present?
       assert_match(/\AFY\d{4}-Q[1-4]\z/, quarter)
     end
@@ -46,7 +46,9 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserve_funds_if_available delegates to adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_001", 10_000, adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available(
+        "ref_001", 10_000, {}, tenant: TENANT, adapter: @adapter
+      )
       # MockAdapter returns true
       assert result
     end
@@ -142,7 +144,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "current_fiscal_year uses October start" do
     with_tenant(TENANT) do
-      fy = Corvid::BudgetAvailabilityService.current_quarter(adapter: @adapter)
+      fy = Corvid::BudgetAvailabilityService.current_quarter(tenant: TENANT, adapter: @adapter)
       assert_match(/\AFY\d{4}-Q[1-4]\z/, fy)
     end
   end
@@ -151,7 +153,9 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "reserve_funds_if_available returns truthy for mock adapter" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available("ref_test", 5_000, adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.reserve_funds_if_available(
+        "ref_test", 5_000, {}, tenant: TENANT, adapter: @adapter
+      )
       assert result
     end
   end
@@ -211,7 +215,7 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
 
   test "remaining_budget returns a numeric" do
     with_tenant(TENANT) do
-      result = Corvid::BudgetAvailabilityService.remaining_budget(adapter: @adapter)
+      result = Corvid::BudgetAvailabilityService.remaining_budget(tenant: TENANT, adapter: @adapter)
       assert result.is_a?(Numeric)
     end
   end
