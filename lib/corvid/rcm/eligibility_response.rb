@@ -5,7 +5,10 @@ require "date"
 module Corvid
   module Rcm
     # One eligibility answer. `active` true is determined coverage. `active`
-    # false is a determined absence of coverage. `active` nil is
+    # false is a determined absence of coverage: an explicit inactive status
+    # with no counted dates, or with counted dates that exclude the date of
+    # service. An inactive status whose counted dates still cover the date of
+    # service is `:conflicting_status`, with `active` nil. `active` nil is
     # `:could_not_determine`: the check did not verify coverage, and `reason`
     # says why. Amounts exist only on an active answer. A non-active answer
     # is built with the four top-level amounts nil, `service_type_details`

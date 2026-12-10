@@ -10,27 +10,43 @@ module Corvid
     # Minimal reader for the X12 271 Eligibility Benefit Response (005010X279A1).
     #
     # A fixture reader: enough of the real syntax to decide coverage from a
-    # 271. ISA/GS validation beyond the segment separators, 270 generation,
-    # and live transport are out of scope. One ST/SE transaction per file.
-    # The ST/SE segment count is checked, and SE02 must equal ST02. A segment
-    # that belongs inside the transaction but sits outside ST/SE is refused,
-    # because SE01 does not cover it. Input that is not valid UTF-8 is a
-    # parse error.
+    # 271. 270 generation and live transport are out of scope. One ST/SE
+    # transaction per file; a second SE is a parse error. The ST/SE segment
+    # count is checked, and SE02 must equal ST02. A segment that belongs
+    # inside the transaction but sits outside ST/SE is refused, because SE01
+    # does not cover it. Input that is not valid UTF-8 is a parse error.
+    #
+    # When an ISA is present it is read positionally from the raw bytes,
+    # before segments are split. The element separator (ISA's 4th character)
+    # must be `*`, ISA11 must be `^`, and the segment terminator (the
+    # character after ISA16) must be `~`. Any other value is a parse error.
+    #
+    # Inside ST/SE the segment ID is element 0, compared exactly: it is not
+    # stripped and not case-folded. The allowed IDs are ST, SE, BHT, HL, TRN,
+    # NM1, N3, N4, PER, PRV, DMG, INS, HI, DTP, REF, AAA, EB, HSD, MSG, III,
+    # LS, LE, and MPI. Any other ID is a parse error.
     #
     # Eligibility fails closed. `active` is true only for an explicit EB01
     # `1` when the date of service sits inside every stated coverage window,
-    # and no EB01 `I`, `V`, `U`, or `E` lists the requested service type.
-    # Plan (291 as RD8, 346 begin, 347 end), eligibility (307 as RD8, 356
-    # begin, 357 end), and policy (539 effective, 540 expiration) each bound
-    # coverage. A begin with no end covers every date of service on or after
-    # the begin. `coverage_start` and `coverage_end` are that narrowest
-    # window: the latest begin and the earliest end. `active` is false only
-    # for an explicit EB01 `6`. Anything else is undetermined (`active` nil)
-    # with a reason: no applicable status, any AAA, a pending EB01 (5, 7, or
-    # 8), conflicting status rows, dates that cannot be confirmed, a date of
-    # service outside the stated windows, no subscriber, an unrecognized date
-    # qualifier, a service type the 271 does not confirm, or more than one
-    # subscriber. A non-active answer carries no amounts.
+    # and no applicable EB01 `I`, `V`, `U`, or `E` is present. Those
+    # restricting rows use the same applicability as a status row (blank
+    # EB03, the requested code, or `30`) and yield
+    # `:service_type_not_confirmed`. Plan (291 as RD8, 346 begin, 347 end),
+    # eligibility (307 as RD8, 356 begin, 357 end), and policy (539
+    # effective, 540 expiration) each bound coverage. A begin with no end
+    # covers every date of service on or after the begin. `coverage_start`
+    # and `coverage_end` are that narrowest window: the latest begin and the
+    # earliest end. `active` is false only for an applicable EB01 `6` with
+    # no counted date, or with counted dates that exclude the date of
+    # service. An applicable EB01 `6` whose counted dates still cover the
+    # date of service (it lies inside every stated window, and at least one
+    # date is stated) is undetermined `:conflicting_status`. Anything else
+    # is undetermined (`active` nil) with a reason: no applicable status,
+    # any AAA, a pending EB01 (5, 7, or 8), conflicting status rows, dates
+    # that cannot be confirmed, a date of service outside the stated
+    # windows, no subscriber, an unrecognized date qualifier, a service type
+    # the 271 does not confirm, or more than one subscriber. A non-active
+    # answer carries no amounts.
     #
     # A DTP counts only after `NM1*IL` and before the first EB, or after an
     # applicable status EB and before the next EB. A DTP on an other-payer
@@ -45,8 +61,10 @@ module Corvid
     #
     # One subscriber per answer. More than one `NM1*IL`, or any dependent
     # loop (an `NM1*03`, or an `HL` whose HL03 is `23`), is undetermined with
-    # reason `:ambiguous_subscriber`. No `NM1*IL`, or a blank NM109, is
-    # `:no_subscriber`. An AAA still takes precedence.
+    # reason `:ambiguous_subscriber`. An `INS` is the subscriber only when
+    # INS01 is `Y` and INS02 is `18` (self). INS01 `N`, an INS02 other than
+    # `18`, or any other INS value is `:ambiguous_subscriber`. No `NM1*IL`,
+    # or a blank NM109, is `:no_subscriber`. An AAA still takes precedence.
     #
     # NM1*IL contributes element 09, the member identifier. The person's name
     # elements are never stored. Dependent names are never stored either. An
@@ -65,9 +83,27 @@ module Corvid
       ELEMENT_SEPARATOR = "*"
       REPETITION_SEPARATOR = "^"
 
-      # Segments that mean something only inside the ST/SE transaction. One
-      # that appears outside it is not covered by SE01, so it is refused.
-      TRANSACTION_SEGMENTS = %w[AAA DTP EB HL NM1 REF].freeze
+      # Byte offsets from the "I" of a fixed-width ISA, read before splitting.
+      # 3 is the element separator, 82 is ISA11, 105 is the character after
+      # ISA16 (the segment terminator).
+      ISA_ID = "ISA"
+      ISA_ELEMENT_SEPARATOR_OFFSET = 3
+      ISA_REPETITION_SEPARATOR_OFFSET = 82
+      ISA_TERMINATOR_OFFSET = 105
+      ISA_HEADER_LENGTH = ISA_TERMINATOR_OFFSET + 1
+      ISA_LEADING_BYTES = [ " ".ord, "\t".ord, "\r".ord ].freeze
+      ISA_BOUNDARY_BYTES = [ "~".ord, "\n".ord ].freeze
+
+      # Segment IDs allowed inside ST/SE. Element 0 is compared exactly, not
+      # stripped and not case-folded. ST and SE bound the transaction; every
+      # other ID here belongs inside it, so one that sits outside is refused
+      # because SE01 does not cover it.
+      ALLOWED_SEGMENT_IDS = %w[
+        ST SE BHT HL TRN NM1 N3 N4 PER PRV DMG INS HI
+        DTP REF AAA EB HSD MSG III LS LE MPI
+      ].freeze
+      TRANSACTION_BOUNDARY_IDS = %w[ST SE].freeze
+      TRANSACTION_SEGMENTS = (ALLOWED_SEGMENT_IDS - TRANSACTION_BOUNDARY_IDS).freeze
 
       TRANSACTION_SET = "271"
       HEALTH_PLAN_COVERAGE = "30"
@@ -79,6 +115,8 @@ module Corvid
       STATUS_CODES = %w[1 5 6 7 8].freeze
       OTHER_PAYER_CODE = "R"
       SUBSCRIBER_CODE = "IL"
+      SUBSCRIBER_INDICATOR = "Y"
+      SELF_RELATIONSHIP = "18"
       DEPENDENT_CODE = "03"
       DEPENDENT_LEVEL = "23"
       PAYER_CODE = "PR"
@@ -96,6 +134,7 @@ module Corvid
       # this list and COVERAGE_QUALIFIERS is :unrecognized_date.
       IGNORED_DATE_QUALIFIERS = %w[472 636 102 318 382].freeze
       # EB01 values that mean the requested service type was not confirmed.
+      # They block with the same applicability as a status row.
       SERVICE_TYPE_BLOCK_CODES = %w[I V U E].freeze
       DATE_FORMAT = "D8"
       RANGE_FORMAT = "RD8"
@@ -133,6 +172,7 @@ module Corvid
       end
 
       def parse(service_type_code:, date_of_service:)
+        assert_isa_delimiters!(@source)
         requested = normalize_service_type(service_type_code)
         dos = normalize_date_of_service(date_of_service)
         state = collect(split_segments(@source), requested)
@@ -162,10 +202,7 @@ module Corvid
         first_st = segments.index { |elements| elements[0] == "ST" }
 
         segments.each_with_index do |elements, position|
-          if outside_transaction?(position, envelope, first_st) && TRANSACTION_SEGMENTS.include?(elements[0])
-            raise ParseError, "#{elements[0]} segment outside the ST/SE transaction"
-          end
-
+          assert_segment_allowed!(elements, position, envelope, first_st)
           consume(state, envelope, elements, position, requested)
         end
 
@@ -189,7 +226,8 @@ module Corvid
           before_first_eb: false,
           status_date_open: false,
           unrecognized_date: false,
-          service_type_blocked: false
+          service_type_blocked: false,
+          ins_ambiguous: false
         }
       end
 
@@ -200,14 +238,32 @@ module Corvid
         false
       end
 
+      def assert_segment_allowed!(elements, position, envelope, first_st)
+        segment_id = elements[0]
+        if transaction_open?(position, envelope, first_st)
+          return if ALLOWED_SEGMENT_IDS.include?(segment_id)
+
+          raise ParseError, "segment #{segment_id.inspect} is not allowed in a 271 transaction"
+        end
+
+        return unless outside_transaction?(position, envelope, first_st)
+        return unless TRANSACTION_SEGMENTS.include?(segment_id)
+
+        raise ParseError, "#{segment_id} segment outside the ST/SE transaction"
+      end
+
+      def transaction_open?(position, envelope, first_st)
+        first_st && !outside_transaction?(position, envelope, first_st)
+      end
+
       def consume(state, envelope, elements, position, requested)
         case elements[0]
         when "ST"
           consume_st(envelope, elements, position)
         when "SE"
-          envelope[:se_position] = position
-          envelope[:se_count] = elements[1]
-          envelope[:se_control] = elements[2].to_s
+          consume_se(envelope, elements, position)
+        when "INS"
+          consume_ins(state, elements)
         when "EB"
           consume_eb(state, elements, requested)
         when "NM1"
@@ -229,6 +285,23 @@ module Corvid
 
         envelope[:st_position] = position
         envelope[:st_control] = elements[2].to_s
+      end
+
+      def consume_se(envelope, elements, position)
+        raise ParseError, "SE trailer before the ST header" unless envelope[:st_position]
+        raise ParseError, "more than one SE transaction trailer" if envelope[:se_position]
+
+        envelope[:se_position] = position
+        envelope[:se_count] = elements[1]
+        envelope[:se_control] = elements[2].to_s
+      end
+
+      # Only INS*Y*18 is the subscriber. Anything else, including INS01 N and
+      # an INS02 other than 18, leaves the subscriber ambiguous.
+      def consume_ins(state, elements)
+        return if elements[1] == SUBSCRIBER_INDICATOR && elements[2] == SELF_RELATIONSHIP
+
+        state[:ins_ambiguous] = true
       end
 
       # SE01 counts the segments from ST through SE inclusive. SE02 is the
@@ -285,9 +358,10 @@ module Corvid
         end
       end
 
+      # Blank EB03, the requested code, or 30. Same applicability as a status row.
       def note_service_type_block(state, row, requested)
         return unless SERVICE_TYPE_BLOCK_CODES.include?(row[:info_code])
-        return unless row[:service_types].include?(requested)
+        return unless applicable?(row[:service_types], requested)
 
         state[:service_type_blocked] = true
       end
@@ -310,8 +384,8 @@ module Corvid
         value.to_s.split(REPETITION_SEPARATOR).map(&:strip).reject(&:empty?)
       end
 
-      # Status and other-payer rows apply when EB03 is blank, lists the
-      # requested service type, or lists health-benefit plan coverage (30).
+      # Status, restricting, and other-payer rows apply when EB03 is blank,
+      # lists the requested service type, or lists health-benefit plan coverage (30).
       def applicable?(service_types, requested)
         service_types.empty? || service_types.include?(requested) || service_types.include?(HEALTH_PLAN_COVERAGE)
       end
@@ -475,7 +549,7 @@ module Corvid
       end
 
       def ambiguous_subscriber?(state)
-        state[:subscriber_count] > 1 || state[:dependent_loop]
+        state[:subscriber_count] > 1 || state[:dependent_loop] || state[:ins_ambiguous]
       end
 
       # No NM1*IL, or an NM1*IL whose NM109 is blank. More than one subscriber
@@ -501,7 +575,7 @@ module Corvid
         return undetermined(:pending_investigation) if PENDING_COVERAGE.intersect?(codes)
         return undetermined(:service_type_not_confirmed) if service_type_blocked
         return undetermined(:no_status) if codes.empty?
-        return [ false, :determined, nil ] if codes.include?(INACTIVE_COVERAGE)
+        return inactive_decision(starts, ends, dos) if codes.include?(INACTIVE_COVERAGE)
 
         active_decision(starts, ends, dos)
       end
@@ -511,6 +585,20 @@ module Corvid
         inactive_status = codes.include?(INACTIVE_COVERAGE)
         pending_status = PENDING_COVERAGE.intersect?(codes)
         (pending_status && (active_status || inactive_status)) || (active_status && inactive_status)
+      end
+
+      # Counted dates that still cover the date of service disagree with an
+      # explicit inactive row. No dates, or dates that exclude it, stay inactive.
+      def inactive_decision(starts, ends, dos)
+        return [ false, :determined, nil ] unless counted_dates_cover?(starts, ends, dos)
+
+        undetermined(:conflicting_status)
+      end
+
+      def counted_dates_cover?(starts, ends, dos)
+        return false if starts.empty? && ends.empty?
+
+        !bound_excludes_dos?(starts, ends, dos)
       end
 
       def active_decision(starts, ends, dos)
@@ -609,12 +697,53 @@ module Corvid
       end
 
       def split_segments(source)
-        source.split(SEGMENT_TERMINATOR).filter_map do |raw|
-          segment = raw.strip
-          next if segment.empty?
+        source.split(SEGMENT_TERMINATOR).filter_map { |raw| segment_elements(raw) }
+      end
 
-          segment.split(ELEMENT_SEPARATOR, -1).map { |element| element.strip }
+      # Newlines after a terminator sit between segments. Element 0 is kept
+      # verbatim, including a trailing space, so the allow-list sees the raw ID.
+      def segment_elements(raw)
+        segment = raw.sub(/\A[\r\n]+/, "").sub(/[\r\n]+\z/, "")
+        return if segment.empty?
+
+        elements = segment.split(ELEMENT_SEPARATOR, -1)
+        elements.each_index.map { |index| index.zero? ? elements[index] : elements[index].strip }
+      end
+
+      def assert_isa_delimiters!(source)
+        bytes = source.b
+        isa_byte_offsets(bytes).each { |offset| assert_one_isa!(bytes, offset) }
+      end
+
+      def isa_byte_offsets(bytes)
+        offsets = []
+        from = 0
+        while (index = bytes.index(ISA_ID, from))
+          offsets << index if isa_at_boundary?(bytes, index)
+          from = index + ISA_ID.length
         end
+        offsets
+      end
+
+      def isa_at_boundary?(bytes, index)
+        cursor = index - 1
+        cursor -= 1 while cursor >= 0 && ISA_LEADING_BYTES.include?(bytes.getbyte(cursor))
+        cursor.negative? || ISA_BOUNDARY_BYTES.include?(bytes.getbyte(cursor))
+      end
+
+      def assert_one_isa!(bytes, offset)
+        header = bytes.byteslice(offset, ISA_HEADER_LENGTH)
+        raise ParseError, "ISA segment is truncated" if header.nil? || header.bytesize < ISA_HEADER_LENGTH
+
+        assert_isa_byte!(header, ISA_ELEMENT_SEPARATOR_OFFSET, ELEMENT_SEPARATOR, "element separator")
+        assert_isa_byte!(header, ISA_REPETITION_SEPARATOR_OFFSET, REPETITION_SEPARATOR, "ISA11 repetition separator")
+        assert_isa_byte!(header, ISA_TERMINATOR_OFFSET, SEGMENT_TERMINATOR, "segment terminator")
+      end
+
+      def assert_isa_byte!(header, offset, expected, name)
+        return if header.getbyte(offset) == expected.ord
+
+        raise ParseError, "ISA #{name} must be #{expected.inspect}"
       end
 
       def text_or_nil(value)

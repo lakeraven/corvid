@@ -304,15 +304,18 @@ module Corvid
       # `active` true: the payer determined the patient has active coverage
       # for that service type on that date, and the date of service falls
       # inside every stated plan, eligibility, and policy window.
-      # `active` false: the payer determined coverage is inactive.
+      # `active` false: the payer determined coverage is inactive. That is an
+      # explicit inactive status with no counted dates, or with counted dates
+      # that exclude the date of service.
       # `active` nil: the check could not determine coverage. `determination`
       # is :could_not_determine and `reason` names why — a rejected or
-      # unreadable 271, a pending or conflicting status, dates that do not
-      # confirm the date of service, no subscriber, an unrecognized date, a
-      # service type the response does not confirm, a blank request, a date
-      # of service that is not a Date, no response, or a timeout. Could not
-      # determine is a different answer from determined inactive. A missing
-      # 271 stays undetermined.
+      # unreadable 271, a pending or conflicting status (including an inactive
+      # status whose counted dates still cover the date of service), dates
+      # that do not confirm the date of service, no subscriber, an ambiguous
+      # subscriber, an unrecognized date, a service type the response does
+      # not confirm, a blank request, a date of service that is not a Date,
+      # no response, or a timeout. Could not determine is a different answer
+      # from determined inactive. A missing 271 stays undetermined.
       #
       # Amounts are set only when `active` is true. Otherwise copay,
       # deductible, coinsurance, and oop_max are nil, `service_type_details`
