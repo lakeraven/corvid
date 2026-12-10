@@ -196,7 +196,7 @@ class Corvid::CareTeamTest < ActiveSupport::TestCase
   def poison_global_adapter
     Object.new.tap do |o|
       def o.method_missing(name, *_a, **_kw)
-        flunk "Corvid.adapter (the global) was used unexpectedly: ##{name}"
+        raise Minitest::Assertion, "Corvid.adapter (the global) was used unexpectedly: ##{name}"
       end
 
       def o.respond_to_missing?(_n, _p = false)
