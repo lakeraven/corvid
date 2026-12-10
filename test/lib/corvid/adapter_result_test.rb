@@ -55,6 +55,39 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     end
   end
 
+  test "success and retryable reject impostors whose equal? always returns true" do
+    always_equal = Class.new do
+      def equal?(_other)
+        true
+      end
+    end.new
+
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: always_equal, code: :ok, message: nil, retryable: false, context: {}
+      )
+    end
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: true, code: :ok, message: nil, retryable: always_equal, context: {}
+      )
+    end
+  end
+
+  test "code rejects impostor claiming Symbol via is_a?" do
+    fake_code = Class.new do
+      def is_a?(klass)
+        klass == Symbol || super
+      end
+    end.new
+
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: true, code: fake_code, message: nil, retryable: false, context: {}
+      )
+    end
+  end
+
   test "context must be a Hash and is frozen" do
     assert_raises(ArgumentError) do
       Corvid::AdapterResult.new(
@@ -64,6 +97,46 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
 
     result = Corvid::AdapterResult.success(context: { operation: :update_referral })
     assert_raises(FrozenError) { result.context[:extra] = true }
+  end
+
+  test "context keys must be Symbols and values must be scalars" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.failure(code: :rejected, message: "x", context: { names: [ "a" ] })
+    end
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.success(context: { "k" => 1 })
+    end
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.success(context: { meta: { a: 1 } })
+    end
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.success(context: { obj: Object.new })
+    end
+  end
+
+  test "context with default_proc is stored as a plain Hash" do
+    raw = Hash.new { |_h, _k| :default }
+    raw[:present] = 1
+
+    result = Corvid::AdapterResult.success(context: raw)
+
+    assert_nil result.context[:missing]
+    assert_nil result.context.default_proc
+    assert_equal 1, result.context[:present]
+  end
+
+  test "allowed scalar context values round-trip" do
+    context = {
+      nil_val: nil,
+      true_val: true,
+      false_val: false,
+      int_val: 42,
+      sym_val: :tag,
+      str_val: "note"
+    }
+    result = Corvid::AdapterResult.failure(code: :rejected, message: "m", context: context)
+
+    assert_equal context, result.context
   end
 
   test "success factory builds ok result with predicates" do
@@ -167,41 +240,73 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     assert rebuilt.frozen?
   end
 
-  test "from_write rebuild sanitizes message and string context values" do
+  test "from_write rebuild sanitizes message and string and symbol context values" do
     original = Corvid::AdapterResult.failure(
       code: :rejected,
       message: "m #{SYNTHETIC_MARKER}",
-      context: { note: "n #{SYNTHETIC_MARKER}", count: 2 }
+      context: {
+        note: "n #{SYNTHETIC_MARKER}",
+        label: :"l #{SYNTHETIC_MARKER}",
+        count: 2
+      }
     )
     rebuilt = Corvid::AdapterResult.from_write(original, operation: :update_referral)
 
     refute_includes rebuilt.message, SYNTHETIC_MARKER
     refute_includes rebuilt.context[:note], SYNTHETIC_MARKER
+    assert_kind_of String, rebuilt.context[:label]
+    refute_includes rebuilt.context[:label], SYNTHETIC_MARKER
     assert_equal 2, rebuilt.context[:count]
     refute_includes rebuilt.inspect, SYNTHETIC_MARKER
   end
 
-  test "from_write raises ArgumentError for allocated forged AdapterResult" do
+  test "from_write uninitialised forged AdapterResult is unexpected_return" do
     forged = Corvid::AdapterResult.allocate
     forged.singleton_class.class_eval { def success? = true }
 
-    assert_raises(ArgumentError) do
-      Corvid::AdapterResult.from_write(forged, operation: :update_referral)
-    end
+    result = Corvid::AdapterResult.from_write(forged, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+    assert_equal "Corvid::AdapterResult", result.context[:returned_class]
   end
 
-  test "from_write rebuild uses stored fields not success? override" do
-    inst = Marshal.load(
-      Marshal.dump(
-        Corvid::AdapterResult.failure(code: :rejected, message: "x", retryable: false, context: {})
-      )
+  test "from_write forged AdapterResult with non-scalar context is unexpected_return" do
+    inst = Corvid::AdapterResult.allocate
+    Corvid::AdapterResult.superclass.instance_method(:initialize).bind_call(
+      inst,
+      success: false,
+      code: :rejected,
+      message: "m",
+      retryable: false,
+      context: { names: [ "n #{SYNTHETIC_MARKER}" ] }
     )
-    assert inst.frozen?
-    begin
-      inst.singleton_class.class_eval { def success? = true }
-    rescue FrozenError
-      skip "cannot attach singleton to frozen Data"
+
+    result = Corvid::AdapterResult.from_write(inst, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+    assert_equal "Corvid::AdapterResult", result.context[:returned_class]
+    refute_includes result.inspect, SYNTHETIC_MARKER
+  end
+
+  test "from_write rebuild uses stored fields not success? or to_h overrides" do
+    inst = Corvid::AdapterResult.allocate
+    inst.singleton_class.class_eval do
+      def success? = true
+
+      def to_h
+        { success: true, code: :ok }
+      end
     end
+    Corvid::AdapterResult.superclass.instance_method(:initialize).bind_call(
+      inst,
+      success: false,
+      code: :rejected,
+      message: "x",
+      retryable: false,
+      context: {}
+    )
 
     rebuilt = Corvid::AdapterResult.from_write(inst, operation: :update_referral)
 
@@ -452,6 +557,35 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
       result = Corvid::AdapterResult.from_exception(error, operation: :update_referral)
       refute result.retryable?, "expected #{error.class} not to be retryable"
     end
+  end
+
+  test "from_exception coerces non-String exception message without raising" do
+    error = Class.new(RuntimeError) { def message = 42 }.new
+
+    result = nil
+    assert_nothing_raised do
+      result = Corvid::AdapterResult.from_exception(error, operation: :update_referral)
+    end
+
+    assert result.failure?
+    assert_equal :exception, result.code
+    assert_kind_of String, result.message
+  end
+
+  test "from_exception ignores exception that forges Timeout::Error via is_a?" do
+    fake_timeout = Class.new(RuntimeError) do
+      def is_a?(klass)
+        klass == Timeout::Error || super
+      end
+
+      def kind_of?(klass)
+        is_a?(klass)
+      end
+    end.new
+
+    result = Corvid::AdapterResult.from_exception(fake_timeout, operation: :update_referral)
+
+    refute result.retryable?
   end
 
   test "to_log_h merges context for structured logging without raw adapter values" do
