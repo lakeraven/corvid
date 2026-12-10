@@ -31,12 +31,22 @@ module Corvid
     scope :in_lifecycle, ->(status) { where(lifecycle_status: status) }
 
     # Resolve patient via the adapter (default Corvid.adapter). Returns a
-    # Corvid::PatientReference or nil. Memoized per adapter instance; a nil
-    # result is not kept. Per ADR 0003, the engine never persists patient
-    # PHI; this is in-memory only for the request duration.
+    # Corvid::PatientReference or nil. Memoized for the most recent adapter
+    # and identifier only; nil is not kept. Per ADR 0003, the engine never
+    # persists patient PHI; this is in-memory only for the request duration.
     def patient(adapter: Corvid.adapter)
-      @patient_by_adapter ||= {}.compare_by_identity
-      @patient_by_adapter[adapter] ||= adapter.find_patient(patient_identifier)
+      if @patient_memo_adapter.equal?(adapter) &&
+         @patient_memo_identifier == patient_identifier &&
+         !@patient_memo_result.nil?
+        return @patient_memo_result
+      end
+
+      resolved = adapter.find_patient(patient_identifier)
+      return resolved if resolved.nil?
+
+      @patient_memo_adapter = adapter
+      @patient_memo_identifier = patient_identifier
+      @patient_memo_result = resolved
     end
 
     # Display name, resolved through the adapter for the request duration only.
