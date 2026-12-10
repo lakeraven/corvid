@@ -184,7 +184,7 @@ module Corvid
     end
 
     def adapter_failure_error(result)
-      return result.message if result.code == :exception
+      return Corvid.sanitize_phi(result.message.to_s) if result.code == :exception
 
       "Backend update failed"
     end
