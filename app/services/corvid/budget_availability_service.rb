@@ -10,7 +10,7 @@ module Corvid
   # existing call sites keep working while tests and per-tenant code
   # paths can swap in their own adapters without mutating global state.
   class BudgetAvailabilityService
-    COMMITTEE_REVIEW_THRESHOLD = 50_000.00
+    COMMITTEE_REVIEW_THRESHOLD = CommitteeEligibilityPolicy::DEFAULT_THRESHOLD
 
     def initialize(adapter: Corvid.adapter)
       @adapter = adapter
@@ -78,7 +78,12 @@ module Corvid
         total_budget: total,
         fiscal_year: current_fiscal_year,
         requires_cost_estimate: cost_dollars.nil? || cost_dollars <= 0,
-        requires_committee_review: cost_dollars.present? && cost_dollars >= COMMITTEE_REVIEW_THRESHOLD,
+        requires_committee_review: CommitteeEligibilityPolicy.new(
+          cost: cost_dollars,
+          priority: nil,
+          flagged: false,
+          threshold: COMMITTEE_REVIEW_THRESHOLD
+        ).over_threshold?,
         valid_funding_source: true
       )
     end
