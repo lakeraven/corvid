@@ -131,3 +131,13 @@ Then("the eligibility checklist should be complete") do
   @checklist.reload
   assert @checklist.complete?, "Expected checklist to be complete but missing: #{@checklist.missing_items}"
 end
+
+Then("the transition should be refused") do
+  assert_kind_of AASM::InvalidTransition, @transition_error,
+                   "expected AASM::InvalidTransition refusal, got #{@transition_error.inspect}"
+end
+
+Then("the transition should not be refused") do
+  assert_nil @transition_error,
+             "expected no transition refusal, got #{@transition_error.inspect}"
+end

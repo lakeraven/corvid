@@ -154,9 +154,9 @@ class Corvid::CommitteeReviewSyncServiceInjectionTest < ActiveSupport::TestCase
         ),
         referral_identifier: "rf_inject_#{SecureRandom.hex(4)}",
         # Must be in committee_review for `authorize!` to fire its
-        # after-callback; whiny_transitions=false would otherwise swallow
-        # the transition silently and the model-callback path we're
-        # trying to exercise would never run.
+        # after-callback; with whiny_transitions a refused authorize!
+        # raises AASM::InvalidTransition so blocked paths are explicit
+        # instead of returning false silently.
         status: "committee_review"
       )
       exhaust_alternate_resources!(ref)

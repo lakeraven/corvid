@@ -50,6 +50,133 @@ module Corvid
       end
     end
 
+    test "verify_alternate_resources! calls payer once per stale resource when answer is unreadable" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "alternate_resource_review", referral.reload.status
+        end
+      end
+    end
+
+    test "authorize! calls payer once per stale resource when answer is unreadable" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          assert referral.verify_alternate_resources!
+          referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          assert_equal "priority_assignment", referral.status
+
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.authorize! }
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "priority_assignment", referral.reload.status
+        end
+      end
+    end
+
+    test "complete_priority_assignment! calls payer once per stale resource when answer is unreadable" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          assert referral.verify_alternate_resources!
+          referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          assert_equal "priority_assignment", referral.status
+
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "priority_assignment", referral.reload.status
+        end
+      end
+    end
+
+    test "verify_alternate_resources calls payer once per stale resource when answer is unreadable" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources }
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "alternate_resource_review", referral.reload.status
+        end
+      end
+    end
+
+    test "ReferralWorkflow fire! verify_alternate_resources calls payer once per stale resource when unreadable" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          workflow = ReferralWorkflow.new(referral)
+          assert_raises(AASM::InvalidTransition) { workflow.fire!(:verify_alternate_resources) }
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "alternate_resource_review", referral.reload.status
+        end
+      end
+    end
+
+    test "verify_alternate_resources! calls payer once per stale resource on successful transition" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+
+          @verify_calls.clear
+          assert referral.verify_alternate_resources!
+
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "priority_assignment", referral.status
+        end
+      end
+    end
+
+    test "verify_alternate_resources! calls payer again on a second refused fire after unreadable re-verification" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review
+          create_all_determined_checks(referral)
+          referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "alternate_resource_review", referral.reload.status
+
+          @verify_calls.clear
+          stub_unreadable_eligibility_verification!
+
+          assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
+          assert_equal [ "medicaid" ], @verify_calls.map(&:last)
+          assert_equal "alternate_resource_review", referral.reload.status
+        end
+      end
+    end
+
     test "complete_priority_assignment! re-verifies stale checks before authorizing" do
       with_tenant(TENANT) do
         travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
@@ -705,6 +832,15 @@ module Corvid
           { eligible: false }
         end
       end.new
+    end
+
+    def stub_unreadable_eligibility_verification!
+      @verify_calls.clear
+      calls = @verify_calls
+      Corvid.adapter.define_singleton_method(:verify_eligibility) do |patient_identifier, resource_type|
+        calls << [ patient_identifier, resource_type ]
+        nil
+      end
     end
 
     def authorize_referral!(referral)
