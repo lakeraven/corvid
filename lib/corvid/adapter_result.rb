@@ -36,8 +36,9 @@ module Corvid
       raise ArgumentError, "context must be a Hash" unless context.is_a?(Hash)
       raise ArgumentError, "success is true only when code is :ok" unless true.equal?(success) == code.equal?(:ok)
       raise ArgumentError, "message must be nil or a String" unless nil.equal?(message) || message.is_a?(String)
+      raise ArgumentError, "success may not be retryable" if success && retryable
 
-      super(success:, code:, message:, retryable:, context: context.dup.freeze)
+      super(success:, code:, message: message&.dup&.freeze, retryable:, context: context.dup.freeze)
     end
 
     def self.success(context: {})
@@ -50,11 +51,11 @@ module Corvid
       new(success: false, code: code, message: message, retryable: retryable, context: context)
     end
 
-    # `true` is the only success. Only an exact AdapterResult passes through.
-    # Identity and the real class decide, so the value cannot override them.
-    # Subclasses and impostors are failures. Only the real class name is kept.
+    # `true` is the only success. An exact AdapterResult is rebuilt through new
+    # from its stored fields. Subclasses and impostors are failures. Only the
+    # real class name is kept.
     def self.from_write(value, operation:)
-      return value if real_class(value).equal?(self)
+      return rebuild(value, operation: operation) if real_class(value).equal?(self)
 
       context = { operation: operation }
       return success(context: context) if true.equal?(value)
@@ -69,7 +70,7 @@ module Corvid
         code: :exception,
         message: Corvid.sanitize_phi(error.message),
         retryable: transient_network_error?(error),
-        context: { operation: operation, error_class: error.class.name }
+        context: { operation: operation, error_class: real_class_name(error) }
       )
     end
 
@@ -79,9 +80,9 @@ module Corvid
 
     def retryable? = retryable == true
 
-    # Flat hash for a log line. Base keys overwrite context, and a non-nil
-    # message is passed through the PHI sanitizer. Callers must not have put
-    # the raw adapter value in context.
+    # Flat hash for a log line. Context entries named success, code, message,
+    # or retryable are dropped, then the base fields are merged. A non-nil
+    # message is passed through the PHI sanitizer.
     def to_log_h
       base = {
         success: success,
@@ -89,7 +90,8 @@ module Corvid
         message: nil.equal?(message) ? nil : Corvid.sanitize_phi(message),
         retryable: retryable
       }
-      context.merge(base)
+      kept = context.reject { |key, _value| %w[success code message retryable].include?(key.to_s) }
+      kept.merge(base)
     end
 
     def self.rejected_write(context)
@@ -113,6 +115,34 @@ module Corvid
       )
     end
 
+    # `to_h` reads stored members without dispatching to the instance. Nil
+    # fields from an uninitialised instance fail closed in new.
+    def self.rebuild(value, operation:)
+      stored = instance_method(:to_h).bind_call(value)
+      new(
+        success: stored[:success],
+        code: stored[:code],
+        message: sanitized_message(stored[:message]),
+        retryable: stored[:retryable],
+        context: sanitized_context(stored[:context], operation)
+      )
+    end
+
+    def self.sanitized_message(message)
+      return nil if nil.equal?(message)
+
+      Corvid.sanitize_phi(message)
+    end
+
+    def self.sanitized_context(context, operation)
+      return context unless context.is_a?(Hash)
+
+      sanitized = context.to_h { |key, entry|
+        [ key, entry.is_a?(String) ? Corvid.sanitize_phi(entry) : entry ]
+      }
+      sanitized.merge(operation: operation)
+    end
+
     # `bind_call` reads the class without sending `class` to the value, so a
     # BasicObject or an impostor cannot hide its real class.
     def self.real_class(value)
@@ -127,6 +157,7 @@ module Corvid
       self::TRANSIENT_NETWORK_ERRORS.any? { |klass| error.is_a?(klass) }
     end
     private_class_method :rejected_write, :unanswered_write, :unexpected_write,
+      :rebuild, :sanitized_message, :sanitized_context,
       :real_class, :real_class_name, :transient_network_error?
   end
 end
