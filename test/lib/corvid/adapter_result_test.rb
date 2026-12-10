@@ -432,31 +432,21 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
     assert_equal "denied", log_h[:message]
   end
 
-  test "to_log_h drops string-keyed base field names from context" do
-    result = Corvid::AdapterResult.failure(
-      code: :rejected,
-      message: "denied",
-      retryable: false,
-      context: {
-        "success" => true,
-        "code" => :ok,
-        "message" => "spoof",
-        "retryable" => true,
-        operation: :update_referral
-      }
-    )
-
-    log_h = result.to_log_h
-
-    assert_equal false, log_h[:success]
-    assert_equal :rejected, log_h[:code]
-    assert_equal "denied", log_h[:message]
-    assert_equal false, log_h[:retryable]
-    refute log_h.key?("success")
-    refute log_h.key?("code")
-    refute log_h.key?("message")
-    refute log_h.key?("retryable")
-    assert_equal :update_referral, log_h[:operation]
+  test "string-keyed base field names cannot reach to_log_h" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.failure(
+        code: :rejected,
+        message: "denied",
+        retryable: false,
+        context: {
+          "success" => true,
+          "code" => :ok,
+          "message" => "spoof",
+          "retryable" => true,
+          operation: :update_referral
+        }
+      )
+    end
   end
 
   test "message is frozen and survives caller string mutation after construction" do
