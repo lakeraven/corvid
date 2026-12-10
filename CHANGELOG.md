@@ -35,11 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference. A replay does not add another submit to the CMS-0057-F usage
   count. A different request for that key is refused. A pending key,
   including after an external error, is an unknown outcome and is not
-  submitted again. A pending key whose external submission was made but
-  not recorded locally raises `SubmissionNotRecorded` and needs manual
-  reconciliation in this slice. A keyed submit inside an already-open
-  database transaction is refused before any external call. The pending
-  claim is committed on its own before that call. The claim is a row in
+  submitted again. A pending key whose external submission was made and
+  whose local record has not been committed raises `SubmissionNotRecorded`.
+  The submission may still be in progress; do not resubmit. A key that
+  stays pending is left for a person to reconcile. A keyed submit inside
+  an already-open database transaction is refused before any external
+  call. The pending claim is committed on its own before that call. The
+  claim is a row in
   `corvid_sync_operations` (no patient identifier) with an HMAC of the
   request. Deleting the referral clears the row's referral link and leaves
   the key claimed.

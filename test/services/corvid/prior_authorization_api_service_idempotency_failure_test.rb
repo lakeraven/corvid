@@ -282,8 +282,10 @@ class Corvid::PriorAuthorizationApiServiceIdempotencyFailureTest < ActiveSupport
 
         assert_equal SERVICE::SUBMISSION_NOT_RECORDED_MESSAGE, error.message
         assert_includes error.message, "external submission was made"
-        assert_includes error.message, "not recorded locally"
-        assert_includes error.message, "reconciliation"
+        assert_includes error.message, "has not been committed"
+        assert_includes error.message, "may still be in progress"
+        assert_includes error.message, "do not resubmit"
+        refute_match(/reconcil/i, error.message)
         assert_not_includes error.message, result_identifier
         assert_not_includes error.message, PATIENT
         assert_equal 0, adapter.create_referral_count

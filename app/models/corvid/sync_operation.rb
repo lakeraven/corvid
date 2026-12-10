@@ -15,7 +15,9 @@ module Corvid
     STATES = %w[pending completed].freeze
 
     # Printable ASCII, no spaces, 1..255. The service strips ASCII
-    # whitespace and then applies this rule. The database check matches.
+    # whitespace (space, tab, newline, vertical tab, form feed, carriage
+    # return) from both ends and then applies this rule. The database
+    # check matches.
     IDEMPOTENCY_KEY_FORMAT = /\A[!-~]{1,255}\z/
     IDEMPOTENCY_KEY_MESSAGE = "must be 1 to 255 printable ASCII characters"
 
@@ -82,8 +84,9 @@ module Corvid
       state == "completed"
     end
 
-    # Commit the external identifier before any later local transaction so a
-    # local failure still leaves a way to reconcile. Does not mark completed.
+    # Commit the external identifier before any later local transaction.
+    # The row stays pending until the local record commits. Does not mark
+    # completed.
     def record_result_identifier!(identifier)
       raise ArgumentError, "result identifier must be present" if identifier.blank?
 

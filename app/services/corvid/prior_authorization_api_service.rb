@@ -52,7 +52,8 @@ module Corvid
     IDEMPOTENCY_CONFLICT_MESSAGE = "idempotency key already belongs to a different request"
     OUTCOME_UNKNOWN_MESSAGE = "prior authorization submission outcome is unknown"
     SUBMISSION_NOT_RECORDED_MESSAGE =
-      "the external submission was made but not recorded locally and needs reconciliation"
+      "the external submission was made and the local record has not been committed; " \
+      "it may still be in progress; do not resubmit"
 
     # Same key, different request. The message names the rule only.
     class IdempotencyKeyConflict < StandardError
@@ -60,11 +61,13 @@ module Corvid
 
     # Pending claim, or a completed claim whose referral cannot be loaded.
     # A pending row is an unknown outcome, never a success. A pending row
-    # that already holds an external identifier is SubmissionNotRecorded:
-    # the submission was made and was not recorded locally.
+    # that already holds an external identifier is SubmissionNotRecorded.
     class SubmissionOutcomeUnknown < StandardError
     end
 
+    # The external referral is known to exist. The external submission was
+    # made and the local record has not been committed. It may still be in
+    # progress. Do not resubmit.
     class SubmissionNotRecorded < SubmissionOutcomeUnknown
     end
 
@@ -244,9 +247,12 @@ module Corvid
         replay_submission(sync, digest)
       end
 
-      # Fail closed before a claim row or an adapter call. ASCII whitespace
-      # is stripped first; what remains must be printable ASCII, 1..255,
-      # with no spaces. The message names the rule and never the key.
+      # Fail closed before a claim row or an adapter call. Only ASCII
+      # whitespace (space, tab, newline, vertical tab, form feed, carriage
+      # return) is stripped from both ends. What remains must be printable
+      # ASCII, 1..255, with no spaces. A string that is not valid, not
+      # ASCII-compatible, or a dummy encoding is rejected before stripping.
+      # The message names the rule and never the key.
       def required_idempotency_key(idempotency_key)
         key = normalized_idempotency_key(idempotency_key)
         raise ArgumentError, IDEMPOTENCY_KEY_ARGUMENT if key.nil?
@@ -255,20 +261,30 @@ module Corvid
       end
 
       def normalized_idempotency_key(idempotency_key)
-        return nil unless idempotency_key.is_a?(String) && idempotency_key.valid_encoding?
+        return nil unless idempotency_key.is_a?(String)
+        return nil unless acceptable_key_encoding?(idempotency_key)
 
-        stripped = idempotency_key.strip
+        stripped = strip_ascii_whitespace(idempotency_key)
         return nil unless Corvid::SyncOperation.acceptable_idempotency_key?(stripped)
 
         stripped.encode(Encoding::UTF_8)
       end
 
+      def acceptable_key_encoding?(key)
+        encoding = key.encoding
+        key.valid_encoding? && encoding.ascii_compatible? && !encoding.dummy?
+      end
+
+      def strip_ascii_whitespace(key)
+        key.sub(/\A[ \t\n\v\f\r]+/, "").sub(/[ \t\n\v\f\r]+\z/, "")
+      end
+
       # claim! commits the pending row before the adapter call, and refuses
       # an already-open transaction because that insert would only be a
       # savepoint. An adapter error leaves the row pending. The external
-      # identifier is stored before the local transaction so a later local
-      # failure can be reconciled. The case, referral, submit, and
-      # completion commit together.
+      # identifier is stored before the local transaction. The case,
+      # referral, submit, and completion commit together. Until that
+      # commit, the local record may still be in progress.
       def create_idempotent_submission(sync, values, app_identifier)
         referral_id = external_referral_id(values)
         sync.record_result_identifier!(referral_id)
