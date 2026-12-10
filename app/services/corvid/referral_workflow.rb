@@ -28,8 +28,12 @@ module Corvid
     private
 
     def event_name!(event)
-      name = event.to_sym if event.is_a?(Symbol) || event.is_a?(String)
-      raise ArgumentError, "unknown referral event: #{event.inspect}" unless name && EVENTS.include?(name)
+      unless event.is_a?(Symbol) || event.is_a?(String)
+        raise ArgumentError, "referral event must be a Symbol or String, got #{event.class}"
+      end
+
+      name = event.to_sym
+      raise ArgumentError, "unknown referral event: #{name}" unless EVENTS.include?(name)
 
       name
     end

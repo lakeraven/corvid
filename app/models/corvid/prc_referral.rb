@@ -439,7 +439,9 @@ module Corvid
         decision_method: "staff_review",
         determined_by_identifier: denied_by
       )
-      mark_denied! if may_mark_denied?
+      if may_mark_denied?
+        Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)
+      end
     end
 
     # A direct status write is not an AASM event. The write that lands
