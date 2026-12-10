@@ -11,12 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corvid is licensed under the Apache License 2.0 instead of MIT. `LICENSE`
   holds the Apache text, `NOTICE` names Lakeraven, LLC, and the gem packages
   both.
+
+### Changed (breaking)
 - PrcReferral refuses invalid transitions loudly (`whiny_transitions: true`);
   refused events raise `AASM::InvalidTransition` and `ReferralWorkflow#fire!`
   raises instead of returning false; payer re-verification evidence written
-  before a refused event is kept.
-
-### Changed (breaking)
+  before a refused event is kept. Hosts that test an event's return value
+  for refusal must rescue `AASM::InvalidTransition` or check `may_<event>?`.
 - `corvid_eligibility_checklists.application_completed_by` and
   `management_approved_by` are renamed to `application_completed_by_identifier`
   and `management_approved_by_identifier`. They hold a practitioner identifier
