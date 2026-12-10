@@ -3,6 +3,9 @@
 require "test_helper"
 
 class Corvid::PriorAuthorizationApiServiceIdempotencyTest < ActiveSupport::TestCase
+  # Pending idempotency claim must commit before the external adapter call.
+  self.use_transactional_tests = false
+
   TENANT_A = "tnt_idem"
   TENANT_B = "tnt_idem_other"
   FACILITY = "fac_idem"
