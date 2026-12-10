@@ -98,6 +98,14 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     end
   end
 
+  def assert_unchanged(expected, actual, label)
+    if expected.nil?
+      assert_nil actual, label
+    else
+      assert_equal expected, actual, label
+    end
+  end
+
   # -- source contract -------------------------------------------------------
 
   test "no model file calls adapter.store_text directly" do
@@ -207,8 +215,8 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       end
 
       ref.reload
-      assert_equal before_token, ref.late_notification_reason_token
-      assert_equal before_at, ref.late_notification_documented_at
+      assert_unchanged before_token, ref.late_notification_reason_token, "late_notification_reason_token"
+      assert_unchanged before_at, ref.late_notification_documented_at, "late_notification_documented_at"
     end
   end
 
@@ -246,9 +254,9 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       end
 
       ref.reload
-      assert_equal before["exception_approved"], ref.exception_approved
-      assert_equal before["exception_rationale_token"], ref.exception_rationale_token
-      assert_equal before["exception_reviewed_at"], ref.exception_reviewed_at
+      assert_unchanged before["exception_approved"], ref.exception_approved, "exception_approved"
+      assert_unchanged before["exception_rationale_token"], ref.exception_rationale_token, "exception_rationale_token"
+      assert_unchanged before["exception_reviewed_at"], ref.exception_reviewed_at, "exception_reviewed_at"
     end
   end
 
@@ -264,14 +272,18 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       ref.deny_exception_review!(rationale: rationale, denied_by: "pract_vault_5")
 
       store_calls = @recording.calls.select { |c| c.first == :store }
-      last_store = store_calls.last
-      _op, case_token, kind, text = last_store
+      rationale_calls = store_calls.select { |_op, _case_token, kind, _text| kind == :rationale }
+      assert_equal 1, rationale_calls.size, "expected exactly one :rationale store call"
+      _op, case_token, kind, text = rationale_calls.first
       assert_equal ref.case.id.to_s, case_token
       assert_equal :rationale, kind
       assert_equal rationale, text
 
       ref.reload
       assert_equal RETURNED_TOKEN, ref.exception_rationale_token
+      determination = ref.determinations.last
+      assert_equal "denied", determination.outcome
+      assert_equal RETURNED_TOKEN, determination.reasons_token
     end
     end
   end
@@ -296,10 +308,10 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       end
 
       ref.reload
-      assert_equal before["exception_approved"], ref.exception_approved
-      assert_equal before["exception_rationale_token"], ref.exception_rationale_token
-      assert_equal before["exception_reviewed_at"], ref.exception_reviewed_at
-      assert_equal before["status"], ref.status
+      assert_unchanged before["exception_approved"], ref.exception_approved, "exception_approved"
+      assert_unchanged before["exception_rationale_token"], ref.exception_rationale_token, "exception_rationale_token"
+      assert_unchanged before["exception_reviewed_at"], ref.exception_reviewed_at, "exception_reviewed_at"
+      assert_unchanged before["status"], ref.status, "status"
     end
   end
 
@@ -346,10 +358,10 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       end
 
       ref.reload
-      assert_equal before_status, ref.status
-      assert_equal before_token, ref.management_rejection_reason_token
-      assert_equal before_rejected_at, ref.management_rejected_at
-      assert_equal before_rejected_by, ref.management_rejected_by_identifier
+      assert_unchanged before_status, ref.status, "status"
+      assert_unchanged before_token, ref.management_rejection_reason_token, "management_rejection_reason_token"
+      assert_unchanged before_rejected_at, ref.management_rejected_at, "management_rejected_at"
+      assert_unchanged before_rejected_by, ref.management_rejected_by_identifier, "management_rejected_by_identifier"
     end
   end
 end
