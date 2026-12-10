@@ -6,6 +6,11 @@ module Corvid
   # fail-loud enforcement that prevents accidental cross-tenant access.
   class MissingTenantContextError < StandardError; end
 
+  # Raised when a service bound to an explicit tenant is asked to operate
+  # on a referral from another tenant or facility, or while a different
+  # tenant is already set. Refused before any adapter call or database access.
+  class CrossTenantAccessError < StandardError; end
+
   # Thread-local tenant and facility context.
   #
   # In Rails apps, prefer ActiveSupport::CurrentAttributes (the engine's

@@ -188,7 +188,10 @@ namespace :demo do
       reservation = nil
       if resources_verified
         reservation = Corvid::BudgetAvailabilityService.reserve_funds_if_available(
-          referral.referral_identifier, referral.estimated_cost
+          referral.referral_identifier,
+          referral.estimated_cost,
+          tenant: referral.tenant_identifier,
+          facility: referral.facility_identifier
         )
         if reservation.success?
           beat("Funds reserved: obligation #{reservation.id} (adapter-side CHS obligation)", real: false)

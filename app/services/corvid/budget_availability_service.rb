@@ -1,18 +1,26 @@
 # frozen_string_literal: true
 
 module Corvid
-  # Adapter-backed budget facade. Real budget data lives in the EHR/CHS
-  # system; this service translates Case-domain queries to adapter calls.
-  #
-  # Per #222 / ADR 0005: the adapter is injected per-instance rather
-  # than reached via the `Corvid.adapter` global. The class-method form
-  # accepts an `adapter:` kwarg (defaulting to `Corvid.adapter`) so
-  # existing call sites keep working while tests and per-tenant code
-  # paths can swap in their own adapters without mutating global state.
+  # Adapter-backed budget check. `tenant:` is required and a blank value
+  # raises MissingTenantContextError; TenantContext is never read to fill
+  # one in. `facility:` is optional and a blank value is stored as nil.
+  # The adapter is injected (`adapter:`, default `Corvid.adapter`) and
+  # `get_budget_summary` is called with no arguments. `#check` raises
+  # CrossTenantAccessError before any adapter call or database access when
+  # the referral tenant is blank or different, when a facility is set and
+  # does not match, or when the ambient tenant conflicts, then runs inside
+  # TenantContext.with_tenant so model scopes use this service's tenant.
+  # `check` takes tenant and facility from the referral; the other class
+  # methods require `tenant:`.
   class BudgetAvailabilityService
+    include ExplicitTenantScope
+
     COMMITTEE_REVIEW_THRESHOLD = CommitteeEligibilityPolicy::DEFAULT_THRESHOLD
 
-    def initialize(adapter: Corvid.adapter)
+    attr_reader :tenant, :facility
+
+    def initialize(tenant:, facility: nil, adapter: Corvid.adapter)
+      assign_explicit_scope!(tenant: tenant, facility: facility)
       @adapter = adapter
     end
 
@@ -60,6 +68,47 @@ module Corvid
     end
 
     def check(referral)
+      guard_referral!(referral)
+      with_service_tenant { check_within_tenant(referral) }
+    end
+
+    # Class-method shims. `check` builds from the referral's tenant and
+    # facility columns. The other shims require `tenant:` and accept
+    # `facility:`.
+    class << self
+      def fiscal_year_budget(tenant:, facility: nil, adapter: Corvid.adapter)
+        new(tenant: tenant, facility: facility, adapter: adapter).fiscal_year_budget
+      end
+
+      def reserved_funds(tenant:, facility: nil, adapter: Corvid.adapter)
+        new(tenant: tenant, facility: facility, adapter: adapter).reserved_funds
+      end
+
+      def remaining_budget(tenant:, facility: nil, adapter: Corvid.adapter)
+        new(tenant: tenant, facility: facility, adapter: adapter).remaining_budget
+      end
+
+      def reserve_funds_if_available(referral_identifier, amount, params = {}, tenant:, facility: nil, adapter: Corvid.adapter)
+        new(tenant: tenant, facility: facility, adapter: adapter)
+          .reserve_funds_if_available(referral_identifier, amount, params)
+      end
+
+      def current_quarter(tenant:, facility: nil, adapter: Corvid.adapter)
+        new(tenant: tenant, facility: facility, adapter: adapter).current_quarter
+      end
+
+      def check(referral, adapter: Corvid.adapter)
+        new(
+          tenant: referral.tenant_identifier,
+          facility: referral.facility_identifier,
+          adapter: adapter
+        ).check(referral)
+      end
+    end
+
+    private
+
+    def check_within_tenant(referral)
       # Budget figures are still numeric (USD-equivalent dollars). Coerce
       # estimated_cost (now a Money) to BigDecimal-of-dollars so all the
       # comparisons below work without a per-call currency match check.
@@ -87,37 +136,6 @@ module Corvid
         valid_funding_source: true
       )
     end
-
-    # Class-method shims for backward compatibility. Existing callers
-    # `Corvid::BudgetAvailabilityService.remaining_budget` keep working;
-    # new callers pass `adapter:` to inject.
-    class << self
-      def fiscal_year_budget(adapter: Corvid.adapter)
-        new(adapter: adapter).fiscal_year_budget
-      end
-
-      def reserved_funds(adapter: Corvid.adapter)
-        new(adapter: adapter).reserved_funds
-      end
-
-      def remaining_budget(adapter: Corvid.adapter)
-        new(adapter: adapter).remaining_budget
-      end
-
-      def reserve_funds_if_available(referral_identifier, amount, params = {}, adapter: Corvid.adapter)
-        new(adapter: adapter).reserve_funds_if_available(referral_identifier, amount, params)
-      end
-
-      def current_quarter(adapter: Corvid.adapter)
-        new(adapter: adapter).current_quarter
-      end
-
-      def check(referral, adapter: Corvid.adapter)
-        new(adapter: adapter).check(referral)
-      end
-    end
-
-    private
 
     def current_fiscal_year
       year = Date.current.year

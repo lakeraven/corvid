@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both.
 
 ### Changed (breaking)
+- `Corvid::BudgetAvailabilityService` and `Corvid::EligibilityChecklistService`
+  take `tenant:` explicitly and an optional `facility:` (#230). A blank tenant
+  raises `Corvid::MissingTenantContextError` and is never filled in from
+  `Corvid::TenantContext`. A blank facility is stored as nil. `#check`,
+  `#populate!`, `#verify_item!`, `#approve!`, and `#check_payer_eligibility!`
+  raise `Corvid::CrossTenantAccessError` before any adapter call or database
+  access when the referral tenant is blank or different, when a set facility
+  does not match, or when the ambient tenant conflicts. The call then runs
+  inside `TenantContext.with_tenant` so model scopes use the service tenant.
+  Non-referral budget class methods require `tenant:`. Referral class methods
+  take tenant and facility from the referral's own columns.
 - `corvid_eligibility_checklists.application_completed_by` and
   `management_approved_by` are renamed to `application_completed_by_identifier`
   and `management_approved_by_identifier`. They hold a practitioner identifier
