@@ -350,6 +350,49 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     end
   end
 
+  test "deny_exception_review! rolls back the referral update when the determination fails inside the savepoint" do
+    ref = build_referral(
+      emergency: true,
+      notification_date: 100.hours.ago,
+      status: "exception_review"
+    )
+    with_tenant(TENANT) do
+      ref.reload
+      before = ref.slice(
+        :exception_approved,
+        :exception_rationale_token,
+        :exception_reviewed_at,
+        :exception_reviewed_by_identifier,
+        :status
+      )
+
+      with_vault_text_gateway(@recording) do
+        assert_no_difference -> { Corvid::Determination.count } do
+          assert_raises(ActiveRecord::RecordInvalid) do
+            ref.deny_exception_review!(
+              rationale: "SYNTHETIC_RATIONALE_X",
+              denied_by: nil
+            )
+          end
+        end
+      end
+
+      db_ref = Corvid::PrcReferral.find(ref.id)
+      assert_unchanged db_ref.exception_approved, ref.exception_approved,
+                       "in-memory exception_approved must match database after rollback"
+      assert_unchanged db_ref.exception_rationale_token, ref.exception_rationale_token,
+                       "in-memory exception_rationale_token must match database after rollback"
+
+      ref.reload
+      assert_unchanged before["exception_approved"], ref.exception_approved, "exception_approved"
+      assert_unchanged before["exception_rationale_token"], ref.exception_rationale_token, "exception_rationale_token"
+      assert_unchanged before["exception_reviewed_at"], ref.exception_reviewed_at, "exception_reviewed_at"
+      assert_unchanged before["exception_reviewed_by_identifier"], ref.exception_reviewed_by_identifier,
+                       "exception_reviewed_by_identifier"
+      assert_unchanged before["status"], ref.status, "status"
+    end
+  end
+
   test "deny_exception_review! leaves referral and determinations unchanged when Denied store fails after rationale store succeeded" do
     ref = build_referral(
       emergency: true,
