@@ -129,12 +129,12 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
   %i[unexpected_hash_false unexpected_hash_true unexpected_string unexpected_integer unexpected_array].each do |name|
     define_method("test_from_write_#{name}") do
       value = case name
-              when :unexpected_hash_false then { success: false }
-              when :unexpected_hash_true then { success: true }
-              when :unexpected_string then "ok"
-              when :unexpected_integer then 1
-              when :unexpected_array then []
-              end
+      when :unexpected_hash_false then { success: false }
+      when :unexpected_hash_true then { success: true }
+      when :unexpected_string then "ok"
+      when :unexpected_integer then 1
+      when :unexpected_array then []
+      end
       returned_class = value.class.name
 
       result = Corvid::AdapterResult.from_write(value, operation: :update_referral)
