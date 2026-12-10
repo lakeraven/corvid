@@ -83,7 +83,7 @@ module Corvid
           facility_identifier: kase.facility_identifier,
           current_activity: "Submitted via FHIR PAS"
         )
-        referral.submit!
+        Corvid::ReferralWorkflow.new(referral).fire!(:submit)
 
         Corvid::ApiMetricsService.record!(
           api: :pas, endpoint: "submit",

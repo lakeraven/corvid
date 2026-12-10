@@ -289,7 +289,9 @@ module Corvid
     # Called by the checklist when a non-approval eligibility item changes
     # after approval — invalidates the approval by returning to review.
     def reopen_for_eligibility_change!
-      return_to_eligibility_review! if may_return_to_eligibility_review?
+      if may_return_to_eligibility_review?
+        Corvid::ReferralWorkflow.new(self).fire!(:return_to_eligibility_review)
+      end
     end
 
     # ----------------------------------------------------------------
@@ -437,7 +439,9 @@ module Corvid
         decision_method: "staff_review",
         determined_by_identifier: denied_by
       )
-      mark_denied! if may_mark_denied?
+      if may_mark_denied?
+        Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)
+      end
     end
 
     # A direct status write is not an AASM event. The write that lands
