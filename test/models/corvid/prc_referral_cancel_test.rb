@@ -63,9 +63,8 @@ module Corvid
           refute r.may_cancel?, "expected cancel NOT permitted from terminal #{state}"
           refute_includes r.aasm.events(permitted: true).map(&:name), :cancel,
             "expected :cancel excluded from permitted events in terminal #{state}"
-          # whiny_transitions: false — firing is a no-op that leaves the terminal intact
-          refute r.cancel!, "expected cancel! to no-op from terminal #{state}"
-          assert_equal state.to_s, r.status
+          assert_raises(AASM::InvalidTransition, "expected cancel! to raise from terminal #{state}") { r.cancel! }
+          assert_equal state.to_s, r.reload.status
         end
       end
     end
