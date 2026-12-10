@@ -11,10 +11,11 @@ module Corvid
   # calendar day) and the row has to already be saved. Inside the lock it
   # re-reads the row and refuses, without writing, unless status, validity,
   # units, and amount all still cover the draw. Units and cents in one call
-  # are kept together: a refused amount does not consume units. If the write
-  # does not stick — the save raises, or a surrounding transaction rolls
-  # back — the in-memory counters are put back to the values from before
-  # the draw.
+  # are kept together: a refused amount does not consume units. If save!
+  # raises, the in-memory counters go back to the values from before that
+  # draw. If the transaction the draw ran in rolls back — a savepoint
+  # included — those counters are re-read from the database, which still
+  # holds any earlier draw the savepoint did not undo.
   module AuthorizationScope
     extend ActiveSupport::Concern
 
@@ -22,6 +23,9 @@ module Corvid
     # Postgres `integer` is four signed bytes. Anything larger raises on
     # save instead of failing validation, so the model refuses it first.
     SIGNED_INTEGER_MAX = 2_147_483_647
+    # Postgres `bigint` is eight signed bytes. 2**63 does not fit; reject
+    # it here so valid? records an error instead of raising.
+    SIGNED_BIGINT_MAX = 9_223_372_036_854_775_807
     ISO_DATE = /\A(\d{4})-(\d{2})-(\d{2})\z/
 
     # Raised when a draw is refused. #reason is the first failing check.
@@ -115,10 +119,18 @@ module Corvid
       validates :used_units,
                 numericality: { only_integer: true, greater_than_or_equal_to: 0 }
       validates :authorized_amount_cents,
-                numericality: { only_integer: true, greater_than_or_equal_to: 0 },
+                numericality: {
+                  only_integer: true,
+                  greater_than_or_equal_to: 0,
+                  less_than_or_equal_to: SIGNED_BIGINT_MAX
+                },
                 allow_nil: true
       validates :used_amount_cents,
-                numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+                numericality: {
+                  only_integer: true,
+                  greater_than_or_equal_to: 0,
+                  less_than_or_equal_to: SIGNED_BIGINT_MAX
+                }
       validates :authorization_type, inclusion: { in: AUTHORIZATION_TYPES }, allow_nil: true
       validate :authorization_dates_parseable
       validate :authorization_dates_in_order
@@ -292,20 +304,18 @@ module Corvid
     # counters below are the locked database values. The first failure wins,
     # and the counters are left unchanged.
     def apply_authorized_usage!(units, amount, on)
-      cents = drawable_cents(amount)
-      reason = authorized_usage_refusal(units, cents, on)
+      reason = authorized_usage_refusal(units, amount, on)
       raise AuthorizationUsageRefused.new(reason) if reason
 
-      add_authorized_usage!(units, cents)
+      add_authorized_usage!(units, drawable_cents(amount))
     end
 
-    # The first draw in a transaction remembers the counters from before any
-    # draw. Later draws in that same transaction roll back to that baseline,
-    # not to the value after an earlier draw that is also being undone.
+    # Remember nothing. When this draw's transaction rolls back, the
+    # database still has every write that transaction did not undo.
     def add_authorized_usage!(units, cents)
       previous_units = used_units
       previous_cents = used_amount_cents
-      register_usage_rollback(previous_units, previous_cents)
+      register_usage_rollback
       write_usage_counters!(previous_units, previous_cents, units, cents)
     end
 
@@ -319,17 +329,22 @@ module Corvid
       raise
     end
 
-    def register_usage_rollback(units, cents)
-      @usage_counter_baseline ||= [ units, cents ]
-      baseline_units, baseline_cents = @usage_counter_baseline
-      transaction = self.class.current_transaction
-      transaction.after_rollback { rollback_usage_counters(baseline_units, baseline_cents) }
-      transaction.after_commit { @usage_counter_baseline = nil }
+    def register_usage_rollback
+      self.class.current_transaction.after_rollback { restore_usage_counters_from_database }
     end
 
-    def rollback_usage_counters(units, cents)
-      restore_usage_counters(units, cents)
-      @usage_counter_baseline = nil
+    # `id` only, so the tenant default scope is not required and must not
+    # hide the row. A missing row is left untouched: there is no baseline
+    # to invent.
+    def restore_usage_counters_from_database
+      row = self.class.unscoped.where(id: id).pick(:used_units, :used_amount_cents, :updated_at)
+      return if row.nil?
+
+      units, cents, updated_at = row
+      self.used_units = units
+      self.used_amount_cents = cents
+      self.updated_at = updated_at
+      clear_attribute_changes(%w[used_units used_amount_cents updated_at])
     end
 
     def restore_usage_counters(units, cents)
@@ -338,10 +353,10 @@ module Corvid
       clear_attribute_changes(%w[used_units used_amount_cents])
     end
 
-    def authorized_usage_refusal(units, cents, on)
+    def authorized_usage_refusal(units, amount, on)
       return :not_authorized unless status.to_s == "authorized"
 
-      usage_validity_reason(on) || units_refusal(units) || amount_refusal(cents)
+      usage_validity_reason(on) || units_refusal(units) || amount_refusal(amount)
     end
 
     def usage_validity_reason(on)
@@ -360,9 +375,15 @@ module Corvid
       nil
     end
 
-    def amount_refusal(cents)
-      return if cents <= 0
+    # Nil amount is a units-only draw. A Money amount, even zero cents,
+    # was given: with no cap that amount is undetermined. Zero against a
+    # recorded cap draws nothing; more than what remains is insufficient.
+    def amount_refusal(amount)
+      return if amount.nil?
       return :amount_undetermined if authorized_amount_cents.nil?
+
+      cents = drawable_cents(amount)
+      return if cents <= 0
 
       :insufficient_amount if cents > remaining_amount_cents
     end
