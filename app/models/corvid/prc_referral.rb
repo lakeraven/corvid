@@ -61,9 +61,11 @@ module Corvid
         .where(corvid_cases: { patient_identifier: patient_identifier })
     }
 
-    # whiny_persistence pinned: aasm 6 flipped its default to true, which would
+    # Both flags are pinned. whiny_transitions: a refused event raises
+    # AASM::InvalidTransition, so a referral never silently fails to advance.
+    # whiny_persistence: aasm 6 flipped its default to true, which would
     # make a bang event on an invalid record raise instead of returning false.
-    aasm column: :status, whiny_transitions: false, whiny_persistence: false do
+    aasm column: :status, whiny_transitions: true, whiny_persistence: false do
       state :draft, initial: true
       state :submitted, :eligibility_review, :management_approval, :alternate_resource_review
       state :priority_assignment, :committee_review, :exception_review
@@ -114,20 +116,33 @@ module Corvid
       end
 
       # Re-verify in the event callback, not the guard. Guards are pure and
-      # may_? would otherwise hit the payer on every check. AASM still runs
-      # that callback when no transition leaves the current state, so each
+      # may_? would otherwise hit the payer on every check. AASM runs the
+      # callback even when no transition leaves the current state, so each
       # callback checks from-states (ignoring guards) before any payer call.
-      event :verify_alternate_resources, before: :reverify_before_verify_alternate_resources do
+      #
+      # before_transaction runs only for bang events, outside the transaction
+      # AASM wraps those in. A refusal raises and rolls that transaction back;
+      # the refresh is already written, so the evidence survives. The before
+      # callback then finds nothing stale and does not call the payer again.
+      # Non-bang events have no AASM transaction and are saved later, so only
+      # before runs, and it refreshes before the guard.
+      event :verify_alternate_resources,
+            before_transaction: :reverify_before_verify_alternate_resources,
+            before: :reverify_before_verify_alternate_resources do
         transitions from: :alternate_resource_review, to: :priority_assignment,
                     guard: :alternate_resources_exhausted?
       end
 
-      event :complete_priority_assignment, before: :reverify_before_complete_priority_assignment do
+      event :complete_priority_assignment,
+            before_transaction: :reverify_before_complete_priority_assignment,
+            before: :reverify_before_complete_priority_assignment do
         transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
         transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
       end
 
-      event :authorize, before: :reverify_before_authorize do
+      event :authorize,
+            before_transaction: :reverify_before_authorize,
+            before: :reverify_before_authorize do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
                     guard: :alternate_resources_exhausted?
       end
