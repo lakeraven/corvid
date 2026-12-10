@@ -502,6 +502,21 @@ module Corvid
       end
     end
 
+    test "record_authorized_usage! refuses zero amount with units when authorized_amount is undetermined" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: nil, authorized_units: 5)
+          zero = Money.from_cents(0, referral.currency_iso)
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) do
+            referral.record_authorized_usage!(units: 1, amount: zero)
+          end
+          assert_equal :amount_undetermined, error.reason
+          referral.reload
+          assert_equal 0, referral.used_units
+        end
+      end
+    end
+
     test "record_authorized_usage! refuses amount above remaining" do
       with_tenant(TENANT) do
         travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
@@ -787,6 +802,84 @@ module Corvid
       end
     end
 
+    test "record_authorized_usage! keeps outer unit draw when an inner savepoint rolls back" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+          PrcReferral.transaction(requires_new: true) do
+            r.record_authorized_usage!(units: 1)
+            PrcReferral.transaction(requires_new: true) do
+              r.record_authorized_usage!(units: 1)
+              raise ActiveRecord::Rollback
+            end
+          end
+
+          assert_equal 1, PrcReferral.find(r.id).used_units
+          assert_equal 1, r.used_units
+          assert_equal 4, r.remaining_units
+        end
+      end
+    end
+
+    test "record_authorized_usage! keeps outer amount draw when an inner savepoint rolls back" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(
+            authorized_units: 10,
+            authorized_amount_cents: 10_000,
+            used_amount_cents: 0
+          )
+          currency = r.currency_iso
+          PrcReferral.transaction(requires_new: true) do
+            r.record_authorized_usage!(units: 0, amount: Money.from_cents(2_000, currency))
+            PrcReferral.transaction(requires_new: true) do
+              r.record_authorized_usage!(units: 0, amount: Money.from_cents(3_000, currency))
+              raise ActiveRecord::Rollback
+            end
+          end
+
+          assert_equal 2_000, PrcReferral.find(r.id).used_amount_cents
+          assert_equal 2_000, r.used_amount_cents
+        end
+      end
+    end
+
+    test "record_authorized_usage! aligns two in-memory copies with the database after savepoint rollback" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+          row_a = row_b = nil
+          PrcReferral.transaction(requires_new: true) do
+            row_a = PrcReferral.find(r.id)
+            row_b = PrcReferral.find(r.id)
+            row_a.record_authorized_usage!(units: 1)
+            row_b.record_authorized_usage!(units: 1)
+            raise ActiveRecord::Rollback
+          end
+
+          db_units = PrcReferral.find(r.id).used_units
+          assert_equal db_units, row_a.used_units
+          assert_equal db_units, row_b.used_units
+        end
+      end
+    end
+
+    test "record_authorized_usage! succeeds on retry after savepoint rollback on the same object" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          r = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+          PrcReferral.transaction(requires_new: true) do
+            r.record_authorized_usage!(units: 1)
+            raise ActiveRecord::Rollback
+          end
+
+          r.record_authorized_usage!(units: 1)
+          assert_equal 1, PrcReferral.find(r.id).used_units
+          assert_equal 1, r.used_units
+        end
+      end
+    end
+
     test "record_authorized_usage! raises ArgumentError for an unsaved authorized referral" do
       with_tenant(TENANT) do
         kase = Case.create!(patient_identifier: "pt_authscope_unsaved", facility_identifier: FACILITY)
@@ -847,6 +940,18 @@ module Corvid
         refute referral.valid?
         refute_equal 100, referral.authorized_amount_cents
         assert referral.errors[:authorized_amount].present? || referral.errors[:authorized_amount_cents].present?
+      end
+    end
+
+    test "authorized_amount_cents rejects values above signed bigint maximum" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral
+        referral.authorized_amount_cents = 2**63
+        assert_nothing_raised { refute referral.valid? }
+        assert referral.errors[:authorized_amount_cents].present? || referral.errors[:authorized_amount].present?
+
+        referral.assign_attributes(authorized_amount_cents: 9_223_372_036_854_775_807)
+        assert referral.valid?, referral.errors.full_messages.join(", ")
       end
     end
 
