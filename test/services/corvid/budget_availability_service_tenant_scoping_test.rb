@@ -196,7 +196,7 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
     referral = nil
     Corvid::TenantContext.with_tenant(TENANT_A) do
       referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 10_000)
-      referral.update_column(:tenant_identifier, nil)
+      referral.update_column(:tenant_identifier, "")
     end
 
     assert_raises(Corvid::MissingTenantContextError) do
