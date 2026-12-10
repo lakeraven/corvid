@@ -84,8 +84,11 @@ module Corvid
 
     test "days_until_expiration is negative once past authorized_through" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_through: Date.new(2026, 1, 1))
-        assert_operator referral.days_until_expiration(Date.new(2026, 6, 1)), :<, 0
+        referral = scoped_authorized_referral(
+          authorized_from: Date.new(2025, 12, 1),
+          authorized_through: Date.new(2026, 1, 1)
+        )
+        assert_equal(-151, referral.days_until_expiration(Date.new(2026, 6, 1)))
       end
     end
 
