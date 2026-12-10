@@ -120,12 +120,13 @@ module Corvid
     def authorized_referral_with_scope!(**scope_attrs)
       referral = referral_in(:authorized)
       defaults = {
-        authorized_from: Date.new(2026, 6, 1),
-        authorized_through: Date.new(2026, 6, 30),
+        authorized_from: Date.current - 1,
+        authorized_through: Date.current + 30,
         authorization_type: "concurrent"
       }
       referral.assign_attributes(defaults.merge(scope_attrs))
       referral.save!
+      assert_equal "authorized", referral.status
       referral
     end
 
@@ -133,6 +134,8 @@ module Corvid
       ids = @created_referral_ids
       return if ids.blank?
 
+      Corvid::Task.unscoped.where(taskable_type: "Corvid::PrcReferral", taskable_id: ids).delete_all
+      Corvid::CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
       Corvid::AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
       Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
       case_ids = Corvid::PrcReferral.unscoped.where(id: ids).pluck(:case_id)
@@ -154,8 +157,6 @@ module Corvid
     def referral_in(target)
       r = create_referral
       seed_adapter(r)
-      return r if target == :authorized
-
       r.submit!
       r.begin_eligibility_review!
       complete_non_approval_checklist!(r)

@@ -217,10 +217,9 @@ module Corvid
 
     test "authorized_from after authorized_through is invalid" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(
-          authorized_from: Date.new(2026, 7, 1),
-          authorized_through: Date.new(2026, 6, 1)
-        )
+        referral = scoped_authorized_referral
+        referral.authorized_from = Date.new(2026, 7, 1)
+        referral.authorized_through = Date.new(2026, 6, 1)
         refute referral.valid?
         assert referral.errors[:authorized_from].present? || referral.errors[:authorized_through].present?
       end
@@ -246,7 +245,8 @@ module Corvid
 
     test "used_units greater than authorized_units is invalid" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_units: 2, used_units: 3)
+        referral = scoped_authorized_referral(authorized_units: 2)
+        referral.used_units = 3
         refute referral.valid?
         assert referral.errors[:used_units].present?
       end
@@ -254,7 +254,8 @@ module Corvid
 
     test "used_units positive with nil authorized_units is invalid" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_units: nil, used_units: 1)
+        referral = scoped_authorized_referral(authorized_units: nil)
+        referral.used_units = 1
         refute referral.valid?
         assert referral.errors[:used_units].present?
       end
@@ -262,10 +263,8 @@ module Corvid
 
     test "used_amount greater than authorized_amount is invalid" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(
-          authorized_amount_cents: 1_000,
-          used_amount_cents: 1_001
-        )
+        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+        referral.used_amount_cents = 1_001
         refute referral.valid?
         assert referral.errors[:used_amount].present?
       end
@@ -273,7 +272,8 @@ module Corvid
 
     test "used_amount positive with nil authorized_amount is invalid" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_amount_cents: nil, used_amount_cents: 100)
+        referral = scoped_authorized_referral(authorized_amount_cents: nil)
+        referral.used_amount_cents = 100
         refute referral.valid?
         assert referral.errors[:used_amount].present?
       end
@@ -340,8 +340,8 @@ module Corvid
     test "database rejects authorized_from after authorized_through" do
       with_tenant(TENANT) do
         referral = scoped_authorized_referral(
-          authorized_from: Date.new(2026, 2, 1),
-          authorized_through: Date.new(2026, 1, 31)
+          authorized_from: Date.new(2026, 1, 1),
+          authorized_through: Date.new(2026, 2, 1)
         )
         assert_db_check_violation do
           referral.update_columns(
@@ -524,50 +524,77 @@ module Corvid
 
     test "record_authorized_usage! raises ArgumentError for non-integer units" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_units: 2)
-        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 1.5) }
-        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: "2") }
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 2)
+          assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 1.5) }
+          assert_raises(ArgumentError) { referral.record_authorized_usage!(units: "2") }
+        end
       end
     end
 
     test "record_authorized_usage! raises ArgumentError for negative units" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_units: 2)
-        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: -1) }
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 2)
+          assert_raises(ArgumentError) { referral.record_authorized_usage!(units: -1) }
+        end
       end
     end
 
     test "record_authorized_usage! raises ArgumentError when amount is not Money" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
-        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0, amount: 100) }
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+          assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0, amount: 100) }
+        end
       end
     end
 
     test "record_authorized_usage! raises ArgumentError for negative amount" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
-        assert_raises(ArgumentError) do
-          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(-1, "USD"))
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+          assert_raises(ArgumentError) do
+            referral.record_authorized_usage!(units: 0, amount: Money.from_cents(-1, "USD"))
+          end
         end
       end
     end
 
     test "record_authorized_usage! raises ArgumentError for amount in a different currency" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_amount_cents: 1_000, currency_iso: "USD")
-        assert_raises(ArgumentError) do
-          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(100, "CAD"))
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: 1_000, currency_iso: "USD")
+          assert_raises(ArgumentError) do
+            referral.record_authorized_usage!(units: 0, amount: Money.from_cents(100, "CAD"))
+          end
         end
       end
     end
 
     test "record_authorized_usage! raises ArgumentError when nothing would be recorded" do
       with_tenant(TENANT) do
-        referral = scoped_authorized_referral(authorized_units: 2, authorized_amount_cents: 1_000)
-        assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0) }
-        assert_raises(ArgumentError) do
-          referral.record_authorized_usage!(units: 0, amount: Money.from_cents(0, referral.currency_iso))
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 2, authorized_amount_cents: 1_000)
+          assert_raises(ArgumentError) { referral.record_authorized_usage!(units: 0) }
+          assert_raises(ArgumentError) do
+            referral.record_authorized_usage!(units: 0, amount: Money.from_cents(0, referral.currency_iso))
+          end
+        end
+      end
+    end
+
+    test "record_authorized_usage! raises ArgumentError before refusal on expired referral" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(
+            authorized_from: Date.new(2026, 6, 1),
+            authorized_through: Date.new(2026, 6, 30),
+            authorized_units: 2
+          )
+          assert_raises(ArgumentError) do
+            referral.record_authorized_usage!(units: -1, on: Date.new(2026, 7, 1))
+          end
         end
       end
     end
