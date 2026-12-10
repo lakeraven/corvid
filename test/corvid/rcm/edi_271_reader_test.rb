@@ -151,6 +151,26 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
       )
     end
 
+    def two_subscriber_nm1_il_segments
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0020",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN",
+        "NM1*IL*1*EXAMPLEPATIENT*BETA****MI*MBR0021",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+      )
+    end
+
+    def subscriber_with_dependent_loop
+      wrap(
+        "NM1*IL*1*EXAMPLEPATIENT*ALPHA****MI*MBR0022",
+        "HL*3*2*23*0",
+        "NM1*03*1*EXAMPLEDEPENDENT*BETA",
+        "DTP*291*RD8*20260101-20261231",
+        "EB*1*IND*30*HM*EXAMPLE GOLD PLAN"
+      )
+    end
   end
 
   def parse(source, service_type_code: SERVICE_TYPE, date_of_service: DATE_OF_SERVICE)
@@ -373,6 +393,27 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     assert_equal "MBR0001", response.member_identifier
     refute_includes inspected, "EXAMPLEPATIENT"
     refute_includes inspected, "ALPHA"
+  end
+
+  def test_two_subscriber_nm1_il_segments_is_undetermined_ambiguous_subscriber
+    response = parse(Documents.two_subscriber_nm1_il_segments)
+
+    refute response.active?
+    assert_equal :could_not_determine, response.determination
+    assert_equal :ambiguous_subscriber, response.reason
+    assert_nil response.copay
+  end
+
+  def test_subscriber_with_dependent_loop_is_undetermined_ambiguous_subscriber
+    response = parse(Documents.subscriber_with_dependent_loop)
+    inspected = response.inspect
+
+    refute response.active?
+    assert_equal :could_not_determine, response.determination
+    assert_equal :ambiguous_subscriber, response.reason
+    assert_nil response.copay
+    refute_includes inspected, "EXAMPLEDEPENDENT"
+    refute_includes inspected, "BETA"
   end
 
   # -- parse errors (mirror 835 envelope guards) ------------------------------

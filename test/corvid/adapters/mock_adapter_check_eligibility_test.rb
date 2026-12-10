@@ -72,11 +72,7 @@ class Corvid::Adapters::MockAdapterCheckEligibilityTest < Minitest::Test
 
   def test_unparseable_scenario_returns_undetermined_without_raising
     @adapter.add_eligibility_scenario(PATIENT, PAYER, :unparseable)
-    response = nil
-
-    assert_nothing_raised do
-      response = check
-    end
+    response = check
 
     refute response.active?
     assert_equal :could_not_determine, response.determination
