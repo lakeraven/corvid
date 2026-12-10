@@ -25,20 +25,17 @@ module Corvid
       SocketError
     ].freeze)
 
+    # Booleans by identity (`true.equal?` / `false.equal?`). Code, message,
+    # and context by Module#===. Context is copied into a new plain Hash.
     def initialize(success:, code:, message:, retryable:, context:)
-      unless success.equal?(true) || success.equal?(false)
-        raise ArgumentError, "success must be true or false"
-      end
-      unless retryable.equal?(true) || retryable.equal?(false)
-        raise ArgumentError, "retryable must be true or false"
-      end
-      raise ArgumentError, "code must be a Symbol" unless code.is_a?(Symbol)
-      raise ArgumentError, "context must be a Hash" unless context.is_a?(Hash)
-      raise ArgumentError, "success is true only when code is :ok" unless true.equal?(success) == code.equal?(:ok)
-      raise ArgumentError, "message must be nil or a String" unless nil.equal?(message) || message.is_a?(String)
-      raise ArgumentError, "success may not be retryable" if success && retryable
-
-      super(success:, code:, message: message&.dup&.freeze, retryable:, context: context.dup.freeze)
+      validate_members!(success:, code:, message:, retryable:, context:)
+      super(
+        success:,
+        code:,
+        message: frozen_message(message),
+        retryable:,
+        context: plain_context(context)
+      )
     end
 
     def self.success(context: {})
@@ -65,10 +62,12 @@ module Corvid
       unexpected_write(value, operation)
     end
 
+    # Never raises. The message is the sanitized exception text as a String,
+    # or a fixed line when that text cannot be read or coerced.
     def self.from_exception(error, operation:)
       failure(
         code: :exception,
-        message: Corvid.sanitize_phi(error.message),
+        message: exception_message(error),
         retryable: transient_network_error?(error),
         context: { operation: operation, error_class: real_class_name(error) }
       )
@@ -115,8 +114,10 @@ module Corvid
       )
     end
 
-    # `to_h` reads stored members without dispatching to the instance. Nil
-    # fields from an uninitialised instance fail closed in new.
+    # `to_h` reads stored members without dispatching to the instance.
+    # String and Symbol values are sanitized before new. If reading the
+    # fields or new raises, the result is unexpected_return for this class
+    # and does not carry the raw values.
     def self.rebuild(value, operation:)
       stored = instance_method(:to_h).bind_call(value)
       new(
@@ -126,6 +127,8 @@ module Corvid
         retryable: stored[:retryable],
         context: sanitized_context(stored[:context], operation)
       )
+    rescue ArgumentError, TypeError, NoMethodError
+      unexpected_write(value, operation)
     end
 
     def self.sanitized_message(message)
@@ -134,13 +137,38 @@ module Corvid
       Corvid.sanitize_phi(message)
     end
 
+    # A Symbol stays a Symbol when sanitizing does not change its text.
     def self.sanitized_context(context, operation)
-      return context unless context.is_a?(Hash)
+      return context unless Hash === context
 
-      sanitized = context.to_h { |key, entry|
-        [ key, entry.is_a?(String) ? Corvid.sanitize_phi(entry) : entry ]
-      }
-      sanitized.merge(operation: operation)
+      sanitized = {}
+      Hash.instance_method(:each).bind_call(context) do |key, entry|
+        sanitized[key] = sanitized_value(entry)
+      end
+      sanitized[:operation] = sanitized_value(operation)
+      sanitized
+    end
+
+    def self.sanitized_value(entry)
+      if String === entry
+        Corvid.sanitize_phi(entry)
+      elsif Symbol === entry
+        sanitized_symbol(entry)
+      else
+        entry
+      end
+    end
+
+    def self.sanitized_symbol(entry)
+      text = Symbol.instance_method(:name).bind_call(entry)
+      sanitized = Corvid.sanitize_phi(text)
+      sanitized == text ? entry : sanitized
+    end
+
+    def self.exception_message(error)
+      String(Corvid.sanitize_phi(String(error.message)))
+    rescue StandardError
+      "Adapter raised an error"
     end
 
     # `bind_call` reads the class without sending `class` to the value, so a
@@ -153,11 +181,50 @@ module Corvid
       Module.instance_method(:name).bind_call(real_class(value))
     end
 
+    # `klass === error` (Module#===), not `error.is_a?`.
     def self.transient_network_error?(error)
-      self::TRANSIENT_NETWORK_ERRORS.any? { |klass| error.is_a?(klass) }
+      self::TRANSIENT_NETWORK_ERRORS.any? { |klass| klass === error }
     end
     private_class_method :rejected_write, :unanswered_write, :unexpected_write,
-      :rebuild, :sanitized_message, :sanitized_context,
+      :rebuild, :sanitized_message, :sanitized_context, :sanitized_value,
+      :sanitized_symbol, :exception_message,
       :real_class, :real_class_name, :transient_network_error?
+
+    private
+
+    def validate_members!(success:, code:, message:, retryable:, context:)
+      unless true.equal?(success) || false.equal?(success)
+        raise ArgumentError, "success must be true or false"
+      end
+      unless true.equal?(retryable) || false.equal?(retryable)
+        raise ArgumentError, "retryable must be true or false"
+      end
+      raise ArgumentError, "code must be a Symbol" unless Symbol === code
+      raise ArgumentError, "context must be a Hash" unless Hash === context
+      raise ArgumentError, "success is true only when code is :ok" unless true.equal?(success) == code.equal?(:ok)
+      raise ArgumentError, "message must be nil or a String" unless nil.equal?(message) || String === message
+      raise ArgumentError, "success may not be retryable" if success && retryable
+    end
+
+    def frozen_message(message)
+      nil.equal?(message) ? nil : message.dup.freeze
+    end
+
+    # New Hash: no default_proc. String values are duped and frozen.
+    def plain_context(context)
+      stored = {}
+      Hash.instance_method(:each).bind_call(context) do |key, value|
+        raise ArgumentError, "context keys must be Symbols" unless Symbol === key
+        raise ArgumentError, "context values must be scalars" unless scalar_context_value?(value)
+
+        stored[key] = String === value ? value.dup.freeze : value
+      end
+      stored.freeze
+    end
+
+    def scalar_context_value?(value)
+      nil.equal?(value) || true.equal?(value) || false.equal?(value) ||
+        Integer === value || Symbol === value || String === value
+    end
   end
 end
