@@ -50,13 +50,13 @@ module Corvid
 
     # Adapter-sourced care team for an external patient identifier.
     # NOT an AR scope — this resolves the EHR-owned care team via
-    # Corvid.adapter.get_care_team. nil means the source did not answer
+    # the adapter (default Corvid.adapter). nil means the source did not answer
     # and is returned as nil, never coerced to []. [] means the source
     # answered "none". An Array is CareTeamMemberReference values, not
     # CareTeam AR rows. Engine-owned care teams are accessed through
     # the usual .where / instance methods.
-    def self.for_patient(patient_identifier)
-      members = Corvid.adapter.get_care_team(patient_identifier)
+    def self.for_patient(patient_identifier, adapter: Corvid.adapter)
+      members = adapter.get_care_team(patient_identifier)
       return nil if members.nil?
 
       members
