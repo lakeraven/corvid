@@ -46,6 +46,38 @@ class Corvid::VaultTextGatewayTest < ActiveSupport::TestCase
     end
   end
 
+  class AnonymousRaisingAdapter
+    def initialize(error_class)
+      @error_class = error_class
+    end
+
+    def store_text(**)
+      raise @error_class, "adapter exploded #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+
+    def fetch_text(_token)
+      raise @error_class, "adapter exploded #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+
+    def dereference(_token)
+      raise @error_class, "adapter exploded #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+  end
+
+  class NotImplementedRaisingAdapter
+    def store_text(**)
+      raise NotImplementedError, "adapter vault not implemented #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+
+    def fetch_text(_token)
+      raise NotImplementedError, "adapter vault not implemented #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+
+    def dereference(_token)
+      raise NotImplementedError, "adapter vault not implemented #{SYNTHETIC_SECRET_IN_ADAPTER_ERROR}"
+    end
+  end
+
   class NilTokenStoreAdapter
     def store_text(**)
       nil
@@ -162,6 +194,28 @@ class Corvid::VaultTextGatewayTest < ActiveSupport::TestCase
     assert_nil error.cause
   end
 
+  test "store raises StoreError when adapter raises anonymous StandardError subclass without chaining cause" do
+    anonymous_klass = Class.new(StandardError)
+    assert_nil anonymous_klass.name
+    gateway = Corvid::VaultTextGateway.new(adapter: AnonymousRaisingAdapter.new(anonymous_klass))
+
+    error = assert_raises(Corvid::VaultTextGateway::StoreError) do
+      gateway.store(case_token: "ct_err", kind: :note, text: SYNTHETIC_STORED_TEXT)
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
+  test "store raises StoreError when adapter raises NotImplementedError without chaining cause" do
+    gateway = Corvid::VaultTextGateway.new(adapter: NotImplementedRaisingAdapter.new)
+
+    error = assert_raises(Corvid::VaultTextGateway::StoreError) do
+      gateway.store(case_token: "ct_err", kind: :note, text: SYNTHETIC_STORED_TEXT)
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
   test "store raises StoreError when adapter returns nil blank or non-String token" do
     gateway = Corvid::VaultTextGateway.new(adapter: NilTokenStoreAdapter.new)
     assert_raises(Corvid::VaultTextGateway::StoreError) do
@@ -220,8 +274,48 @@ class Corvid::VaultTextGatewayTest < ActiveSupport::TestCase
     assert_nil error.cause
   end
 
+  test "fetch raises FetchError for nt_1 when adapter raises anonymous StandardError subclass" do
+    gateway = Corvid::VaultTextGateway.new(adapter: AnonymousRaisingAdapter.new(Class.new(StandardError)))
+
+    error = assert_raises(Corvid::VaultTextGateway::FetchError) do
+      gateway.fetch("nt_1")
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
+  test "fetch raises FetchError when adapter raises NotImplementedError without chaining cause" do
+    gateway = Corvid::VaultTextGateway.new(adapter: NotImplementedRaisingAdapter.new)
+
+    error = assert_raises(Corvid::VaultTextGateway::FetchError) do
+      gateway.fetch("nt_1")
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
   test "dereference raises FetchError when adapter raises without chaining cause" do
     gateway = Corvid::VaultTextGateway.new(adapter: RaisingAdapter.new)
+
+    error = assert_raises(Corvid::VaultTextGateway::FetchError) do
+      gateway.dereference("pt_x")
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
+  test "dereference raises FetchError when adapter raises anonymous StandardError subclass" do
+    gateway = Corvid::VaultTextGateway.new(adapter: AnonymousRaisingAdapter.new(Class.new(StandardError)))
+
+    error = assert_raises(Corvid::VaultTextGateway::FetchError) do
+      gateway.dereference("pt_x")
+    end
+    refute_includes error.message, SYNTHETIC_SECRET_IN_ADAPTER_ERROR
+    assert_nil error.cause
+  end
+
+  test "dereference raises FetchError when adapter raises NotImplementedError without chaining cause" do
+    gateway = Corvid::VaultTextGateway.new(adapter: NotImplementedRaisingAdapter.new)
 
     error = assert_raises(Corvid::VaultTextGateway::FetchError) do
       gateway.dereference("pt_x")

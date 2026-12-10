@@ -32,6 +32,35 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     end
   end
 
+  class FailAfterVaultTextGateway
+    attr_reader :calls
+
+    def initialize(fail_after:, store_token: RETURNED_TOKEN)
+      @calls = []
+      @fail_after = fail_after
+      @store_token = store_token
+      @store_count = 0
+    end
+
+    def store(case_token:, kind:, text:)
+      @calls << [ :store, case_token, kind, text ]
+      @store_count += 1
+      if @store_count > @fail_after
+        raise Corvid::VaultTextGateway::StoreError.new("vault store failed after limit")
+      end
+
+      @store_token
+    end
+
+    def fetch(_token)
+      nil
+    end
+
+    def dereference(_token)
+      nil
+    end
+  end
+
   setup do
     @original_adapter = Corvid.adapter
     @recording = RecordingVaultTextGateway.new
@@ -44,15 +73,11 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
   end
 
   def with_vault_text_gateway(gateway)
-    previous = Corvid.configuration.vault_text_gateway if Corvid.configuration.respond_to?(:vault_text_gateway)
+    previous = Corvid.configuration.vault_text_gateway
     Corvid.configure { |c| c.vault_text_gateway = gateway }
     yield
   ensure
-    if previous
-      Corvid.configure { |c| c.vault_text_gateway = previous }
-    elsif Corvid.configuration.respond_to?(:vault_text_gateway=)
-      Corvid.configure { |c| c.vault_text_gateway = nil }
-    end
+    Corvid.configure { |c| c.vault_text_gateway = previous }
   end
 
   def build_case
@@ -296,14 +321,22 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     )
     with_tenant(TENANT) do
       ref.reload
-      before = ref.slice(:exception_approved, :exception_rationale_token, :exception_reviewed_at, :status)
+      before = ref.slice(
+        :exception_approved,
+        :exception_rationale_token,
+        :exception_reviewed_at,
+        :exception_reviewed_by_identifier,
+        :status
+      )
       failing = RecordingVaultTextGateway.new(
         raise_on_store: Corvid::VaultTextGateway::StoreError.new("vault store failed")
       )
 
       with_vault_text_gateway(failing) do
-        assert_raises(Corvid::VaultTextGateway::StoreError) do
-          ref.deny_exception_review!(rationale: "x", denied_by: "pract_vault_6")
+        assert_no_difference -> { Corvid::Determination.count } do
+          assert_raises(Corvid::VaultTextGateway::StoreError) do
+            ref.deny_exception_review!(rationale: "x", denied_by: "pract_vault_6")
+          end
         end
       end
 
@@ -311,7 +344,67 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       assert_unchanged before["exception_approved"], ref.exception_approved, "exception_approved"
       assert_unchanged before["exception_rationale_token"], ref.exception_rationale_token, "exception_rationale_token"
       assert_unchanged before["exception_reviewed_at"], ref.exception_reviewed_at, "exception_reviewed_at"
+      assert_unchanged before["exception_reviewed_by_identifier"], ref.exception_reviewed_by_identifier,
+                       "exception_reviewed_by_identifier"
       assert_unchanged before["status"], ref.status, "status"
+    end
+  end
+
+  test "deny_exception_review! leaves referral and determinations unchanged when Denied store fails after rationale store succeeded" do
+    ref = build_referral(
+      emergency: true,
+      notification_date: 100.hours.ago,
+      status: "exception_review"
+    )
+    rationale = "SYNTHETIC_RATIONALE_DENY_PARTIAL"
+    denied_by = "pract_vault_fail_after"
+    with_tenant(TENANT) do
+      ref.reload
+      before = ref.slice(
+        :exception_approved,
+        :exception_rationale_token,
+        :exception_reviewed_at,
+        :exception_reviewed_by_identifier,
+        :status
+      )
+      fail_after_gateway = FailAfterVaultTextGateway.new(fail_after: 1)
+
+      with_vault_text_gateway(fail_after_gateway) do
+        assert_no_difference -> { Corvid::Determination.count } do
+          assert_raises(Corvid::VaultTextGateway::StoreError) do
+            ref.deny_exception_review!(rationale: rationale, denied_by: denied_by)
+          end
+        end
+      end
+
+      db_ref = Corvid::PrcReferral.find(ref.id)
+      assert_unchanged db_ref.exception_approved, ref.exception_approved,
+                       "in-memory exception_approved must match database after rollback"
+      assert_unchanged db_ref.exception_reviewed_by_identifier, ref.exception_reviewed_by_identifier,
+                       "in-memory exception_reviewed_by_identifier must match database after rollback"
+
+      ref.reload
+      assert_unchanged before["exception_approved"], ref.exception_approved, "exception_approved"
+      assert_unchanged before["exception_rationale_token"], ref.exception_rationale_token, "exception_rationale_token"
+      assert_unchanged before["exception_reviewed_at"], ref.exception_reviewed_at, "exception_reviewed_at"
+      assert_unchanged before["exception_reviewed_by_identifier"], ref.exception_reviewed_by_identifier,
+                       "exception_reviewed_by_identifier"
+      assert_unchanged before["status"], ref.status, "status"
+
+      retry_recording = RecordingVaultTextGateway.new
+      with_vault_text_gateway(retry_recording) do
+        ref.deny_exception_review!(rationale: rationale, denied_by: denied_by)
+      end
+
+      ref.reload
+      assert_equal false, ref.exception_approved
+      assert_equal denied_by, ref.exception_reviewed_by_identifier
+      assert_equal RETURNED_TOKEN, ref.exception_rationale_token
+      refute_nil ref.exception_reviewed_at
+
+      denied = ref.determinations.where(outcome: "denied")
+      assert_equal 1, denied.count
+      refute_nil denied.first.reasons_token
     end
   end
 
