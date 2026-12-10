@@ -14,14 +14,15 @@ module Corvid
   AdapterResult = Data.define(:success, :code, :message, :retryable, :context) do
     # Network failures a caller can retry. Everything else, including an
     # ordinary RuntimeError, stays non-retryable.
-    TRANSIENT_NETWORK_ERRORS = [
+    # const_set: an assignment in this block is lexically scoped to Corvid.
+    const_set(:TRANSIENT_NETWORK_ERRORS, [
       Timeout::Error,
       Errno::ECONNREFUSED,
       Errno::ECONNRESET,
       Net::OpenTimeout,
       Net::ReadTimeout,
       SocketError
-    ].freeze
+    ].freeze)
 
     def initialize(success:, code:, message:, retryable:, context:)
       unless success.equal?(true) || success.equal?(false)
@@ -102,7 +103,7 @@ module Corvid
     end
 
     def self.transient_network_error?(error)
-      TRANSIENT_NETWORK_ERRORS.any? { |klass| error.is_a?(klass) }
+      self::TRANSIENT_NETWORK_ERRORS.any? { |klass| error.is_a?(klass) }
     end
     private_class_method :rejected_write, :unanswered_write, :unexpected_write, :transient_network_error?
   end
