@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "timeout"
 
 class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::TestCase
   TENANT_A = "tnt_elig_scope_a"
@@ -34,6 +35,12 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
     def get_coverages(patient_id)
       @calls << [ :get_coverages, patient_id ]
       [ { plan: "Test" } ]
+    end
+  end
+
+  class RaisingEnrollmentAdapter < RecordingAdapter
+    def verify_tribal_enrollment(_patient_id)
+      raise RuntimeError, "adapter enrollment lookup failed"
     end
   end
 
@@ -127,6 +134,66 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
     assert checklist.persisted?
     assert_nil Corvid::TenantContext.current_tenant_identifier
     refute_empty @fake.calls
+  end
+
+  test "populate! raises CrossTenantAccessError when persisted tenant differs from in-memory tenant" do
+    referral = persisted_referral_with_unsaved_tenant(
+      persisted_tenant: TENANT_A, unsaved_tenant: TENANT_B, facility: FACILITY_A
+    )
+    service = Corvid::EligibilityChecklistService.new(tenant: TENANT_B, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Timeout.timeout(5) { service.populate!(referral) }
+    end
+
+    assert_empty @fake.calls
+    assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+  end
+
+  test "class populate! raises CrossTenantAccessError when persisted tenant differs from in-memory tenant" do
+    referral = persisted_referral_with_unsaved_tenant(
+      persisted_tenant: TENANT_A, unsaved_tenant: TENANT_B, facility: FACILITY_A
+    )
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Timeout.timeout(5) { Corvid::EligibilityChecklistService.populate!(referral, adapter: @fake) }
+    end
+
+    assert_empty @fake.calls
+    assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+  end
+
+  test "populate! raises CrossTenantAccessError when persisted facility differs from in-memory facility" do
+    referral = persisted_referral_with_unsaved_facility(
+      tenant: TENANT_A, persisted_facility: FACILITY_A, unsaved_facility: FACILITY_B
+    )
+    service = Corvid::EligibilityChecklistService.new(
+      tenant: TENANT_A, facility: FACILITY_B, adapter: @fake
+    )
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Timeout.timeout(5) { service.populate!(referral) }
+    end
+
+    assert_empty @fake.calls
+    assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+  end
+
+  test "populate! restores nil ambient tenant when adapter raises after guard passes" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A)
+    end
+    Corvid::TenantContext.reset!
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    raising = RaisingEnrollmentAdapter.new
+    service = Corvid::EligibilityChecklistService.new(tenant: TENANT_A, adapter: raising)
+
+    assert_raises(RuntimeError) do
+      Timeout.timeout(5) { service.populate!(referral) }
+    end
+    assert_nil Corvid::TenantContext.current_tenant_identifier
   end
 
   test "populate! raises CrossTenantAccessError when ambient tenant conflicts" do
@@ -243,6 +310,26 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
   end
 
   private
+
+  def persisted_referral_with_unsaved_tenant(persisted_tenant:, unsaved_tenant:, facility:)
+    referral = nil
+    Corvid::TenantContext.with_tenant(persisted_tenant) do
+      referral = build_referral(facility: facility)
+    end
+    Corvid::TenantContext.reset!
+    referral.tenant_identifier = unsaved_tenant
+    referral
+  end
+
+  def persisted_referral_with_unsaved_facility(tenant:, persisted_facility:, unsaved_facility:)
+    referral = nil
+    Corvid::TenantContext.with_tenant(tenant) do
+      referral = build_referral(facility: persisted_facility)
+    end
+    Corvid::TenantContext.reset!
+    referral.facility_identifier = unsaved_facility
+    referral
+  end
 
   def build_referral(facility:)
     Corvid::PrcReferral.create!(

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "timeout"
 
 class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCase
   TENANT_A = "tnt_budget_scope_a"
@@ -26,6 +27,31 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
       Object.new.tap do |o|
         def o.success?; true; end
       end
+    end
+  end
+
+  class TenantSnapshotAdapter < RecordingAdapter
+    attr_reader :tenant_during_calls
+
+    def initialize
+      super
+      @tenant_during_calls = []
+    end
+
+    def get_budget_summary
+      @tenant_during_calls << Corvid::TenantContext.current_tenant_identifier
+      super
+    end
+
+    def create_obligation(referral_identifier, amount, params = {})
+      @tenant_during_calls << Corvid::TenantContext.current_tenant_identifier
+      super(referral_identifier, amount, params)
+    end
+  end
+
+  class RaisingSummaryAdapter < RecordingAdapter
+    def get_budget_summary
+      raise RuntimeError, "adapter budget summary failed"
     end
   end
 
@@ -126,6 +152,16 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
     assert_raises(Corvid::CrossTenantAccessError) do
       service.check(referral)
     end
+    assert_empty @fake.calls
+  end
+
+  test "check raises CrossTenantAccessError when persisted tenant differs from in-memory tenant" do
+    referral = persisted_referral_with_unsaved_tenant(
+      persisted_tenant: TENANT_A, unsaved_tenant: TENANT_B, facility: FACILITY_A
+    )
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_B, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.check(referral) }
     assert_empty @fake.calls
   end
 
@@ -257,7 +293,133 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
     assert_equal [ [ :get_budget_summary ] ], @fake.calls
   end
 
+  # -- non-referral methods: ambient vs explicit tenant ------------------------
+
+  test "remaining_budget raises CrossTenantAccessError when ambient tenant conflicts with zero adapter calls" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.remaining_budget }
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "reserved_funds raises CrossTenantAccessError when ambient tenant conflicts with zero adapter calls" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.reserved_funds }
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "fiscal_year_budget raises CrossTenantAccessError when ambient tenant conflicts with zero adapter calls" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.fiscal_year_budget }
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "reserve_funds_if_available raises CrossTenantAccessError when ambient tenant conflicts with zero adapter calls" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      service.reserve_funds_if_available("rf_budget_scope_001", 100.0)
+    end
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "class remaining_budget raises CrossTenantAccessError when ambient tenant conflicts" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::BudgetAvailabilityService.remaining_budget(tenant: TENANT_A, adapter: @fake)
+    end
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "class reserved_funds raises CrossTenantAccessError when ambient tenant conflicts" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::BudgetAvailabilityService.reserved_funds(tenant: TENANT_A, adapter: @fake)
+    end
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "class fiscal_year_budget raises CrossTenantAccessError when ambient tenant conflicts" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::BudgetAvailabilityService.fiscal_year_budget(tenant: TENANT_A, adapter: @fake)
+    end
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "class reserve_funds_if_available raises CrossTenantAccessError when ambient tenant conflicts" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT_B
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::BudgetAvailabilityService.reserve_funds_if_available(
+        "rf_budget_scope_002", 50.0, {}, tenant: TENANT_A, adapter: @fake
+      )
+    end
+    assert_empty @fake.calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  test "remaining_budget runs adapter under service tenant and restores nil ambient" do
+    snapshot = TenantSnapshotAdapter.new
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: snapshot)
+    assert_equal 900_000.0, service.remaining_budget
+
+    assert_equal [ TENANT_A ], snapshot.tenant_during_calls
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+  end
+
+  test "check restores nil ambient tenant when adapter raises after guard passes" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 10_000)
+    end
+    Corvid::TenantContext.reset!
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    raising = RaisingSummaryAdapter.new
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: raising)
+
+    assert_raises(RuntimeError) { service.check(referral) }
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+  end
+
   private
+
+  def persisted_referral_with_unsaved_tenant(persisted_tenant:, unsaved_tenant:, facility:)
+    referral = nil
+    Corvid::TenantContext.with_tenant(persisted_tenant) do
+      referral = build_referral(facility: facility, estimated_cost_cents: 10_000)
+    end
+    Corvid::TenantContext.reset!
+    referral.tenant_identifier = unsaved_tenant
+    referral
+  end
 
   def build_referral(facility:, estimated_cost_cents:)
     Corvid::PrcReferral.create!(
