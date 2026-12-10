@@ -741,6 +741,23 @@ corvid_referral_fulfilment_reports:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_sync_operations:
+  description: Idempotency claim for an external write. A pending row is an unknown outcome, never a success. The table stores no patient identifier.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the claim belongs to.
+    operation: Name of the external write this key guards, such as pas_submit.
+    idempotency_key: Caller-supplied key. Unique per tenant and operation. A blank key is rejected.
+    request_digest: HMAC-SHA256 hex of the canonical request. The inputs are not recoverable from this value.
+    state:
+      description: pending or completed. Pending means the external outcome is unknown, not that it succeeded.
+      code: true
+    result_identifier: Opaque identifier returned by the external write, recorded as soon as the call returns, including while the row is still pending.
+    prc_referral_id: PRC referral created for a completed pas_submit, when this operation has one.
+    completed_at: When the local records and this row were committed together. Null while the outcome is unknown.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_tasks:
   description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
   columns:

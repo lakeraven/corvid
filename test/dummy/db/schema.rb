@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -666,6 +666,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
     t.check_constraint "source::text = ANY (ARRAY['receiving_specialist'::character varying, 'patient'::character varying, 'staff'::character varying, 'other'::character varying]::text[])", name: "corvid_fulfilment_reports_source_check"
   end
 
+  create_table "corvid_sync_operations", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "operation", null: false
+    t.string "idempotency_key", null: false
+    t.string "request_digest", null: false
+    t.string "state", default: "pending", null: false
+    t.string "result_identifier"
+    t.bigint "prc_referral_id"
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_sync_operations_on_prc_referral_id"
+    t.index ["tenant_identifier", "operation", "idempotency_key"], name: "idx_corvid_sync_operations_tenant_op_key", unique: true
+    t.check_constraint "btrim(idempotency_key) <> ''", name: "corvid_sync_operations_idempotency_key_present_check"
+    t.check_constraint "state <> 'completed' OR (result_identifier IS NOT NULL AND completed_at IS NOT NULL)", name: "corvid_sync_operations_completed_fields_check"
+    t.check_constraint "state IN ('pending','completed')", name: "corvid_sync_operations_state_check"
+  end
+
   create_table "corvid_tasks", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -734,4 +752,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_sync_operations", "corvid_prc_referrals", column: "prc_referral_id"
 end
