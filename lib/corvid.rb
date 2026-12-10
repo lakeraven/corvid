@@ -2,6 +2,7 @@
 
 require "corvid/version"
 require "corvid/value_objects"
+require "corvid/adapter_result"
 require "corvid/tenant_context"
 require "corvid/configuration"
 require "corvid/snapshot_fingerprint"
