@@ -111,6 +111,8 @@ module Corvid
     # adapter defaults to Corvid.adapter. CommitteeReviewSyncService passes
     # its injected adapter so this re-verification does not use the global
     # (ADR 0005). Model callers that omit it stay on Corvid.adapter (#264).
+    # A denied or deferred decision on a referral that cannot take that
+    # event raises AASM::InvalidTransition.
     def apply_to_referral!(adapter: Corvid.adapter)
       return if pending?
 
