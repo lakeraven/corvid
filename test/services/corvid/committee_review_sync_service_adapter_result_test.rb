@@ -228,8 +228,33 @@ class Corvid::CommitteeReviewSyncServiceAdapterResultTest < ActiveSupport::TestC
       result = service.sync_decision(review)
 
       assert_equal false, result[:success]
+      assert_equal :unexpected_return, result[:code]
       refute result.key?(:synced_at)
       refute result.key?(:backend_status)
+    end
+  end
+
+  test "sync_decision forged adapter result with non-scalar context is unexpected_return" do
+    with_tenant(TENANT) do
+      review = create_denied_review
+      forged = Corvid::AdapterResult.allocate
+      Corvid::AdapterResult.superclass.instance_method(:initialize).bind_call(
+        forged,
+        success: false,
+        code: :rejected,
+        message: "m",
+        retryable: false,
+        context: { names: [ "n #{SYNTHETIC_MARKER}" ] }
+      )
+      fake = ConfigurableAdapter.new(return_value: forged)
+      service = Corvid::CommitteeReviewSyncService.new(adapter: fake)
+
+      result = service.sync_decision(review)
+
+      assert_equal false, result[:success]
+      assert_equal :unexpected_return, result[:code]
+      refute_includes result.inspect, SYNTHETIC_MARKER
+      refute_includes @log_output.string, SYNTHETIC_MARKER
     end
   end
 
