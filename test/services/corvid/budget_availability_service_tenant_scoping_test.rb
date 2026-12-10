@@ -179,6 +179,21 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
     assert_empty @fake.calls
   end
 
+  test "check raises CrossTenantAccessError for destroyed referral with zero adapter calls" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 10_000)
+      referral.destroy
+    end
+    Corvid::TenantContext.reset!
+
+    assert referral.destroyed?
+    service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.check(referral) }
+    assert_empty @fake.calls
+  end
+
   test "check calls get_budget_summary twice when the summary reads are nested" do
     referral = nil
     Corvid::TenantContext.with_tenant(TENANT_A) do

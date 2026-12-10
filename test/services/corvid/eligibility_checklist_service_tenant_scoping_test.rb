@@ -179,18 +179,41 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
     assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
   end
 
-  test "populate! raises CrossTenantAccessError when in-memory facility differs and service has no facility" do
+  test "class populate! populates when in-memory facility differs from persisted and no ambient tenant" do
     referral = persisted_referral_with_unsaved_facility(
       tenant: TENANT_A, persisted_facility: FACILITY_A, unsaved_facility: FACILITY_B
     )
-    service = Corvid::EligibilityChecklistService.new(tenant: TENANT_A, adapter: @fake)
+    Corvid::TenantContext.reset!
+    before = Corvid::EligibilityChecklist.unscoped.count
 
-    assert_raises(Corvid::CrossTenantAccessError) do
-      Timeout.timeout(5) { service.populate!(referral) }
+    checklist = Timeout.timeout(5) do
+      Corvid::EligibilityChecklistService.populate!(referral, adapter: @fake)
     end
 
-    assert_empty @fake.calls
-    assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+    assert checklist.persisted?
+    assert_equal before + 1, Corvid::EligibilityChecklist.unscoped.count
+    assert_equal 1, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+    assert_includes @fake.calls.map(&:first), :verify_tribal_enrollment
+  end
+
+  test "class populate! populates when persisted facility is null and in-memory facility is blank" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: nil)
+      referral.update_column(:facility_identifier, nil)
+    end
+    referral.facility_identifier = ""
+    Corvid::TenantContext.reset!
+    before = Corvid::EligibilityChecklist.unscoped.count
+
+    checklist = Timeout.timeout(5) do
+      Corvid::EligibilityChecklistService.populate!(referral, adapter: @fake)
+    end
+
+    assert checklist.persisted?
+    assert_equal before + 1, Corvid::EligibilityChecklist.unscoped.count
+    assert_equal 1, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+    assert_includes @fake.calls.map(&:first), :verify_tribal_enrollment
   end
 
   test "populate! raises CrossTenantAccessError when the persisted referral row is missing" do
@@ -251,6 +274,34 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
       Timeout.timeout(5) { service.populate!(referral) }
     end
     assert_equal 2, attempts
+    assert_empty @fake.calls
+    assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
+  end
+
+  test "populate! RecordNotUnique retry re-runs guard and refuses when persisted tenant changed" do
+    referral = nil
+    Corvid::TenantContext.with_tenant(TENANT_A) do
+      referral = build_referral(facility: FACILITY_A)
+    end
+    Corvid::TenantContext.reset!
+
+    attempts = 0
+    referral.define_singleton_method(:create_eligibility_checklist!) do |*args, **kwargs, &block|
+      attempts += 1
+      if attempts == 1
+        Corvid::PrcReferral.unscoped.where(id: referral.id).update_all(tenant_identifier: TENANT_B)
+        raise ActiveRecord::RecordNotUnique, "duplicate checklist"
+      end
+
+      super(*args, **kwargs, &block)
+    end
+
+    service = Corvid::EligibilityChecklistService.new(tenant: TENANT_A, adapter: @fake)
+
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Timeout.timeout(5) { service.populate!(referral) }
+    end
+    assert_equal 1, attempts
     assert_empty @fake.calls
     assert_equal 0, Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: referral.id).count
   end
