@@ -68,6 +68,31 @@ module Corvid
       end
     end
 
+    test "complete_priority_assignment! refusal from priority_assignment persists re-verified payer evidence" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+          referral = referral_in_alternate_resource_review!
+          create_all_determined_checks(referral)
+          assert referral.verify_alternate_resources!
+          referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          assert_equal "priority_assignment", referral.status
+
+          medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+          medicaid.update!(checked_at: 31.days.ago)
+          stub_reverify_medicaid_enrolled!
+
+          assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+
+          referral.reload
+          assert_equal "priority_assignment", referral.status
+          medicaid = AlternateResourceCheck.find(medicaid.id)
+          assert_equal "enrolled", medicaid.status
+          assert_equal Time.current, medicaid.checked_at
+          assert_includes referral.authorization_blockers, ENROLLED_BLOCKER
+        end
+      end
+    end
+
     private
 
     def stub_reverify_medicaid_enrolled!
