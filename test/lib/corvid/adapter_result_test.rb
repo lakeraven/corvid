@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "open3"
+require "rbconfig"
 require "test_helper"
 
 class Corvid::AdapterResultTest < ActiveSupport::TestCase
@@ -151,6 +153,148 @@ class Corvid::AdapterResultTest < ActiveSupport::TestCase
   test "from_write returns an AdapterResult argument unchanged" do
     original = Corvid::AdapterResult.success(context: { operation: :update_referral })
     assert_same original, Corvid::AdapterResult.from_write(original, operation: :other_op)
+  end
+
+  test "from_write object with equal? always true is unexpected_return" do
+    impostor = Class.new do
+      def equal?(_other)
+        true
+      end
+    end.new
+
+    result = Corvid::AdapterResult.from_write(impostor, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+  end
+
+  test "from_write object with nil? true is unexpected_return not no_answer" do
+    impostor = Class.new do
+      def nil?
+        true
+      end
+    end.new
+
+    result = Corvid::AdapterResult.from_write(impostor, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+    refute_equal :no_answer, result.code
+  end
+
+  test "from_write object claiming AdapterResult via is_a? is unexpected_return" do
+    impostor = Class.new do
+      def is_a?(klass)
+        klass == Corvid::AdapterResult || super
+      end
+
+      def kind_of?(klass)
+        is_a?(klass)
+      end
+
+      def instance_of?(klass)
+        klass == Corvid::AdapterResult
+      end
+    end.new
+
+    result = Corvid::AdapterResult.from_write(impostor, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+  end
+
+  test "from_write AdapterResult subclass is unexpected_return not pass-through" do
+    evil_subclass = Class.new(Corvid::AdapterResult) do
+      def success?
+        true
+      end
+    end
+    instance = evil_subclass.new(
+      success: false,
+      code: :rejected,
+      message: "evil",
+      retryable: false,
+      context: {}
+    )
+
+    result = Corvid::AdapterResult.from_write(instance, operation: :update_referral)
+
+    assert result.failure?
+    assert_equal :unexpected_return, result.code
+    refute_same instance, result
+  end
+
+  test "success true requires code ok" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: true,
+        code: :rejected,
+        message: nil,
+        retryable: false,
+        context: {}
+      )
+    end
+  end
+
+  test "with cannot violate success and code pairing" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.failure(code: :rejected, message: "x").with(success: true)
+    end
+
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.success.with(success: false)
+    end
+  end
+
+  test "message must be nil or a String" do
+    assert_raises(ArgumentError) do
+      Corvid::AdapterResult.new(
+        success: true,
+        code: :ok,
+        message: 42,
+        retryable: false,
+        context: {}
+      )
+    end
+  end
+
+  test "to_log_h base keys win over conflicting context" do
+    result = Corvid::AdapterResult.failure(
+      code: :rejected,
+      message: "denied",
+      retryable: false,
+      context: { success: true, code: :ok, operation: :update_referral }
+    )
+
+    log_h = result.to_log_h
+
+    assert_equal false, log_h[:success]
+    assert_equal :rejected, log_h[:code]
+    assert_equal "denied", log_h[:message]
+  end
+
+  test "to_log_h sanitizes message through phi sanitizer" do
+    result = Corvid::AdapterResult.failure(
+      code: :exception,
+      message: "boom #{SYNTHETIC_MARKER}",
+      retryable: false,
+      context: {}
+    )
+
+    refute_includes result.to_log_h[:message], SYNTHETIC_MARKER
+  end
+
+  test "requiring adapter_result alone loads enough for from_exception" do
+    repo_root = File.expand_path("../../..", __dir__)
+    lib = File.join(repo_root, "lib")
+    script = <<~RUBY
+      require "corvid/adapter_result"
+      r = Corvid::AdapterResult.from_exception(RuntimeError.new("x"), operation: :u)
+      exit(r.failure? ? 0 : 1)
+    RUBY
+
+    _out, status = Open3.capture2e(RbConfig.ruby, "-I", lib, "-e", script, chdir: repo_root)
+    assert status.success?, "from_exception must work after require corvid/adapter_result alone"
   end
 
   test "from_exception builds exception failure with sanitized message and context" do
