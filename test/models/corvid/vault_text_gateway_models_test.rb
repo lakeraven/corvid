@@ -297,6 +297,10 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       ref.deny_exception_review!(rationale: rationale, denied_by: "pract_vault_5")
 
       store_calls = @recording.calls.select { |c| c.first == :store }
+      assert_equal [
+        [ :store, ref.case.id.to_s, :rationale, rationale ],
+        [ :store, ref.id.to_s, :reason, "Denied" ]
+      ], store_calls
       rationale_calls = store_calls.select { |_op, _case_token, kind, _text| kind == :rationale }
       assert_equal 1, rationale_calls.size, "expected exactly one :rationale store call"
       _op, case_token, kind, text = rationale_calls.first
