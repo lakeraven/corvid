@@ -403,12 +403,14 @@ module Corvid
         @remittances.values
       end
 
-      # A blank request, or a date of service that is not a Date, is
-      # undetermined. An unseeded patient or payer has no 271, which is
-      # undetermined. A seeded scenario is the matching synthetic 271, parsed
-      # for this service type and date of service. A 271 that does not parse
-      # is undetermined (:unparseable) and does not raise. A missing fixture
-      # file is undetermined (:no_response).
+      # A blank request, a date of service that is not a Date, or a service
+      # type that is not one or two uppercase letters or digits, is
+      # undetermined. The service-type check uses Edi271Reader::REQUESTED_SERVICE_TYPE
+      # and runs before the 271 is read. An unseeded patient or payer has no
+      # 271, which is undetermined. A seeded scenario is the matching synthetic
+      # 271, parsed for this service type and date of service. A 271 that does
+      # not parse is undetermined (:unparseable) and does not raise. A missing
+      # fixture file is undetermined (:no_response).
       def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
         if missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
           return Corvid::Rcm::EligibilityResponse.undetermined(:missing_request_data)
@@ -710,7 +712,8 @@ module Corvid
 
       def missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
         [ patient_identifier, payer_identifier, service_type_code ].any? { |value| blank_request_value?(value) } ||
-          !date_of_service.is_a?(Date)
+          !date_of_service.is_a?(Date) ||
+          !Corvid::Rcm::Edi271Reader.requested_service_type?(service_type_code)
       end
 
       def blank_request_value?(value)

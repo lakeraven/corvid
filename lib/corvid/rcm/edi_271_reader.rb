@@ -16,15 +16,27 @@ module Corvid
     # inside the transaction but sits outside ST/SE is refused, because SE01
     # does not cover it. Input that is not valid UTF-8 is a parse error.
     #
-    # When an ISA is present it is read positionally from the raw bytes,
-    # before segments are split. The element separator (ISA's 4th character)
-    # must be `*`, ISA11 must be `^`, and the segment terminator (the
-    # character after ISA16) must be `~`. Any other value is a parse error.
+    # At most one leading UTF-8 BOM is stripped, then leading ASCII
+    # whitespace (space, tab, CR, LF). The remainder must start with ISA or
+    # ST; anything else is a parse error. When an ISA is present it is read
+    # positionally from that remainder, before segments are split, so a BOM
+    # cannot hide it. The element separator (ISA's 4th character) must be
+    # `*`, ISA11 must be `^`, and the segment terminator (the character
+    # after ISA16) must be `~`. Any other value is a parse error.
+    #
+    # The requested service type is stripped, then matched to
+    # REQUESTED_SERVICE_TYPE: one or two characters, each an uppercase
+    # letter or a digit. Anything else is a parse error.
     #
     # Inside ST/SE the segment ID is element 0, compared exactly: it is not
     # stripped and not case-folded. The allowed IDs are ST, SE, BHT, HL, TRN,
     # NM1, N3, N4, PER, PRV, DMG, INS, HI, DTP, REF, AAA, EB, HSD, MSG, III,
     # LS, LE, and MPI. Any other ID is a parse error.
+    #
+    # A parse error names the segment kind or the element position. It does
+    # not repeat input content: not a segment ID taken from the file unless
+    # that ID is one of this reader's known IDs, and not an element value,
+    # an amount, or a date.
     #
     # Eligibility fails closed. `active` is true only for an explicit EB01
     # `1` when the date of service sits inside every stated coverage window,
@@ -93,6 +105,9 @@ module Corvid
       ISA_HEADER_LENGTH = ISA_TERMINATOR_OFFSET + 1
       ISA_LEADING_BYTES = [ " ".ord, "\t".ord, "\r".ord ].freeze
       ISA_BOUNDARY_BYTES = [ "~".ord, "\n".ord ].freeze
+      # Removed before the ISA check. At most one BOM, then space, tab, CR, LF.
+      UTF8_BOM = "\uFEFF"
+      LEADING_ASCII_WHITESPACE = /\A[ \t\r\n]+/
 
       # Segment IDs allowed inside ST/SE. Element 0 is compared exactly, not
       # stripped and not case-folded. ST and SE bound the transaction; every
@@ -140,6 +155,9 @@ module Corvid
       RANGE_FORMAT = "RD8"
       D8_PATTERN = /\A\d{8}\z/
       RD8_PATTERN = /\A\d{8}-\d{8}\z/
+      # After stripping: one or two uppercase letters or digits. Shared with
+      # MockAdapter#check_eligibility so the pattern lives in one place.
+      REQUESTED_SERVICE_TYPE = /\A[A-Z0-9]{1,2}\z/
 
       # EB01 codes that carry a top-level amount or percent, and which EB
       # element holds that number.
@@ -167,15 +185,22 @@ module Corvid
         new(File.read(path)).parse(service_type_code: service_type_code, date_of_service: date_of_service)
       end
 
+      # Blank and any other value that is not one or two uppercase letters
+      # or digits is not a requested service type.
+      def self.requested_service_type?(value)
+        REQUESTED_SERVICE_TYPE.match?(value.to_s.strip)
+      end
+
       def initialize(source)
         @source = utf8_source(source)
       end
 
       def parse(service_type_code:, date_of_service:)
-        assert_isa_delimiters!(@source)
+        source = envelope_source(@source)
+        assert_isa_delimiters!(source)
         requested = normalize_service_type(service_type_code)
         dos = normalize_date_of_service(date_of_service)
-        state = collect(split_segments(@source), requested)
+        state = collect(split_segments(source), requested)
         build_response(state, requested, dos)
       end
 
@@ -183,9 +208,15 @@ module Corvid
 
       def normalize_service_type(value)
         code = value.to_s.strip
-        raise ParseError, "service type code is blank" if code.empty?
+        return code if self.class.requested_service_type?(code)
 
-        code
+        raise ParseError, service_type_parse_error(code)
+      end
+
+      def service_type_parse_error(code)
+        return "service type code is blank" if code.empty?
+
+        "requested service type is not a service type code"
       end
 
       def normalize_date_of_service(value)
@@ -243,7 +274,7 @@ module Corvid
         if transaction_open?(position, envelope, first_st)
           return if ALLOWED_SEGMENT_IDS.include?(segment_id)
 
-          raise ParseError, "segment #{segment_id.inspect} is not allowed in a 271 transaction"
+          raise ParseError, "an unknown segment ID inside the transaction"
         end
 
         return unless outside_transaction?(position, envelope, first_st)
@@ -281,7 +312,7 @@ module Corvid
 
       def consume_st(envelope, elements, position)
         raise ParseError, "more than one ST transaction in the file; only one is supported" if envelope[:st_position]
-        raise ParseError, "ST01 is #{elements[1].inspect}, expected 271" unless elements[1] == TRANSACTION_SET
+        raise ParseError, "ST01 is not #{TRANSACTION_SET}" unless elements[1] == TRANSACTION_SET
 
         envelope[:st_position] = position
         envelope[:st_control] = elements[2].to_s
@@ -318,8 +349,7 @@ module Corvid
         actual = envelope[:se_position] - envelope[:st_position] + 1
         return if envelope[:se_count].to_s.strip == actual.to_s
 
-        raise ParseError,
-              "SE01 declares #{envelope[:se_count].inspect} segments but the transaction has #{actual}"
+        raise ParseError, "SE01 does not match the transaction segment count"
       end
 
       def assert_control_numbers!(envelope)
@@ -327,7 +357,7 @@ module Corvid
         se_control = envelope[:se_control].to_s
         return if !st_control.empty? && st_control == se_control
 
-        raise ParseError, "SE02 #{se_control.inspect} does not match ST02 #{st_control.inspect}"
+        raise ParseError, "SE02 does not match ST02"
       end
 
       def consume_eb(state, elements, requested)
@@ -374,8 +404,8 @@ module Corvid
           insurance_type: text_or_nil(elements[4]),
           plan_description: text_or_nil(elements[5]),
           time_period: text_or_nil(elements[6]),
-          amount: decimal(elements[7]),
-          percent: decimal(elements[8]),
+          amount: decimal(elements[7], "EB07"),
+          percent: decimal(elements[8], "EB08"),
           in_network: text_or_nil(elements[12])
         }
       end
@@ -696,6 +726,34 @@ module Corvid
         utf8
       end
 
+      def envelope_source(source)
+        stripped = strip_leading_envelope_bytes(source)
+        assert_envelope_start!(stripped)
+        stripped
+      end
+
+      def strip_leading_envelope_bytes(source)
+        without_bom = source.delete_prefix(UTF8_BOM)
+        without_bom.sub(LEADING_ASCII_WHITESPACE, "")
+      end
+
+      # A known transaction segment in front of ST is still a parse error.
+      # The segment walk names it as outside the transaction, which is the
+      # message callers already match. Anything else that is not ISA or ST
+      # is refused here, before the ISA check, so a prefix cannot hide ISA.
+      def assert_envelope_start!(source)
+        segment_id = leading_segment_id(source)
+        return if segment_id == ISA_ID || segment_id == "ST"
+        return if TRANSACTION_SEGMENTS.include?(segment_id)
+
+        raise ParseError, "interchange must start with ISA or ST"
+      end
+
+      def leading_segment_id(source)
+        head = source.split(SEGMENT_TERMINATOR, 2).first.to_s
+        head.split(ELEMENT_SEPARATOR, 2).first.to_s
+      end
+
       def split_segments(source)
         source.split(SEGMENT_TERMINATOR).filter_map { |raw| segment_elements(raw) }
       end
@@ -751,22 +809,22 @@ module Corvid
         text.empty? ? nil : text
       end
 
-      def decimal(value)
+      def decimal(value, element)
         text = value.to_s.strip
         return nil if text.empty?
 
         amount = BigDecimal(text)
-        raise ParseError, "not a finite amount: #{value.inspect}" unless amount.finite?
+        raise ParseError, "#{element} is not a number" unless amount.finite?
 
         amount
       rescue ArgumentError
-        raise ParseError, "not a numeric value: #{value.inspect}"
+        raise ParseError, "#{element} is not a number"
       end
 
       def parse_x12_date(value)
         Date.strptime(value.to_s.strip, "%Y%m%d")
       rescue Date::Error
-        raise ParseError, "not a CCYYMMDD date: #{value.inspect}"
+        raise ParseError, "DTP03 is not a CCYYMMDD date"
       end
     end
   end
