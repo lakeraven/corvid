@@ -751,4 +751,85 @@ class Corvid::TaskTest < ActiveSupport::TestCase
       **attrs
     )
   end
+
+  # -- assignee(adapter:) injection (#264) -----------------------------------
+
+  class RecordingPractitionerAdapter
+    attr_reader :calls
+
+    def initialize(return_value)
+      @return_value = return_value
+      @calls = []
+    end
+
+    def find_practitioner(identifier)
+      @calls << identifier
+      @return_value
+    end
+  end
+
+  test "assignee(adapter:) routes find_practitioner through the injected adapter" do
+    pr_ref = Corvid::PractitionerReference.new(
+      identifier: "pr_inj_task", display_name: "SYN,ASSIGNEE", npi: nil, specialty: nil
+    )
+    injected = RecordingPractitionerAdapter.new(pr_ref)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TENANT) do
+        task = create_task
+        task.assign_to!("pr_inj_task")
+
+        assert_equal pr_ref, task.assignee(adapter: injected)
+        assert_equal [ "pr_inj_task" ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "assignee without adapter kwarg uses Corvid.adapter global" do
+    Corvid.adapter.add_practitioner(
+      "pr_global_task", display_name: "SYN,GLOBAL", npi: nil, specialty: nil
+    )
+    with_tenant(TENANT) do
+      task = create_task
+      task.assign_to!("pr_global_task")
+
+      result = task.assignee
+      assert_instance_of Corvid::PractitionerReference, result
+      assert_equal "pr_global_task", result.identifier
+    end
+  end
+
+  test "assignee with blank assignee_identifier returns nil without calling injected adapter" do
+    injected = RecordingPractitionerAdapter.new(:should_not_return)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TENANT) do
+        task = create_task
+        assert_nil task.assignee_identifier
+
+        assert_nil task.assignee(adapter: injected)
+        assert_empty injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  def poison_global_adapter
+    Object.new.tap do |o|
+      def o.method_missing(name, *_a, **_kw)
+        flunk "Corvid.adapter (the global) was used unexpectedly: ##{name}"
+      end
+
+      def o.respond_to_missing?(_n, _p = false)
+        true
+      end
+    end
+  end
 end
