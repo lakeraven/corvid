@@ -7,11 +7,26 @@ module Corvid
   # BillingTransaction has no finish-time column, and updated_at moves on
   # any write. Success evidence uses the request time (created_at): a later
   # write cannot manufacture a recent success. Failure evidence uses
-  # updated_at: a late failure is never hidden. Any outstanding pending row
-  # blocks "up". A failure later retried to success on the same row is not
-  # counted (one row per transaction).
+  # updated_at with no upper bound: a future-stamped failure counts, so the
+  # report errs toward worse. Any outstanding pending row blocks "up". A
+  # failure later retried to success on the same row is not counted (one
+  # row per transaction).
   class AdapterHealthService
     WINDOW_HOURS = 24
+
+    COMPLETED_COUNT_SQL = <<~SQL.squish
+      COUNT(*) FILTER (
+        WHERE status = ? AND created_at >= ? AND created_at <= ? AND updated_at <= ?
+      )
+    SQL
+    FAILED_COUNT_SQL = "COUNT(*) FILTER (WHERE status = ? AND updated_at >= ?)"
+    PENDING_COUNT_SQL = "COUNT(*) FILTER (WHERE status = ? AND created_at >= ? AND created_at <= ?)"
+    OUTSTANDING_COUNT_SQL = "COUNT(*) FILTER (WHERE status = ? AND created_at <= ?)"
+    LAST_SUCCESS_SQL = <<~SQL.squish
+      MAX(created_at) FILTER (
+        WHERE status = ? AND created_at <= ? AND updated_at <= ?
+      )
+    SQL
 
     class << self
       def connection_health(tenant:)
@@ -43,54 +58,69 @@ module Corvid
         raise ArgumentError, "tenant must be a String" unless tenant.is_a?(String)
       end
 
-      # group(...).count and maximum(created_at) only. Never loads a row or a PHI column.
       def window_aggregates(tenant, now)
-        window = (now - WINDOW_HOURS.hours)..now
         TenantContext.with_tenant(tenant) do
-          scope = BillingTransaction.where(tenant_identifier: tenant)
-          [ window_counts(scope, window, now), last_success_by_type(scope, now) ]
+          fold_aggregate_rows(aggregate_rows(tenant, now))
         end
       end
 
-      def window_counts(scope, window, now)
+      # One statement so the per-type counts and last success share a snapshot.
+      # Times are bound through Arel, never interpolated. pluck does not
+      # instantiate a row or select error text or identifier columns.
+      def aggregate_rows(tenant, now)
+        window_start = now - WINDOW_HOURS.hours
+        tenant_relation(tenant).group(:transaction_type).pluck(
+          :transaction_type,
+          *aggregate_projections(window_start, now)
+        )
+      end
+
+      # An enclosing scoping block must not filter the counts and the explicit tenant filter remains.
+      def tenant_relation(tenant)
+        BillingTransaction.unscoped.where(tenant_identifier: tenant)
+      end
+
+      def aggregate_projections(window_start, now)
+        [
+          bound_sql(COMPLETED_COUNT_SQL, "completed", window_start, now, now),
+          bound_sql(FAILED_COUNT_SQL, "failed", window_start),
+          bound_sql(PENDING_COUNT_SQL, "pending", window_start, now),
+          bound_sql(OUTSTANDING_COUNT_SQL, "pending", now),
+          bound_sql(LAST_SUCCESS_SQL, "completed", now, now)
+        ]
+      end
+
+      def bound_sql(statement, *binds)
+        Arel.sql(statement, *binds)
+      end
+
+      def fold_aggregate_rows(rows)
+        counts = empty_counts
+        last_success = {}
+        rows.each { |row| store_aggregate_row(counts, last_success, row) }
+        [ counts, last_success ]
+      end
+
+      def empty_counts
         {
-          completed: count_by_type(completed_in_window(scope, window, now)),
-          failed: count_by_type(failed_in_window(scope, window)),
-          pending: count_by_type(pending_in_window(scope, window)),
-          pending_outstanding: count_by_type(pending_outstanding(scope, now))
+          completed: {},
+          failed: {},
+          pending: {},
+          pending_outstanding: {}
         }
       end
 
-      # Request time in [now - 24h, now], and the row was not written after now.
-      def completed_in_window(scope, window, now)
-        scope.where(status: "completed", created_at: window).where(updated_at: ..now)
+      def store_aggregate_row(counts, last_success, row)
+        type, completed, failed, pending, outstanding, success_at = row
+        counts[:completed][type] = completed.to_i
+        counts[:failed][type] = failed.to_i
+        counts[:pending][type] = pending.to_i
+        counts[:pending_outstanding][type] = outstanding.to_i
+        last_success[type] = cast_success_at(success_at)
       end
 
-      # Finish evidence. updated_at in [now - 24h, now] so a late failure stays visible.
-      def failed_in_window(scope, window)
-        scope.where(status: "failed", updated_at: window)
-      end
-
-      def pending_in_window(scope, window)
-        scope.where(status: "pending", created_at: window)
-      end
-
-      # Any age. created_at <= now. A future pending row is not outstanding.
-      def pending_outstanding(scope, now)
-        scope.where(status: "pending", created_at: ..now)
-      end
-
-      def count_by_type(scope)
-        scope.group(:transaction_type).count
-      end
-
-      # maximum(created_at) of completed rows with both stamps at or before now.
-      def last_success_by_type(scope, now)
-        completed_as_of(scope, now).group(:transaction_type).maximum(:created_at)
-      end
-
-      def completed_as_of(scope, now)
-        scope.where(status: "completed", created_at: ..now, updated_at: ..now)
+      def cast_success_at(value)
+        value&.in_time_zone
       end
 
       def connections_for(counts, last_success)
