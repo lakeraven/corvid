@@ -46,13 +46,17 @@ module Corvid
     UNSENT_STATUSES = %w[draft error].freeze
     SENT_STATUSES = %w[submitted accepted rejected paid denied appealed].freeze
     SENT_MARKER_MESSAGE = "must be set with submit! or mark_submitted!"
-    # record_status_poll! accepts only these keys. Status may be absent.
-    # check_status! does not use this list; it calls save_status_poll!.
-    STATUS_POLL_KEYS = %i[status last_checked_at paid_amount_cents adjustment_amount_cents paid_date].freeze
+    # Any non-nil payment field on the row is a stored remittance.
+    # record_status_poll! accepts only STATUS_POLL_KEYS. Status may be
+    # absent. check_status! does not use this list; it calls save_status_poll!.
+    POLL_PAYMENT_FIELDS = %i[paid_amount_cents adjustment_amount_cents paid_date].freeze
+    STATUS_POLL_KEYS = (%i[status last_checked_at] + POLL_PAYMENT_FIELDS).freeze
     STATUS_POLL_STATUSES = %w[accepted rejected denied paid].freeze
     # The row must already be in one of these statuses. Read from the
     # database at write time, not from unsaved in-memory attributes.
     POLLABLE_STORED_STATUSES = %w[submitted accepted].freeze
+    # One locked read for the poll gate, the paid cap, and the remittance rule.
+    LOCKED_POLL_COLUMNS = (%i[status billed_amount_cents] + POLL_PAYMENT_FIELDS).freeze
 
     # Raised by #submit! when this claim bills a PRC referral that has not been
     # authorized. PRC authorizes before care is purchased, so billing an
@@ -287,29 +291,37 @@ module Corvid
 
     # One save for a clearinghouse status poll. The receiver must have no
     # unsaved changes; otherwise this raises ArgumentError and writes
-    # nothing, before any poll attribute is applied. Keys are normalised
-    # to symbols first. Only status, last_checked_at, paid_amount_cents,
-    # adjustment_amount_cents, and paid_date are accepted. Status, when
-    # present, must be a String and one of accepted, rejected, denied, or
-    # paid. Amounts must be real integer cents (Integer ===), zero or
-    # greater, or nil. When status is paid, paid_amount_cents in the
-    # passed attributes must be a real Integer greater than zero and no
-    # greater than the billed amount stored on the row; a stored paid
-    # amount does not satisfy the check, and a nil stored billed amount
-    # is refused. paid_date must be a Date or nil; a DateTime is refused.
-    # The stored status and billed amount are read together in one locked
-    # query. That read and the write run in one transaction. The stored
-    # status must be submitted or accepted. Anything else raises
-    # ArgumentError before a write. Same private writer as #check_status!,
-    # so the PRC submission gate is unchanged: a poll may record status
-    # only when the claim was already sent, and a plain save stays on the
-    # gate.
+    # nothing, before any poll attribute is applied. The argument must be
+    # a Hash (Hash ===). A plain copy is taken from the real pairs with
+    # the core enumerator, so an override of keys, [], or symbolize_keys
+    # cannot hide a pair. Only String or Symbol keys are symbolized.
+    # Validation and the write use that copy alone. Only status,
+    # last_checked_at, paid_amount_cents, adjustment_amount_cents, and
+    # paid_date are accepted. Status, when present, must be a String and
+    # one of accepted, rejected, denied, or paid. Amounts must be real
+    # integer cents (Integer ===), zero or greater, or nil. When status
+    # is paid, paid_amount_cents in the passed attributes must be a real
+    # Integer greater than zero. A stored paid amount does not satisfy
+    # that check. Any non-nil paid_amount_cents, with or without a status,
+    # must be no greater than the billed amount stored on the row. A nil
+    # stored billed amount is refused. paid_date must be a Date or nil; a
+    # DateTime is refused. When the row already stores a remittance, a
+    # passed payment field must equal the stored value (a nil stored field
+    # and a passed value differ), a passed status must be paid, and
+    # last_checked_at alone is allowed. A poll never fills an empty
+    # remittance field. Stored status, billed amount, and the payment
+    # fields are read together in one locked query. That read and the
+    # write run in one transaction. The stored status must be submitted or
+    # accepted. Anything else raises ArgumentError before a write. Same
+    # private writer as #check_status!, so the PRC submission gate is
+    # unchanged: a poll may record status only when the claim was already
+    # sent, and a plain save stays on the gate.
     def record_status_poll!(attributes)
       raise ArgumentError, "claim has unsaved changes" if changed?
 
+      plain = plain_status_poll_attributes(attributes)
       self.class.transaction do
-        stored = locked_poll_columns
-        save_status_poll!(permitted_status_poll_attributes(attributes, stored))
+        save_status_poll!(permitted_status_poll_attributes(plain, locked_poll_columns))
       end
     end
 
@@ -351,15 +363,39 @@ module Corvid
       errors.add(:status, "must be submitted with submit! or mark_submitted!")
     end
 
-    def permitted_status_poll_attributes(attributes, stored)
-      attrs = attributes.symbolize_keys
+    def permitted_status_poll_attributes(attrs, stored)
       reject_unknown_status_poll_keys!(attrs)
       reject_unpollable_status!(attrs)
       reject_invalid_poll_amounts!(attrs)
-      reject_paid_without_positive_amount!(attrs, stored[:billed_amount_cents])
+      reject_paid_without_positive_amount!(attrs)
+      reject_non_nil_paid_against_billed!(attrs, stored[:billed_amount_cents])
       reject_invalid_paid_date!(attrs)
       reject_unless_stored_pollable!(stored[:status])
+      reject_remittance_conflict!(attrs, stored)
       attrs
+    end
+
+    # Hash === rejects an Array or a symbolize_keys shim. each_pair is
+    # bound from Hash, so a subclass override is not called.
+    def plain_status_poll_attributes(attributes)
+      raise ArgumentError, "status poll attributes must be a Hash" unless Hash === attributes
+
+      copy_status_poll_pairs(attributes)
+    end
+
+    def copy_status_poll_pairs(attributes)
+      plain = {}
+      Hash.instance_method(:each_pair).bind_call(attributes) do |key, value|
+        plain[status_poll_key(key)] = value
+      end
+      plain
+    end
+
+    def status_poll_key(key)
+      return key if Symbol === key
+      return String.instance_method(:to_sym).bind_call(key) if String === key
+
+      raise ArgumentError, "status poll key must be a String or Symbol"
     end
 
     def reject_unknown_status_poll_keys!(attrs)
@@ -393,13 +429,19 @@ module Corvid
 
     # Only the cents passed in this poll count. A paid amount already
     # stored on the row does not make a paid status legal. The amount
-    # must be a real Integer, positive, and no greater than the billed
-    # amount from the locked row. A missing billed amount is refused.
-    def reject_paid_without_positive_amount!(attrs, billed_cents)
+    # must be a real Integer and positive.
+    def reject_paid_without_positive_amount!(attrs)
       return unless "paid" == attrs[:status]
 
+      reject_nonpositive_paid_cents!(attrs[:paid_amount_cents])
+    end
+
+    # Any non-nil paid amount in this poll, whatever the status. The cap
+    # uses the locked billed amount. A missing billed amount is refused.
+    def reject_non_nil_paid_against_billed!(attrs, billed_cents)
       cents = attrs[:paid_amount_cents]
-      reject_nonpositive_paid_cents!(cents)
+      return if cents.nil?
+
       reject_paid_above_stored_billed!(cents, billed_cents)
     end
 
@@ -435,11 +477,51 @@ module Corvid
       raise ArgumentError, "claim is not awaiting a status poll"
     end
 
-    # In-memory status and billed amount can disagree with the row. The
-    # poll gate and the paid cap follow this one locked read.
+    # A stored remittance wins. last_checked_at alone is still recorded.
+    # A passed payment field must equal the stored value, including when
+    # the stored field is nil and the poll passes a value. A passed
+    # status must be paid.
+    def reject_remittance_conflict!(attrs, stored)
+      return unless stored_remittance?(stored)
+
+      reject_status_over_remittance!(attrs)
+      reject_payment_over_remittance!(attrs, stored)
+    end
+
+    def stored_remittance?(stored)
+      POLL_PAYMENT_FIELDS.any? { |field| !stored[field].nil? }
+    end
+
+    def reject_status_over_remittance!(attrs)
+      return unless attrs.key?(:status)
+      return if paid_poll_status?(attrs[:status])
+
+      raise ArgumentError, "status poll cannot replace a stored remittance"
+    end
+
+    def paid_poll_status?(status)
+      String === status && "paid" == status
+    end
+
+    def reject_payment_over_remittance!(attrs, stored)
+      POLL_PAYMENT_FIELDS.each do |field|
+        next unless attrs.key?(field)
+
+        reject_changed_remittance_field!(attrs[field], stored[field])
+      end
+    end
+
+    def reject_changed_remittance_field!(passed, stored)
+      return if passed == stored
+
+      raise ArgumentError, "status poll cannot change a stored remittance"
+    end
+
+    # In-memory attributes can disagree with the row. The poll gate, the
+    # paid cap, and the remittance rule follow this one locked read.
     def locked_poll_columns
-      status, billed_amount_cents = self.class.unscoped.lock.where(id: id).pick(:status, :billed_amount_cents)
-      { status: status, billed_amount_cents: billed_amount_cents }
+      values = self.class.unscoped.lock.where(id: id).pick(*LOCKED_POLL_COLUMNS) || []
+      LOCKED_POLL_COLUMNS.zip(values).to_h
     end
 
     # A poll may record any valid status, including "submitted", once the
