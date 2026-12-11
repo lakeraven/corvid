@@ -12,7 +12,8 @@ class CorvidCheckRpmsTest < Minitest::Test
   STAGE_OK = /\A(dns|tcp|handshake) ok \d+ms\z/
   EXIT_CODES_HELP = %w[0 1 2 3 4 5 64].freeze
 
-  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x011\x7f".b.freeze
+  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x010\x7f".b.freeze
+  CIA_DISCONNECT_UID_ONE = "\x03UID\x00\x011".b
   XWB_DISCONNECT = (
     "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
   ).b.freeze
@@ -333,12 +334,69 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_last_stdout_line(stdout, "OK")
   end
 
-  def test_cia_accept_non_ascii_payload_exits_2
-    port, _recorded, thread, server = start_fake_broker(protocol: :cia, reply: "1\x00X\x7f")
+  def test_cia_accept_non_ascii_in_payload_exits_2
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x00" + "\xff^0^1.1^^1" + "\x7f"
+    )
     stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
     stop_broker(server, thread)
 
     assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_accept_only_carets_exits_2
+    port, _recorded, thread, server = start_fake_broker(protocol: :cia, reply: "1\x00^^^^\x7f")
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_accept_five_pieces_without_dotted_version_exits_2
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x00x^y^z^w^extra\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_accept_four_caret_fields_exits_2
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x000^1^1.1^0\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_accept_valid_five_field_shape_exits_0
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x000^1^1.1^0^1\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 0, status.exitstatus, combined(stdout, stderr)
+    assert_last_stdout_line(stdout, "OK")
+  end
+
+  def test_cia_accept_zero_callback_auth_shape_exits_0
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x000^0^1.1^0^0\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 0, status.exitstatus, combined(stdout, stderr)
+    assert_last_stdout_line(stdout, "OK")
   end
 
   def test_cia_accept_too_few_carets_exits_2
@@ -489,6 +547,24 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_includes fail_line, "closed"
   end
 
+  def test_handshake_reset_after_cia_connect_exits_2
+    port, _recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      recorded[:frame] = read_client_frame(client, :cia)
+      client.setsockopt(Socket::SOL_SOCKET, Socket::SO_LINGER, [ 1, 0 ].pack("ii"))
+      client.close
+      recorded[:skip_drain] = true
+    end
+
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia", timeout: 1))
+    stop_broker(server, thread)
+
+    out = combined(stdout, stderr)
+    assert_equal 2, status.exitstatus, out
+    assert stdout_lines(stdout).any? { |l| l.start_with?("handshake FAIL") },
+           "expected handshake FAIL line in #{stdout.inspect}"
+    refute_match(/unexpected error/i, out)
+  end
+
   def test_garbage_reply_without_terminator_exits_2_without_leaking_marker
     marker = "SYNTHETIC-MARKER-392"
     garbage = ("Z" * 100) + marker + ("Z" * (5000 - 100 - marker.length))
@@ -560,10 +636,28 @@ class CorvidCheckRpmsTest < Minitest::Test
 
     assert status.success?
     assert_equal CIA_DISCONNECT, recorded[:after]
+    refute_includes recorded[:after], CIA_DISCONNECT_UID_ONE,
+                    "disconnect must use UID 0, not session UID 1"
     stream = recorded[:frame] + recorded[:after]
     forbidden.each do |needle|
       refute_includes stream, needle
     end
+  end
+
+  def test_cia_bytes_after_connect_never_contain_uid_one_disconnect
+    port, recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      recorded[:frame] = read_client_frame(client, :cia)
+      client.write("1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f")
+      drain_client(client, recorded[:after])
+    end
+
+    _stdout, _stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert status.success?
+    refute_empty recorded[:after], "expected post-connect bytes including disconnect"
+    refute_includes recorded[:after], CIA_DISCONNECT_UID_ONE,
+                    "post-connect traffic must not use UID 1 on disconnect"
   end
 
   def test_read_only_xwb_accept_sends_disconnect_only
@@ -598,6 +692,28 @@ class CorvidCheckRpmsTest < Minitest::Test
 
     assert status.success?, combined(stdout, stderr)
     refute_includes combined(stdout, stderr), sentinel
+  end
+
+  def test_tcp_connect_all_addresses_timeout_exits_3
+    load_check_rpms_script
+    silent_port = black_hole_tcp_port
+    skip "could not create a reliable TCP black hole within 1 second" if silent_port.nil?
+
+    addresses = [
+      Addrinfo.tcp("127.0.0.1", silent_port),
+      Addrinfo.tcp("127.0.0.1", silent_port)
+    ]
+    reporter = CheckRpmsReporter.new
+    tcp = CheckRpmsTcp.new(reporter)
+    error = nil
+    stdout = nil
+
+    stdout, = capture_io do
+      error = assert_raises(SystemExit) { tcp.connect(addresses, 0.3) }
+    end
+
+    assert_equal CheckRpmsStatus::TIMEOUT, error.status
+    assert_match(/tcp FAIL/, stdout)
   end
 
   def test_tcp_connect_per_address_timeout_reaches_live_port
