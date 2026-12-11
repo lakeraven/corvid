@@ -336,11 +336,11 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
       travel_to(T0) do
         row = grant(build_referral("plain_revoke_x"))
         loaded = Corvid::ReferralAccessGrant.find(row.id)
+        copy = Corvid::ReferralAccessGrant.find(row.id)
         revoke_attrs = { revoked_at: Time.current, revoked_by_identifier: "staff_86_other" }
 
         with_tenant(OTHER_TENANT) do
           refute loaded.update(**revoke_attrs)
-          copy = Corvid::ReferralAccessGrant.find(row.id)
           copy.assign_attributes(**revoke_attrs)
           assert refused? { copy.save(validate: false) }
         end
