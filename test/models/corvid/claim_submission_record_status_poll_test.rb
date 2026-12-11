@@ -266,6 +266,107 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  test "record_status_poll! rejects paid without paid_amount_cents key without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-NOAMT-1")
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "paid", last_checked_at: @poll_at)
+      end
+      assert_match(/paid amount/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects paid with nil paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-NOAMT-2")
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: nil
+        )
+      end
+      assert_match(/paid amount/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects paid with zero paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-NOAMT-3")
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 0
+        )
+      end
+      assert_match(/paid amount/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects string-keyed paid without paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-NOAMT-4")
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          "status" => "paid",
+          "last_checked_at" => @poll_at
+        )
+      end
+      assert_match(/paid amount/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects paid without paid_amount_cents when row already stores paid cents" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-NOAMT-STORED")
+      claim.update_columns(paid_amount_cents: 8_000)
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "paid", last_checked_at: @poll_at)
+      end
+      assert_match(/paid amount/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! writes paid when paid_amount_cents is positive" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-AMT-1")
+
+      travel_to @poll_at do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1
+        )
+      end
+
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 1, claim.paid_amount_cents
+      assert_equal @poll_at, claim.last_checked_at
+    end
+  end
+
   private
 
   def sent_claim(claim_identifier:)
