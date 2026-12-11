@@ -4,7 +4,8 @@ module Corvid
   # Bounds of an approved PRC authorization (#211): inclusive dates, approved
   # units, and a dollar cap in integer cents, plus how much of each has been
   # drawn. A null date, unit count, or amount is undetermined. It grants no
-  # remaining balance and accepts no draw against that bound.
+  # remaining balance and accepts no draw against that bound. A unit count or
+  # cent amount that is not an Integer in memory is undetermined too.
   #
   # record_authorized_usage! checks its arguments before taking a lock. `on`
   # has to be a Date (a Time or DateTime is a different instant, not a
@@ -30,6 +31,10 @@ module Corvid
     # Optional sign and digits only. Floats, booleans, and arrays are not
     # integers, including values whose to_i would be nil or 0.
     INTEGER_DIGITS = /\A[+-]?\d+\z/
+    # Major units, optional fraction, nothing else. No sign, separator,
+    # exponent, symbol, or surrounding space. The fraction is then limited
+    # to the currency's decimal places so the amount is exact.
+    AMOUNT_DIGITS = /\A\d+(\.\d+)?\z/
     INTEGER_COLUMNS = {
       authorized_units: { allow_nil: true, maximum: SIGNED_INTEGER_MAX }.freeze,
       used_units: { allow_nil: false }.freeze,
@@ -161,7 +166,20 @@ module Corvid
         cents.is_a?(::Integer) ? Money.from_cents(cents, currency_iso) : nil
       end
 
+      # money-rails parses "12abc" into a guessed cent amount and keeps the
+      # raw setter input on *_money_before_type_cast. Only an exact amount
+      # is handed to that writer. Anything else stays off the cents column,
+      # so a guessed parse never becomes the cap. The cents writer, reload,
+      # and money-rails' after_save hook clear the raw input.
+      define_method(:authorized_amount=) do |value|
+        write_strict_amount(:authorized_amount, value) { super(value) }
+      end
+      define_method(:used_amount=) do |value|
+        write_strict_amount(:used_amount, value) { super(value) }
+      end
+
       validate :authorization_integers_strict
+      validate :authorization_amounts_strict
       validates :authorization_type, inclusion: { in: AUTHORIZATION_TYPES }, allow_nil: true
       validate :authorization_dates_parseable
       validate :authorization_dates_in_order
@@ -170,9 +188,7 @@ module Corvid
     end
 
     def remaining_units
-      return if authorized_units.nil?
-
-      authorized_units - used_units
+      integer_difference(authorized_units, used_units)
     end
 
     def remaining_amount
@@ -195,7 +211,10 @@ module Corvid
     end
 
     def units_exhausted?
-      !authorized_units.nil? && !used_units.nil? && used_units >= authorized_units
+      remaining = remaining_units
+      return false if remaining.nil?
+
+      remaining <= 0
     end
 
     def authorization_validity(on = Date.current)
@@ -210,6 +229,12 @@ module Corvid
     def record_authorized_usage!(units: 0, amount: nil, on: Date.current)
       validate_usage_arguments!(units, amount, on)
       with_lock { apply_authorized_usage!(units, amount, on) }
+    end
+
+    # The raw money input is not a column. Drop it when the row is re-read
+    # so a rejected amount cannot fail a later save of the persisted cap.
+    def reload(...)
+      super.tap { clear_amount_before_type_cast }
     end
 
     private
@@ -309,6 +334,128 @@ module Corvid
       return unless raw.is_a?(::String) && raw.match?(INTEGER_DIGITS)
 
       raw.to_i
+    end
+
+    # nil and a blank string are accepted (authorized_amount becomes nil;
+    # a nil used amount still fails the cents check). A Money contributes
+    # its integer cents. An Integer is whole major units. A BigDecimal or
+    # Rational must be an exact number of subunits. A string must match
+    # AMOUNT_DIGITS with no more fraction digits than the currency allows.
+    # Floats, negatives, and anything else are not an amount.
+    def authorization_amounts_strict
+      reject_inexact_amount(:authorized_amount)
+      reject_inexact_amount(:used_amount)
+    end
+
+    def reject_inexact_amount(name)
+      raw = public_send(:"#{name}_money_before_type_cast")
+      return if raw.nil? || strict_money_input?(raw)
+
+      errors.add(name, "is not a valid amount")
+    end
+
+    def write_strict_amount(name, value)
+      if strict_money_input?(value)
+        yield
+      else
+        store_amount_before_type_cast(name, value)
+      end
+    end
+
+    def strict_money_input?(value)
+      return true if value.nil? || blank_amount_string?(value)
+      return false if value.is_a?(::Float)
+      return strict_money_object?(value) if value.is_a?(Money)
+      return strict_money_number?(value) if decimal_amount?(value)
+      return strict_money_string?(value) if value.is_a?(::String)
+
+      false
+    end
+
+    def blank_amount_string?(value)
+      value.is_a?(::String) && value.blank?
+    end
+
+    def decimal_amount?(value)
+      value.is_a?(::Integer) || value.is_a?(::BigDecimal) || value.is_a?(::Rational)
+    end
+
+    def strict_money_object?(value)
+      cents = value.cents
+      cents.is_a?(::Integer) && !cents.negative?
+    end
+
+    def strict_money_number?(value)
+      return false unless value.finite?
+      return false if value.negative?
+      return true if value.is_a?(::Integer)
+
+      whole_currency_subunits?(value)
+    end
+
+    def strict_money_string?(value)
+      return false unless AMOUNT_DIGITS.match?(value)
+      return false unless fraction_scale_allowed?(value)
+
+      decimal = strict_decimal(value)
+      return false if decimal.nil?
+
+      whole_currency_subunits?(decimal)
+    end
+
+    def fraction_scale_allowed?(value)
+      digits = value.split(".", 2)[1]
+      return true if digits.nil?
+
+      places = amount_decimal_places
+      !places.nil? && digits.length <= places
+    end
+
+    def strict_decimal(value)
+      BigDecimal(value)
+    rescue ArgumentError
+      nil
+    end
+
+    def whole_currency_subunits?(value)
+      subunit = amount_subunit_to_unit
+      return false if subunit.nil?
+
+      exact_subunit_count?(value * subunit)
+    end
+
+    def exact_subunit_count?(count)
+      case count
+      when ::Integer
+        true
+      when ::Rational
+        count.denominator == 1
+      when ::BigDecimal
+        count.finite? && count.frac.zero?
+      else
+        false
+      end
+    end
+
+    def amount_decimal_places
+      amount_currency&.decimal_places
+    end
+
+    def amount_subunit_to_unit
+      amount_currency&.subunit_to_unit
+    end
+
+    def amount_currency
+      Money::Currency.find(currency_iso)
+    end
+
+    def store_amount_before_type_cast(name, value)
+      instance_variable_set(:"@#{name}_money_before_type_cast", value)
+    end
+
+    def clear_amount_before_type_cast
+      store_amount_before_type_cast(:authorized_amount, nil)
+      store_amount_before_type_cast(:used_amount, nil)
     end
 
     def authorization_dates_in_order
@@ -453,31 +600,44 @@ module Corvid
       end
     end
 
+    # A nil remaining balance (no authorized units, or a non-integer still
+    # in memory) is undetermined. It must not be compared with the draw.
     def units_refusal(units)
       return if units <= 0
-      return :units_undetermined if authorized_units.nil?
-      return :insufficient_units if units > remaining_units
+
+      remaining = remaining_units
+      return :units_undetermined if remaining.nil?
+      return :insufficient_units if units > remaining
 
       nil
     end
 
     # Nil amount is a units-only draw. A Money amount, even zero cents,
-    # was given: with no cap that amount is undetermined. Zero against a
-    # recorded cap draws nothing; more than what remains is insufficient.
+    # was given: with no determined cap that amount is undetermined. Zero
+    # against a recorded cap draws nothing; more than what remains is
+    # insufficient. A nil remaining balance never counts as enough.
     def amount_refusal(amount)
       return if amount.nil?
-      return :amount_undetermined if authorized_amount_cents.nil?
+
+      remaining = remaining_amount_cents
+      return :amount_undetermined if remaining.nil?
 
       cents = drawable_cents(amount)
       return if cents <= 0
 
-      :insufficient_amount if cents > remaining_amount_cents
+      :insufficient_amount if cents > remaining
     end
 
     def remaining_amount_cents
-      return if authorized_amount_cents.nil?
+      integer_difference(authorized_amount_cents, used_amount_cents)
+    end
 
-      authorized_amount_cents - used_amount_cents
+    # Validation keeps a non-integer so it can be rejected. Subtraction
+    # must not see that value. A nil authorized bound is undetermined.
+    def integer_difference(authorized, used)
+      return unless authorized.is_a?(::Integer) && used.is_a?(::Integer)
+
+      authorized - used
     end
   end
 end
