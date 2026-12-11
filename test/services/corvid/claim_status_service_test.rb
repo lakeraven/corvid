@@ -3,6 +3,21 @@
 require "test_helper"
 
 class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
+  PostWriteReloadFailGuard = Module.new do
+    def reload
+      guard_id = Thread.current[:corvid_claim_reload_fail_id]
+      if guard_id && id == guard_id
+        raise ActiveRecord::StatementInvalid, "PG::SyntheticFailure: synthetic post-write reload"
+      end
+
+      super()
+    end
+  end
+
+  unless Corvid::ClaimSubmission.ancestors.include?(PostWriteReloadFailGuard)
+    Corvid::ClaimSubmission.prepend(PostWriteReloadFailGuard)
+  end
+
   TENANT_A = "tnt_claim_st_a"
   TENANT_B = "tnt_claim_st_b"
   TENANT_OTHER = "tnt_claim_st_other"
@@ -817,6 +832,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   delete_id = "CLM-VANISH-2"
   adapter = DeletingSecondClaimAdapter.new(delete_claim_id: nil, delete_on_identifier: delete_id)
   adapter.register_claim("CLM-VANISH-1", status: "accepted")
+  adapter.register_claim(delete_id, status: "accepted")
   adapter.register_claim("CLM-VANISH-3", status: "accepted")
   with_tenant(TENANT_A) do
     build_claim(
@@ -1485,21 +1501,10 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   end
 
   def with_post_write_reload_failure(claim_id:)
-    mod = Module.new do
-      define_method(:reload) do
-        if id == claim_id && Thread.current[:corvid_claim_reload_fail_id] == claim_id
-          raise ActiveRecord::StatementInvalid, "PG::SyntheticFailure: synthetic post-write reload"
-        end
-
-        super()
-      end
-    end
-    Corvid::ClaimSubmission.prepend(mod)
     Thread.current[:corvid_claim_reload_fail_id] = claim_id
     yield
   ensure
     Thread.current[:corvid_claim_reload_fail_id] = nil
-    Corvid::ClaimSubmission.unprepend(mod) if defined?(mod) && mod
   end
 
   def with_failing_completed_audit_log(claim_identifier:)
