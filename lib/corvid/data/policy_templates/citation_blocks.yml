@@ -1,0 +1,11 @@
+# Citation text is a decision for a person and must be quoted from the eCFR, never paraphrased.
+prc_authorization_expiry:
+  version: 1
+  status: placeholder
+  cfr_sections: []
+  retrieved_on: null
+  text: null
+  note: >
+    PLACEHOLDER. A site must quote the applicable 42 CFR section(s) from the current eCFR,
+    record each section number and the retrieval date, and set status: filled through
+    policy_template_overrides. A letter refuses to render until this block is filled.
