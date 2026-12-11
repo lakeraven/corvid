@@ -23,8 +23,11 @@ module Corvid
       end
     end
 
+    AMBIENT_FACILITY = "fac_ambient_other"
+
     teardown do
       Corvid.reset_configuration!
+      Corvid::TenantContext.reset!
       clear_enqueued_jobs
     end
 
@@ -215,6 +218,112 @@ module Corvid
       with_tenant(TENANT) do
         assert_equal "superseded", sync.reload.state
       end
+    end
+
+    test "pending row at max attempts dead-letters without adapter call or enqueue" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(
+          referral,
+          target_status: "authorized",
+          chs_approval_status: "A",
+          attempts: ReferralStatusSyncJob::MAX_ATTEMPTS
+        )
+      end
+
+      assert_nothing_raised do
+        perform_sync_job!(sync)
+      end
+
+      assert_empty @adapter_calls
+      assert_enqueued_jobs 0
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_not_nil sync.dead_lettered_at
+        assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, sync.attempts
+        assert_equal "Corvid::ReferralStatusSyncJob::AttemptsExhausted", sync.last_error_class
+      end
+    end
+
+    test "one attempt below max with transient error dead-letters after exactly one adapter call" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(
+          referral,
+          target_status: "authorized",
+          chs_approval_status: "A",
+          attempts: ReferralStatusSyncJob::MAX_ATTEMPTS - 1
+        )
+      end
+      adapter_calls = @adapter_calls
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        adapter_calls << { identifier: identifier, params: params.dup }
+        raise AdapterError::Transient, "boundary transient"
+      end
+
+      assert_nothing_raised do
+        perform_sync_job!(sync)
+      end
+
+      assert_equal 1, @adapter_calls.size
+      assert_enqueued_jobs 0
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_not_nil sync.dead_lettered_at
+        assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, sync.attempts
+        assert_equal "Corvid::AdapterError::Transient", sync.last_error_class
+      end
+    end
+
+    test "adapter call runs with sync row facility when ambient facility differs" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+      observed_facilities = []
+      adapter_calls = @adapter_calls
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        observed_facilities << Corvid::TenantContext.current_facility_identifier
+        adapter_calls << { identifier: identifier, params: params.dup }
+        true
+      end
+
+      Corvid::TenantContext.reset!
+      Corvid::TenantContext.current_tenant_identifier = TENANT
+      Corvid::TenantContext.current_facility_identifier = AMBIENT_FACILITY
+      perform_sync_job!(sync)
+
+      assert_equal [ FACILITY ], observed_facilities
+      assert_equal AMBIENT_FACILITY, Corvid::TenantContext.current_facility_identifier
+      with_tenant(TENANT) { sync.reload }
+    end
+
+    test "adapter call restores ambient facility after transient error" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+      observed_facilities = []
+      adapter_calls = @adapter_calls
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        observed_facilities << Corvid::TenantContext.current_facility_identifier
+        adapter_calls << { identifier: identifier, params: params.dup }
+        raise AdapterError::Transient, "transient for facility restore"
+      end
+
+      Corvid::TenantContext.reset!
+      Corvid::TenantContext.current_tenant_identifier = TENANT
+      Corvid::TenantContext.current_facility_identifier = AMBIENT_FACILITY
+      perform_sync_job!(sync)
+
+      assert_equal [ FACILITY ], observed_facilities
+      assert_equal AMBIENT_FACILITY, Corvid::TenantContext.current_facility_identifier
+      with_tenant(TENANT) { sync.reload }
     end
 
     test "adapter call runs under sync tenant when ambient tenant differs" do

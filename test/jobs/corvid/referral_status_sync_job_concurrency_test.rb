@@ -86,6 +86,88 @@ module Corvid
       assert_equal 1, attempts_during_call
     end
 
+    test "advisory lock released after successful perform visible from another connection" do
+      referral = with_tenant(TENANT) { build_terminal_referral! }
+      sync = with_tenant(TENANT) { create_pending_sync!(referral) }
+      lock_acquired = nil
+      thread_finished = nil
+      thread_error = nil
+
+      adapter_calls = @adapter_calls
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        adapter_calls << { identifier: identifier, params: params.dup }
+        true
+      end
+
+      ReferralStatusSyncJob.perform_now(sync.id, TENANT)
+
+      lock_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
+          begin
+            lock_acquired = try_advisory_lock_for_sync(sync.id)
+          ensure
+            ActiveRecord::Base.connection.execute("RESET lock_timeout")
+          end
+        end
+      end
+      thread_finished = lock_thread.join(15)
+      if thread_finished
+        begin
+          lock_thread.value
+        rescue => e
+          thread_error = e
+        end
+      end
+
+      assert thread_finished, "advisory-lock thread did not finish"
+      assert_nil thread_error,
+                 "advisory-lock thread raised #{thread_error.class}: #{thread_error}"
+      assert lock_acquired, "expected pg_try_advisory_lock to succeed after perform returned"
+    end
+
+    test "advisory lock released after transient failure visible from another connection" do
+      referral = with_tenant(TENANT) { build_terminal_referral! }
+      sync = with_tenant(TENANT) { create_pending_sync!(referral) }
+      lock_acquired = nil
+      thread_finished = nil
+      thread_error = nil
+
+      adapter_calls = @adapter_calls
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        Corvid::TenantContext.with_tenant(TENANT) do
+          adapter_calls << { identifier: identifier, params: params.dup }
+          raise AdapterError::Transient, "transient during lock test"
+        end
+      end
+
+      ReferralStatusSyncJob.perform_now(sync.id, TENANT)
+
+      lock_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
+          begin
+            lock_acquired = try_advisory_lock_for_sync(sync.id)
+          ensure
+            ActiveRecord::Base.connection.execute("RESET lock_timeout")
+          end
+        end
+      end
+      thread_finished = lock_thread.join(15)
+      if thread_finished
+        begin
+          lock_thread.value
+        rescue => e
+          thread_error = e
+        end
+      end
+
+      assert thread_finished, "advisory-lock thread did not finish"
+      assert_nil thread_error,
+                 "advisory-lock thread raised #{thread_error.class}: #{thread_error}"
+      assert lock_acquired, "expected pg_try_advisory_lock to succeed after perform returned"
+    end
+
     test "concurrent perform during adapter call excludes second delivery to one adapter call" do
       referral = with_tenant(TENANT) { build_terminal_referral! }
       sync = with_tenant(TENANT) { create_pending_sync!(referral) }
@@ -134,6 +216,23 @@ module Corvid
     end
 
     private
+
+    def try_advisory_lock_for_sync(sync_id)
+      lock_key = "#{ReferralStatusSyncJob::LOCK_KEY_PREFIX}:#{Integer(sync_id)}"
+      connection = ActiveRecord::Base.connection
+      lock_sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT pg_try_advisory_lock(hashtextextended(?, 0))",
+        lock_key
+      ])
+      acquired = connection.select_value(lock_sql)
+      return false unless ActiveRecord::Type::Boolean.new.cast(acquired)
+
+      unlock_sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT pg_advisory_unlock(hashtextextended(?, 0))",
+        lock_key
+      ])
+      ActiveRecord::Type::Boolean.new.cast(connection.select_value(unlock_sql))
+    end
 
     def delete_created_fixture_rows!
       sync_ids = @created_sync_ids
