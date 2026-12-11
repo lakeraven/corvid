@@ -386,6 +386,129 @@ class Corvid::PrcOverpaymentReportServiceSqlSummaryTest < ActiveSupport::TestCas
     assert_equal "LEAK-1", leak_rows.first[:obligation_id]
   end
 
+  # --- F. Round-2 amendment: single SQL snapshot & mismatch hardening --------
+
+  %w[summary to_csv_summary to_csv_summary_legacy].each do |mode|
+    test "exactly one analyses-table SQL statement for #{mode} on clean fixture" do
+      count = count_analyses_table_sql_events { invoke_report(mode, tenant: TENANT) }
+      assert_equal 1, count,
+                   "#{mode} must read corvid_prc_overpayment_analyses in one statement (got #{count})"
+    end
+  end
+
+  test "interleaving hook on first analyses read never sees a second analyses statement" do
+    analyses_reads = []
+    sql_cb = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql]
+      next if skip_sql_notification?(payload)
+
+      next unless sql.include?("corvid_prc_overpayment_analyses")
+
+      analyses_reads << sql
+      # Placeholder for a concurrent writer between mismatch check and aggregate.
+    end
+
+    ActiveSupport::Notifications.subscribed(sql_cb, "sql.active_record") do
+      svc.summary(tenant: TENANT)
+    end
+
+    assert_equal 1, analyses_reads.size,
+                 "expected one analyses-table read (mismatch check folded into aggregate); got #{analyses_reads.size}"
+  end
+
+  test "summary raises CurrencyMismatchError when a newer USD analysis supersedes JPY" do
+    build_jpy_usd_interleave_fixture!
+    assert_raises(Corvid::PrcOverpaymentReportService::CurrencyMismatchError) do
+      svc.summary(tenant: "tnt_sql_jpy_usd_interleave")
+    end
+  end
+
+  test "summary treats lowercase analysis currency as matching uppercase obligation currency" do
+    tenant = "tnt_sql_currency_case"
+    unless Money::Currency.find("usd")
+      skip "money-rails does not recognize lowercase usd as a currency code"
+    end
+
+    begin
+      build_lowercase_analysis_currency_fixture!(tenant)
+    rescue ActiveRecord::StatementInvalid, ActiveRecord::RecordInvalid => e
+      skip "could not persist lowercase currency_iso: #{e.message}"
+    end
+
+    actual = svc.summary(tenant: tenant)
+    rows = oracle_rows(tenant: tenant)
+    expected = svc.send(:summary_from_rows, rows)
+    assert_equal_normal_form expected, actual
+  end
+
+  test "filtered summary ignores currency mismatch outside fiscal_year filter" do
+    tenant = "tnt_sql_mismatch_fy_filter"
+    build_fiscal_year_filter_mismatch_fixture!(tenant)
+    actual = svc.summary(tenant: tenant, fiscal_year: 2024)
+    rows = oracle_rows(tenant: tenant, fiscal_year: 2024)
+    expected = svc.send(:summary_from_rows, rows)
+    assert_equal_normal_form expected, actual
+  end
+
+  test "currency mismatch error lists ten obligation ids and reports total twelve" do
+    tenant = "tnt_sql_mismatch_dozen"
+    ids = build_dozen_currency_mismatch_fixture!(tenant)
+    err = assert_raises(Corvid::PrcOverpaymentReportService::CurrencyMismatchError) do
+      svc.summary(tenant: tenant)
+    end
+
+    listed = ids.sort.first(10)
+    listed.each { |id| assert_includes err.message, id }
+    refute_includes err.message, ids.sort[10], "must not list an eleventh id when capped at ten"
+    refute_includes err.message, ids.sort[11], "must not list a twelfth id when capped at ten"
+    assert_match(/\b12\b/, err.message, "message must state the total mismatch count (12)")
+    %w[88000001 88000002 88000003 880000.01 8800.0001].each do |fragment|
+      refute_includes err.message, fragment, "message must not leak money amounts (#{fragment})"
+    end
+  end
+
+  test "SQL summary path excludes leak tenant billed total from TENANT summary" do
+    rows = oracle_rows(tenant: TENANT)
+    expected = svc.send(:summary_from_rows, rows)
+    actual = svc.summary(tenant: TENANT)
+    assert_equal_normal_form expected, actual
+    refute_includes actual.to_s, "9999999"
+
+    leak_summary = svc.summary(tenant: LEAK_TENANT)
+    assert_equal 1, leak_summary[:obligations_analyzed]
+  end
+
+  test "SQL csv summary path excludes leak tenant billed amount" do
+    rows = oracle_rows(tenant: TENANT)
+    expected_default = svc.send(:csv_summary_from_rows, rows, include_legacy_stub: false)
+    expected_legacy = svc.send(:csv_summary_from_rows, rows, include_legacy_stub: true)
+
+    default_csv = svc.to_csv_summary(tenant: TENANT)
+    legacy_csv = svc.to_csv_summary(tenant: TENANT, include_legacy_stub: true)
+
+    assert_equal expected_default, default_csv
+    assert_equal expected_legacy, legacy_csv
+    refute_includes default_csv, "9999999"
+    refute_includes legacy_csv, "9999999"
+  end
+
+  test "exact_integer! rejects fractional BigDecimal without echoing the decimal" do
+    err = assert_raises(ArgumentError) do
+      svc.send(:exact_integer!, BigDecimal("10.5"), allow_nil: false)
+    end
+    refute_includes err.message, "10.5"
+  end
+
+  test "exact_integer! accepts integer BigDecimal cents" do
+    assert_equal 1050, svc.send(:exact_integer!, BigDecimal("1050"), allow_nil: false)
+  end
+
+  test "exact_integer! rejects Float amounts" do
+    assert_raises(ArgumentError) do
+      svc.send(:exact_integer!, 10.5, allow_nil: false)
+    end
+  end
+
   private
 
   def svc
@@ -441,14 +564,37 @@ class Corvid::PrcOverpaymentReportServiceSqlSummaryTest < ActiveSupport::TestCas
                  "#{mode} must not instantiate PrcObligation (got #{counts.inspect})"
   end
 
+  def skip_sql_notification?(payload)
+    sql = payload[:sql]
+    return true if sql.blank?
+    return true if payload[:cached]
+    return true if sql.match?(/\A(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+    return true if sql.include?("SCHEMA")
+
+    false
+  end
+
+  def count_analyses_table_sql_events
+    count = 0
+    sql_cb = lambda do |_name, _start, _finish, _id, payload|
+      next if skip_sql_notification?(payload)
+      next unless payload[:sql].include?("corvid_prc_overpayment_analyses")
+
+      count += 1
+    end
+
+    ActiveSupport::Notifications.subscribed(sql_cb, "sql.active_record") do
+      yield
+    end
+
+    count
+  end
+
   def assert_query_budget_lte(max_queries, mode:, tenant: TENANT, filters: {})
     queries = []
     sql_cb = lambda do |_name, _start, _finish, _id, payload|
       sql = payload[:sql]
-      next if sql.blank?
-      next if payload[:cached]
-      next if sql.match?(/\A(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
-      next if sql.include?("SCHEMA")
+      next if skip_sql_notification?(payload)
       queries << sql
     end
 
@@ -891,6 +1037,136 @@ class Corvid::PrcOverpaymentReportServiceSqlSummaryTest < ActiveSupport::TestCas
         )
       end
     end
+  end
+
+  def build_jpy_usd_interleave_fixture!
+    tenant = "tnt_sql_jpy_usd_interleave"
+    Corvid::TenantContext.with_tenant(tenant) do
+      Corvid::PrcOverpaymentAnalysis.delete_all
+      Corvid::PrcObligation.delete_all
+    end
+
+    t = Time.utc(2024, 6, 15, 12, 0, 0)
+    ob = create_obligation_with_analyses(
+      obligation_id: "OBL-JPY-INTERLEAVE",
+      vendor_id: "V-JPY-I", fiscal_year: 2024, currency_iso: "JPY",
+      billed_amount: 5000, paid_amount: 4000,
+      analyses: [ {
+        payment_system: "ipps", rate_source: "real", recovery_confidence: "clear",
+        currency_iso: "JPY", medicare_equivalent: 2000, overpayment: 500, analyzed_at: t
+      } ],
+      tenant: tenant
+    )
+
+    Corvid::TenantContext.with_tenant(tenant) do
+      Corvid::PrcOverpaymentAnalysis.create!(
+        prc_obligation: ob, analyzer_version: "phase_2",
+        payment_system: "ipps", rate_source: "real", recovery_confidence: "clear",
+        currency_iso: "USD",
+        medicare_equivalent_cents: 99_999, overpayment_cents: 88_888,
+        analyzed_at: t + 3600
+      )
+    end
+  end
+
+  def build_lowercase_analysis_currency_fixture!(tenant)
+    Corvid::TenantContext.with_tenant(tenant) do
+      Corvid::PrcOverpaymentAnalysis.delete_all
+      Corvid::PrcObligation.delete_all
+    end
+
+    t = Time.utc(2024, 6, 15, 12, 0, 0)
+    ob = create_obligation_with_analyses(
+      obligation_id: "OBL-USD-LOWER-CASE",
+      vendor_id: "V-USD-LC", fiscal_year: 2024, currency_iso: "USD",
+      billed_amount: 420, paid_amount: 300,
+      analyses: [ {
+        payment_system: "pfs", rate_source: "real", recovery_confidence: "clear",
+        currency_iso: "USD", medicare_equivalent: 200, overpayment: 50, analyzed_at: t
+      } ],
+      tenant: tenant
+    )
+
+    Corvid::TenantContext.with_tenant(tenant) do
+      ob.prc_overpayment_analyses.find_each(&:destroy!)
+      Corvid::PrcOverpaymentAnalysis.insert_all!([ {
+        tenant_identifier: tenant,
+        prc_obligation_id: ob.id,
+        analyzer_version: "phase_lc",
+        payment_system: "pfs",
+        rate_source: "real",
+        recovery_confidence: "clear",
+        currency_iso: "usd",
+        medicare_equivalent_cents: 20_000,
+        overpayment_cents: 5_000,
+        analyzed_at: t,
+        created_at: t,
+        updated_at: t
+      } ])
+    end
+  end
+
+  def build_fiscal_year_filter_mismatch_fixture!(tenant)
+    Corvid::TenantContext.with_tenant(tenant) do
+      Corvid::PrcOverpaymentAnalysis.delete_all
+      Corvid::PrcObligation.delete_all
+    end
+
+    t = Time.utc(2024, 6, 15, 12, 0, 0)
+
+    create_obligation_with_analyses(
+      obligation_id: "OBL-MM-FY23",
+      vendor_id: "V-MM-FY", fiscal_year: 2023, currency_iso: "USD",
+      billed_amount: 100, paid_amount: 50,
+      analyses: [ {
+        payment_system: "pfs", rate_source: "real", recovery_confidence: "clear",
+        currency_iso: "EUR", medicare_equivalent: 40, overpayment: 10, analyzed_at: t
+      } ],
+      tenant: tenant
+    )
+
+    create_obligation_with_analyses(
+      obligation_id: "OBL-CLEAN-FY24",
+      vendor_id: "V-CLEAN-FY", fiscal_year: 2024, currency_iso: "USD",
+      billed_amount: 250, paid_amount: 200,
+      analyses: [ {
+        payment_system: "pfs", rate_source: "real", recovery_confidence: "clear",
+        currency_iso: "USD", medicare_equivalent: 150, overpayment: 25, analyzed_at: t + 1
+      } ],
+      tenant: tenant
+    )
+  end
+
+  def build_dozen_currency_mismatch_fixture!(tenant)
+    Corvid::TenantContext.with_tenant(tenant) do
+      Corvid::PrcOverpaymentAnalysis.delete_all
+      Corvid::PrcObligation.delete_all
+    end
+
+    t = Time.utc(2024, 6, 15, 12, 0, 0)
+    ids = []
+
+    12.times do |i|
+      oid = format("OBL-MM-%03d", i)
+      ids << oid
+      billed_cents = 8_800_000_1 + i
+      paid_cents = 8_800_000_0 + i
+      create_obligation_with_analyses(
+        obligation_id: oid,
+        vendor_id: "V-MM", fiscal_year: 2024, currency_iso: "USD",
+        billed_amount_cents: billed_cents, paid_amount_cents: paid_cents,
+        analyses: [ {
+          payment_system: "pfs", rate_source: "real", recovery_confidence: "clear",
+          currency_iso: "EUR",
+          medicare_equivalent_cents: 1_000_000 + i,
+          overpayment_cents: 500_000 + i,
+          analyzed_at: t + i
+        } ],
+        tenant: tenant
+      )
+    end
+
+    ids
   end
 
   def build_exception_currency_mismatch_fixture!
