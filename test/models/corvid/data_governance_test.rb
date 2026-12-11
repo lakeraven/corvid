@@ -271,7 +271,12 @@ module Corvid
     [
       [ "inner whitespace", "auth example" ],
       [ "NUL control character", "auth\u0000x" ],
-      [ "newline control character", "auth\nx" ]
+      [ "newline control character", "auth\nx" ],
+      [ "inner zero-width space", "auth\u200Bx" ],
+      [ "soft hyphen", "auth\u00ADx" ],
+      [ "right-to-left override", "auth\u202Ex" ],
+      [ "Cyrillic look-alike", "\u0430uth" ],
+      [ "accented letter", "auth\u00E9" ]
     ].each do |label, invalid_value|
       IDENTIFIER_ATTRIBUTES.each do |attribute|
         test "#{attribute} rejects #{label}" do
@@ -291,6 +296,14 @@ module Corvid
           assert_nothing_raised { refute row.valid? }
           assert row.errors[attribute].present?
         end
+      end
+    end
+
+    test "database rejects non-printable-ASCII governing_authority_identifier via check constraint" do
+      with_tenant(TENANT) do
+        row = DataGovernance.create!(governable: create_case!)
+        assert_db_rejects(row, governing_authority_identifier: "auth\u200Bx")
+        assert_db_rejects(row, governing_authority_identifier: "auth x")
       end
     end
 
@@ -555,14 +568,23 @@ module Corvid
       end
     end
 
-    test "case and data governance with nil facility remain valid" do
+    test "data governance rejects explicit facility when case facility is nil" do
       with_tenant(TENANT) do
         kase = create_case!
-        row = kase.build_data_governance
-        assert row.valid?, row.errors.full_messages.join(", ")
-        assert row.save
-        assert_nil kase.facility_identifier
-        assert_nil row.reload.facility_identifier
+        row = DataGovernance.new(governable: kase, facility_identifier: "fac_dg_z")
+        refute row.valid?
+        assert row.errors[:facility_identifier].present?
+      end
+    end
+
+    test "data governance row remains updatable when case facility drifts" do
+      with_tenant(TENANT) do
+        kase = create_case!(facility_identifier: "fac_dg_a")
+        DataGovernance.create!(governable: kase)
+        kase.update!(facility_identifier: "fac_dg_b")
+        assert_nothing_raised do
+          kase.data_governance.reload.update!(sovereignty_framework: "ocap")
+        end
       end
     end
 
@@ -584,6 +606,36 @@ module Corvid
         governance_id = row.id
         referral.destroy!
         assert_nil DataGovernance.unscoped.find_by(id: governance_id)
+      end
+    end
+
+    test "destroying case destroys data governance created after nil association was cached" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        assert_nil kase.data_governance
+        row = DataGovernance.create!(governable: kase)
+        kase.destroy!
+        assert_nil DataGovernance.unscoped.find_by(id: row.id)
+      end
+    end
+
+    test "destroying referral destroys data governance created after nil association was cached" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        assert_nil referral.data_governance
+        row = DataGovernance.create!(governable: referral)
+        referral.destroy!
+        assert_nil DataGovernance.unscoped.find_by(id: row.id)
+      end
+    end
+
+    test "recorded metadata names match engine filter parameters and ActiveRecord filter_attributes" do
+      assert_equal DataGovernance::RECORDED_ATTRIBUTES.sort,
+        Corvid::Engine::DATA_GOVERNANCE_FILTER_PARAMETERS.sort
+      filtered = ActiveRecord::Base.filter_attributes.map(&:to_s)
+      DataGovernance::RECORDED_ATTRIBUTES.each do |name|
+        assert_includes filtered, name.to_s
       end
     end
 
