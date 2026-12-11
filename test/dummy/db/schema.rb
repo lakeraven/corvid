@@ -646,11 +646,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.datetime "management_rejected_at"
     t.string "management_rejected_by_identifier"
     t.string "management_rejection_reason_token"
+    t.date "authorized_from"
+    t.date "authorized_through"
+    t.integer "authorized_units"
+    t.integer "used_units", default: 0, null: false
+    t.bigint "authorized_amount_cents"
+    t.bigint "used_amount_cents", default: 0, null: false
+    t.string "authorization_type"
     t.index ["case_id"], name: "index_corvid_prc_referrals_on_case_id"
     t.index ["tenant_identifier", "facility_identifier", "referral_identifier"], name: "idx_corvid_prc_referrals_tenant_referral", unique: true
     t.index ["tenant_identifier", "status"], name: "index_corvid_prc_referrals_on_tenant_identifier_and_status"
+    t.check_constraint "authorization_type IS NULL OR (authorization_type::text = ANY (ARRAY['prospective'::character varying, 'concurrent'::character varying, 'retrospective'::character varying]::text[]))", name: "corvid_prc_referrals_authorization_type_check"
+    t.check_constraint "authorized_amount_cents IS NULL AND used_amount_cents = 0 OR authorized_amount_cents IS NOT NULL AND used_amount_cents <= authorized_amount_cents", name: "corvid_prc_referrals_used_amount_scope_check"
+    t.check_constraint "authorized_amount_cents IS NULL OR authorized_amount_cents >= 0", name: "corvid_prc_referrals_authorized_amount_cents_check"
+    t.check_constraint "authorized_from IS NULL OR authorized_through IS NULL OR authorized_from <= authorized_through", name: "corvid_prc_referrals_authorized_dates_check"
+    t.check_constraint "authorized_units IS NULL AND used_units = 0 OR authorized_units IS NOT NULL AND used_units <= authorized_units", name: "corvid_prc_referrals_used_units_scope_check"
+    t.check_constraint "authorized_units IS NULL OR authorized_units >= 0", name: "corvid_prc_referrals_authorized_units_check"
     t.check_constraint "priority_system IS NULL OR priority_system::text = 'corvid_v1'::text", name: "corvid_prc_referrals_priority_system_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'submitted'::character varying, 'eligibility_review'::character varying, 'management_approval'::character varying, 'alternate_resource_review'::character varying, 'priority_assignment'::character varying, 'committee_review'::character varying, 'exception_review'::character varying, 'authorized'::character varying, 'denied'::character varying, 'deferred'::character varying, 'cancelled'::character varying]::text[])", name: "corvid_prc_referrals_status_check"
+    t.check_constraint "used_amount_cents >= 0", name: "corvid_prc_referrals_used_amount_cents_check"
+    t.check_constraint "used_units >= 0", name: "corvid_prc_referrals_used_units_check"
   end
 
   create_table "corvid_referral_contact_attempts", force: :cascade do |t|

@@ -664,9 +664,14 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | id | bigint | no |  | identifier | Primary key. |
 | authorization_number | character varying | yes |  | value | Authorization number cached from the EHR. |
 | authorization_number_cached_at | timestamp(6) without time zone | yes |  | value | When authorization_number was last refreshed from the EHR. |
+| authorization_type | character varying | yes |  | code | When authorization was requested relative to the service (prospective, concurrent, retrospective). |
+| authorized_amount_cents | bigint | yes |  | value | Approved amount cap in integer cents of the referral currency. Null means no amount bound was recorded, so no remaining amount can be computed. |
+| authorized_from | date | yes |  | value | First day the authorization covers, inclusive. Null means the start was not recorded. |
+| authorized_through | date | yes |  | value | Last day the authorization covers, inclusive. Null means the end was not recorded. |
+| authorized_units | integer | yes |  | value | Approved units or visits. Null means no unit bound was recorded, so no remaining units can be computed. |
 | case_id | bigint | no | corvid_cases.id | identifier | The case the referral belongs to. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of this referral's monetary amounts. |
 | current_activity | character varying | yes |  | value | Short label of the current workflow activity. |
 | deferred_reason_token | character varying | yes |  | token | Vault token for the deferral reason. |
 | emergency_flag | boolean | yes |  | value | Whether this is an emergency referral subject to the notification window. |
@@ -692,6 +697,8 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| used_amount_cents | bigint | no |  | value | Cents already drawn against authorized_amount_cents. Zero when nothing has been drawn; stays zero while authorized_amount_cents is null. |
+| used_units | integer | no |  | value | Units already drawn against authorized_units. Zero when nothing has been drawn; stays zero while authorized_units is null. |
 
 ## corvid_referral_contact_attempts
 
