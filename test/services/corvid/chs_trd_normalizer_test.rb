@@ -640,4 +640,141 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_empty result[:rejects]
     assert_equal 100_000, result[:rows].sole[:paid_amount_cents]
   end
+
+  test "document_number of only Hangul filler is rejected as missing document_number" do
+    hangul_filler = "\u3164"
+    csv = "#{H}\n#{hangul_filler},10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/document_number/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], hangul_filler
+  end
+
+  test "vendor_name of only Hangul choseong filler is rejected as missing vendor_name" do
+    choseong_filler = "\u115F"
+    csv = "#{H}\n1234567,10001,#{choseong_filler},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/vendor_name/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], choseong_filler
+  end
+
+  test "vendor_name of only halfwidth Hangul filler is rejected as missing vendor_name" do
+    halfwidth_filler = "\uFFA0"
+    csv = "#{H}\n1234567,10001,#{halfwidth_filler},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/vendor_name/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], halfwidth_filler
+  end
+
+  test "vendor_name of only combining grapheme joiner is rejected as missing vendor_name" do
+    cgj = "\u034F"
+    csv = "#{H}\n1234567,10001,#{cgj},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/vendor_name/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], cgj
+  end
+
+  test "Hangul filler around vendor_name is stripped on accept" do
+    hangul_filler = "\u3164"
+    csv = "#{H}\n1234567,10001,#{hangul_filler}ZEPHYR TEST HOSPITAL#{hangul_filler},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal "ZEPHYR TEST HOSPITAL", result[:rows].sole[:vendor_name]
+  end
+
+  test "C1 control character in vendor_name is rejected at line 2" do
+    csv = "#{H}\n1234567,10001,ZEPHYR\u009B TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/control character/i, result[:rejects].sole[:reason])
+    refute_match(/ZEPHYR/i, result[:rejects].sole[:reason])
+  end
+
+  test "document_number of only C1 next line control is rejected not accepted" do
+    nel = "\u0085"
+    csv = "#{H}\n#{nel},10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/control character/i, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], nel
+  end
+
+  test "wrapped amount plus page token on following line rejects line 3 not skip" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,1\n80.00 PAGE 2\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal 100, result[:rows].sole[:paid_amount_cents]
+    assert_equal 1, result[:rejects].size
+    assert_equal 3, result[:rejects].sole[:line]
+    assert_empty result[:skipped]
+    refute_match(/PAGE 2/i, result[:rejects].sole[:reason])
+  end
+
+  test "amount on prior row plus press return on next line rejects line 3 not skip" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n80.00 Press RETURN to continue\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal 1, result[:rejects].size
+    assert_equal 3, result[:rejects].sole[:line]
+    assert_empty result[:skipped]
+    refute_match(/Press RETURN/i, result[:rejects].sole[:reason])
+  end
+
+  test "page token not at end of line with another number is rejected not skipped" do
+    csv = "#{H}\nPAGE 2 OF 9\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_empty result[:skipped].select { |s| s[:kind] == :banner }
+    refute_match(/PAGE 2 OF 9/, result[:rejects].sole[:reason])
+  end
+
+  test "classic document transaction report page banner after header is skipped as banner" do
+    csv = "#{H}\nDOCUMENT TRANSACTION REPORT          PAGE 12\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    banner = result[:skipped].find { |s| s[:kind] == :banner }
+    assert_equal 2, banner[:line]
+  end
+
+  test "form-feed CHS report page banner after header is skipped as banner" do
+    csv = "#{H}\n\fCHS DOCUMENT TRANSACTION REPORT   PAGE 3\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    banner = result[:skipped].find { |s| s[:kind] == :banner }
+    assert_equal 2, banner[:line]
+  end
+
+  test "press return to continue alone after header is skipped as banner" do
+    csv = "#{H}\nPress RETURN to continue\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    banner = result[:skipped].find { |s| s[:kind] == :banner }
+    assert_equal 2, banner[:line]
+  end
+
+  test "press return with exit prompt after header is skipped as banner" do
+    csv = "#{H}\nPress RETURN to continue or '^' to exit:\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    banner = result[:skipped].find { |s| s[:kind] == :banner }
+    assert_equal 2, banner[:line]
+  end
 end
