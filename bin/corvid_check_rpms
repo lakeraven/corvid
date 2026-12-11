@@ -303,7 +303,8 @@ end
 
 # Connect and disconnect frames. CIA uses a one-byte length prefix; XWB uses a 3-digit length.
 class CheckRpmsFrames
-  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x011\x7f".b.freeze
+  # The broker's RESET^CIANBRPC skips logout only when the UID is 0; UID 1 would log out the real session holding UID 1.
+  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x010\x7f".b.freeze
   XWB_DISCONNECT = (
     "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
   ).b.freeze
@@ -538,7 +539,8 @@ class CheckRpmsVerdict
     return false unless cia_flag?(body, 0)
 
     data = body.byteslice(2, body.bytesize - 2).to_s
-    printable_ascii?(data) && data.count("^") >= 4
+    pieces = data.split("^", -1)
+    printable_ascii?(data) && pieces.size >= 5 && pieces[2].match?(/\A\d+(\.\d+)+\z/)
   end
 
   def printable_ascii?(data)
@@ -629,13 +631,30 @@ class CheckRpmsDisconnect
   end
 
   def await_peer(deadline)
-    remaining = deadline - @reporter.clock
-    return if remaining <= 0
-    return unless IO.select([ @socket ], nil, nil, remaining)
+    total = 0
+    while total < CheckRpmsReader::MAX_BYTES && wait_readable(deadline)
+      got = read_ignored(CheckRpmsReader::MAX_BYTES - total)
+      break if got.nil?
 
-    @socket.read_nonblock(CheckRpmsReader::MAX_BYTES)
+      total += got
+    end
   rescue IO::WaitReadable, IOError, SystemCallError, IO::TimeoutError
     nil
+  end
+
+  def wait_readable(deadline)
+    remaining = deadline - @reporter.clock
+    return false if remaining <= 0
+
+    IO.select([ @socket ], nil, nil, remaining)
+  end
+
+  def read_ignored(limit)
+    chunk = @socket.read_nonblock(limit, exception: false)
+    return 0 if chunk == :wait_readable
+    return unless chunk.is_a?(String) && !chunk.empty?
+
+    chunk.bytesize
   end
 end
 
@@ -737,7 +756,7 @@ class CorvidCheckRpms
 
   def timed(stage)
     started = @reporter.clock
-    result = yield(started + @options.timeout)
+    result = yield
     @reporter.ok(stage, started)
     result
   end
