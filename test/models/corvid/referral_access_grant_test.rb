@@ -1,0 +1,247 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# corvid#86: time-limited, referral-scoped access grants for external providers.
+# Grants are immutable after creation except for a one-way revoke. Fail closed:
+# bad inputs are refused; absence of a valid grant never implies access.
+class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
+  TENANT = "tnt_86"
+  OTHER_TENANT = "tnt_86_other"
+  FACILITY = "fac_86"
+  STAFF = "staff_86"
+  GRANTEE = "ext_prov_86"
+  T0 = Time.utc(2026, 6, 1, 12, 0, 0)
+
+  def build_referral(suffix = "a")
+    kase = Corvid::Case.create!(patient_identifier: "pt_86_#{suffix}", facility_identifier: FACILITY)
+    Corvid::PrcReferral.create!(case: kase, referral_identifier: "rf_86_#{suffix}", facility_identifier: FACILITY)
+  end
+
+  def grant(referral, grantee: GRANTEE, expires_at: T0 + 30.days, **extra)
+    Corvid::ReferralAccessGrant.create!(
+      { prc_referral: referral, facility_identifier: FACILITY, grantee_identifier: grantee,
+        granted_by_identifier: STAFF, expires_at: expires_at }.merge(extra)
+    )
+  end
+
+  def refused?
+    result = yield
+    result == false
+  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
+    true
+  end
+
+  def assert_revoke_refused(row, by:)
+    before = row.reload.attributes.slice("revoked_at", "revoked_by_identifier")
+    begin
+      row.revoke!(by: by)
+      flunk "revoke!(by: #{by.inspect}) should fail"
+    rescue StandardError
+      # expected
+    end
+    assert_equal before, row.reload.attributes.slice("revoked_at", "revoked_by_identifier")
+  end
+
+  # -- schema ----------------------------------------------------------------
+
+  test "table is corvid_referral_access_grants with the pinned columns" do
+    assert_equal "corvid_referral_access_grants", Corvid::ReferralAccessGrant.table_name
+    expected = %w[id tenant_identifier facility_identifier prc_referral_id grantee_identifier
+                  granted_by_identifier expires_at revoked_at revoked_by_identifier created_at updated_at]
+    assert_equal expected.sort, Corvid::ReferralAccessGrant.column_names.sort
+  end
+
+  test "required columns are NOT NULL and revoke fields are nullable" do
+    cols = Corvid::ReferralAccessGrant.columns_hash
+    %w[tenant_identifier prc_referral_id grantee_identifier granted_by_identifier expires_at].each do |c|
+      assert_equal false, cols.fetch(c).null, "#{c} should be NOT NULL"
+    end
+    %w[facility_identifier revoked_at revoked_by_identifier].each do |c|
+      assert_equal true, cols.fetch(c).null, "#{c} should be nullable"
+    end
+  end
+
+  # -- creation and validations ----------------------------------------------
+
+  test "records a grant for a referral with grantee, issuer, and expiry" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) do
+        row = grant(referral, expires_at: T0 + 7.days)
+        row.reload
+        assert_equal TENANT, row.tenant_identifier
+        assert_equal referral.id, row.prc_referral_id
+        assert_equal GRANTEE, row.grantee_identifier
+        assert_equal STAFF, row.granted_by_identifier
+        assert_equal T0 + 7.days, row.expires_at
+        assert_nil row.revoked_at
+        assert_nil row.revoked_by_identifier
+      end
+    end
+  end
+
+  test "grantee_identifier granted_by_identifier and expires_at are required and reject blank whitespace" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) do
+        base = {
+          prc_referral: referral, facility_identifier: FACILITY, grantee_identifier: GRANTEE,
+          granted_by_identifier: STAFF, expires_at: T0 + 1.day
+        }
+        %i[grantee_identifier granted_by_identifier].each do |attr|
+          [ nil, "", "   " ].each do |blank|
+            row = Corvid::ReferralAccessGrant.new(base.merge(attr => blank))
+            refute row.save, "#{attr} #{blank.inspect} should be refused"
+            assert row.errors[attr].any?
+          end
+        end
+        [ nil, "", "   " ].each do |blank|
+          row = Corvid::ReferralAccessGrant.new(base.merge(expires_at: blank))
+          refute row.save, "expires_at #{blank.inspect} should be refused"
+          assert row.errors[:expires_at].any?
+        end
+        assert_equal 0, Corvid::ReferralAccessGrant.count
+      end
+    end
+  end
+
+  test "expires_at must be later than now at creation" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) do
+        past = Corvid::ReferralAccessGrant.new(
+          prc_referral: referral, grantee_identifier: GRANTEE, granted_by_identifier: STAFF,
+          expires_at: T0 - 1.second
+        )
+        refute past.save
+        assert past.errors[:expires_at].any?
+
+        now_edge = Corvid::ReferralAccessGrant.new(
+          prc_referral: referral, grantee_identifier: GRANTEE, granted_by_identifier: STAFF, expires_at: T0
+        )
+        refute now_edge.save
+        assert now_edge.errors[:expires_at].any?
+
+        assert grant(referral, expires_at: T0 + 1.second).persisted?
+      end
+    end
+  end
+
+  test "prc_referral must belong to the same tenant" do
+    other_referral = nil
+    with_tenant(OTHER_TENANT) { other_referral = build_referral("cross") }
+
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = Corvid::ReferralAccessGrant.new(
+          prc_referral: other_referral, grantee_identifier: GRANTEE, granted_by_identifier: STAFF,
+          expires_at: T0 + 1.day
+        )
+        refute row.save
+        assert row.errors[:prc_referral].any?
+      end
+    end
+  end
+
+  # -- immutability ----------------------------------------------------------
+
+  test "a saved grant cannot change prc_referral_id grantee_identifier expires_at or granted_by_identifier" do
+    with_tenant(TENANT) do
+      referral_a = build_referral("imm_a")
+      referral_b = build_referral("imm_b")
+      travel_to(T0) do
+        row = grant(referral_a)
+        other = grant(referral_b, grantee: "ext_prov_86_b", expires_at: T0 + 60.days)
+
+        {
+          prc_referral_id: referral_b.id,
+          grantee_identifier: "ext_prov_86_mut",
+          expires_at: T0 + 90.days,
+          granted_by_identifier: "staff_86_mut"
+        }.each do |attr, value|
+          copy = Corvid::ReferralAccessGrant.find(row.id)
+          copy.public_send("#{attr}=", value)
+          assert refused? { copy.save }, "#{attr} change should be refused"
+          fresh = Corvid::ReferralAccessGrant.find(row.id)
+          assert_equal referral_a.id, fresh.prc_referral_id
+          assert_equal GRANTEE, fresh.grantee_identifier
+          assert_equal STAFF, fresh.granted_by_identifier
+          assert_equal T0 + 30.days, fresh.expires_at
+        end
+
+        assert Corvid::ReferralAccessGrant.exists?(other.id)
+      end
+    end
+  end
+
+  test "a saved grant cannot be destroyed" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        assert refused? { row.destroy }
+        assert refused? { row.destroy! }
+        assert Corvid::ReferralAccessGrant.exists?(row.id)
+      end
+    end
+  end
+
+  # -- revoke ----------------------------------------------------------------
+
+  test "revoke! sets revoked_at and revoked_by_identifier once" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        row.revoke!(by: "staff_86_revoker")
+        row.reload
+        assert row.revoked_at.present?
+        assert_equal "staff_86_revoker", row.revoked_by_identifier
+      end
+    end
+  end
+
+  test "revoke! requires a non-blank by identifier" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        [ nil, "", "   " ].each do |blank|
+          assert_revoke_refused(row, by: blank)
+        end
+      end
+    end
+  end
+
+  test "a revoked grant cannot be revoked again or un-revoked" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        row.revoke!(by: "staff_86_revoker")
+        stamped = row.reload.revoked_at
+        by = row.revoked_by_identifier
+
+        assert_revoke_refused(row, by: "staff_86_again")
+
+        row.revoked_at = nil
+        row.revoked_by_identifier = nil
+        assert refused? { row.save }
+        row.reload
+        assert_equal stamped, row.revoked_at
+        assert_equal by, row.revoked_by_identifier
+      end
+    end
+  end
+
+  # -- referral association --------------------------------------------------
+
+  test "a referral with access grants cannot be destroyed out from under them" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        referral = build_referral
+        grant(referral)
+        assert refused? { referral.destroy }
+        assert Corvid::PrcReferral.exists?(referral.id)
+        assert_equal 1, referral.access_grants.count
+      end
+    end
+  end
+end
