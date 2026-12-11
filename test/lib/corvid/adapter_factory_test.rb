@@ -85,7 +85,7 @@ module Corvid
       config = TenantConnectionConfig.new(
         tenant_identifier: "tnt_example_a",
         adapter_type: "rpms_connector",
-        connector_id: "conn_example_001"
+        connector_identifier: "conn_example_001"
       )
       assert_raises(UnsupportedAdapterTypeError) { AdapterFactory.build(config) }
     end
@@ -126,7 +126,7 @@ module Corvid
       config = TenantConnectionConfig.new(
         tenant_identifier: "tnt_example_a",
         adapter_type: "rpms_connector",
-        connector_id: "conn_example_001"
+        connector_identifier: "conn_example_001"
       )
       assert_raises(UnsupportedAdapterTypeError) { AdapterFactory.build(config) }
     end

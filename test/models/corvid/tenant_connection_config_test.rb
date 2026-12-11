@@ -9,7 +9,7 @@ module Corvid
     VALID_SECRET_REF = "env:CORVID_TNT_EXAMPLE_A_FHIR_TOKEN"
 
     EXPECTED_COLUMNS = %w[
-      id tenant_identifier adapter_type endpoint secret_ref connector_id created_at updated_at
+      id tenant_identifier adapter_type endpoint secret_ref connector_identifier created_at updated_at
     ].freeze
 
     setup do
