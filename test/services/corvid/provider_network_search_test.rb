@@ -152,7 +152,7 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
     assert_empty result.unknown
   end
 
-  test "other tenant identical record is absent even inside other tenant ambient context" do
+  test "search inside another tenant's ambient context raises and returns nothing" do
     attrs = {
       specialty_code: SPECIALTY_CARD,
       accepts_ihs_chs: true
@@ -164,10 +164,10 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
       create_network_provider(practitioner_identifier: "pr_syn_iso", **attrs)
     end
 
-    Corvid::TenantContext.with_tenant(OTHER_TENANT) do
-      result = search(tenant: TENANT, specialty_code: SPECIALTY_CARD, accepts_ihs_chs: true)
-      assert_equal [ "pr_syn_iso" ], practitioner_ids(result.matches)
-      assert_empty result.unknown
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::TenantContext.with_tenant(OTHER_TENANT) do
+        search(tenant: TENANT, specialty_code: SPECIALTY_CARD, accepts_ihs_chs: true)
+      end
     end
   end
 
