@@ -12,7 +12,7 @@ DENIAL_REASON_PHRASES = {
   "could not determine" => :could_not_determine
 }.freeze
 
-T0 = Time.utc(2026, 6, 1, 12, 0, 0)
+ACCESS_GRANT_T0 = Time.utc(2026, 6, 1, 12, 0, 0)
 GRANT_TENANT = "tnt_86"
 GRANT_FACILITY = "fac_86"
 GRANT_STAFF = "staff_86"
@@ -54,7 +54,7 @@ Given("a referral with an unexpired access grant for external provider {string}"
   step "a referral with no access grants"
   @grantee = grantee
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0) { @grant = create_access_grant(@referral, grantee: grantee, expires_at: T0 + 30.days) }
+    travel_to(ACCESS_GRANT_T0) { @grant = create_access_grant(@referral, grantee: grantee, expires_at: ACCESS_GRANT_T0 + 30.days) }
   end
 end
 
@@ -62,8 +62,8 @@ Given("a referral with an access grant that expired yesterday") do
   step "a referral with no access grants"
   @grantee = "ext_prov_86"
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0 - 2.days) do
-      @grant = create_access_grant(@referral, grantee: @grantee, expires_at: T0 - 1.day)
+    travel_to(ACCESS_GRANT_T0 - 2.days) do
+      @grant = create_access_grant(@referral, grantee: @grantee, expires_at: ACCESS_GRANT_T0 - 1.day)
     end
   end
 end
@@ -71,23 +71,21 @@ end
 Given("a referral with a revoked access grant for external provider {string}") do |grantee|
   step "a referral with an unexpired access grant for external provider #{grantee.inspect}"
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0) { @grant.revoke!(by: "staff_86_revoker") }
+    travel_to(ACCESS_GRANT_T0) { @grant.revoke!(by: "staff_86_revoker") }
   end
 end
 
 Given("another referral has an access grant for external provider {string}") do |grantee|
   @other_referral = access_grant_referral_in(@grant_tenant, "other")
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0) { create_access_grant(@other_referral, grantee: grantee, expires_at: T0 + 30.days) }
+    travel_to(ACCESS_GRANT_T0) { create_access_grant(@other_referral, grantee: grantee, expires_at: ACCESS_GRANT_T0 + 30.days) }
   end
 end
 
 When("access is checked for that grantee before the grant expires") do
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0 + 1.day) do
-      @decision = Corvid::ReferralAccess.check(
-        grantee_identifier: @grantee, prc_referral: @referral, at: Time.current
-      )
+    travel_to(ACCESS_GRANT_T0 + 1.day) do
+      @decision = Corvid::ReferralAccess.check(grantee_identifier: @grantee, prc_referral: @referral)
     end
   end
 end
@@ -95,20 +93,16 @@ end
 When("access is checked for external provider {string}") do |grantee|
   @grantee = grantee
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0 + 1.day) do
-      @decision = Corvid::ReferralAccess.check(
-        grantee_identifier: grantee, prc_referral: @referral, at: Time.current
-      )
+    travel_to(ACCESS_GRANT_T0 + 1.day) do
+      @decision = Corvid::ReferralAccess.check(grantee_identifier: grantee, prc_referral: @referral)
     end
   end
 end
 
 When("access is checked for that grantee at the current time") do
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0) do
-      @decision = Corvid::ReferralAccess.check(
-        grantee_identifier: @grantee, prc_referral: @referral, at: Time.current
-      )
+    travel_to(ACCESS_GRANT_T0) do
+      @decision = Corvid::ReferralAccess.check(grantee_identifier: @grantee, prc_referral: @referral)
     end
   end
 end
@@ -123,10 +117,8 @@ end
 
 When("access is checked with no grantee identifier") do
   Corvid::TenantContext.with_tenant(@grant_tenant) do
-    travel_to(T0 + 1.day) do
-      @decision = Corvid::ReferralAccess.check(
-        grantee_identifier: nil, prc_referral: @referral, at: Time.current
-      )
+    travel_to(ACCESS_GRANT_T0 + 1.day) do
+      @decision = Corvid::ReferralAccess.check(grantee_identifier: nil, prc_referral: @referral)
     end
   end
 end

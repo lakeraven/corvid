@@ -33,7 +33,7 @@ class Corvid::ReferralAccessTest < ActiveSupport::TestCase
   end
 
   def check(grantee:, referral:, at: T0 + 1.day)
-    Corvid::ReferralAccess.check(grantee_identifier: grantee, prc_referral: referral, at: at)
+    travel_to(at) { Corvid::ReferralAccess.check(grantee_identifier: grantee, prc_referral: referral) }
   end
 
   test "ReferralAccess and ReferralAccess::Decision are defined" do
@@ -120,7 +120,7 @@ class Corvid::ReferralAccessTest < ActiveSupport::TestCase
     end
   end
 
-  test "could_not_determine when grantee referral or at are absent or malformed" do
+  test "could_not_determine when grantee or referral are absent or malformed" do
     with_tenant(TENANT) do
       referral = build_referral
       travel_to(T0) { grant(referral) }
@@ -129,14 +129,24 @@ class Corvid::ReferralAccessTest < ActiveSupport::TestCase
         assert_denied check(grantee: blank, referral: referral), :could_not_determine
       end
 
+      [ "ext\0x", "\xff".dup.force_encoding("UTF-8") ].each do |malformed|
+        assert_denied check(grantee: malformed, referral: referral), :could_not_determine
+      end
+
       unsaved = Corvid::PrcReferral.new(referral_identifier: "rf_86_unsaved", facility_identifier: FACILITY)
       assert_denied check(grantee: GRANTEE, referral: nil), :could_not_determine
       assert_denied check(grantee: GRANTEE, referral: unsaved), :could_not_determine
+    end
+  end
 
-      assert_denied(
-        Corvid::ReferralAccess.check(grantee_identifier: GRANTEE, prc_referral: referral, at: Date.current),
-        :could_not_determine
-      )
+  test "check rejects a caller-supplied at keyword" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) { grant(referral) }
+
+      assert_raises(ArgumentError) do
+        Corvid::ReferralAccess.check(grantee_identifier: GRANTEE, prc_referral: referral, at: T0)
+      end
     end
   end
 

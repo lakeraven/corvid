@@ -37,7 +37,7 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
     begin
       row.revoke!(by: by)
       flunk "revoke!(by: #{by.inspect}) should fail"
-    rescue StandardError
+    rescue ArgumentError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved
       # expected
     end
     assert_equal before, row.reload.attributes.slice("revoked_at", "revoked_by_identifier")
@@ -128,6 +128,28 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
     end
   end
 
+  test "a grant cannot be created in a tenant other than the current one" do
+    home_referral = nil
+    with_tenant(TENANT) { home_referral = build_referral("home") }
+
+    with_tenant(OTHER_TENANT) do
+      travel_to(T0) do
+        before = Corvid::ReferralAccessGrant.unscoped.count
+        row = Corvid::ReferralAccessGrant.new(
+          tenant_identifier: TENANT,
+          prc_referral: home_referral,
+          facility_identifier: FACILITY,
+          grantee_identifier: GRANTEE,
+          granted_by_identifier: STAFF,
+          expires_at: T0 + 1.day
+        )
+        refute row.save
+        assert row.errors[:tenant_identifier].any? || row.errors[:prc_referral].any?
+        assert_equal before, Corvid::ReferralAccessGrant.unscoped.count
+      end
+    end
+  end
+
   test "prc_referral must belong to the same tenant" do
     other_referral = nil
     with_tenant(OTHER_TENANT) { other_referral = build_referral("cross") }
@@ -171,6 +193,82 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
         end
 
         assert Corvid::ReferralAccessGrant.exists?(other.id)
+      end
+    end
+  end
+
+  test "expires_at cannot be changed via update_attribute" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        snapshot = row.reload.attributes
+
+        assert refused? { row.update_attribute(:expires_at, T0 + 10.years) }
+        assert_equal snapshot, row.reload.attributes
+      end
+    end
+  end
+
+  test "grantee_identifier cannot be changed via save with validations skipped" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        snapshot = row.reload.attributes
+        copy = Corvid::ReferralAccessGrant.find(row.id)
+        copy.grantee_identifier = "ext_prov_86_mut"
+        assert refused? { copy.save(validate: false) }
+        assert_equal snapshot, copy.reload.attributes
+      end
+    end
+  end
+
+  test "a revoked grant cannot be un-revoked via save with validations skipped" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        row.revoke!(by: "staff_86_revoker")
+        snapshot = row.reload.attributes
+        cleared = Corvid::ReferralAccessGrant.find(row.id)
+        cleared.revoked_at = nil
+        cleared.revoked_by_identifier = nil
+        assert refused? { cleared.save(validate: false) }
+        assert_equal snapshot, cleared.reload.attributes
+      end
+    end
+  end
+
+  test "tenant_identifier and facility_identifier cannot be changed after create" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        snapshot = row.reload.attributes
+
+        %i[tenant_identifier facility_identifier].each do |attr|
+          copy = Corvid::ReferralAccessGrant.find(row.id)
+          copy.public_send("#{attr}=", "mut_86_#{attr}")
+          assert refused? { copy.save }, "#{attr} change should be refused"
+          assert_equal snapshot, copy.reload.attributes
+        end
+      end
+    end
+  end
+
+  test "a stale in-memory copy cannot rewrite a revoke" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral)
+        a = Corvid::ReferralAccessGrant.find(row.id)
+        b = Corvid::ReferralAccessGrant.find(row.id)
+        a.revoke!(by: "staff_86_a")
+
+        refute b.update(revoked_at: T0 - 1.day, revoked_by_identifier: "staff_86_b")
+        b.revoked_at = T0 - 1.day
+        b.revoked_by_identifier = "staff_86_b"
+        assert refused? { b.save(validate: false) }
+
+        fresh = Corvid::ReferralAccessGrant.find(row.id)
+        assert_equal "staff_86_a", fresh.revoked_by_identifier
+        assert_equal a.reload.revoked_at, fresh.revoked_at
       end
     end
   end
