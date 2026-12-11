@@ -89,6 +89,7 @@ module Corvid
     test "advisory lock released after successful perform visible from another connection" do
       referral = with_tenant(TENANT) { build_terminal_referral! }
       sync = with_tenant(TENANT) { create_pending_sync!(referral) }
+      main_backend_pid = nil
       lock_acquired = nil
       thread_finished = nil
       thread_error = nil
@@ -99,25 +100,34 @@ module Corvid
         true
       end
 
-      ReferralStatusSyncJob.perform_now(sync.id, TENANT)
+      ActiveRecord::Base.lease_connection
+      main_backend_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+      begin
+        ReferralStatusSyncJob.perform_now(sync.id, TENANT)
 
-      lock_thread = Thread.new do
-        ActiveRecord::Base.connection_pool.with_connection do
-          ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
-          begin
-            lock_acquired = try_advisory_lock_for_sync(sync.id)
-          ensure
-            ActiveRecord::Base.connection.execute("RESET lock_timeout")
+        lock_thread = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
+            begin
+              checker_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+              assert_not_equal main_backend_pid, checker_pid,
+                "checker must use a different Postgres session than the job"
+              lock_acquired = try_advisory_lock_for_sync(sync.id)
+            ensure
+              ActiveRecord::Base.connection.execute("RESET lock_timeout")
+            end
           end
         end
-      end
-      thread_finished = lock_thread.join(15)
-      if thread_finished
-        begin
-          lock_thread.value
-        rescue => e
-          thread_error = e
+        thread_finished = lock_thread.join(15)
+        if thread_finished
+          begin
+            lock_thread.value
+          rescue => e
+            thread_error = e
+          end
         end
+      ensure
+        ActiveRecord::Base.release_connection
       end
 
       assert thread_finished, "advisory-lock thread did not finish"
@@ -129,6 +139,7 @@ module Corvid
     test "advisory lock released after transient failure visible from another connection" do
       referral = with_tenant(TENANT) { build_terminal_referral! }
       sync = with_tenant(TENANT) { create_pending_sync!(referral) }
+      main_backend_pid = nil
       lock_acquired = nil
       thread_finished = nil
       thread_error = nil
@@ -141,25 +152,34 @@ module Corvid
         end
       end
 
-      ReferralStatusSyncJob.perform_now(sync.id, TENANT)
+      ActiveRecord::Base.lease_connection
+      main_backend_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+      begin
+        ReferralStatusSyncJob.perform_now(sync.id, TENANT)
 
-      lock_thread = Thread.new do
-        ActiveRecord::Base.connection_pool.with_connection do
-          ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
-          begin
-            lock_acquired = try_advisory_lock_for_sync(sync.id)
-          ensure
-            ActiveRecord::Base.connection.execute("RESET lock_timeout")
+        lock_thread = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
+            begin
+              checker_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+              assert_not_equal main_backend_pid, checker_pid,
+                "checker must use a different Postgres session than the job"
+              lock_acquired = try_advisory_lock_for_sync(sync.id)
+            ensure
+              ActiveRecord::Base.connection.execute("RESET lock_timeout")
+            end
           end
         end
-      end
-      thread_finished = lock_thread.join(15)
-      if thread_finished
-        begin
-          lock_thread.value
-        rescue => e
-          thread_error = e
+        thread_finished = lock_thread.join(15)
+        if thread_finished
+          begin
+            lock_thread.value
+          rescue => e
+            thread_error = e
+          end
         end
+      ensure
+        ActiveRecord::Base.release_connection
       end
 
       assert thread_finished, "advisory-lock thread did not finish"
