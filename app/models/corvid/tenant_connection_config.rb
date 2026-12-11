@@ -12,11 +12,11 @@ module Corvid
   # the previous tenant identifier when that column changed, so this process
   # rebuilds on the next resolve. Other processes do not run this callback.
   # They reload the row on every AdapterRouter.resolve and reuse a cached
-  # adapter only when the build fingerprint still matches and the entry is
-  # inside the router TTL. The fingerprint is id, tenant_identifier,
-  # adapter_type, endpoint, secret_ref, connector_id, updated_at, and the
-  # secret_reader object. An edit through update_all or update_columns is
-  # noticed on the next resolve.
+  # adapter only when the build fingerprint still matches, the router checks
+  # the reader identity alongside the fingerprint, and the entry is inside
+  # the router TTL. The fingerprint is id, tenant_identifier, adapter_type,
+  # endpoint, secret_ref, connector_id, and updated_at. An edit through
+  # update_all or update_columns is noticed on the next resolve.
   #
   # endpoint, when present, is an absolute https URI with a host and without
   # userinfo, query, or fragment. The validation error does not include the

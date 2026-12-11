@@ -67,9 +67,11 @@ module Corvid
     test "a builder may inspect the router and resolve another tenant" do
       TenantConnectionConfig.create!(tenant_identifier: TENANT_B, adapter_type: "mock")
       seen = nil
+      own = nil
       AdapterFactory.register("rpms_direct") do |_config, _reader|
         AdapterRouter.inspect
         seen = AdapterRouter.resolve(TENANT_B)
+        own = Adapters::MockAdapter.new
       end
       TenantConnectionConfig.create!(
         tenant_identifier: TENANT_A,
@@ -79,8 +81,9 @@ module Corvid
 
       resolved = AdapterRouter.resolve(TENANT_A)
 
-      assert_same seen, resolved
-      assert_instance_of Adapters::MockAdapter, resolved
+      assert_same own, resolved
+      assert_instance_of Adapters::MockAdapter, seen
+      refute_same seen, resolved
     end
 
     test "config update during a resolve loop completes" do
@@ -95,16 +98,20 @@ module Corvid
         errors << e
       end
 
-      Timeout.timeout(5) do
-        ready.pop
-        config.update!(endpoint: "https://fhir.example.test/r4-alt")
+      joined = nil
+      begin
+        Timeout.timeout(5) do
+          ready.pop
+          config.update!(endpoint: "https://fhir.example.test/r4-alt")
+        end
+      ensure
+        stop = true
+        joined = resolver&.join(5)
       end
 
+      assert_same resolver, joined
       assert_empty errors
       assert_equal "https://fhir.example.test/r4-alt", config.reload.endpoint
-    ensure
-      stop = true
-      resolver&.join(5)
     end
 
     test "update while resolve is in the config lookup completes" do
@@ -116,18 +123,25 @@ module Corvid
       resolver = Thread.new do
         Thread.current[:block_tenant_lookup] = true
         AdapterRouter.resolve(TENANT_B)
-      rescue StandardError
-        nil
       end
 
-      Timeout.timeout(3) do
-        entered.pop
-        config.update!(endpoint: "https://fhir.example.test/r4-lookup")
+      joined = nil
+      begin
+        Timeout.timeout(3) do
+          entered.pop
+          config.update!(endpoint: "https://fhir.example.test/r4-lookup")
+        end
+        release << true
+        joined = resolver.join(3)
+      ensure
+        release << true if release && joined.nil?
+        resolver&.join(3) if joined.nil?
+        remove_blocking_find_by
       end
-    ensure
-      release << true if release
-      resolver&.join(3)
-      remove_blocking_find_by
+
+      assert_same resolver, joined
+      assert_instance_of Adapters::MockAdapter, resolver.value
+      assert_equal "https://fhir.example.test/r4-lookup", config.reload.endpoint
     end
 
     test "update_all endpoint is used on the next resolve" do
@@ -222,6 +236,52 @@ module Corvid
       end
     end
 
+    test "a tenant identifier with a control character is unknown and not echoed" do
+      [ "a\u0000b", "a\nb", "a\tb", "a\u007Fb" ].each do |id|
+        error = assert_raises(UnknownTenantError) { AdapterRouter.resolve(id) }
+
+        assert_equal "unknown tenant", error.message
+        refute_includes error.message, id
+        refute_includes error.full_message, id
+      end
+    end
+
+    test "an invalid UTF-8 tenant identifier is unknown and not echoed" do
+      [
+        "\xFF".b.force_encoding(Encoding::UTF_8),
+        "\xc3\x28".b.force_encoding(Encoding::UTF_8),
+        (+"a\xFFb").force_encoding(Encoding::UTF_8)
+      ].each do |id|
+        refute id.valid_encoding?
+
+        error = assert_raises(UnknownTenantError) { AdapterRouter.resolve(id) }
+
+        assert_equal "unknown tenant", error.message
+        assert_predicate error.message, :valid_encoding?
+      end
+    end
+
+    test "a tenant identifier longer than 255 characters is unknown and not echoed" do
+      id = "t" * 256
+
+      error = assert_raises(UnknownTenantError) { AdapterRouter.resolve(id) }
+
+      assert_equal "unknown tenant", error.message
+      refute_includes error.message, id
+      refute_includes error.full_message, id
+    end
+
+    test "an unknown tenant identifier that passed the check is echoed" do
+      id = "t" * 255
+
+      error = assert_raises(UnknownTenantError) { AdapterRouter.resolve(id) }
+
+      assert_equal "unknown tenant #{id}", error.message
+
+      named = assert_raises(UnknownTenantError) { AdapterRouter.resolve("tnt_checked") }
+      assert_equal "unknown tenant tnt_checked", named.message
+    end
+
     test "whitespace ambient tenant cannot resolve another tenant" do
       TenantConnectionConfig.create!(tenant_identifier: TENANT_A, adapter_type: "mock")
       [ "   ", "", "\t", " #{TENANT_A}" ].each do |ambient|
@@ -282,12 +342,11 @@ module Corvid
       @find_by_stubbed = true
       TenantConnectionConfig.define_singleton_method(:find_by) do |*args, &block|
         if Thread.current[:block_tenant_lookup]
+          Thread.current[:block_tenant_lookup] = false
           entered << true
           release.pop
-          nil
-        else
-          original.call(*args, &block)
         end
+        original.call(*args, &block)
       end
     end
 

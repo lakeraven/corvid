@@ -138,7 +138,7 @@ Every resolve reloads the row. A cached adapter is reused only when a fingerprin
 
 `endpoint`, when set, must be an absolute `https` URI with a host and without userinfo, a query, or a fragment. An `env:` secret reference must match `SecretReader::Env::ENV_REFERENCE` (`env:` plus an uppercase name that starts with a letter). Other schemes stay opaque references. A non-nil ambient tenant that is not the requested tenant is refused, including a whitespace-only ambient tenant.
 
-A `secret_reader` exception becomes `SecretUnavailableError` naming the tenant and adapter type only. Reader exceptions are converted without their message, and the original exception is not chained as `cause`. Exceptions from `FhirAdapter` or a registered builder become `AdapterConfigurationError` the same way. `mock` is built only when `Rails.env` is development or test.
+A `secret_reader` exception (any `StandardError` or `ScriptError`, including `SecretUnavailableError`) is replaced by a fresh `SecretUnavailableError` naming the tenant and adapter type only, without the original message or cause. Exceptions from `FhirAdapter` or a registered builder (`StandardError` or `ScriptError`) become a fresh `AdapterConfigurationError` the same way. `mock` is built only when `Rails.env` is development or test.
 
 A host registers a `SecretReader` and the RPMS builders. `fhir` and `mock` are built in. `rpms_direct` and `rpms_connector` are registered by the host or a private repo:
 

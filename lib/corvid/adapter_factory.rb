@@ -5,14 +5,15 @@ module Corvid
   # fhir and mock are built in. rpms_direct and rpms_connector are registered
   # by the host or a private repo.
   #
-  # Messages name the tenant identifier and the adapter type only. A
-  # StandardError from secret_reader.read, eager or from the fhir token
-  # source, becomes SecretUnavailableError. The new error is raised with
-  # cause: nil, so the original message is not kept and is not chained.
-  # A SecretUnavailableError the reader raises itself passes through
-  # unchanged. A StandardError from FhirAdapter.new or a registered builder
-  # becomes AdapterConfigurationError the same way. A secret_reader that is
-  # nil or does not respond to read is AdapterConfigurationError.
+  # Messages name the tenant identifier and the adapter type only. Any
+  # StandardError or ScriptError from secret_reader.read, eager or from
+  # the fhir token source, including SecretUnavailableError, is replaced
+  # by a fresh SecretUnavailableError. The new error uses this factory's
+  # message and cause: nil, so the original message is not kept and is not
+  # chained. Any StandardError or ScriptError from FhirAdapter.new or a
+  # registered builder becomes a fresh AdapterConfigurationError the same
+  # way. A secret_reader that is nil or does not respond to read is
+  # AdapterConfigurationError.
   #
   # A fhir endpoint must be an absolute https URI with a host and no
   # userinfo, query, or fragment. Unsaved configs are checked here too.
@@ -85,7 +86,7 @@ module Corvid
           base_url: config.endpoint,
           token_source: token_source_for(reader, secret_ref, config)
         )
-      rescue StandardError
+      rescue StandardError, ScriptError
         raise_configuration_error(config)
       end
 
@@ -96,18 +97,20 @@ module Corvid
       # The reference is the string captured at build time, not config.
       def read_secret(reader, secret_ref, config)
         require_reader!(reader, config)
-        failed, value = read_reference(reader, secret_ref)
-        raise_secret_unavailable(config) if failed || !present_secret?(value)
+        value = read_reference(reader, secret_ref, config)
+        raise_secret_unavailable(config) unless present_secret?(value)
 
         value
       end
 
-      def read_reference(reader, secret_ref)
-        [ false, reader.read(secret_ref) ]
-      rescue SecretUnavailableError
-        raise
-      rescue StandardError
-        [ true, nil ]
+      # Any failure of reader.read, including SecretUnavailableError and
+      # NotImplementedError, becomes a fresh error. cause: nil is required
+      # here: this raise runs inside the rescue, and a reader that rescued
+      # a transport error already chained that error as cause.
+      def read_reference(reader, secret_ref, config)
+        reader.read(secret_ref)
+      rescue StandardError, ScriptError
+        raise_secret_unavailable(config)
       end
 
       def require_reader!(reader, config)
@@ -158,7 +161,7 @@ module Corvid
 
       def invoke_builder(builder, config, reader)
         [ false, builder.call(config, reader) ]
-      rescue StandardError
+      rescue StandardError, ScriptError
         [ true, nil ]
       end
 

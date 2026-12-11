@@ -39,16 +39,37 @@ module Corvid
       assert_secret_not_chained(error)
     end
 
-    test "SecretUnavailableError from the reader passes through" do
-      original = SecretUnavailableError.new("secret unavailable for #{ENV_REF}")
-      reader = Object.new
-      reader.define_singleton_method(:read) { |_ref| raise original }
-
+    test "SecretUnavailableError from the reader is a fresh error at build" do
+      raised = []
       error = assert_raises(SecretUnavailableError) do
-        AdapterFactory.build(fhir_config, secret_reader: reader)
+        AdapterFactory.build(fhir_config, secret_reader: chaining_reader(raised))
       end
 
-      assert_same original, error
+      assert_fresh_unavailable(error, raised)
+    end
+
+    test "SecretUnavailableError from the reader is a fresh error via token_source" do
+      raised = []
+      adapter = AdapterFactory.build(
+        fhir_config,
+        secret_reader: chaining_reader(raised, fail_after: 1)
+      )
+      source = adapter.instance_variable_get(:@token_source)
+
+      error = assert_raises(SecretUnavailableError) { source.call }
+
+      assert_fresh_unavailable(error, raised)
+    end
+
+    test "base SecretReader NotImplementedError becomes a fresh SecretUnavailableError" do
+      error = assert_raises(SecretUnavailableError) do
+        AdapterFactory.build(fhir_config, secret_reader: SecretReader.new)
+      end
+
+      assert_nil error.cause
+      assert_equal "tenant tnt_example_a adapter fhir secret is unavailable", error.message
+      refute_includes error.message, "not implemented"
+      refute_includes error.full_message, "not implemented"
     end
 
     test "nil secret_reader is AdapterConfigurationError" do
@@ -128,6 +149,34 @@ module Corvid
       assert_secret_not_chained(error)
     end
 
+    test "builder NotImplementedError becomes AdapterConfigurationError without the original message" do
+      AdapterFactory.register("rpms_direct") do |_config, _reader|
+        raise NotImplementedError, LEAK_MESSAGE
+      end
+      @registered << "rpms_direct"
+      config = TenantConnectionConfig.new(
+        tenant_identifier: "tnt_example_a",
+        adapter_type: "rpms_direct",
+        secret_ref: "vault:corvid/tnt_example_a/rpms"
+      )
+
+      error = assert_raises(AdapterConfigurationError) { AdapterFactory.build(config) }
+
+      assert_secret_not_chained(error)
+      assert_equal "tenant tnt_example_a adapter rpms_direct is not configured", error.message
+    end
+
+    test "FhirAdapter NotImplementedError becomes AdapterConfigurationError without the original message" do
+      error = with_fhir_new_raising(NotImplementedError, LEAK_MESSAGE) do
+        assert_raises(AdapterConfigurationError) do
+          AdapterFactory.build(fhir_config, secret_reader: quiet_reader)
+        end
+      end
+
+      assert_secret_not_chained(error)
+      assert_equal "tenant tnt_example_a adapter fhir is not configured", error.message
+    end
+
     test "token_source captures secret_ref as a frozen string" do
       refs = []
       config = fhir_config
@@ -186,6 +235,49 @@ module Corvid
 
     def mock_config
       TenantConnectionConfig.new(tenant_identifier: "tnt_example_b", adapter_type: "mock")
+    end
+
+    # A host reader that turns a transport failure into SecretUnavailableError
+    # still chains the original IOError, whose message carries the fake value.
+    def chaining_reader(raised, fail_after: 0)
+      calls = 0
+      reader = Object.new
+      reader.define_singleton_method(:read) do |_ref|
+        calls += 1
+        return "fake-secret-value-a-0001" if calls <= fail_after
+
+        raise IOError, LEAK_MESSAGE
+      rescue IOError
+        unavailable = SecretUnavailableError.new("vault down")
+        raised << unavailable
+        raise unavailable
+      end
+      reader
+    end
+
+    def assert_fresh_unavailable(error, raised)
+      original = raised.last
+      assert_instance_of IOError, original.cause
+      assert_includes original.cause.message, LEAK
+      refute_same original, error
+      assert_nil error.cause
+      assert_equal "tenant tnt_example_a adapter fhir secret is unavailable", error.message
+      refute_includes error.message, LEAK
+      refute_includes error.full_message, LEAK
+    end
+
+    def with_fhir_new_raising(error_class, message)
+      singleton = Adapters::FhirAdapter.singleton_class
+      singleton.alias_method(:hardening_original_new, :new)
+      singleton.define_method(:new) do |*, **|
+        raise error_class, message
+      end
+      yield
+    ensure
+      if singleton.method_defined?(:hardening_original_new)
+        singleton.alias_method(:new, :hardening_original_new)
+        singleton.remove_method(:hardening_original_new)
+      end
     end
 
     def leaking_reader(fail_after: 0)

@@ -25,6 +25,11 @@ module Corvid
   # on the first resolve. A non-nil ambient tenant that is not the
   # requested tenant, including a whitespace-only ambient tenant, raises
   # CrossTenantAccessError.
+  #
+  # A tenant identifier must be a valid-encoding String of 1 to 255
+  # characters after the blank check, with no control characters.
+  # Anything else raises UnknownTenantError "unknown tenant" and does
+  # not echo the value. An id is echoed only after it passed that check.
   module AdapterRouter
     FINGERPRINT_ATTRIBUTES = %i[
       id tenant_identifier adapter_type endpoint secret_ref connector_id updated_at
@@ -66,11 +71,21 @@ module Corvid
       private
 
       def require_tenant_identifier!(tenant_identifier)
-        if tenant_identifier.is_a?(String) && !tenant_identifier.strip.empty?
-          tenant_identifier
-        else
-          raise UnknownTenantError, "unknown tenant"
-        end
+        return tenant_identifier if acceptable_tenant_identifier?(tenant_identifier)
+
+        raise UnknownTenantError, "unknown tenant"
+      end
+
+      # valid_encoding? is first: strip and the control check raise on
+      # invalid UTF-8. Length is checked only after the blank check.
+      def acceptable_tenant_identifier?(value)
+        return false unless value.is_a?(String)
+        return false unless value.valid_encoding?
+        return false if value.strip.empty?
+        return false unless value.length.between?(1, 255)
+        return false if value.match?(/[[:cntrl:]]/)
+
+        true
       end
 
       def refuse_cross_tenant!(tenant_identifier)
@@ -111,6 +126,7 @@ module Corvid
         return config if config
 
         @mutex.synchronize { @cache.delete(id) }
+        # id passed acceptable_tenant_identifier?, so it may be echoed.
         raise UnknownTenantError, "unknown tenant #{id}"
       end
 
