@@ -8,6 +8,7 @@ require "minitest/mock"
 # on_provenance does not abort the example's database transaction (reload and
 # assertions still run); rows are removed in teardown.
 class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
   self.use_transactional_tests = false
 
   TENANT = "tnt_test"
@@ -196,6 +197,7 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
       Rails.logger.stub(:error, ->(msg) { logged << msg }) do
         assert referral.authorize!
       end
+      perform_enqueued_jobs
       assert referral.reload.authorized?
       authorized_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "A" }
       assert_equal 1, authorized_syncs.size,
@@ -240,6 +242,7 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
     Corvid::AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
     Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
     case_ids = Corvid::PrcReferral.unscoped.where(id: ids).pluck(:case_id)
+    Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
     Corvid::PrcReferral.unscoped.where(id: ids).delete_all
     Corvid::Case.unscoped.where(id: case_ids).delete_all
     @created_referral_ids = []

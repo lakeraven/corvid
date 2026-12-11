@@ -484,6 +484,26 @@ CMS IPPS hospital base rate and wage index by federal fiscal year and locality.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | wage_index | numeric(8,4) | no |  | value | Wage index applied with the base rate. |
 
+## corvid_isdeaa_cost_entries
+
+Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. A correction must name an entry of the same tenant and cost type. Rows are tracked and reported only.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | yes |  | value | Cost amount in integer cents; null when the amount is unknown. |
+| corrects_entry_id | bigint | yes |  | identifier | The earlier entry this row corrects, when it is a correction. The database requires the same tenant and cost type; null skips that check. Each entry is corrected at most once. |
+| cost_type | character varying | no |  | code | Which cost is recorded (csc, lease_105l). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the cost applies to. Required for a lease_105l row; optional for csc. |
+| period_end | date | no |  | value | Last day of the cost period, on or after period_start. |
+| period_start | date | no |  | value | First day of the cost period. |
+| program_identifier | character varying | yes |  | identifier | Program the cost applies to. Required for a csc row; optional for lease_105l. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the row. |
+| source_note | character varying | no |  | value | Short citation of where the figure came from. Omitted from period summaries. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
@@ -707,6 +727,28 @@ Append-only external reports of whether a PRC referral's care was delivered; the
 | reported_at | timestamp(6) without time zone | no |  | value | When the report was made. |
 | source | character varying | no |  | code | Who reported (receiving_specialist, patient, staff, other). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the report belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_referral_status_syncs
+
+Durable outbox of EHR referral-status syncs; one row per referral and terminal status, written when the transition commits and sent by a job.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| attempts | integer | no |  | value | Remote calls made for this row. This count is the job's retry budget. |
+| chs_approval_status | character varying | no |  | code | CHS approval code sent to the EHR (A, D, or P). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| dead_lettered_at | timestamp(6) without time zone | yes |  | value | When the row stopped retrying. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| idempotency_key | character varying | no |  | value | Deterministic key prc_referral:<id>:chs_status:<target_status>. The unique index is the only guard. |
+| last_error_class | character varying | yes |  | value | Ruby class name of the last failed attempt. Exception messages are not stored. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this sync belongs to. |
+| referral_identifier | character varying | no |  | identifier | Opaque EHR referral token the job updates. |
+| state | character varying | no |  | code | Outbox state (pending, synced, superseded, dead_lettered). |
+| synced_at | timestamp(6) without time zone | yes |  | value | When the adapter returned exactly true. |
+| target_status | character varying | no |  | code | Referral status to publish (authorized, denied, deferred). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_tasks

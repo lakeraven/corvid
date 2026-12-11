@@ -6,12 +6,15 @@ ENV["RAILS_ENV"] = "test"
 # expects config/environment at project root.
 require_relative "../../test/dummy/config/environment"
 require "active_support/testing/time_helpers"
+require "active_job"
+require "active_job/test_helper"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
 require_relative "claim_status_billing"
 
 World(Minitest::Assertions)
 World(ActiveSupport::Testing::TimeHelpers)
+World(ActiveJob::TestHelper)
 
 def assertions
   @assertions ||= 0
@@ -50,10 +53,16 @@ def clean_corvid_tables!
   Corvid::CommitteeReview.unscoped.delete_all
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  if Corvid.const_defined?(:IsdeaaCostEntry, false)
+    Corvid::IsdeaaCostEntry.unscoped.delete_all
+  end
   Corvid::PrcOverpaymentAnalysis.unscoped.delete_all
   Corvid::PrcPayment.unscoped.delete_all
   Corvid::PrcObligation.unscoped.delete_all
   Corvid::Task.unscoped.delete_all
+  if Corvid.const_defined?(:ReferralStatusSync, false)
+    Corvid::ReferralStatusSync.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all
@@ -66,6 +75,7 @@ After do
 end
 
 Before do
+  ActiveJob::Base.queue_adapter = :test
   Corvid::PrcFacilityDictionary.reset!
   Corvid::TenantContext.reset!
   # Replace adapter with fresh instance to discard any singleton methods
