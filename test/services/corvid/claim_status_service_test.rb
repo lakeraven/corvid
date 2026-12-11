@@ -5,6 +5,7 @@ require "test_helper"
 class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   TENANT_A = "tnt_claim_st_a"
   TENANT_B = "tnt_claim_st_b"
+  TENANT_OTHER = "tnt_claim_st_other"
   FACILITY_A = "fac_claim_st_a"
   FACILITY_B = "fac_claim_st_b"
   POLL_AT = Time.zone.parse("2025-08-01 10:00:00 UTC")
@@ -32,6 +33,36 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   class UnavailableAdapter
     def check_status(_claim_identifier)
       Corvid::Billing::ClaimStatusReport.unavailable
+    end
+  end
+
+  class CompositeAdapter
+    def initialize(fail_identifier:, fail_with:, delegate:)
+      @fail_identifier = fail_identifier
+      @fail_with = fail_with
+      @delegate = delegate
+    end
+
+    def check_status(claim_identifier)
+      raise @fail_with if claim_identifier == @fail_identifier
+
+      @delegate.check_status(claim_identifier)
+    end
+  end
+
+  class PaidThenAcceptedAdapter < Corvid::Billing::MockClearinghouseAdapter
+    def initialize(claim_id:, claim_identifier:)
+      super()
+      @claim_id = claim_id
+      register_claim(claim_identifier, status: "accepted")
+    end
+
+    def check_status(claim_identifier)
+      Corvid::ClaimSubmission.where(id: @claim_id).update_all(
+        status: "paid",
+        paid_amount_cents: 45_000
+      )
+      super
     end
   end
 
@@ -348,6 +379,291 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
 
       assert_equal :skipped, outcome.kind
       assert_empty @adapter.check_calls
+    end
+  end
+
+  # -- concurrent / stale in-memory claim (issue #387 gate) --------------------
+
+  test "check skips when DB row was paid concurrently and adapter reports accepted" do
+    @adapter.register_claim("CLM-RACE-ACC", status: "accepted")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RACE-ACC", status: "submitted"
+      )
+      Corvid::ClaimSubmission.where(id: claim.id).update_all(
+        status: "paid",
+        paid_amount_cents: 45_000
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :skipped, outcome.kind
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal "paid", row.status
+      assert_equal 45_000, row.paid_amount_cents
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  test "check skips when stale object shows submitted but DB row is paid and adapter reports denied" do
+    @adapter.register_claim("CLM-RACE-DEN", status: "denied", reason: "syn_race_denied")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RACE-DEN", status: "submitted"
+      )
+      Corvid::ClaimSubmission.where(id: claim.id).update_all(
+        status: "paid",
+        paid_amount_cents: 45_000
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :skipped, outcome.kind
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal "paid", row.status
+      assert_equal 45_000, row.paid_amount_cents
+    end
+  end
+
+  test "check skips when DB row is paid concurrently and adapter reports different paid cents" do
+    @adapter.register_claim("CLM-RACE-PAY", status: "paid", paid_amount_cents: 100)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RACE-PAY", status: "submitted"
+      )
+      Corvid::ClaimSubmission.where(id: claim.id).update_all(
+        status: "paid",
+        paid_amount_cents: 45_000
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :skipped, outcome.kind
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal 45_000, row.paid_amount_cents
+    end
+  end
+
+  test "pending poll does not persist unsaved in-memory money attributes on stale claim object" do
+    @adapter.register_claim("CLM-RACE-ATTR", status: "pending")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RACE-ATTR", status: "submitted",
+        billed_amount_cents: 50_000
+      )
+      claim.billed_amount_cents = 1
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        service.check(claim)
+      end
+
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal 50_000, row.billed_amount_cents
+    end
+  end
+
+  test "check_all keeps paid row when adapter check_status concurrently marks it paid" do
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RACE-ALL", status: "submitted",
+        last_checked_at: nil
+      )
+      race_adapter = PaidThenAcceptedAdapter.new(claim_id: claim.id, claim_identifier: "CLM-RACE-ALL")
+      service = Corvid::ClaimStatusService.new(tenant: TENANT_A, adapter: race_adapter)
+
+      outcome = service.check_all(max_age: 1.hour).sole
+
+      assert_equal :skipped, outcome.kind
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal "paid", row.status
+      assert_equal 45_000, row.paid_amount_cents
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  # -- ambient tenant on check_all -------------------------------------------
+
+  test "check_all raises CrossTenantAccessError when ambient tenant conflicts without adapter call" do
+    with_tenant(TENANT_A) do
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-AMB-ALL", status: "submitted",
+        last_checked_at: nil
+      )
+    end
+    @adapter.register_claim("CLM-AMB-ALL", status: "accepted")
+    Corvid::TenantContext.current_tenant_identifier = TENANT_OTHER
+    service = service_for(TENANT_A)
+
+    assert_raises(Corvid::CrossTenantAccessError) { service.check_all(max_age: 1.hour) }
+    assert_empty @adapter.check_calls
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  # -- write-path exceptions ---------------------------------------------------
+
+  test "check returns needs_review when poll write raises and in-memory status matches DB" do
+    @adapter.register_claim("CLM-WRT-ONE", status: "paid", paid_amount_cents: 2**63)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-ONE", status: "accepted"
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      db_status = Corvid::ClaimSubmission.unscoped.find(claim.id).status
+      assert_equal db_status, claim.status
+      refute_nil billing_txn_for(claim, status: "failed")
+    end
+  end
+
+  test "check_all returns all outcomes when second claim write raises" do
+    @adapter.register_claim("CLM-WRT-B1", status: "accepted")
+    @adapter.register_claim("CLM-WRT-B2", status: "paid", paid_amount_cents: 2**63)
+    @adapter.register_claim("CLM-WRT-B3", status: "accepted")
+    with_tenant(TENANT_A) do
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-B1", status: "submitted",
+        last_checked_at: nil
+      )
+      failing = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-B2", status: "accepted",
+        last_checked_at: nil
+      )
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-B3", status: "submitted",
+        last_checked_at: nil
+      )
+      prior_status = failing.status
+      prior_paid = failing.paid_amount_cents
+      service = service_for(TENANT_A)
+
+      outcomes = service.check_all(max_age: 1.hour)
+
+      assert_equal 3, outcomes.size
+      by_id = outcomes.index_by { |o| o.claim.claim_identifier }
+      assert_equal :updated, by_id["CLM-WRT-B1"].kind
+      assert_includes %i[needs_review retry], by_id["CLM-WRT-B2"].kind
+      assert_equal :updated, by_id["CLM-WRT-B3"].kind
+      failing.reload
+      assert_equal prior_status, failing.status
+      assert_equal prior_paid, failing.paid_amount_cents
+      refute_nil billing_txn_for(failing, status: "failed")
+    end
+  end
+
+  # -- non-StandardError adapter failures --------------------------------------
+
+  test "check returns needs_review when base clearinghouse adapter raises NotImplementedError" do
+    adapter = Corvid::Billing::ClearinghouseAdapter.new
+    with_tenant(TENANT_A) do
+      claim = build_claim(tenant: TENANT_A, facility: FACILITY_A, claim_identifier: "CLM-NIE-001")
+      service = Corvid::ClaimStatusService.new(tenant: TENANT_A, adapter: adapter)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      assert_equal "submitted", claim.reload.status
+      refute_nil billing_txn_for(claim, status: "failed")
+    end
+  end
+
+  test "check_all continues after NotImplementedError from base clearinghouse adapter" do
+    bad_id = "CLM-NIE-002"
+    good_id = "CLM-NIE-003"
+    with_tenant(TENANT_A) do
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: bad_id, status: "submitted",
+        last_checked_at: nil
+      )
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: good_id, status: "submitted",
+        last_checked_at: nil
+      )
+      good_adapter = RecordingAdapter.new
+      good_adapter.register_claim(good_id, status: "accepted")
+      composite = CompositeAdapter.new(
+        fail_identifier: bad_id,
+        fail_with: NotImplementedError,
+        delegate: good_adapter
+      )
+      service = Corvid::ClaimStatusService.new(tenant: TENANT_A, adapter: composite)
+
+      outcomes = service.check_all(max_age: 1.hour)
+
+      assert_equal 2, outcomes.size
+      by_id = outcomes.index_by { |o| o.claim.claim_identifier }
+      assert_equal :needs_review, by_id[bad_id].kind
+      assert_equal :updated, by_id[good_id].kind
+    end
+  end
+
+  # -- zero paid amount --------------------------------------------------------
+
+  test "found paid with zero paid_amount_cents is needs_review and leaves row unchanged" do
+    @adapter.register_claim("CLM-ZERO-PAY", status: "paid", paid_amount_cents: 0)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-ZERO-PAY", status: "accepted"
+      )
+      prior_checked = 2.days.ago
+      claim.update_columns(last_checked_at: prior_checked, status: "accepted")
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+    end
+  end
+
+  # -- stale stored adjustment -------------------------------------------------
+
+  test "paid report without adjustment is needs_review when row already has adjustment cents" do
+    @adapter.register_claim("CLM-STALE-ADJ", status: "paid", paid_amount_cents: 12_000)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-STALE-ADJ", status: "accepted"
+      )
+      prior_checked = 1.day.ago
+      claim.update_columns(
+        adjustment_amount_cents: 4_000,
+        last_checked_at: prior_checked,
+        status: "accepted"
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal 4_000, claim.adjustment_amount_cents
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
     end
   end
 

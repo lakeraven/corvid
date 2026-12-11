@@ -82,4 +82,48 @@ class Corvid::Billing::ClaimStatusReportTest < ActiveSupport::TestCase
       Corvid::Billing::ClaimStatusReport.found(status: "paid", paid_amount_cents: "12000")
     end
   end
+
+  test "paid_date rejects non-date strings" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: 1,
+        paid_date: "not-a-date"
+      )
+    end
+  end
+
+  test "paid_date rejects Time and Integer values" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: 1,
+        paid_date: Time.zone.parse("2025-06-01 12:00:00 UTC")
+      )
+    end
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: 1,
+        paid_date: 20_250_601
+      )
+    end
+  end
+
+  test "paid_date accepts Date and nil" do
+    paid_on = Date.new(2025, 6, 1)
+    with_nil = Corvid::Billing::ClaimStatusReport.found(
+      status: "paid",
+      paid_amount_cents: 1,
+      paid_date: nil
+    )
+    with_date = Corvid::Billing::ClaimStatusReport.found(
+      status: "paid",
+      paid_amount_cents: 1,
+      paid_date: paid_on
+    )
+
+    assert_nil with_nil.paid_date
+    assert_equal paid_on, with_date.paid_date
+  end
 end
