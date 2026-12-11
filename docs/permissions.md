@@ -60,10 +60,13 @@ completed.
 - `:unknown_capability` — the argument is not one of `CAPABILITIES`. The decision's `capability` is nil
 - `:no_user` — the user is `nil`
 - `:interface_not_implemented` — `respond_to?(:corvid_can?)` returned false
-- `:check_failed` — `respond_to?(:corvid_can?)` is missing or raised, or
-  `corvid_can?` raised `StandardError` or `NotImplementedError`. The
-  exception and its message are discarded. `Interrupt`, `SignalException`,
-  `NoMemoryError`, and `SystemExit` propagate
+- `:check_failed` — `respond_to?(:corvid_can?)` or `corvid_can?` raised
+  `StandardError` or `ScriptError` (including `NotImplementedError`,
+  `LoadError`, and `SyntaxError`). `decide` catches that exception and
+  discards it and its message. `Interrupt`, `SignalException`,
+  `NoMemoryError`, `SystemExit`, `SystemStackError`, `SecurityError`,
+  and a bare `Exception` propagate unchanged, with their message. A host
+  should not raise those from `corvid_can?`
 - `:no_answer` — `corvid_can?` returned `nil`
 - `:non_boolean_answer` — `corvid_can?` returned something other than `true`, `false`, or `nil`
 
@@ -89,23 +92,30 @@ Corvid::Permissions.permitted?(adapter, :approve_referral)
 
 The wrapped user answers `duz` and `has_key?(key_name)`:
 
-- Each mapped key name must be `nil` or a String. Any other value raises
-  `ArgumentError` when the adapter is built. An unknown capability key also
-  raises `ArgumentError`. The message names the key when it is a Symbol, and
-  otherwise names only the key's class (for example, `unknown capability key
-  of class Foo`).
-- A capability left out of the map, or mapped to a nil or blank key name,
-  is not granted (`false`). The wrapped user is not called.
+- Each mapped key name must be nil or a plain String (class exactly
+  `String`). Any other value raises `ArgumentError` when the adapter is
+  built, and the message names only the real class. An unknown capability
+  key also raises `ArgumentError`. The message names the key when its real
+  class is exactly `Symbol` (for example,
+  `unknown capability :typo_capability`), and otherwise names only the
+  key's class (for example, `unknown capability key of class Foo`).
+- A capability is granted only when the argument is one of `CAPABILITIES`
+  and the map gives it a non-blank key name. Any other argument, a missing
+  entry, or a nil or blank key name is not granted (`false`). The wrapped
+  user is not called.
 - A nil user, or a user that does not respond to `duz` and `has_key?`,
   does not answer (`nil`).
-- A DUZ is present only when it is a positive internal entry number: an
-  `Integer` greater than 0, or a `String` matching `/\A[1-9]\d*\z/`. The
-  class is checked with `is_a?` before the value is used. Other types are
-  not coerced with `to_s`, and strings are not stripped. `5001` and
-  `"5001"` count; `0`, `"0"`, `" 5001"`, `1.5`, and `true` do not. Anything
-  else does not answer (`nil`), and `has_key?` is not called.
+- A DUZ is present only when it is a plain Integer greater than 0, or a
+  plain String of digits that does not start with 0 (`/\A[1-9]\d*\z/`).
+  A subclass does not count. Other types are not coerced with `to_s`, and
+  strings are not stripped. `5001` and `"5001"` count; `0`, `"0"`,
+  `" 5001"`, `1.5`, and `true` do not. Anything else does not answer
+  (`nil`), and `has_key?` is not called.
 - `has_key?` must return exactly `true` or `false`. Any other value is `nil`.
-- An exception from `duz` or `has_key?` propagates to `decide`, which records `:check_failed` and drops the exception message.
+- `decide` catches `StandardError` and `ScriptError` raised by `duz` or
+  `has_key?`, records `:check_failed`, and drops the exception message.
+  The caught exception does not leave `decide`. Any other exception
+  propagates unchanged, with its message.
 
 `inspect` shows the class and the capability names in the map. It does not show the wrapped user or the key names.
 

@@ -4,16 +4,21 @@ module Corvid
   module Permissions
     # Adapts a host VistA user to +corvid_can?+ using the host's own map of
     # capability to security-key name. Corvid ships no key names. A mapped
-    # name is nil or a String. A DUZ counts only when it is a positive
-    # internal entry number. #inspect lists the mapped capability names and
-    # does not show the wrapped user or the key names.
+    # name is nil or a plain String. A DUZ counts only when it is a plain
+    # Integer greater than 0, or a plain String of digits that does not
+    # start with 0. #inspect lists the mapped capability names and does not
+    # show the wrapped user or the key names.
     class VistaUser
       def initialize(user, security_keys:)
         @security_keys = freeze_security_keys(security_keys)
         @user = user
       end
 
+      # Array#include? sends Symbol#==, so an object that only claims to be
+      # equal to a capability cannot match.
       def corvid_can?(capability)
+        return false unless CAPABILITIES.include?(capability)
+
         key_name = @security_keys[capability]
         return false if blank_key?(key_name)
         return nil unless vista_interface?
@@ -30,10 +35,12 @@ module Corvid
       private
 
       # One pass, so a Hash subclass cannot validate one set of keys and
-      # then yield another set to the copy.
+      # then yield another set to the copy. kind_of? is Kernel's method,
+      # read through an unbound method, so the object cannot pretend to
+      # be a Hash.
       def freeze_security_keys(security_keys)
-        unless security_keys.is_a?(Hash)
-          raise ArgumentError, "security_keys must be a Hash (got #{security_keys.class})"
+        unless real_kind_of?(security_keys, Hash)
+          raise ArgumentError, "security_keys must be a Hash (got #{real_class_name(security_keys)})"
         end
 
         copy = {}
@@ -52,18 +59,20 @@ module Corvid
       end
 
       def unknown_capability_message(capability)
-        return "unknown capability :#{capability.name}" if capability.is_a?(Symbol)
-
-        "unknown capability key of class #{capability.class}"
+        if exact_class?(capability, Symbol)
+          "unknown capability :#{symbol_name(capability)}"
+        else
+          "unknown capability key of class #{real_class_name(capability)}"
+        end
       end
 
       def freeze_key_name(key_name)
         return nil if nil.equal?(key_name)
-        unless key_name.is_a?(String)
-          raise ArgumentError, "security key name must be nil or a String (got #{key_name.class})"
+        unless exact_class?(key_name, String)
+          raise ArgumentError, "security key name must be nil or a plain String (got #{real_class_name(key_name)})"
         end
 
-        key_name.dup.freeze
+        String.new(key_name).freeze
       end
 
       def blank_key?(key_name)
@@ -76,10 +85,12 @@ module Corvid
         @user.respond_to?(:duz) && @user.respond_to?(:has_key?)
       end
 
+      # The class comes from Kernel#class. +0 < duz+ sends Integer#< to the
+      # literal. The digit check sends Regexp#match? to the pattern.
       def duz_present?
         duz = @user.duz
-        return true if duz.is_a?(Integer) && duz.positive?
-        return true if duz.is_a?(String) && duz.match?(/\A[1-9]\d*\z/)
+        return true if exact_class?(duz, Integer) && 0 < duz
+        return true if exact_class?(duz, String) && /\A[1-9]\d*\z/.match?(duz)
 
         false
       end
@@ -89,6 +100,28 @@ module Corvid
         return false if false.equal?(answer)
 
         nil
+      end
+
+      # equal? is sent to the trusted class, so a caller-defined class
+      # cannot answer it.
+      def exact_class?(object, expected)
+        expected.equal?(real_class(object))
+      end
+
+      def real_class(object)
+        ::Kernel.instance_method(:class).bind_call(object)
+      end
+
+      def real_class_name(object)
+        ::Module.instance_method(:to_s).bind_call(real_class(object))
+      end
+
+      def real_kind_of?(object, expected)
+        ::Kernel.instance_method(:kind_of?).bind_call(object, expected)
+      end
+
+      def symbol_name(symbol)
+        ::Symbol.instance_method(:to_s).bind_call(symbol)
       end
     end
   end

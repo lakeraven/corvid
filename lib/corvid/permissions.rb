@@ -18,9 +18,12 @@ module Corvid
   #
   # Checks run in order: unknown capability, nil user, then the interface
   # probe and the host answer. Only those last two touch the user, and both
-  # sit in one rescue. +StandardError+ and +NotImplementedError+ become
-  # +:check_failed+ and the exception is discarded. +Interrupt+,
-  # +SignalException+, +NoMemoryError+, and +SystemExit+ propagate.
+  # sit in one rescue. +StandardError+ and +ScriptError+ become
+  # +:check_failed+ and the exception is discarded. +ScriptError+ covers
+  # +NotImplementedError+, +LoadError+, and +SyntaxError+. +Interrupt+,
+  # +SignalException+, +NoMemoryError+, +SystemExit+, +SystemStackError+,
+  # +SecurityError+, and a bare +Exception+ propagate unchanged, with their
+  # message. A host should not raise those from +corvid_can?+.
   #
   # A Decision records the capability (nil when it is unknown), the outcome,
   # and a reason symbol. It holds no user object and no exception.
@@ -50,16 +53,18 @@ module Corvid
 
       private
 
-      # Every message to the user shares this rescue. The exception object is
-      # discarded. NotImplementedError is a ScriptError, so it is named here;
-      # Interrupt, SignalException, NoMemoryError, and SystemExit are not.
+      # Every message to the user shares this rescue. The exception object
+      # is discarded. ScriptError covers NotImplementedError, LoadError,
+      # and SyntaxError. Interrupt, SignalException, NoMemoryError,
+      # SystemExit, SystemStackError, SecurityError, and a bare Exception
+      # propagate unchanged, with their message.
       def host_answer(user, capability)
         unless user.respond_to?(:corvid_can?)
           return [ :interface_not_implemented, nil ]
         end
 
         [ :answered, user.corvid_can?(capability) ]
-      rescue StandardError, NotImplementedError
+      rescue StandardError, ScriptError
         [ :check_failed, nil ]
       end
 
