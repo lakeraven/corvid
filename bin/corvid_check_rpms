@@ -1,7 +1,6 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-require "optparse"
 require "socket"
 
 # Read-only RPMS broker reachability check. Resolves the host, opens one TCP
@@ -64,6 +63,7 @@ class CheckRpmsOptions
   MAX_TIMEOUT = 60
   TIMEOUT_TEXT = /\A\d+(\.\d+)?\z/
   HELP_ONLY = [ %w[--help], %w[-h] ].freeze
+  OPTIONS = %w[--host --port --protocol --timeout].freeze
   HELP = <<~HELP
     Usage: corvid_check_rpms --host HOST --port PORT --protocol cia|xwb [--timeout SECONDS]
 
@@ -117,22 +117,51 @@ class CheckRpmsOptions
   end
 
   def parse_args(argv)
-    parser.parse!(argv)
-    usage!("unexpected argument") unless argv.empty?
-  rescue OptionParser::ParseError => error
-    usage!(error.message)
+    pending = argv.dup
+    given = []
+    take_token(pending, given) until pending.empty?
   end
 
-  def parser
-    OptionParser.new do |opts|
-      opts.require_exact = true
-      opts.on("--host HOST", "Broker host name or address") { |value| @host = value }
-      opts.on("--port PORT", "TCP port from 1 to 65535") { |value| @port_text = value }
-      opts.on("--protocol PROTOCOL", "cia or xwb") { |value| @protocol = value }
-      opts.on("--timeout SECONDS", "Seconds per stage and per address") { |value| @timeout_text = value }
-      # Own handlers so OptionParser's built-in --help/--version cannot exit 0.
-      opts.on("--help", "-h") { usage!("invalid option") }
-      opts.on("--version", "-v") { usage!("invalid option") }
+  def take_token(pending, given)
+    token = pending.shift
+    usage!("unexpected argument") unless token.start_with?("-")
+    usage!("invalid option") unless token.start_with?("--")
+
+    name, value, inline = split_option(token)
+    usage!("invalid option") unless OPTIONS.include?(name)
+    store_option(name, read_value(pending, name, value, inline), given)
+  end
+
+  def split_option(token)
+    name, separator, value = token.partition("=")
+    [ name, value, separator == "=" ]
+  end
+
+  def read_value(pending, name, value, inline)
+    value = next_value(pending, name) unless inline
+    usage!("invalid #{name}") if value.start_with?("--")
+    value
+  end
+
+  def next_value(pending, name)
+    usage!("missing #{name}") if pending.empty?
+
+    pending.shift
+  end
+
+  def store_option(name, value, given)
+    usage!("duplicate #{name}") if given.include?(name)
+
+    given << name
+    assign_option(name, value)
+  end
+
+  def assign_option(name, value)
+    case name
+    when "--host" then @host = value
+    when "--port" then @port_text = value
+    when "--protocol" then @protocol = value
+    when "--timeout" then @timeout_text = value
     end
   end
 
@@ -302,11 +331,13 @@ class CheckRpmsTcp
 end
 
 # Connect and disconnect frames. CIA uses a one-byte length prefix; XWB uses a 3-digit length.
+# The XWB disconnect is a command chunk, as the broker's own client XWBTCPMT.m:35 sends.
+# The stock broker ends the session only on a command-chunk #BYE#.
 class CheckRpmsFrames
   # The broker's RESET^CIANBRPC skips logout only when the UID is 0; UID 1 would log out the real session holding UID 1.
   CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x010\x7f".b.freeze
   XWB_DISCONNECT = (
-    "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
+    "[XWB]10304" + "\x05" + "#BYE#" + "\x04"
   ).b.freeze
 
   def self.disconnect(protocol)
