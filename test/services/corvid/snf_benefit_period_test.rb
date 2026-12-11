@@ -642,6 +642,82 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
     )
   end
 
+  test "benefit_day is undetermined when long non-utilization may have ended benefit period" do
+    admission = Date.new(2027, 1, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 100,
+      non_utilization_days: 400,
+      snf_admission_date: admission,
+      date_of_service: admission + 400
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "benefit_period_may_have_ended" ]
+    )
+  end
+
+  test "benefit_day is undetermined when non_utilization_days is 60 per 42 CFR 409.60(b)" do
+    admission = Date.new(2027, 1, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 60,
+      snf_admission_date: admission,
+      date_of_service: admission + 60
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "benefit_period_may_have_ended" ]
+    )
+  end
+
+  test "benefit_day is determined day one when non_utilization_days is 59" do
+    admission = Date.new(2027, 1, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 59,
+      snf_admission_date: admission,
+      date_of_service: admission + 59
+    )
+
+    assert_benefit_day(
+      result,
+      status: "determined",
+      day_number: 1,
+      phase: "days_1_to_20",
+      reasons: []
+    )
+  end
+
+  test "benefit_day checks non_utilization_days_exceed_stay before benefit period may have ended" do
+    admission = Date.new(2027, 1, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 61,
+      snf_admission_date: admission,
+      date_of_service: admission + 60
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "non_utilization_days_exceed_stay" ]
+    )
+  end
+
   # -- benefit_day: immutability -----------------------------------------------
 
   test "benefit_day returns frozen SnfBenefitDay and frozen reasons" do
@@ -681,7 +757,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
   test "benefit_day raises ArgumentError for invalid non_utilization_days types" do
     admission = Date.new(2027, 5, 1)
 
-    [ -1, 1.5, "2", true ].each do |bad_non_util|
+    [ -1, 1.5, "2", true, false ].each do |bad_non_util|
       error = assert_raises(ArgumentError) do
         benefit_day(
           prior_snf_days_used: 0,
