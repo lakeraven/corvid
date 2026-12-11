@@ -24,12 +24,13 @@ class CorvidCheckRpmsTest < Minitest::Test
 
   CIA_ACCEPT_PAYLOAD = "1^0^1.1^^1"
 
+  @check_rpms_script_loaded = false
+
   def setup
     @servers = []
     @threads = []
     @black_hole_fillers = []
     @black_hole_listener = nil
-    @tool_loaded = false
   end
 
   def teardown
@@ -75,12 +76,12 @@ class CorvidCheckRpmsTest < Minitest::Test
   end
 
   def load_check_rpms_script
-    return if @tool_loaded
+    return if self.class.instance_variable_get(:@check_rpms_script_loaded)
 
     saved_program_name = $PROGRAM_NAME
     $PROGRAM_NAME = "corvid_check_rpms_test"
     load BIN
-    @tool_loaded = true
+    self.class.instance_variable_set(:@check_rpms_script_loaded, true)
   ensure
     $PROGRAM_NAME = saved_program_name if saved_program_name
   end
@@ -623,7 +624,7 @@ class CorvidCheckRpmsTest < Minitest::Test
       flunk "expected a connected socket, but connect exited with status #{error.status}"
     end
     assert_instance_of Socket, socket
-    assert_equal live_port, socket.peer_address.ip_port
+    assert_equal live_port, socket.remote_address.ip_port
   ensure
     accept_thread&.kill
     socket&.close unless socket.nil? || socket.closed?
@@ -663,7 +664,7 @@ class CorvidCheckRpmsTest < Minitest::Test
     end
 
     assert_instance_of Socket, socket
-    assert_equal live_port, socket.peer_address.ip_port
+    assert_equal live_port, socket.remote_address.ip_port
   ensure
     accept_thread&.kill
     socket&.close unless socket.nil? || socket.closed?
