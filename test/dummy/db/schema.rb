@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -455,6 +455,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.index ["fiscal_year", "locality"], name: "idx_corvid_ipps_hospital_rates_fy_locality", unique: true
   end
 
+  create_table "corvid_isdeaa_cost_entries", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "program_identifier"
+    t.string "cost_type", null: false
+    t.date "period_start", null: false
+    t.date "period_end", null: false
+    t.bigint "amount_cents"
+    t.string "source_note", null: false
+    t.string "recorded_by_identifier", null: false
+    t.bigint "corrects_entry_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["corrects_entry_id"], name: "index_corvid_isdeaa_cost_entries_on_corrects_entry_id", unique: true
+    t.index ["tenant_identifier", "cost_type", "period_start"], name: "idx_corvid_isdeaa_costs_tenant_type_period"
+    t.check_constraint "amount_cents IS NULL OR amount_cents >= 0", name: "corvid_isdeaa_cost_entries_amount_cents_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_isdeaa_cost_entries_recorded_by_check"
+    t.check_constraint "btrim(source_note::text) <> ''::text", name: "corvid_isdeaa_cost_entries_source_note_check"
+    t.check_constraint "cost_type::text <> 'csc'::text OR program_identifier IS NOT NULL AND btrim(program_identifier::text) <> ''::text", name: "corvid_isdeaa_cost_entries_csc_program_check"
+    t.check_constraint "cost_type::text <> 'lease_105l'::text OR facility_identifier IS NOT NULL AND btrim(facility_identifier::text) <> ''::text", name: "corvid_isdeaa_cost_entries_lease_facility_check"
+    t.check_constraint "cost_type::text = ANY (ARRAY['csc'::character varying, 'lease_105l'::character varying]::text[])", name: "corvid_isdeaa_cost_entries_cost_type_check"
+    t.check_constraint "period_end >= period_start", name: "corvid_isdeaa_cost_entries_period_order_check"
+  end
+
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
     t.string "npi", null: false
     t.string "ccn", null: false
@@ -751,6 +775,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
+  add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: "corrects_entry_id"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"

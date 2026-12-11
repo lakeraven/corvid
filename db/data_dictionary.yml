@@ -505,6 +505,25 @@ corvid_ipps_hospital_rates:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_isdeaa_cost_entries:
+  description: Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. Rows are tracked and reported only.
+  columns:
+    id: Primary key.
+    amount_cents: Cost amount in integer cents; null when the amount is unknown.
+    corrects_entry_id: The earlier entry this row corrects, when it is a correction; each entry is corrected at most once.
+    cost_type:
+      description: Which cost is recorded (csc, lease_105l).
+      code: true
+    created_at: Row creation time.
+    facility_identifier: Facility the cost applies to. Required for a lease_105l row; optional for csc.
+    period_end: Last day of the cost period, on or after period_start.
+    period_start: First day of the cost period.
+    program_identifier: Program the cost applies to. Required for a csc row; optional for lease_105l.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the row.
+    source_note: Short citation of where the figure came from. Omitted from period summaries.
+    tenant_identifier: Tenant the entry belongs to.
+    updated_at: Row last-update time.
+
 corvid_npi_ccn_crosswalks:
   description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
   columns:
