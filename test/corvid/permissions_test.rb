@@ -145,7 +145,7 @@ class Corvid::PermissionsTest < Minitest::Test
   end
 
   def test_decide_returns_denied_when_corvid_can_false
-    user = RecordingUser.new(approve_referral: false)
+    user = RecordingUser.new(check_eligibility: false)
     decision = Corvid::Permissions.decide(user, :check_eligibility)
 
     assert_equal :denied, decision.outcome
@@ -392,7 +392,7 @@ class Corvid::PermissionsTest < Minitest::Test
 
     %w[app lib].each do |root|
       Dir.glob(File.join(repo_root, root, "**", "*.rb")).sort.each do |path|
-        source = File.read(path)
+        source = File.read(path, encoding: "UTF-8")
         next unless source.match?(/\.duz\b/) || source.include?("has_key?(")
 
         offenders << path unless File.expand_path(path) == allowed
