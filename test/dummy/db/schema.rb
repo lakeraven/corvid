@@ -469,6 +469,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["corrects_entry_id"], name: "index_corvid_isdeaa_cost_entries_on_corrects_entry_id", unique: true
+    t.index ["tenant_identifier", "cost_type", "id"], name: "idx_corvid_isdeaa_costs_tenant_type_id", unique: true
     t.index ["tenant_identifier", "cost_type", "period_start"], name: "idx_corvid_isdeaa_costs_tenant_type_period"
     t.check_constraint "amount_cents IS NULL OR amount_cents >= 0", name: "corvid_isdeaa_cost_entries_amount_cents_check"
     t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_isdeaa_cost_entries_recorded_by_check"
@@ -775,7 +776,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
-  add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: "corrects_entry_id"
+  add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"

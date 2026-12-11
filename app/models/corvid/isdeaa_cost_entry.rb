@@ -4,7 +4,8 @@ module Corvid
   # corvid#122: one CSC or 105(l) lease cost for a period, in integer cents.
   # Track and report only. A nil amount means the figure is unknown, never
   # zero. Rows are append-only; a correction is a new row naming the one it
-  # corrects, and each entry is corrected at most once.
+  # corrects. The database requires the same tenant and cost type, and each
+  # entry is corrected at most once.
   #
   # period_start and period_end accept a Date or an ISO-8601 calendar date
   # (YYYY-MM-DD). DateTime is a Date subclass and is refused, as are Time,
@@ -46,6 +47,7 @@ module Corvid
     }
 
     before_validation :strip_source_note
+    before_validation :strip_identifiers
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
 
@@ -86,6 +88,23 @@ module Corvid
 
     def strip_source_note
       self.source_note = source_note.strip if source_note.is_a?(String)
+    end
+
+    def strip_identifiers
+      strip_identifier(:program_identifier, blank_to_nil: true)
+      strip_identifier(:facility_identifier, blank_to_nil: true)
+      strip_identifier(:recorded_by_identifier, blank_to_nil: false)
+    end
+
+    # Strings only. A blank optional identifier is stored as nil; a blank
+    # required identifier stays blank so presence validation refuses it.
+    def strip_identifier(attribute, blank_to_nil:)
+      value = public_send(attribute)
+      return unless value.is_a?(String)
+
+      stripped = value.strip
+      stripped = nil if blank_to_nil && stripped.empty?
+      public_send(:"#{attribute}=", stripped)
     end
 
     def periods_are_calendar_dates

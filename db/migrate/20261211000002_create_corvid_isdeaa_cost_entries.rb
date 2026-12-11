@@ -16,7 +16,8 @@ class CreateCorvidIsdeaaCostEntries < ActiveRecord::Migration[8.1]
 
   def change
     create_cost_entries_table
-    add_cost_entry_index
+    add_cost_entry_indexes
+    add_correction_foreign_key
     add_cost_entry_checks
   end
 
@@ -33,17 +34,30 @@ class CreateCorvidIsdeaaCostEntries < ActiveRecord::Migration[8.1]
       t.bigint :amount_cents
       t.string :source_note, null: false
       t.string :recorded_by_identifier, null: false
-      t.references :corrects_entry, index: { unique: true },
-                    foreign_key: { to_table: :corvid_isdeaa_cost_entries }
+      t.references :corrects_entry, index: { unique: true }
 
       t.timestamps
     end
   end
 
-  def add_cost_entry_index
+  def add_cost_entry_indexes
     add_index :corvid_isdeaa_cost_entries,
               [ :tenant_identifier, :cost_type, :period_start ],
               name: "idx_corvid_isdeaa_costs_tenant_type_period"
+    add_index :corvid_isdeaa_cost_entries,
+              [ :tenant_identifier, :cost_type, :id ],
+              unique: true,
+              name: "idx_corvid_isdeaa_costs_tenant_type_id"
+  end
+
+  # MATCH SIMPLE is PostgreSQL's default, so a NULL corrects_entry_id skips
+  # the check. A present id must match tenant_identifier and cost_type.
+  def add_correction_foreign_key
+    add_foreign_key :corvid_isdeaa_cost_entries,
+                    :corvid_isdeaa_cost_entries,
+                    column: [ :tenant_identifier, :cost_type, :corrects_entry_id ],
+                    primary_key: [ :tenant_identifier, :cost_type, :id ],
+                    name: "fk_corvid_isdeaa_costs_same_tenant_type"
   end
 
   def add_cost_entry_checks

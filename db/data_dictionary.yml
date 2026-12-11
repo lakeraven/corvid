@@ -506,11 +506,11 @@ corvid_ipps_hospital_rates:
     updated_at: Row last-update time.
 
 corvid_isdeaa_cost_entries:
-  description: Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. Rows are tracked and reported only.
+  description: Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. A correction must name an entry of the same tenant and cost type. Rows are tracked and reported only.
   columns:
     id: Primary key.
     amount_cents: Cost amount in integer cents; null when the amount is unknown.
-    corrects_entry_id: The earlier entry this row corrects, when it is a correction; each entry is corrected at most once.
+    corrects_entry_id: The earlier entry this row corrects, when it is a correction. The database requires the same tenant and cost type; null skips that check. Each entry is corrected at most once.
     cost_type:
       description: Which cost is recorded (csc, lease_105l).
       code: true
