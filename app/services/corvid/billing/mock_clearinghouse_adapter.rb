@@ -4,7 +4,7 @@ module Corvid
   module Billing
     # In-memory status poll for tests and local runs. This is not a
     # clearinghouse connection. An identifier that was never registered is
-    # `not_found`. `fail_with` makes the next `check_status` for that
+    # `not_found`. `fail_with` makes every later `check_status` for that
     # identifier raise the given exception class or instance.
     class MockClearinghouseAdapter < ClearinghouseAdapter
       attr_reader :checked

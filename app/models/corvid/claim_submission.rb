@@ -46,6 +46,10 @@ module Corvid
     UNSENT_STATUSES = %w[draft error].freeze
     SENT_STATUSES = %w[submitted accepted rejected paid denied appealed].freeze
     SENT_MARKER_MESSAGE = "must be set with submit! or mark_submitted!"
+    # record_status_poll! accepts only these keys. Status may be absent.
+    # check_status! does not use this list; it calls save_status_poll!.
+    STATUS_POLL_KEYS = %i[status last_checked_at paid_amount_cents adjustment_amount_cents paid_date].freeze
+    STATUS_POLL_STATUSES = %w[accepted rejected denied paid].freeze
 
     # Raised by #submit! when this claim bills a PRC referral that has not been
     # authorized. PRC authorizes before care is purchased, so billing an
@@ -278,12 +282,15 @@ module Corvid
       result
     end
 
-    # One save for a clearinghouse status poll. Same private writer as
-    # #check_status!, so the PRC submission gate is unchanged: a poll may
-    # record status only when the claim was already sent, and a plain save
-    # stays on the gate.
+    # One save for a clearinghouse status poll. Only status,
+    # last_checked_at, paid_amount_cents, adjustment_amount_cents, and
+    # paid_date are accepted. Status, when present, must be accepted,
+    # rejected, denied, or paid. Anything else raises ArgumentError before
+    # a write. Same private writer as #check_status!, so the PRC submission
+    # gate is unchanged: a poll may record status only when the claim was
+    # already sent, and a plain save stays on the gate.
     def record_status_poll!(attributes)
-      save_status_poll!(attributes)
+      save_status_poll!(permitted_status_poll_attributes(attributes))
     end
 
     # All four operands share a single row's currency, so Money
@@ -324,9 +331,30 @@ module Corvid
       errors.add(:status, "must be submitted with submit! or mark_submitted!")
     end
 
+    def permitted_status_poll_attributes(attributes)
+      attrs = attributes.symbolize_keys
+      reject_unknown_status_poll_keys!(attrs)
+      reject_unpollable_status!(attrs)
+      attrs
+    end
+
+    def reject_unknown_status_poll_keys!(attrs)
+      return if (attrs.keys - STATUS_POLL_KEYS).empty?
+
+      raise ArgumentError, "unknown status poll attribute"
+    end
+
+    def reject_unpollable_status!(attrs)
+      return unless attrs.key?(:status)
+      return if STATUS_POLL_STATUSES.include?(attrs[:status])
+
+      raise ArgumentError, "status is not a poll result"
+    end
+
     # A poll may record any valid status, including "submitted", once the
     # claim was actually sent. It does not write the sent markers, and a
-    # plain save stays on the submission gate.
+    # plain save stays on the submission gate. record_status_poll! checks
+    # its own allow-list before it calls this writer.
     def save_status_poll!(attributes)
       @recording_status_poll = true
       update!(attributes)
