@@ -77,8 +77,10 @@ before choosing a path; never route broker traffic across an untrusted network u
 connection opens, and that the broker answers its connect handshake. It is read-only: it
 sends the connect frame and, only after the broker accepts it, the protocol's disconnect
 frame (CIA action `D`, XWB `#BYE#`), so the broker frees the connection at once instead of
-holding a dead session that delays the next one. It never signs on, never calls any other
-RPC and never writes. It takes no credentials and reads no environment variables.
+holding a dead session that delays the next one. The CIA disconnect names session 0, which
+the broker's logout skips, so it cannot end anyone else's session. The tool never signs on,
+never calls any other RPC and changes no data on the broker. It takes no credentials and
+reads no environment variables.
 
 ```sh
 bin/corvid_check_rpms --host <SITE: broker host> --port <SITE: port> --protocol cia
