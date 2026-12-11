@@ -15,7 +15,7 @@ class CorvidCheckRpmsTest < Minitest::Test
   CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x010\x7f".b.freeze
   CIA_DISCONNECT_UID_ONE = "\x03UID\x00\x011".b
   XWB_DISCONNECT = (
-    "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
+    "[XWB]10304" + "\x05" + "#BYE#" + "\x04"
   ).b.freeze
 
   XWB_CONNECT_127 = (
@@ -277,6 +277,27 @@ class CorvidCheckRpmsTest < Minitest::Test
       out = combined(stdout, stderr)
       assert_equal 64, status.exitstatus, "args #{args.inspect}: #{out}"
       assert_match(/FAIL usage:/, out, "args #{args.inspect}")
+    end
+
+    server = TCPServer.new("127.0.0.1", 0)
+    closed_port = server.addr[1]
+    server.close
+
+    completion_cases = [
+      [ "--host", "127.0.0.1", "--port", closed_port.to_s, "--protocol", "cia",
+        "--*-completion-bash=--p" ],
+      [ "--*-completion-zsh" ],
+      [ "--*-completion-bash=--h" ]
+    ]
+    completion_cases.each do |args|
+      stdout, stderr, status = run_tool(*args)
+      out = combined(stdout, stderr)
+      assert_equal 64, status.exitstatus, "args #{args.inspect}: #{out}"
+      assert_match(/FAIL usage:/, out, "args #{args.inspect}")
+      out.each_line do |line|
+        refute line.start_with?("dns "), "completion usage must not connect (dns): #{line.inspect}"
+        refute line.start_with?("tcp "), "completion usage must not connect (tcp): #{line.inspect}"
+      end
     end
   end
 
@@ -670,6 +691,8 @@ class CorvidCheckRpmsTest < Minitest::Test
 
     assert status.success?
     assert_equal XWB_DISCONNECT, recorded[:after]
+    refute recorded[:after].start_with?("[XWB]11302"),
+           "disconnect must be a command chunk, not an RPC chunk"
     refute_includes recorded[:frame], "XUS"
     refute_includes recorded[:frame] + recorded[:after], "AUTH"
   end
