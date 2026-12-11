@@ -2,17 +2,24 @@
 
 module Corvid
   # Maps RPMS PRC facility codes (e.g., "SEA") to ZIP and Medicare locality
-  # so PrcOverpaymentAnalyzer can apply the correct GPCI/wage-index adjustments.
+  # so PrcOverpaymentAnalyzer can apply the PFS GPCI for that locality.
   #
   # Hosts can register custom mappings from an initializer to cover their
   # local PRC facility codes.
   #
   # `.cbsa_for` resolves a facility ZIP to a CMS wage area from
   # ZipCbsaCrosswalk, one indexed query per call. With no row for that
-  # fiscal year it returns nil, and institutional pricing stays on the
-  # NATIONAL wage index.
+  # fiscal year it returns nil. The analyzer records that CBSA on OPPS
+  # and ASC results and prices those claims at the NATIONAL wage row.
+  # Applying a CBSA wage index waits on the labor-related share: the
+  # providers multiply the whole payment by the wage index. IPPS stays
+  # on NATIONAL either way (#372).
   module PrcFacilityDictionary
     Entry = Struct.new(:code, :name, :city, :state, :zip, :locality, keyword_init: true)
+
+    # "#####" or "#####-####". Shared with the analyzer so the ZIP gate
+    # is not copied. `cbsa_for` behaviour is unchanged.
+    WELL_FORMED_ZIP = /\A[0-9]{5}(?:-[0-9]{4})?\z/
 
     DEFAULTS = [
       # CMS locality 02 = Seattle metro (King, Pierce, Snohomish counties).
@@ -46,6 +53,11 @@ module Corvid
         ensure_loaded
       end
 
+      # True when `zip` is a String of "#####" or "#####-####".
+      def well_formed_zip?(zip)
+        zip.is_a?(String) && zip.match?(WELL_FORMED_ZIP)
+      end
+
       # CMS wage area for a facility ZIP in the federal fiscal year of
       # `on` (FY starts October 1; omitted `on` is Date.current).
       # Accepts "#####" or "#####-####". Anything else, or a year with
@@ -61,7 +73,7 @@ module Corvid
       private
 
       def normalized_zip(zip)
-        return unless zip.is_a?(String) && zip.match?(/\A[0-9]{5}(?:-[0-9]{4})?\z/)
+        return unless well_formed_zip?(zip)
 
         zip[0, 5]
       end
