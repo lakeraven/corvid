@@ -466,7 +466,8 @@ module Corvid
       return unless attrs.key?(:paid_date)
 
       value = attrs[:paid_date]
-      return if value.nil? || value.instance_of?(Date)
+      # DateTime subclasses Date. Module#=== ignores an override of is_a?.
+      return if value.nil? || (Date === value && !(DateTime === value))
 
       raise ArgumentError, "paid_date must be a Date"
     end
@@ -511,8 +512,9 @@ module Corvid
       end
     end
 
+    # The stored value is the receiver, so this calls stored.==.
     def reject_changed_remittance_field!(passed, stored)
-      return if passed == stored
+      return if stored == passed
 
       raise ArgumentError, "status poll cannot change a stored remittance"
     end
