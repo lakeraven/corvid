@@ -46,6 +46,96 @@ class Corvid::PermissionsTest < Minitest::Test
     end
   end
 
+  class LoadErrorCorvidUser
+    def corvid_can?(_capability)
+      raise LoadError, "synthetic-secret-detail"
+    end
+  end
+
+  class SyntaxErrorCorvidUser
+    def corvid_can?(_capability)
+      raise SyntaxError, "synthetic-secret-detail"
+    end
+  end
+
+  class ScriptErrorCorvidUser
+    def corvid_can?(_capability)
+      raise ScriptError, "synthetic-secret-detail"
+    end
+  end
+
+  class RespondToRaisesLoadErrorUser
+    def respond_to?(*)
+      raise LoadError, "synthetic-secret-detail"
+    end
+
+    def corvid_can?(_capability)
+      true
+    end
+  end
+
+  class CapabilityEqualityLiar
+    def initialize(target)
+      @target = target
+    end
+
+    def hash
+      @target.hash
+    end
+
+    def eql?(other)
+      @target.eql?(other) || other.eql?(@target)
+    end
+
+    def ==(other)
+      @target == other || other == @target
+    end
+  end
+
+  class MutableStringSubclass < String
+    def dup
+      self
+    end
+
+    def freeze
+      self
+    end
+  end
+
+  class IntegerDuzLiar
+    def is_a?(klass)
+      klass == Integer
+    end
+
+    def positive?
+      true
+    end
+  end
+
+  class StringDuzSubclass < String
+    def initialize
+      super("5001")
+    end
+  end
+
+  class SymbolKeyLiar
+    def is_a?(klass)
+      klass == Symbol
+    end
+
+    def name
+      "synthetic-leak-payload"
+    end
+
+    def to_s
+      "synthetic-leak-payload"
+    end
+
+    def inspect
+      "synthetic-leak-payload"
+    end
+  end
+
   class BasicObjectCorvidUser < BasicObject
     def corvid_can?(_capability)
       true
@@ -508,6 +598,101 @@ class Corvid::PermissionsTest < Minitest::Test
     Corvid::Permissions::CAPABILITIES.each do |cap|
       refute Corvid::Permissions.permitted?(user, cap), "expected deny for #{cap}"
     end
+  end
+
+  def test_decide_corvid_can_raises_load_error_returns_check_failed_without_leaking_message
+    decision = Corvid::Permissions.decide(LoadErrorCorvidUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+  end
+
+  def test_decide_corvid_can_raises_syntax_error_returns_check_failed_without_leaking_message
+    decision = Corvid::Permissions.decide(SyntaxErrorCorvidUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+  end
+
+  def test_decide_corvid_can_raises_script_error_returns_check_failed_without_leaking_message
+    decision = Corvid::Permissions.decide(ScriptErrorCorvidUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+  end
+
+  def test_decide_respond_to_raises_load_error_returns_check_failed_without_leaking_message
+    decision = Corvid::Permissions.decide(RespondToRaisesLoadErrorUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+  end
+
+  def test_decide_vista_user_has_key_raises_load_error_returns_check_failed_without_leaking_message
+    host = VistaHostUser.new(duz: "5001", has_key_results: {})
+    def host.has_key?(_key)
+      raise LoadError, "synthetic-secret-detail"
+    end
+    adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
+    decision = Corvid::Permissions.decide(adapter, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute_includes decision.inspect, "synthetic-secret-detail"
+  end
+
+  def test_vista_user_corvid_can_rejects_capability_equality_liar_without_has_key
+    host = VistaHostUser.new(duz: "5001", has_key_results: { "REF KEY" => true })
+    adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
+    liar = CapabilityEqualityLiar.new(:approve_referral)
+
+    refute Corvid::Permissions::CAPABILITIES.include?(liar)
+    assert_equal false, adapter.corvid_can?(liar)
+    assert_empty host.has_key_calls
+  end
+
+  def test_vista_user_new_rejects_string_subclass_key_name_that_cannot_be_frozen_copy
+    host = VistaHostUser.new(duz: "5001", has_key_results: {})
+    bad_name = MutableStringSubclass.new("REF KEY")
+
+    assert_raises(ArgumentError) do
+      Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: bad_name })
+    end
+  end
+
+  def test_vista_user_corvid_can_nil_when_duz_integer_liar_not_real_integer
+    host = VistaHostUser.new(duz: IntegerDuzLiar.new, has_key_results: { "REF KEY" => true })
+    adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
+
+    assert_nil adapter.corvid_can?(:approve_referral)
+    assert_empty host.has_key_calls
+  end
+
+  def test_vista_user_corvid_can_nil_when_duz_is_string_subclass
+    host = VistaHostUser.new(duz: StringDuzSubclass.new, has_key_results: { "REF KEY" => true })
+    adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
+
+    assert_nil adapter.corvid_can?(:approve_referral)
+    assert_empty host.has_key_calls
+  end
+
+  def test_vista_user_unknown_capability_symbol_liar_raises_argument_error_without_leaking_payload
+    host = VistaHostUser.new(duz: "5001", has_key_results: {})
+    leaky_key = SymbolKeyLiar.new
+
+    refute Corvid::Permissions::CAPABILITIES.include?(leaky_key)
+    error = assert_raises(ArgumentError) do
+      Corvid::Permissions::VistaUser.new(host, security_keys: { leaky_key => "KEY" })
+    end
+    refute_includes error.message, "synthetic-leak-payload"
   end
 
   def test_guard_no_duz_or_has_key_outside_vista_user_adapter
