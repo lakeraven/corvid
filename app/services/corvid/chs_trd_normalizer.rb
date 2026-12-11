@@ -20,11 +20,29 @@ module Corvid
   # `normalize` accepts a String of CSV text, an IO (responds to `read`),
   # or a Pathname (read in binary). A leading UTF-8 BOM is stripped. Input
   # is processed physical line by physical line: split on "\n", then one
-  # trailing "\r" removed. Each line is parsed on its own with
-  # CSV.parse_line, so one malformed line is rejected with its physical
-  # line number and later lines still run. A quoted field spanning two
-  # physical lines is rejected; that fail-closed behavior is intended. A
-  # line that is not valid UTF-8 is rejected with reason "invalid encoding".
+  # trailing "\r" removed from each piece, including a final line that was
+  # not terminated by "\n".
+  #
+  # Each line is then checked, in order, before it can be skipped or
+  # become the header. A line that is not valid UTF-8 is rejected with
+  # reason "invalid encoding". A line that still contains "\r" is rejected
+  # with reason "embedded carriage return"; it is not classified as a
+  # banner or a blank, and it cannot become the header. A file separated
+  # only by carriage returns is one such line, so it has no header and
+  # raises the fixed no-header ArgumentError. A line containing a character
+  # in "\x00"-"\x08", "\x0B", "\x0E"-"\x1F", or DEL ("\x7F") is rejected
+  # with reason "control character in line". Tab and LF are not those
+  # controls; CR uses the carriage-return reason. A leading run of form
+  # feeds is not a control character and is removed for blank and banner
+  # classification only (a form feed left on the first field is removed
+  # when that cell is stripped). A form feed anywhere else in the line is
+  # rejected with the same control-character reason. These checks run
+  # before banner or blank classification and before header detection.
+  #
+  # Each remaining line is parsed on its own with CSV.parse_line, so one
+  # malformed line is rejected with its physical line number and later
+  # lines still run. A quoted field spanning two physical lines is
+  # rejected; that fail-closed behavior is intended.
   #
   # `line` is the 1-indexed physical line, and the header counts.
   #
@@ -32,32 +50,56 @@ module Corvid
   #   skipped: [{ line:, kind: }] with kind :blank, :banner, :header, or :totals
   #   rejects: [{ line:, reason: }]
   #
-  # Classification, after leading form feeds are removed for classification
-  # only: blank; banner ("press return/enter to continue", or a line with no
-  # comma that matches PAGE n); the first remaining line as the header; a
-  # repeated header; a line with no comma; a field-count mismatch; a totals
-  # line; otherwise a data row.
+  # Classification, after a leading run of form feeds is removed for
+  # classification only: blank; banner (a line with no comma that matches
+  # "press return/enter to continue", or a line with no comma that matches
+  # PAGE n); the first remaining line as the header; a repeated header; a
+  # line with no comma; a field-count mismatch; a totals line; otherwise a
+  # data row. A line that contains a comma is never a banner. It falls
+  # through to CSV parsing and normal validation, even when a field
+  # contains the press-return text.
+  #
+  # Every cell is read after stripping leading and trailing Unicode
+  # whitespace and Unicode format characters
+  # (`/\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/`). A value empty after
+  # that strip is missing. The strip applies to required fields, optional
+  # fields, totals blank checks, repeated-header comparison, and header
+  # names.
   #
   # Data rows fail closed. A reason names the field, never the value.
-  # document_number and vendor_name are required strings. procedure_code is
-  # stripped, upcased, and must be five alphanumeric characters.
-  # service_date must be a real calendar date in the literal YYYY-MM-DD
-  # shape. paid_amount is required and becomes an integer number of cents
-  # computed without Float and without BigDecimal rounding; the row carries
-  # paid_amount_cents and paid_amount = BigDecimal(cents) / 100.
+  # document_number and vendor_name are required strings. procedure_code
+  # is stripped, must match `/\A[0-9A-Za-z]{5}\z/`, and only then is
+  # upcased with `upcase(:ascii)`. service_date must be a real calendar
+  # date in the literal YYYY-MM-DD shape. paid_amount is required and
+  # becomes an integer number of cents computed without Float and without
+  # BigDecimal rounding; the row carries paid_amount_cents and
+  # paid_amount = BigDecimal(cents) / 100. The accepted shape is
+  # `/\A\$?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/`, so a
+  # thousands-grouped amount must start with a non-zero group.
   # patient_dfn, when the column is present and non-blank, must be digits.
   # Other optional columns are stripped pass-through (blank or absent is
   # nil). Columns are looked up by stripped header name, not by position.
   #
   # A header that omits a required column raises ArgumentError naming only
-  # the missing column names. Input with no header line raises ArgumentError
-  # with a fixed message. Nothing from the input is placed in a reject
-  # reason, an exception message, or a log line. This normalizer does not log.
+  # the missing column names. Duplicate header names after the strip raise
+  # ArgumentError. The message is "duplicate header column: <names>" when
+  # at least one duplicated name is a required or optional column, and
+  # `<names>` lists only those known names. When none of the duplicated
+  # names is a known column, the message is exactly "duplicate header
+  # column". Input with no header line raises ArgumentError with a fixed
+  # message. Nothing from the input is placed in a reject reason, an
+  # exception message, or a log line. This normalizer does not log.
   #
   # Required columns: document_number, vendor_name, procedure_code,
   # service_date, paid_amount.
   # Optional columns: patient_dfn, place_of_service, modifiers, drg, apc,
   # facility_zip.
+  #
+  # A totals line is one whose first stripped cell matches GRAND TOTAL,
+  # SUBTOTAL, or TOTAL. It is skipped (`:totals`) only when every cell
+  # other than the first and the paid_amount column is blank after the
+  # strip. Otherwise it is rejected with reason "totals line carries row
+  # data".
   module ChsTrdNormalizer
     REQUIRED_COLUMNS = %w[
       document_number vendor_name procedure_code service_date paid_amount
@@ -67,24 +109,29 @@ module Corvid
       patient_dfn place_of_service modifiers drg apc facility_zip
     ].freeze
 
-    PASS_THROUGH_COLUMNS = (OPTIONAL_COLUMNS - %w[patient_dfn]).freeze
+    KNOWN_COLUMNS = (REQUIRED_COLUMNS + OPTIONAL_COLUMNS).freeze
 
-    TOTALS_VALUE_COLUMNS = %w[vendor_name procedure_code service_date].freeze
+    PASS_THROUGH_COLUMNS = (OPTIONAL_COLUMNS - %w[patient_dfn]).freeze
 
     BOM = "\xEF\xBB\xBF".b
     NEWLINE = "\n".b
     CARRIAGE_RETURN = "\r".b
 
     NO_HEADER_MESSAGE = "CHS TRD CSV has no header row"
+    DUPLICATE_HEADER_MESSAGE = "duplicate header column"
 
     PRESS_CONTINUE_PATTERN = /press (return|enter) to continue/i
     PAGE_BANNER_PATTERN = /\bPAGE\s+\d+\b/i
     TOTALS_PATTERN = /\A(GRAND\s+TOTAL|SUBTOTAL|TOTAL)\b/i
-    PROCEDURE_CODE_PATTERN = /\A[0-9A-Z]{5}\z/
+    PROCEDURE_CODE_PATTERN = /\A[0-9A-Za-z]{5}\z/
     SERVICE_DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
     PATIENT_DFN_PATTERN = /\A\d+\z/
-    PAID_AMOUNT_PATTERN = /\A\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
+    PAID_AMOUNT_PATTERN = /\A\$?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
     BLANK_LINE_PATTERN = /\A\s*\z/
+    CELL_EDGE_PATTERN = /\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/
+    # Used after the leading form-feed run is removed, so a remaining form
+    # feed matches. Tab, LF, and CR do not.
+    CONTROL_CHARACTER_PATTERN = /[\x00-\x08\x0B\f\x0E-\x1F\x7F]/
 
     def self.normalize(input)
       state = fresh_state
@@ -129,6 +176,8 @@ module Corvid
 
     def self.dispatch_line(state, line_number, text)
       return reject_line(state, line_number, "invalid encoding") if text == :invalid_encoding
+      return reject_line(state, line_number, "embedded carriage return") if text.include?("\r")
+      return reject_line(state, line_number, "control character in line") if control_character?(text)
 
       kind = preamble_kind(text)
       return skip_line(state, line_number, kind) if kind
@@ -140,8 +189,18 @@ module Corvid
     end
     private_class_method :dispatch_line
 
+    def self.control_character?(text)
+      without_leading_form_feeds(text).match?(CONTROL_CHARACTER_PATTERN)
+    end
+    private_class_method :control_character?
+
+    def self.without_leading_form_feeds(text)
+      text.sub(/\A\f+/, "")
+    end
+    private_class_method :without_leading_form_feeds
+
     def self.preamble_kind(text)
-      body = text.sub(/\A\f+/, "")
+      body = without_leading_form_feeds(text)
       return :blank if body.match?(BLANK_LINE_PATTERN)
       return :banner if banner?(body)
 
@@ -150,8 +209,9 @@ module Corvid
     private_class_method :preamble_kind
 
     def self.banner?(text)
-      text.match?(PRESS_CONTINUE_PATTERN) ||
-        (!text.include?(",") && text.match?(PAGE_BANNER_PATTERN))
+      return false if text.include?(",")
+
+      text.match?(PRESS_CONTINUE_PATTERN) || text.match?(PAGE_BANNER_PATTERN)
     end
     private_class_method :banner?
 
@@ -170,7 +230,10 @@ module Corvid
     private_class_method :route_parsed_line
 
     def self.take_header(state, cells)
-      names = cells.map { |cell| cell.to_s.strip }
+      names = cells.map { |cell| cell_text(cell) }
+      duplicated = duplicated_header_names(names)
+      raise ArgumentError, duplicate_header_message(duplicated) if duplicated.any?
+
       missing = REQUIRED_COLUMNS - names
       raise ArgumentError, missing_columns_message(missing) if missing.any?
 
@@ -179,6 +242,21 @@ module Corvid
       state[:columns] = index_columns(names)
     end
     private_class_method :take_header
+
+    def self.duplicated_header_names(names)
+      counts = names.tally
+      names.uniq.select { |name| counts[name] > 1 }
+    end
+    private_class_method :duplicated_header_names
+
+    # `duplicated` may contain header text. Only KNOWN_COLUMNS are interpolated.
+    def self.duplicate_header_message(duplicated)
+      known = duplicated.select { |name| KNOWN_COLUMNS.include?(name) }
+      return DUPLICATE_HEADER_MESSAGE if known.empty?
+
+      "#{DUPLICATE_HEADER_MESSAGE}: #{known.join(', ')}"
+    end
+    private_class_method :duplicate_header_message
 
     # `missing` is a subset of REQUIRED_COLUMNS, never header cells.
     def self.missing_columns_message(missing)
@@ -194,7 +272,7 @@ module Corvid
     private_class_method :index_columns
 
     def self.classify_record(state, line_number, text, cells)
-      body = text.sub(/\A\f+/, "")
+      body = without_leading_form_feeds(text)
       if repeated_header?(state, cells)
         skip_line(state, line_number, :header)
       elsif !body.include?(",")
@@ -210,12 +288,12 @@ module Corvid
     private_class_method :classify_record
 
     def self.repeated_header?(state, cells)
-      cells.map { |cell| cell.to_s.strip.downcase } == state[:header_key]
+      cells.map { |cell| cell_text(cell).downcase } == state[:header_key]
     end
     private_class_method :repeated_header?
 
     def self.totals_line?(cells)
-      cells[0].to_s.strip.match?(TOTALS_PATTERN)
+      cell_text(cells[0]).match?(TOTALS_PATTERN)
     end
     private_class_method :totals_line?
 
@@ -229,7 +307,10 @@ module Corvid
     private_class_method :classify_totals
 
     def self.totals_blank?(columns, cells)
-      TOTALS_VALUE_COLUMNS.all? { |name| present_string(columns, cells, name).nil? }
+      paid_index = columns["paid_amount"]
+      cells.each_with_index.all? do |cell, index|
+        index.zero? || index == paid_index || cell_text(cell).empty?
+      end
     end
     private_class_method :totals_blank?
 
@@ -255,20 +336,25 @@ module Corvid
     end
     private_class_method :row_rejection_reason
 
+    def self.cell_text(cell)
+      cell.to_s.gsub(CELL_EDGE_PATTERN, "")
+    end
+    private_class_method :cell_text
+
     def self.present_string(columns, cells, name)
       index = columns[name]
       return nil if index.nil?
 
-      value = cells[index].to_s.strip
+      value = cell_text(cells[index])
       value.empty? ? nil : value
     end
     private_class_method :present_string
 
     def self.procedure_code(columns, cells)
-      code = present_string(columns, cells, "procedure_code")&.upcase
+      code = present_string(columns, cells, "procedure_code")
       return nil if code.nil? || !code.match?(PROCEDURE_CODE_PATTERN)
 
-      code
+      code.upcase(:ascii)
     end
     private_class_method :procedure_code
 
