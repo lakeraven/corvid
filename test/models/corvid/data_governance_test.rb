@@ -19,19 +19,25 @@ module Corvid
       end
     end
 
+    test "building a record without tenant context raises" do
+      assert_raises(Corvid::MissingTenantContextError) { DataGovernance.new }
+    end
+
     test "sovereignty framework and deidentification vocabularies" do
       assert_equal %w[ocap tribal_irb ihs_standard], DataGovernance::SOVEREIGNTY_FRAMEWORKS
       assert_equal %w[expert_determination], DataGovernance::DEIDENTIFICATION_METHODS
     end
 
     test "new record has all five metadata attributes nil and never safe_harbor as deidentification" do
-      row = DataGovernance.new
-      assert_nil row.governing_authority
-      assert_nil row.governance_agreement_reference
-      assert_nil row.sovereignty_framework
-      assert_nil row.deidentification_method
-      assert_nil row.resolution_reference
-      refute_equal "safe_harbor", row.deidentification_method
+      with_tenant(TENANT) do
+        row = DataGovernance.new
+        assert_nil row.governing_authority
+        assert_nil row.governance_agreement_reference
+        assert_nil row.sovereignty_framework
+        assert_nil row.deidentification_method
+        assert_nil row.resolution_reference
+        refute_equal "safe_harbor", row.deidentification_method
+      end
     end
 
     test "setting one metadata field does not populate the others" do
