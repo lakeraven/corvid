@@ -3,8 +3,11 @@
 module Corvid
   module PolicyTemplates
     # A quoted eCFR passage, or a placeholder a site still has to fill.
-    # `digest` is the SHA-256 hex of `text`, or nil when `text` is nil.
-    # `retrieved_on` is an ISO date string; a YAML Date is stored as `iso8601`.
+    # `text` and each CFR section are stored with leading and trailing Unicode
+    # whitespace and zero-width characters removed. `digest` is the SHA-256 hex
+    # of that stored text, or nil when `text` is nil. Rendering uses the stored
+    # text with no second strip. `retrieved_on` is an ISO date string; a YAML
+    # Date is stored as `iso8601`.
     class CitationBlock
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
 
@@ -16,7 +19,7 @@ module Corvid
         end
 
         text = data["text"]
-        text = nil unless text.is_a?(String)
+        text = text.is_a?(String) ? PolicyTemplates.strip_text(text) : nil
         note = data["note"]
         note = nil unless note.is_a?(String)
         new(
@@ -48,7 +51,7 @@ module Corvid
       # missing, blank, or not a real calendar date stays a placeholder.
       def placeholder?
         return true unless status == "filled"
-        return true unless text.is_a?(String) && !text.strip.empty?
+        return true unless text.is_a?(String) && !PolicyTemplates.blank_text?(text)
         return true unless sections_filled?
         return true unless retrieved_on_iso?
 
@@ -62,7 +65,9 @@ module Corvid
           return [].freeze unless value.is_a?(Array)
 
           value.map { |section|
-            section.is_a?(String) ? PolicyTemplates.freeze_string(section) : section
+            next section unless section.is_a?(String)
+
+            PolicyTemplates.freeze_string(PolicyTemplates.strip_text(section))
           }.freeze
         end
 
@@ -79,7 +84,7 @@ module Corvid
       def sections_filled?
         cfr_sections.is_a?(Array) &&
           !cfr_sections.empty? &&
-          cfr_sections.all? { |section| section.is_a?(String) && !section.strip.empty? }
+          cfr_sections.all? { |section| section.is_a?(String) && !PolicyTemplates.blank_text?(section) }
       end
 
       def retrieved_on_iso?

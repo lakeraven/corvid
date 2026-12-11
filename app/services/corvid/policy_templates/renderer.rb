@@ -2,7 +2,8 @@
 
 module Corvid
   module PolicyTemplates
-    # Fail closed, in order: tenant, template key, citation placeholder, fields.
+    # Fail closed, in order: tenant, template key (an invalid override raises
+    # InvalidTemplateError), citation placeholder, fields, then rendered_at.
     # TenantContext is never read. Substitution is a single gsub pass.
     class Renderer
       def initialize(library:)
@@ -14,8 +15,10 @@ module Corvid
         template = resolve_template(tenant, key)
         citation = resolve_citation(tenant, template.citation_block_key)
         refuse_placeholder!(template, citation)
+        values = format_fields(template.required_fields, fields)
+        require_rendered_at!(rendered_at)
         RenderedLetter.new(
-          text: substitute(template.body, citation, format_fields(template.required_fields, fields)),
+          text: substitute(template.body, citation, values),
           audit: audit_record(tenant, template, citation, rendered_at)
         )
       end
@@ -23,7 +26,13 @@ module Corvid
       private
 
       def require_tenant!(tenant)
-        raise MissingTenantContextError, "tenant is required" if tenant.to_s.strip.empty?
+        raise MissingTenantContextError, "tenant is required" if PolicyTemplates.blank_text?(tenant.to_s)
+      end
+
+      def require_rendered_at!(rendered_at)
+        return if rendered_at.respond_to?(:utc) && rendered_at.respond_to?(:iso8601)
+
+        raise ArgumentError, "rendered_at must respond to utc and iso8601"
       end
 
       def resolve_template(tenant, key)
@@ -82,7 +91,7 @@ module Corvid
       end
 
       def blank_field?(value)
-        value.nil? || (value.is_a?(String) && value.strip.empty?)
+        PolicyTemplates.blank_text?(value)
       end
 
       def format_field(name, value)
@@ -104,23 +113,28 @@ module Corvid
 
       def render_citation(citation)
         sections = citation.cfr_sections.join("\n")
-        "#{sections}\n\n#{citation.text.strip}\nSource: eCFR, retrieved #{citation.retrieved_on}"
+        "#{sections}\n\n#{citation.text}\nSource: eCFR, retrieved #{citation.retrieved_on}"
       end
 
       def audit_record(tenant, template, citation, rendered_at)
         {
-          "tenant" => tenant.to_s,
-          "template_key" => template.key,
+          "tenant" => tenant.to_s.dup.freeze,
+          "template_key" => template.key.dup.freeze,
           "template_version" => template.version,
-          "template_source" => template.source,
-          "template_digest" => template.digest,
-          "citation_block_key" => citation.key,
+          "template_source" => template.source.dup.freeze,
+          "template_digest" => template.digest.dup.freeze,
+          "citation_block_key" => citation.key.dup.freeze,
           "citation_block_version" => citation.version,
-          "citation_block_source" => citation.source,
-          "citation_block_digest" => citation.digest,
-          "cfr_sections" => citation.cfr_sections.dup.freeze,
-          "rendered_at" => rendered_at.utc.iso8601
+          "citation_block_source" => citation.source.dup.freeze,
+          "citation_block_digest" => citation.digest.dup.freeze,
+          "citation_block_retrieved_on" => citation.retrieved_on.dup.freeze,
+          "cfr_sections" => frozen_strings(citation.cfr_sections),
+          "rendered_at" => rendered_at.utc.iso8601.dup.freeze
         }.freeze
+      end
+
+      def frozen_strings(values)
+        values.map { |value| value.dup.freeze }.freeze
       end
     end
   end

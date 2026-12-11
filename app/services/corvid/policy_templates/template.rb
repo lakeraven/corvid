@@ -71,6 +71,7 @@ module Corvid
         end
 
         def validate_tokens!(key, version, body, fields)
+          reject_malformed_tokens!(key, version, body)
           tokens = body.scan(TOKEN_RE).flatten
           if tokens.count("citation_block") != 1
             raise InvalidTemplateError,
@@ -85,6 +86,15 @@ module Corvid
 
           raise InvalidTemplateError,
             "template #{key} version #{version} required_fields do not match body tokens"
+        end
+
+        # Well-formed tokens are {{\w+}}. Any other {{ or }} is rejected.
+        def reject_malformed_tokens!(key, version, body)
+          remainder = body.gsub(TOKEN_RE, "")
+          return unless remainder.include?("{{") || remainder.include?("}}")
+
+          raise InvalidTemplateError,
+            "template #{key} version #{version} contains a malformed placeholder"
         end
       end
     end

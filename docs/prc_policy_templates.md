@@ -29,6 +29,12 @@ the following:
 - `cfr_sections` is a non-empty list of non-blank strings
 - `retrieved_on` is a real `YYYY-MM-DD` calendar date
 
+A value is blank when it is nil, or a string made only of Unicode whitespace
+or zero-width characters. That includes no-break spaces and U+200B, U+200C,
+U+200D, U+2060, and U+FEFF. The same rule applies to each CFR section, to
+each required field value, and to the tenant after `to_s`. `blank?` alone
+misses the zero-width characters.
+
 Anything else is still a placeholder. `Corvid::PolicyTemplates.render` then
 raises `Corvid::PolicyTemplates::UnfilledPlaceholderError` and returns no
 letter text. The message names the template key and the citation block key.
@@ -36,11 +42,23 @@ letter text. The message names the template key and the citation block key.
 Quote the eCFR. Do not paraphrase it, and do not put a guessed section number
 into the shipped library.
 
-Checks run in this order: a blank tenant (`Corvid::MissingTenantContextError`,
-never taken from `Corvid::TenantContext`), an unknown template key
-(`UnknownTemplateError`), a placeholder or unknown citation block, then the
-fields. A missing, nil, or blank required field raises `MissingFieldError`
-and names every missing field. The message does not include the value.
+Checks run in this order. A blank tenant raises
+`Corvid::MissingTenantContextError`. The tenant is never taken from
+`Corvid::TenantContext`. An unknown template key raises
+`UnknownTemplateError`. A tenant template override is validated there, and
+an invalid override raises `InvalidTemplateError` before a letter is
+rendered: a version that is not an integer >= 1, a `{{` or `}}` left after
+every well-formed `{{word}}` token is removed, or required fields that do
+not match the body. An unknown citation block raises
+`UnknownCitationBlockError`. A citation override with an invalid version
+raises `InvalidTemplateError`. A placeholder citation raises
+`UnfilledPlaceholderError`. Then the fields. An unknown field, or a value
+that is not a String or Date, raises `ArgumentError`. A missing, nil, or
+blank required field raises `MissingFieldError` and names every missing
+field. The message does not include the value. `rendered_at` must respond
+to `utc` and `iso8601` (`Time`, `ActiveSupport::TimeWithZone`, or
+`DateTime`). `nil`, or anything else, raises `ArgumentError` before the
+letter text is built.
 
 ## How a site fills a citation block
 
@@ -77,9 +95,14 @@ template. The audit record shows `template_source` `default` and
 `citation_block_source` `tenant_override`.
 
 A template override replaces the body for that key. It supplies `version`
-(an integer >= 1), `body`, `citation_block`, and `required_fields`, with the
-same rules as a shipped template: `{{citation_block}}` exactly once, and the
-other `{{tokens}}` matching `required_fields`. Its source is `tenant_override`.
+(an integer >= 1, or a digit string such as `"3"` with no spaces,
+underscores, or decimal point), `body`, `citation_block`, and
+`required_fields`, with the same rules as a shipped template:
+`{{citation_block}}` exactly once, and the other well-formed `{{word}}`
+tokens matching `required_fields`. After those tokens are removed, a
+remaining `{{` or `}}` is rejected. Shipped templates fail that check at
+load, and override templates fail it at render, both with
+`InvalidTemplateError`. Its source is `tenant_override`.
 
 ## Override, not a fork
 
@@ -95,7 +118,10 @@ config. Rendering it raises `UnknownTemplateError`.
 Add a new version. Do not edit a shipped version in place. Put the new body
 under a new integer key in `versions`, and point `current_version` at it.
 Older versions stay loadable so an audit can name the language that was
-actually rendered. A tenant override carries its own version number.
+actually rendered. A tenant override carries its own version number, chosen
+by the site. The same number can name different text on another site, or on
+the same site at another time. The digests identify the text that was
+rendered. The host must keep its own history of override config.
 
 ## Audit record
 
@@ -104,12 +130,21 @@ is the letter. `audit` is a frozen hash of string keys:
 
 `tenant`, `template_key`, `template_version`, `template_source`,
 `template_digest`, `citation_block_key`, `citation_block_version`,
-`citation_block_source`, `citation_block_digest`, `cfr_sections`,
-`rendered_at`.
+`citation_block_source`, `citation_block_digest`,
+`citation_block_retrieved_on`, `cfr_sections`, `rendered_at`.
 
-Digests are SHA-256 hex of the template body and of the citation text.
-`rendered_at` is the UTC time as an ISO 8601 string. Field values are not
-in the audit; they can identify a patient.
+Digests are SHA-256 hex of the template body and of the citation text. The
+citation text is stored with leading and trailing Unicode whitespace and
+zero-width characters removed, and the digest is over that stored text. The
+letter renders that same stored text, with no second strip. Each CFR section
+string is normalised the same way before the blank check and before
+rendering. `citation_block_retrieved_on` is the citation's `retrieved_on`
+string. `rendered_at` is the UTC time as an ISO 8601 string. Every string in
+the audit is a new frozen copy, and `cfr_sections` is a frozen array of
+frozen strings. Field values are not in the audit; they can identify a
+patient. `RenderedLetter#inspect` and `#to_s` name the template key,
+version, and citation block key, and do not include the letter text or any
+field value.
 
 The host is responsible for persisting the audit record with the letter.
 This slice does not store it.

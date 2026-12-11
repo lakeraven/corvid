@@ -12,6 +12,21 @@ module Corvid
         @audit = audit.freeze
         freeze
       end
+
+      # Names the template and citation only. Letter text and field values stay out.
+      def to_s
+        format(
+          "#<%s template_key=%s template_version=%s citation_block_key=%s>",
+          self.class.name,
+          audit["template_key"],
+          audit["template_version"],
+          audit["citation_block_key"]
+        )
+      end
+
+      def inspect
+        to_s
+      end
     end
   end
 end

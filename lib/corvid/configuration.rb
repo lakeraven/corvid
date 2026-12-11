@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_support/json"
+
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:
   #
