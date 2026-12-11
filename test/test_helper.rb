@@ -43,6 +43,9 @@ def clean_corvid_tables!
   # rather than being cleaned up. features/support/env.rb orders it the same way.
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  if Corvid.const_defined?(:IsdeaaCostEntry, false)
+    Corvid::IsdeaaCostEntry.unscoped.delete_all
+  end
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end

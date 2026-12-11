@@ -52,6 +52,9 @@ def clean_corvid_tables!
   Corvid::CommitteeReview.unscoped.delete_all
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  if Corvid.const_defined?(:IsdeaaCostEntry, false)
+    Corvid::IsdeaaCostEntry.unscoped.delete_all
+  end
   Corvid::PrcOverpaymentAnalysis.unscoped.delete_all
   Corvid::PrcPayment.unscoped.delete_all
   Corvid::PrcObligation.unscoped.delete_all

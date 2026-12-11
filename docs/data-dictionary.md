@@ -484,6 +484,26 @@ CMS IPPS hospital base rate and wage index by federal fiscal year and locality.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | wage_index | numeric(8,4) | no |  | value | Wage index applied with the base rate. |
 
+## corvid_isdeaa_cost_entries
+
+Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. A correction must name an entry of the same tenant and cost type. Rows are tracked and reported only.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | yes |  | value | Cost amount in integer cents; null when the amount is unknown. |
+| corrects_entry_id | bigint | yes |  | identifier | The earlier entry this row corrects, when it is a correction. The database requires the same tenant and cost type; null skips that check. Each entry is corrected at most once. |
+| cost_type | character varying | no |  | code | Which cost is recorded (csc, lease_105l). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the cost applies to. Required for a lease_105l row; optional for csc. |
+| period_end | date | no |  | value | Last day of the cost period, on or after period_start. |
+| period_start | date | no |  | value | First day of the cost period. |
+| program_identifier | character varying | yes |  | identifier | Program the cost applies to. Required for a csc row; optional for lease_105l. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the row. |
+| source_note | character varying | no |  | value | Short citation of where the figure came from. Omitted from period summaries. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
