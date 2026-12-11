@@ -299,20 +299,20 @@ corvid_data_governances:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the record belongs to.
-    facility_identifier: Facility the record belongs to, when set.
+    facility_identifier: Facility the record belongs to. Copied from the case or referral when nil.
     governable_type:
       description: "Record the metadata is about (Corvid::Case, Corvid::PrcReferral)."
       code: true
     governable_id: Id of the case or PRC referral the metadata is about.
-    governing_authority: Governing authority as recorded; null when not recorded.
-    governance_agreement_reference: Governance agreement reference as recorded; null when not recorded.
+    governing_authority_identifier: Opaque host-owned identifier of the governing authority; null when not recorded.
+    governance_agreement_identifier: Opaque host-owned identifier of the governance agreement; null when not recorded.
     sovereignty_framework:
       description: Sovereignty framework as recorded (ocap, tribal_irb, ihs_standard); null when not recorded.
       code: true
     deidentification_method:
       description: Deidentification method as recorded (expert_determination); null when not recorded.
       code: true
-    resolution_reference: Resolution reference as recorded; null when not recorded.
+    resolution_identifier: Opaque host-owned identifier of the resolution; null when not recorded.
     created_at: Row creation time.
     updated_at: Row last-update time.
 

@@ -4,10 +4,17 @@
 # referral. Nil means not recorded. There is no default, a value is never
 # inferred from another field or copied from the case to the referral, and
 # this table is stored only — the engine does not enforce or interpret it.
+# The authority, agreement, and resolution columns are opaque host-owned
+# identifiers.
 class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
   GOVERNABLE_TYPES = %w[Corvid::Case Corvid::PrcReferral].freeze
   SOVEREIGNTY_FRAMEWORKS = %w[ocap tribal_irb ihs_standard].freeze
   DEIDENTIFICATION_METHODS = %w[expert_determination].freeze
+  IDENTIFIER_COLUMNS = %w[
+    governing_authority_identifier
+    governance_agreement_identifier
+    resolution_identifier
+  ].freeze
 
   def change
     create_data_governances_table
@@ -23,11 +30,11 @@ class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
       t.string :facility_identifier
       t.string :governable_type, null: false
       t.bigint :governable_id, null: false
-      t.string :governing_authority
-      t.string :governance_agreement_reference
+      t.string :governing_authority_identifier
+      t.string :governance_agreement_identifier
       t.string :sovereignty_framework
       t.string :deidentification_method
-      t.string :resolution_reference
+      t.string :resolution_identifier
 
       t.timestamps
     end
@@ -51,6 +58,15 @@ class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_data_governances,
       nullable_in_list("deidentification_method", DEIDENTIFICATION_METHODS),
       name: "corvid_data_governances_deidentification_method_check"
+    add_identifier_length_checks
+  end
+
+  def add_identifier_length_checks
+    IDENTIFIER_COLUMNS.each do |column|
+      add_check_constraint :corvid_data_governances,
+        "#{column} IS NULL OR char_length(#{column}) <= 255",
+        name: "corvid_data_governances_#{column}_len"
+    end
   end
 
   def in_list(column, values)

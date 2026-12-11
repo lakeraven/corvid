@@ -13,12 +13,12 @@ module Corvid
 
     include TenantScoped
     include Determinable
+    include DataGoverned
 
     belongs_to :care_team, optional: true, class_name: "Corvid::CareTeam"
     has_many :prc_referrals, dependent: :destroy, class_name: "Corvid::PrcReferral"
     has_many :tasks, as: :taskable, dependent: :destroy, class_name: "Corvid::Task"
     has_many :case_programs, dependent: :destroy, class_name: "Corvid::CaseProgram"
-    has_one :data_governance, as: :governable, dependent: :destroy, class_name: "Corvid::DataGovernance"
 
     enum :status, { active: "active", inactive: "inactive", closed: "closed" }
     LIFECYCLE_STATUSES = %w[intake active_followup closure closed].freeze
