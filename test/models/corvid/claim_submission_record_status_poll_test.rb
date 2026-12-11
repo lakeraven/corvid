@@ -124,10 +124,14 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
 
   def assert_row_unchanged(claim, snapshot)
     claim.reload
-    assert_equal snapshot["status"], claim.status
-    assert_equal snapshot["last_checked_at"], claim.last_checked_at
-    assert_equal snapshot["paid_amount_cents"], claim.paid_amount_cents
-    assert_equal snapshot["adjustment_amount_cents"], claim.adjustment_amount_cents
-    assert_equal snapshot["paid_date"], claim.paid_date
+    assert_same_value snapshot["status"], claim.status
+    assert_same_value snapshot["last_checked_at"], claim.last_checked_at
+    assert_same_value snapshot["paid_amount_cents"], claim.paid_amount_cents
+    assert_same_value snapshot["adjustment_amount_cents"], claim.adjustment_amount_cents
+    assert_same_value snapshot["paid_date"], claim.paid_date
+  end
+
+  def assert_same_value(expected, actual, msg = nil)
+    expected.nil? ? assert_nil(actual, msg) : assert_equal(expected, actual, msg)
   end
 end
