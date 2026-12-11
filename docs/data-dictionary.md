@@ -709,6 +709,28 @@ Append-only external reports of whether a PRC referral's care was delivered; the
 | tenant_identifier | character varying | no |  | identifier | Tenant the report belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_referral_status_syncs
+
+Durable outbox of EHR referral-status syncs; one row per referral and terminal status, written when the transition commits and sent by a job.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| attempts | integer | no |  | value | Remote calls made for this row. This count is the job's retry budget. |
+| chs_approval_status | character varying | no |  | code | CHS approval code sent to the EHR (A, D, or P). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| dead_lettered_at | timestamp(6) without time zone | yes |  | value | When the row stopped retrying. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| idempotency_key | character varying | no |  | value | Deterministic key prc_referral:<id>:chs_status:<target_status>. The unique index is the only guard. |
+| last_error_class | character varying | yes |  | value | Ruby class name of the last failed attempt. Exception messages are not stored. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this sync belongs to. |
+| referral_identifier | character varying | no |  | identifier | Opaque EHR referral token the job updates. |
+| state | character varying | no |  | code | Outbox state (pending, synced, superseded, dead_lettered). |
+| synced_at | timestamp(6) without time zone | yes |  | value | When the adapter returned exactly true. |
+| target_status | character varying | no |  | code | Referral status to publish (authorized, denied, deferred). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_tasks
 
 A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.

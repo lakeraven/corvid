@@ -62,6 +62,8 @@ namespace :demo do
           .where(prc_referral_id: old_case.prc_referrals.select(:id))
           .pluck(:id)
         Corvid::ReferralFulfilmentReport.where(id: report_ids).delete_all if report_ids.any?
+        # Rebuilding a demo tenant is the one legitimate reason to discard them.
+        Corvid::ReferralStatusSync.where(prc_referral_id: old_case.prc_referrals.select(:id)).delete_all
         old_case.destroy!
       end
 
@@ -188,7 +190,10 @@ namespace :demo do
       reservation = nil
       if resources_verified
         reservation = Corvid::BudgetAvailabilityService.reserve_funds_if_available(
-          referral.referral_identifier, referral.estimated_cost
+          referral.referral_identifier,
+          referral.estimated_cost,
+          tenant: referral.tenant_identifier,
+          facility: referral.facility_identifier
         )
         if reservation.success?
           beat("Funds reserved: obligation #{reservation.id} (adapter-side CHS obligation)", real: false)

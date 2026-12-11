@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_support/json"
+
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:
   #
@@ -8,6 +10,12 @@ module Corvid
   #     # https://fhir.vendor.example/r4. Bearer tokens and search next
   #     # links are scoped to that base path.
   #     c.adapter = Corvid::Adapters::FhirAdapter.new(base_url: ENV["FHIR_BASE_URL"])
+  #     # Optional. When unset, Corvid.vault_text_gateway builds a
+  #     # VaultTextGateway that resolves Corvid.adapter on each call.
+  #     # The gateway must be assigned from
+  #     # Rails.application.config.to_prepare { ... } (or omitted for the
+  #     # default), not directly in the initializer. The class lives in
+  #     # app/services and is not loadable there.
   #     c.phi_sanitizer = ->(msg) { PhiSanitizer.redact(msg) }
   #     c.on_provenance = ->(**attrs) { Provenance.create!(**attrs) }
   #     c.fetch_provenance = ->(**attrs) { Provenance.where(**attrs).to_a }
@@ -18,6 +26,7 @@ module Corvid
   #       "2026-10" => secret_store.fetch("corvid/verification-snapshot/2026-10")
   #     }
   #     c.verification_snapshot_key_version = "2026-10"
+  #     c.policy_template_overrides = { "tenant-a" => { "citation_blocks" => {} } }
   #   end
   #
   # Per ADR 0003, phi_sanitizer defaults to fail-safe redact-all so that
@@ -25,7 +34,8 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes.
+  # fields and omit key bytes. Policy template overrides are omitted from
+  # those forms as well.
   class Configuration
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -39,10 +49,13 @@ module Corvid
 
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
+    attr_accessor :vault_text_gateway
+    attr_reader :policy_template_overrides
 
     def initialize
       @adapter = nil
       @edi_adapter = nil
+      @vault_text_gateway = nil
       # Fail-safe redact-all default. Hosts MUST replace this with a real
       # sanitizer for human-readable error messages.
       @phi_sanitizer = ->(_msg) { "[REDACTED]" }
@@ -50,6 +63,7 @@ module Corvid
       @fetch_provenance = ->(**) { [] }
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
+      @policy_template_overrides = {}.freeze
     end
 
     def inspect
@@ -83,6 +97,14 @@ module Corvid
 
     def alternate_resource_check_max_age=(overrides)
       @alternate_resource_check_max_age_overrides = validated_max_ages(overrides)
+    end
+
+    # Shape only: keys are stringified and the tree is frozen. Letter text is
+    # checked when a letter renders, so booting configuration stays plain Ruby.
+    def policy_template_overrides=(overrides)
+      raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
+
+      @policy_template_overrides = deep_stringify_and_freeze(overrides)
     end
 
     def self.default_alternate_resource_check_max_age
@@ -131,6 +153,21 @@ module Corvid
         [ type, value ]
       }.freeze
     end
+
+    def deep_stringify_and_freeze(value)
+      case value
+      when Hash
+        value.each_with_object({}) { |(key, nested), copy|
+          copy[key.to_s] = deep_stringify_and_freeze(nested)
+        }.freeze
+      when Array
+        value.map { |nested| deep_stringify_and_freeze(nested) }.freeze
+      when String
+        value.frozen? ? value : value.dup.freeze
+      else
+        value
+      end
+    end
   end
 
   class << self
@@ -149,6 +186,13 @@ module Corvid
     # Convenience accessors
     def adapter
       configuration.adapter
+    end
+
+    # A configured gateway, or a fresh default. The default is not memoized:
+    # reset_configuration! drops it with the rest of the configuration, and
+    # the gateway itself reads Corvid.adapter on each call.
+    def vault_text_gateway
+      configuration.vault_text_gateway || VaultTextGateway.new
     end
 
     def edi_adapter

@@ -186,7 +186,7 @@ module Corvid
     end
 
     def committee_threshold
-      Corvid.adapter.get_site_params&.dig(:committee_threshold)&.to_d || 50_000
+      CommitteeEligibilityPolicy.site_threshold
     end
 
     # ----------------------------------------------------------------
@@ -314,7 +314,7 @@ module Corvid
         )
 
         create_alternate_resource_checks
-        @prc_referral.submit!
+        Corvid::ReferralWorkflow.new(@prc_referral).fire!(:submit)
       end
 
       message = if requires_committee_review?

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -666,6 +666,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
     t.check_constraint "source::text = ANY (ARRAY['receiving_specialist'::character varying, 'patient'::character varying, 'staff'::character varying, 'other'::character varying]::text[])", name: "corvid_fulfilment_reports_source_check"
   end
 
+  create_table "corvid_referral_status_syncs", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "referral_identifier", null: false
+    t.string "target_status", null: false
+    t.string "chs_approval_status", null: false
+    t.string "idempotency_key", null: false
+    t.string "state", default: "pending", null: false
+    t.integer "attempts", default: 0, null: false
+    t.string "last_error_class"
+    t.datetime "synced_at"
+    t.datetime "dead_lettered_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["idempotency_key"], name: "idx_corvid_referral_status_syncs_idempotency_key", unique: true
+    t.index ["prc_referral_id"], name: "index_corvid_referral_status_syncs_on_prc_referral_id"
+    t.index ["tenant_identifier", "state"], name: "idx_corvid_referral_status_syncs_tenant_state"
+    t.check_constraint "chs_approval_status::text = ANY (ARRAY['A'::character varying, 'D'::character varying, 'P'::character varying]::text[])", name: "corvid_status_syncs_chs_status_check"
+    t.check_constraint "state::text = ANY (ARRAY['pending'::character varying, 'synced'::character varying, 'superseded'::character varying, 'dead_lettered'::character varying]::text[])", name: "corvid_status_syncs_state_check"
+    t.check_constraint "target_status::text = ANY (ARRAY['authorized'::character varying, 'denied'::character varying, 'deferred'::character varying]::text[])", name: "corvid_status_syncs_target_status_check"
+  end
+
   create_table "corvid_tasks", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -734,4 +757,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_referral_status_syncs", "corvid_prc_referrals", column: "prc_referral_id"
 end

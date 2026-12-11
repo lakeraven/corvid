@@ -41,6 +41,9 @@ module Corvid
     # restrict, not destroy: contact attempts are an append-only record of
     # follow-up, so a referral with attempts cannot be deleted from under them.
     has_many :contact_attempts, dependent: :restrict_with_error, class_name: "Corvid::ReferralContactAttempt"
+    # restrict, not destroy: the outbox is the record of what was sent.
+    has_many :referral_status_syncs, dependent: :restrict_with_error,
+      class_name: "Corvid::ReferralStatusSync"
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"
@@ -235,16 +238,16 @@ module Corvid
       # Money's `>=` is currency-aware (raises across mismatched currencies);
       # the threshold is a numeric (USD-equivalent dollar amount) by
       # convention, so coerce Money → BigDecimal-of-dollars for comparison.
-      cost = service_request&.estimated_cost || estimated_cost
-      cost_dollars = cost.respond_to?(:to_d) ? cost.to_d : cost
-      priority = medical_priority
-      (cost_dollars.present? && cost_dollars >= committee_threshold) ||
-        (priority.present? && priority >= 3) ||
-        flagged_for_review?
+      CommitteeEligibilityPolicy.new(
+        cost: service_request&.estimated_cost || estimated_cost,
+        priority: medical_priority,
+        flagged: flagged_for_review?,
+        threshold: -> { committee_threshold }
+      ).required?
     end
 
     def committee_threshold
-      Corvid.adapter.get_site_params&.dig(:committee_threshold)&.to_d || 50_000
+      CommitteeEligibilityPolicy.site_threshold
     end
 
     # Transient attribute for the manager who approved. Set before
@@ -289,7 +292,9 @@ module Corvid
     # Called by the checklist when a non-approval eligibility item changes
     # after approval — invalidates the approval by returning to review.
     def reopen_for_eligibility_change!
-      return_to_eligibility_review! if may_return_to_eligibility_review?
+      if may_return_to_eligibility_review?
+        Corvid::ReferralWorkflow.new(self).fire!(:return_to_eligibility_review)
+      end
     end
 
     # ----------------------------------------------------------------
@@ -398,7 +403,7 @@ module Corvid
 
     def document_late_notification!(reason:, documented_by:)
       update!(
-        late_notification_reason_token: Corvid.adapter.store_text(
+        late_notification_reason_token: Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :reason,
           text: reason
@@ -411,7 +416,7 @@ module Corvid
     def approve_exception_review!(rationale:, approved_by:)
       update!(
         exception_approved: true,
-        exception_rationale_token: Corvid.adapter.store_text(
+        exception_rationale_token: Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :rationale,
           text: rationale
@@ -421,23 +426,51 @@ module Corvid
       )
     end
 
+    # Both vault tokens are resolved before any database write, so a
+    # StoreError cannot roll a savepoint back after this instance's
+    # attributes were applied. The update and the denied determination
+    # then share a savepoint; the determination is recorded with the
+    # token stored for a denied outcome that has no reasons.
+    # mark_denied stays outside that savepoint so its own transition
+    # transaction is unchanged. A raise inside the savepoint leaves the
+    # in-memory record stale, so reload it and re-raise the original.
     def deny_exception_review!(rationale:, denied_by:)
-      update!(
-        exception_approved: false,
-        exception_rationale_token: Corvid.adapter.store_text(
-          case_token: self.case&.id&.to_s || "unknown",
-          kind: :rationale,
-          text: rationale
-        ),
-        exception_reviewed_at: Time.current,
-        exception_reviewed_by_identifier: denied_by
+      rationale_token = Corvid.vault_text_gateway.store(
+        case_token: self.case&.id&.to_s || "unknown",
+        kind: :rationale,
+        text: rationale
       )
-      record_determination!(
-        outcome: "denied",
-        decision_method: "staff_review",
-        determined_by_identifier: denied_by
+      denial_token = Corvid.vault_text_gateway.store(
+        case_token: id.to_s,
+        kind: :reason,
+        text: "Denied"
       )
-      mark_denied! if may_mark_denied?
+      begin
+        transaction(requires_new: true) do
+          update!(
+            exception_approved: false,
+            exception_rationale_token: rationale_token,
+            exception_reviewed_at: Time.current,
+            exception_reviewed_by_identifier: denied_by
+          )
+          record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: denied_by,
+            reasons_token: denial_token
+          )
+        end
+      rescue StandardError => error
+        begin
+          reload
+        rescue ActiveRecord::ActiveRecordError
+          # Ignore a reload failure; the database is already rolled back.
+        end
+        raise error
+      end
+      if may_mark_denied?
+        Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)
+      end
     end
 
     # A direct status write is not an AASM event. The write that lands
@@ -592,7 +625,7 @@ module Corvid
     def publish_committed_referral_status(new_status, provenance_entities, tenant)
       if ehr_synced_status?(new_status)
         Corvid::TenantContext.with_tenant(tenant) do
-          sync_status_to_ehr(new_status)
+          enqueue_referral_status_sync(new_status)
         end
       end
       return if provenance_entities.nil?
@@ -602,6 +635,49 @@ module Corvid
         activity: "UPDATE",
         entities: provenance_entities,
         tenant: tenant
+      )
+    end
+
+    # Find-or-create the outbox row, then enqueue. A raised error, or a
+    # falsy perform_later, is logged by class name only and swallowed:
+    # the committed transition must not raise, and a pending row (if the
+    # insert landed) stays for a later sweep. ActiveJob rescues
+    # EnqueueError inside enqueue and returns false. perform_later still
+    # yields the job; the logged class is that job's enqueue_error class
+    # when the job is available, otherwise ActiveJob::EnqueueError.
+    def enqueue_referral_status_sync(target_status)
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      sync = find_or_create_status_sync(target_status, tenant)
+      enqueued_job = nil
+      enqueued = ReferralStatusSyncJob.perform_later(sync.id, tenant) do |job|
+        enqueued_job = job
+      end
+      log_status_sync_enqueue_failure(enqueued_job&.enqueue_error) unless enqueued
+    rescue StandardError, NotImplementedError => error
+      log_status_sync_enqueue_failure(error)
+    end
+
+    def find_or_create_status_sync(target_status, tenant)
+      status = target_status.to_s
+      key = ReferralStatusSync.idempotency_key_for(self, status)
+      ReferralStatusSync.create_or_find_by!(idempotency_key: key) do |sync|
+        assign_status_sync(sync, status, tenant)
+      end
+    end
+
+    def assign_status_sync(sync, status, tenant)
+      sync.tenant_identifier = tenant
+      sync.facility_identifier = facility_identifier
+      sync.prc_referral = self
+      sync.referral_identifier = referral_identifier
+      sync.target_status = status
+      sync.chs_approval_status = CHS_STATUS_MAP[status] || CHS_STATUS_DEFAULT
+    end
+
+    def log_status_sync_enqueue_failure(error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
+      Rails.logger.warn(
+        "PrcReferral: referral status sync enqueue failed error_class=#{error_class}"
       )
     end
 
@@ -689,7 +765,10 @@ module Corvid
 
     def auto_populate_checklist
       Corvid::EligibilityChecklistService.populate!(self)
-      create_exception_review_task_if_needed
+      # Safe only because populate! has just passed the service guard (ambient tenant unset or equal to the referral's tenant; persisted row's tenant equal to it).
+      Corvid::TenantContext.with_tenant(tenant_identifier) do
+        create_exception_review_task_if_needed
+      end
     rescue => e
       Rails.logger.warn("PrcReferral: Failed to auto-populate checklist: #{e.message}")
     end
@@ -714,13 +793,17 @@ module Corvid
       )
     end
 
+    # The reject_management! bang event runs this after-callback inside
+    # AASM's requires_new transaction, so a StoreError raised here rolls
+    # back the already-saved status. Storing before update! keeps the
+    # store failure from writing the rejection fields.
     def record_management_rejection
       attrs = {
         management_rejected_at: Time.current,
         management_rejected_by_identifier: rejecting_by
       }
       if rejection_reason.present?
-        attrs[:management_rejection_reason_token] = Corvid.adapter.store_text(
+        attrs[:management_rejection_reason_token] = Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :reason,
           text: rejection_reason
@@ -734,20 +817,6 @@ module Corvid
 
     def record_deferred_determination
       record_determination!(outcome: "deferred", decision_method: "automated")
-    end
-
-    def sync_status_to_ehr(status_value = status)
-      return unless referral_identifier.present?
-
-      chs_status = CHS_STATUS_MAP[status_value.to_s] || CHS_STATUS_DEFAULT
-      Corvid.adapter.update_referral(referral_identifier, chs_approval_status: chs_status)
-    rescue NotImplementedError, StandardError => e
-      # NotImplementedError descends from ScriptError, not StandardError, so a
-      # bare `rescue` misses it. Adapters that legitimately don't own referrals
-      # (e.g. tribal-enrollment backends) raise NotImplementedError from
-      # update_referral; the AASM transition must remain best-effort across them.
-      Rails.logger.warn("PrcReferral: Failed to sync status to EHR: #{Corvid.sanitize_phi(e.message)}")
-      false
     end
   end
 end

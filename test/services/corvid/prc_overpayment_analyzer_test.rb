@@ -528,10 +528,10 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
   # corvid_ipps_hospital_rates is keyed by CMS wage area: 5-digit CBSA
   # codes and 2-digit rural-state codes ("02" = Alaska rest-of-state).
   # The facility dictionary's locality is a PFS (MAC) locality ("02" =
-  # Seattle metro). The two code systems overlap, so until a facility
-  # carries a real CBSA (#372) the institutional providers must price
-  # at the NATIONAL wage row, never at whichever wage area happens to
-  # share the PFS locality's digits.
+  # Seattle metro). The two code systems overlap; institutional pricing
+  # stays at the NATIONAL wage row (#372 records the facility CBSA on
+  # OPPS/ASC results but does not price at it yet), never at whichever
+  # wage area happens to share the PFS locality's digits.
 
   test "an inpatient claim does not take the wage index of a wage area that shares the PFS locality code" do
     Corvid::IppsDrgWeight.create!(fiscal_year: 2009, drg_code: "470", relative_weight: 2.0743)
