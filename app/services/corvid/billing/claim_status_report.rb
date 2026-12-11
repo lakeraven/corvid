@@ -7,9 +7,10 @@ module Corvid
     # `.found` is a usable report. Status is one of pending, accepted,
     # rejected, paid, or denied. Amounts are integer cents, zero or
     # greater, or nil. A Float, BigDecimal, String, or negative amount is
-    # refused. `.not_found` means the identifier is unknown. `.unavailable`
-    # means the poll produced no usable answer. Neither sentinel is a
-    # payment or an acceptance.
+    # refused. paid_date is a Date or nil. A DateTime, Time, String, or
+    # Integer is refused. `.not_found` means the identifier is unknown.
+    # `.unavailable` means the poll produced no usable answer. Neither
+    # sentinel is a payment or an acceptance.
     class ClaimStatusReport
       STATUSES = %w[pending accepted rejected paid denied].freeze
 
@@ -21,7 +22,7 @@ module Corvid
           status: validated_status(status),
           paid_amount_cents: validated_cents(paid_amount_cents),
           adjustment_amount_cents: validated_cents(adjustment_amount_cents),
-          paid_date: paid_date,
+          paid_date: validated_date(paid_date),
           reason: freeze_text(reason)
         )
       end
@@ -74,6 +75,14 @@ module Corvid
           raise ArgumentError, "amount must be zero or greater" if amount.negative?
 
           amount
+        end
+
+        def validated_date(value)
+          return if value.nil?
+          # DateTime subclasses Date. Only an exact Date is a paid date.
+          raise ArgumentError, "paid_date must be a Date" unless value.instance_of?(Date)
+
+          value
         end
 
         def freeze_text(value)
