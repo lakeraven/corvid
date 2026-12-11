@@ -483,4 +483,123 @@ class Corvid::ConfigurationTest < Minitest::Test
     end
     assert_operator error.message.length, :<, 200
   end
+
+  def test_prc_policy_parameters_key_to_s_not_implemented_error_still_latches
+    key = Object.new
+    def key.to_s
+      raise NotImplementedError, "synthetic-detail"
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_key_to_s_bare_exception_still_latches
+    key = Object.new
+    def key.to_s
+      raise Exception, "synthetic-detail"
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_key_to_s_throw_still_latches
+    key = Object.new
+    def key.to_s
+      throw :synthetic_out
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    catch(:synthetic_out) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_duplicate_long_key_message_bounded
+    long = "x" * 5000
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { long => 1, long.to_sym => 2 }
+    end
+    assert_match(/duplicate/i, error.message)
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
+
+  def test_prc_policy_parameters_duplicate_newline_key_message_sanitized
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { "dup\nkey" => 1, :"dup\nkey" => 2 }
+    end
+    assert_match(/duplicate/i, error.message)
+    refute_match(/\ndup/, error.message)
+    refute_includes error.message, "dup\nkey"
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    refute_includes reader_error.message, "dup\nkey"
+  end
+
+  def test_prc_policy_parameters_non_hash_long_class_name_message_bounded
+    klass = Class.new
+    def klass.name
+      "Z" * 5000
+    end
+    value = klass.new
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = value
+    end
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
+
+  def test_prc_policy_parameters_key_to_s_invalid_policy_parameters_message_bounded
+    long_message = "m" * 5000
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      raise Corvid::Configuration::InvalidPolicyParameters, long_message
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
 end
