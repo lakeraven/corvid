@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -266,6 +266,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.index ["prc_referral_id"], name: "index_corvid_committee_reviews_on_prc_referral_id"
     t.index ["tenant_identifier", "decision"], name: "idx_on_tenant_identifier_decision_51d5d49df2"
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
+  end
+
+  create_table "corvid_data_governances", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "governable_type", null: false
+    t.bigint "governable_id", null: false
+    t.string "governing_authority"
+    t.string "governance_agreement_reference"
+    t.string "sovereignty_framework"
+    t.string "deidentification_method"
+    t.string "resolution_reference"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["governable_type", "governable_id"], name: "idx_corvid_data_governances_governable", unique: true
+    t.index ["tenant_identifier", "facility_identifier"], name: "idx_corvid_data_governances_tenant_facility"
+    t.check_constraint "deidentification_method IS NULL OR (deidentification_method::text = ANY (ARRAY['expert_determination'::character varying]::text[]))", name: "corvid_data_governances_deidentification_method_check"
+    t.check_constraint "governable_type::text = ANY (ARRAY['Corvid::Case'::character varying, 'Corvid::PrcReferral'::character varying]::text[])", name: "corvid_data_governances_governable_type_check"
+    t.check_constraint "sovereignty_framework IS NULL OR (sovereignty_framework::text = ANY (ARRAY['ocap'::character varying, 'tribal_irb'::character varying, 'ihs_standard'::character varying]::text[]))", name: "corvid_data_governances_sovereignty_framework_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|

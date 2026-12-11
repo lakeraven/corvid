@@ -47,6 +47,7 @@ module Corvid
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"
+    has_one :data_governance, as: :governable, dependent: :destroy, class_name: "Corvid::DataGovernance"
 
     validates :referral_identifier, presence: true
     validates :referral_identifier, uniqueness: { scope: [ :tenant_identifier, :facility_identifier ] }

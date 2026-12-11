@@ -286,6 +286,25 @@ A PRC committee review of a referral, with its decision and amounts; rationale a
 | tenant_identifier | character varying | no |  | identifier | Tenant the review belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_data_governances
+
+Optional data-governance metadata for one case or one PRC referral. Null means not recorded; the engine stores the row and does not interpret it.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| deidentification_method | character varying | yes |  | code | Deidentification method as recorded (expert_determination); null when not recorded. |
+| facility_identifier | character varying | yes |  | identifier | Facility the record belongs to, when set. |
+| governable_id | bigint | no |  | identifier | Id of the case or PRC referral the metadata is about. |
+| governable_type | character varying | no |  | code | Record the metadata is about (Corvid::Case, Corvid::PrcReferral). |
+| governance_agreement_reference | character varying | yes |  | value | Governance agreement reference as recorded; null when not recorded. |
+| governing_authority | character varying | yes |  | value | Governing authority as recorded; null when not recorded. |
+| resolution_reference | character varying | yes |  | value | Resolution reference as recorded; null when not recorded. |
+| sovereignty_framework | character varying | yes |  | code | Sovereignty framework as recorded (ocap, tribal_irb, ihs_standard); null when not recorded. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the record belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
