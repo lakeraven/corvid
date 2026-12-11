@@ -11,7 +11,7 @@ class CreateCorvidTenantConnectionConfigs < ActiveRecord::Migration[8.1]
       t.string :adapter_type, null: false
       t.string :endpoint
       t.string :secret_ref
-      t.string :connector_id
+      t.string :connector_identifier
 
       t.timestamps
     end

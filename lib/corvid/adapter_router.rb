@@ -12,7 +12,7 @@ module Corvid
   # A hit requires the same fingerprint, the same secret_reader object
   # (equal?), and a built_at inside adapter_router_ttl. The fingerprint
   # is id, tenant_identifier, adapter_type, endpoint, secret_ref,
-  # connector_id, and updated_at. An edit through update_all or
+  # connector_identifier, and updated_at. An edit through update_all or
   # update_columns is noticed on the next resolve, because those writes
   # skip updated_at and after_commit. Replacing
   # Corvid.configuration.secret_reader misses too. A failed build is not
@@ -32,7 +32,7 @@ module Corvid
   # not echo the value. An id is echoed only after it passed that check.
   module AdapterRouter
     FINGERPRINT_ATTRIBUTES = %i[
-      id tenant_identifier adapter_type endpoint secret_ref connector_id updated_at
+      id tenant_identifier adapter_type endpoint secret_ref connector_identifier updated_at
     ].freeze
 
     @mutex = Mutex.new

@@ -698,7 +698,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.string "adapter_type", null: false
     t.string "endpoint"
     t.string "secret_ref"
-    t.string "connector_id"
+    t.string "connector_identifier"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier"], name: "index_corvid_tenant_connection_configs_on_tenant_identifier", unique: true

@@ -742,7 +742,7 @@ Per-tenant adapter connection. The row stores a secret reference only, never a s
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | adapter_type | character varying | no |  | code | Adapter kind (rpms_direct, rpms_connector, fhir, mock). |
-| connector_id | character varying | yes |  | identifier | Opaque identifier of the customer-side connector, when the adapter type is rpms_connector. |
+| connector_identifier | character varying | yes |  | identifier | Opaque identifier of the customer-side connector, when the adapter type is rpms_connector. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | endpoint | character varying | yes |  | value | Adapter base URL, when the adapter type needs one. |
 | secret_ref | character varying | yes |  | value | Scheme-qualified reference to a secret. The column stores the reference only, never the secret value. |

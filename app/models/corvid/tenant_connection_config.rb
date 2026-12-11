@@ -15,7 +15,7 @@ module Corvid
   # adapter only when the build fingerprint still matches, the router checks
   # the reader identity alongside the fingerprint, and the entry is inside
   # the router TTL. The fingerprint is id, tenant_identifier, adapter_type,
-  # endpoint, secret_ref, connector_id, and updated_at. An edit through
+  # endpoint, secret_ref, connector_identifier, and updated_at. An edit through
   # update_all or update_columns is noticed on the next resolve.
   #
   # endpoint, when present, is an absolute https URI with a host and without

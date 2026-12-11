@@ -777,7 +777,7 @@ corvid_tenant_connection_configs:
       code: true
     endpoint: Adapter base URL, when the adapter type needs one.
     secret_ref: Scheme-qualified reference to a secret. The column stores the reference only, never the secret value.
-    connector_id: Opaque identifier of the customer-side connector, when the adapter type is rpms_connector.
+    connector_identifier: Opaque identifier of the customer-side connector, when the adapter type is rpms_connector.
     created_at: Row creation time.
     updated_at: Row last-update time.
 
