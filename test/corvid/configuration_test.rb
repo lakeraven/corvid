@@ -378,7 +378,7 @@ class Corvid::ConfigurationTest < Minitest::Test
     Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
 
     keys = Corvid.configuration.as_json.keys
-    assert_equal %w[verification_snapshot_key_versions verification_snapshot_key_version], keys.sort
+    assert_equal %w[verification_snapshot_key_versions verification_snapshot_key_version].sort, keys.sort
     refute_includes keys, "notification_window_hours"
     refute_includes keys, "prc_policy_parameters"
   end
