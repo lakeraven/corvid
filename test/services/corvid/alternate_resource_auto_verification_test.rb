@@ -16,13 +16,15 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
   test "run creates twelve not_checked rows when none exist" do
     with_tenant(TENANT) do
       referral = create_referral!
-      adapter = recording_adapter
+      adapter = recording_adapter(default: nil)
 
       Corvid::AlternateResourceAutoVerification.new(adapter: adapter).run(referral)
 
-      assert_equal Corvid::AlternateResourceCheck::RESOURCE_TYPES.size,
-        referral.alternate_resource_checks.count
-      referral.alternate_resource_checks.each do |check|
+      checks = Corvid::AlternateResourceCheck.where(prc_referral_id: referral.id)
+      assert_equal 12, checks.count
+      assert_equal Corvid::AlternateResourceCheck::RESOURCE_TYPES.sort,
+        checks.map(&:resource_type).sort
+      checks.each do |check|
         assert_equal "not_checked", check.status
       end
     end
@@ -173,7 +175,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
   test "missing patient identifier makes no adapter calls and marks auto types not_verified" do
     with_tenant(TENANT) do
       referral = create_referral!
-      referral.case.update_column(:patient_identifier, nil)
+      referral.case.patient_identifier = nil
       adapter = recording_adapter(default: { eligible: true })
 
       Corvid::AlternateResourceAutoVerification.new(adapter: adapter).run(referral)
