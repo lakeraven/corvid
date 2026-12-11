@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "minitest/mock"
 require "open3"
 require "socket"
+require "fcntl"
 
 # End-to-end contract for bin/corvid_check_rpms (Mode 1 RPMS broker reachability check).
 class CorvidCheckRpmsTest < Minitest::Test
@@ -10,12 +12,36 @@ class CorvidCheckRpmsTest < Minitest::Test
   STAGE_OK = /\A(dns|tcp|handshake) ok \d+ms\z/
   EXIT_CODES_HELP = %w[0 1 2 3 4 5 64].freeze
 
+  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x011\x7f".b.freeze
+  XWB_DISCONNECT = (
+    "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
+  ).b.freeze
+
+  XWB_CONNECT_127 = (
+    "[XWB]1130" + "4" + "\x0aTCPConnect" + "5" + "0" + "009127.0.0.1" + "f" + "0" +
+    "0010" + "f" + "0" + "012corvid-check" + "f" + "\x04"
+  ).b.freeze
+
+  CIA_ACCEPT_PAYLOAD = "1^0^1.1^^1"
+
   def setup
     @servers = []
     @threads = []
+    @black_hole_fillers = []
+    @black_hole_listener = nil
+    @tool_loaded = false
   end
 
   def teardown
+    @black_hole_fillers.each do |sock|
+      sock.close unless sock.closed?
+    rescue IOError
+      nil
+    end
+    @black_hole_fillers.clear
+    if @black_hole_listener && !@black_hole_listener.closed?
+      @black_hole_listener.close
+    end
     @servers.each do |srv|
       srv.close unless srv.closed?
     rescue IOError
@@ -48,7 +74,16 @@ class CorvidCheckRpmsTest < Minitest::Test
     "{CIA}\x7f1C\x03VER\x00\x032.0\x02LP\x00#{l_port}\x03UCI\x00\x00\x7f"
   end
 
-  XWB_PREFIX = "[XWB]11304\nTCPConnect5".b.freeze
+  def load_check_rpms_script
+    return if @tool_loaded
+
+    saved_program_name = $PROGRAM_NAME
+    $PROGRAM_NAME = "corvid_check_rpms_test"
+    load BIN
+    @tool_loaded = true
+  ensure
+    $PROGRAM_NAME = saved_program_name if saved_program_name
+  end
 
   def read_client_frame(socket, protocol)
     buf = +""
@@ -153,6 +188,34 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_operator elapsed, :<, seconds, "took #{elapsed.round(2)}s, expected under #{seconds}s"
   end
 
+  def black_hole_tcp_port
+    listener = Socket.new(Socket::AF_INET, Socket::SOCK_STREAM, 0)
+    listener.setsockopt(Socket::SOL_SOCKET, Socket::SO_REUSEADDR, 1)
+    listener.bind(Addrinfo.tcp("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.local_address.ip_port
+    @black_hole_listener = listener
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1.0
+    while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      probe = Socket.new(Socket::AF_INET, Socket::SOCK_STREAM, 0)
+      probe.fcntl(Fcntl::F_SETFL, probe.fcntl(Fcntl::F_GETFL) | Fcntl::O_NONBLOCK)
+      begin
+        probe.connect_nonblock(Addrinfo.tcp("127.0.0.1", port))
+        @black_hole_fillers << probe
+      rescue IO::WaitWritable, Errno::EINPROGRESS
+        @black_hole_fillers << probe
+        ready = IO.select(nil, [ probe ], nil, 0.2)
+        return port if ready.nil?
+      rescue Errno::ECONNREFUSED, SystemCallError
+        probe.close
+        break
+      end
+    end
+
+    nil
+  end
+
   def test_help_lists_options_and_exit_codes
     stdout, stderr, status = run_tool("--help")
     assert status.success?, combined(stdout, stderr)
@@ -163,6 +226,20 @@ class CorvidCheckRpmsTest < Minitest::Test
     EXIT_CODES_HELP.each do |code|
       assert_includes out, code, "help must mention exit code #{code}"
     end
+  end
+
+  def test_help_with_extra_arguments_exits_64
+    stdout, stderr, status = run_tool("--help", "--host", "127.0.0.1")
+    out = combined(stdout, stderr)
+    assert_equal 64, status.exitstatus, out
+    assert_match(/FAIL usage:/, out)
+  end
+
+  def test_short_help_with_extra_arguments_exits_64
+    stdout, stderr, status = run_tool("-h", "--port", "9100")
+    out = combined(stdout, stderr)
+    assert_equal 64, status.exitstatus, out
+    assert_match(/FAIL usage:/, out)
   end
 
   def test_usage_errors_exit_64
@@ -179,7 +256,18 @@ class CorvidCheckRpmsTest < Minitest::Test
       %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout -1],
       %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout 61],
       %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout abc],
-      %w[--host 127.0.0.1 --port 9100 --protocol cia --password x]
+      %w[--host 127.0.0.1 --port 9100 --protocol cia --password x],
+      %w[--ho 127.0.0.1 --port 9100 --protocol cia],
+      %w[--he],
+      %w[--version],
+      %w[-v],
+      [ "--host", " ", "--port", "9100", "--protocol", "cia" ],
+      [ "--host", "a b", "--port", "9100", "--protocol", "cia" ],
+      [ "--host", "127.0.0.1 ", "--port", "9100", "--protocol", "cia" ],
+      %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout 0.05],
+      %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout 1e1],
+      %w[--host 127.0.0.1 --port 9100 --protocol cia --timeout 0x10],
+      [ "--host", "127.0.0.1", "--port", "9100", "--protocol", "cia", "--timeout", " 5" ]
     ]
 
     cases.each do |args|
@@ -187,6 +275,18 @@ class CorvidCheckRpmsTest < Minitest::Test
       out = combined(stdout, stderr)
       assert_equal 64, status.exitstatus, "args #{args.inspect}: #{out}"
       assert_match(/FAIL usage:/, out, "args #{args.inspect}")
+    end
+  end
+
+  def test_valid_timeout_boundaries_do_not_exit_64
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    server.close
+
+    %w[0.1 60].each do |timeout|
+      stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia", timeout: timeout))
+      out = combined(stdout, stderr)
+      refute_equal 64, status.exitstatus, "timeout #{timeout} must not be usage error: #{out}"
     end
   end
 
@@ -206,7 +306,7 @@ class CorvidCheckRpmsTest < Minitest::Test
   def test_cia_accept_handshake
     port, recorded, thread, server = start_fake_broker(
       protocol: :cia,
-      reply: "1\x00" + "0^0^1.1^0^0" + "\x7f"
+      reply: "1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f"
     )
     stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
     stop_broker(server, thread)
@@ -220,8 +320,39 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_last_stdout_line(stdout, "OK")
   end
 
-  def test_cia_error_reply_exits_1
+  def test_cia_accept_shape_valid_live_style_exits_0
     port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 0, status.exitstatus, combined(stdout, stderr)
+    assert_last_stdout_line(stdout, "OK")
+  end
+
+  def test_cia_accept_non_ascii_payload_exits_2
+    port, _recorded, thread, server = start_fake_broker(protocol: :cia, reply: "1\x00X\x7f")
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_accept_too_few_carets_exits_2
+    port, _recorded, thread, server = start_fake_broker(
+      protocol: :cia,
+      reply: "1\x00" + "0^Access denied" + "\x7f"
+    )
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+  end
+
+  def test_cia_error_reply_exits_1
+    port, recorded, thread, server = start_fake_broker(
       protocol: :cia,
       reply: "1\x01" + "refused" + "\x7f"
     )
@@ -231,6 +362,7 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_equal 1, status.exitstatus, combined(stdout, stderr)
     assert_last_stdout_line(stdout, "FAIL")
     refute stdout_lines(stdout).any? { |l| l.start_with?("OK") }
+    assert_empty recorded[:after], "must not send disconnect after refusal"
   end
 
   def test_cia_accept_with_empty_data_exits_2
@@ -249,6 +381,42 @@ class CorvidCheckRpmsTest < Minitest::Test
     assert_equal 2, status.exitstatus, combined(stdout, stderr)
   end
 
+  def test_cia_accept_broker_closes_before_disconnect_read_exits_0
+    port, _recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      recorded[:frame] = read_client_frame(client, :cia)
+      client.write("1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f")
+      client.close
+      recorded[:skip_drain] = true
+    end
+
+    stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
+    stop_broker(server, thread)
+
+    assert_equal 0, status.exitstatus, combined(stdout, stderr)
+    assert_last_stdout_line(stdout, "OK")
+  end
+
+  def test_cia_accept_silent_after_disconnect_exits_0_quickly
+    port, recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      recorded[:frame] = read_client_frame(client, :cia)
+      client.write("1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f")
+      disconnect = client.read(64)
+      recorded[:after] << disconnect if disconnect
+      recorded[:skip_drain] = true
+      sleep 10
+    end
+
+    stdout, stderr, status = nil
+    assert_finishes_under(3) do
+      stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia", timeout: 5))
+    end
+    stop_broker(server, thread)
+
+    assert_equal 0, status.exitstatus, combined(stdout, stderr)
+    assert_last_stdout_line(stdout, "OK")
+    assert_equal CIA_DISCONNECT, recorded[:after]
+  end
+
   def test_xwb_accept_handshake
     port, recorded, thread, server = start_fake_broker(
       protocol: :xwb,
@@ -258,14 +426,12 @@ class CorvidCheckRpmsTest < Minitest::Test
     stop_broker(server, thread)
 
     assert_equal 0, status.exitstatus, combined(stdout, stderr)
-    frame = recorded[:frame]
-    assert frame.start_with?(XWB_PREFIX), "frame must start with pinned prefix, got #{frame.bytesize} bytes"
-    assert frame.end_with?("\x04"), "frame must end with \\x04"
+    assert_equal XWB_CONNECT_127, recorded[:frame]
     assert_last_stdout_line(stdout, "OK")
   end
 
   def test_xwb_security_refusal_exits_1
-    port, _recorded, thread, server = start_fake_broker(
+    port, recorded, thread, server = start_fake_broker(
       protocol: :xwb,
       reply: "\x05nope!\x00\x04"
     )
@@ -274,9 +440,10 @@ class CorvidCheckRpmsTest < Minitest::Test
 
     assert_equal 1, status.exitstatus, combined(stdout, stderr)
     assert_last_stdout_line(stdout, "FAIL")
+    assert_empty recorded[:after], "must not send disconnect after refusal"
   end
 
-  def test_xwb_non_accept_data_exits_2
+  def test_xwb_non_accept_data_exits_1
     port, _recorded, thread, server = start_fake_broker(
       protocol: :xwb,
       reply: "\x00\x00reject\x04"
@@ -284,7 +451,7 @@ class CorvidCheckRpmsTest < Minitest::Test
     stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "xwb"))
     stop_broker(server, thread)
 
-    assert_equal 2, status.exitstatus, combined(stdout, stderr)
+    assert_equal 1, status.exitstatus, combined(stdout, stderr)
   end
 
   def test_silent_broker_handshake_timeout_exits_3
@@ -316,6 +483,9 @@ class CorvidCheckRpmsTest < Minitest::Test
     stop_broker(server, thread)
 
     assert_equal 2, status.exitstatus, combined(stdout, stderr)
+    fail_line = stdout_lines(stdout).find { |l| l.start_with?("handshake FAIL") }
+    assert fail_line, "expected handshake FAIL line in #{stdout.inspect}"
+    assert_includes fail_line, "closed"
   end
 
   def test_garbage_reply_without_terminator_exits_2_without_leaking_marker
@@ -338,16 +508,18 @@ class CorvidCheckRpmsTest < Minitest::Test
     refute_includes combined(stdout, stderr), marker
   end
 
-  def test_wrong_protocol_cia_reply_to_xwb_client_fails
-    port, _recorded, thread, server = start_fake_broker_custom do |client, _recorded|
-      client.read(4096)
+  def test_wrong_protocol_cia_reply_to_xwb_client_exits_2
+    port, _recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      read_client_frame(client, :xwb)
       client.write("1\x01x\x7f")
+      client.close
+      recorded[:skip_drain] = true
     end
 
     stdout, stderr, status = run_tool(*rpms_args("127.0.0.1", port, "xwb", timeout: 1))
     stop_broker(server, thread)
 
-    refute status.success?, combined(stdout, stderr)
+    assert_equal 2, status.exitstatus, combined(stdout, stderr)
     refute stdout_lines(stdout).any? { |l| l.start_with?("OK") }
   end
 
@@ -371,24 +543,29 @@ class CorvidCheckRpmsTest < Minitest::Test
     refute stdout_lines(stdout).any? { |l| l.start_with?("tcp ") }
   end
 
-  def test_read_only_cia_accept_sends_no_further_bytes
-    forbidden = [ "AUTH", "XUS", "AV CODE", "#BYE#" ]
-    port, recorded, thread, server = start_fake_broker(
-      protocol: :cia,
-      reply: "1\x00" + "0^0^1.1^0^0" + "\x7f"
-    )
+  def test_read_only_cia_accept_sends_disconnect_only
+    forbidden = [ "AUTH", "XUS", "AV CODE" ]
+    port, recorded, thread, server = start_fake_broker_custom do |client, recorded|
+      recorded[:frame] = read_client_frame(client, :cia)
+      client.write("1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f")
+      disconnect = client.read(64)
+      recorded[:after] << disconnect if disconnect
+      client.write("2\x00\x7f")
+      recorded[:skip_drain] = true
+    end
+
     _stdout, _stderr, status = run_tool(*rpms_args("127.0.0.1", port, "cia"))
     stop_broker(server, thread)
 
     assert status.success?
-    assert_empty recorded[:after], "client must not send bytes after handshake"
+    assert_equal CIA_DISCONNECT, recorded[:after]
     stream = recorded[:frame] + recorded[:after]
     forbidden.each do |needle|
       refute_includes stream, needle
     end
   end
 
-  def test_read_only_xwb_accept_sends_no_further_bytes
+  def test_read_only_xwb_accept_sends_disconnect_only
     port, recorded, thread, server = start_fake_broker(
       protocol: :xwb,
       reply: "\x00\x00accept\x04"
@@ -397,16 +574,19 @@ class CorvidCheckRpmsTest < Minitest::Test
     stop_broker(server, thread)
 
     assert status.success?
-    assert_empty recorded[:after]
-    frame = recorded[:frame]
-    assert_equal 1, frame.count("\x04"), "handshake frame must contain exactly one \\x04"
-    refute_includes frame, "XUS"
+    assert_equal XWB_DISCONNECT, recorded[:after]
+    refute_includes recorded[:frame], "XUS"
+    refute_includes recorded[:frame] + recorded[:after], "AUTH"
+  end
+
+  def test_source_has_no_environment_reference
+    refute_match(/\bENV\b/, File.read(BIN))
   end
 
   def test_does_not_print_environment_values
     port, _recorded, thread, server = start_fake_broker(
       protocol: :cia,
-      reply: "1\x00" + "0^0^1.1^0^0" + "\x7f"
+      reply: "1\x00" + CIA_ACCEPT_PAYLOAD + "\x7f"
     )
     sentinel = "sentinel-value-392"
     stdout, stderr, status = run_tool(
@@ -417,5 +597,115 @@ class CorvidCheckRpmsTest < Minitest::Test
 
     assert status.success?, combined(stdout, stderr)
     refute_includes combined(stdout, stderr), sentinel
+  end
+
+  def test_tcp_connect_per_address_timeout_reaches_live_port
+    load_check_rpms_script
+    silent_port = black_hole_tcp_port
+    skip "could not create a reliable TCP black hole within 1 second" if silent_port.nil?
+
+    live_server = TCPServer.new("127.0.0.1", 0)
+    live_port = live_server.addr[1]
+    @servers << live_server
+    accept_thread = Thread.new { live_server.accept }
+
+    addresses = [
+      Addrinfo.tcp("127.0.0.1", silent_port),
+      Addrinfo.tcp("127.0.0.1", live_port)
+    ]
+    reporter = CheckRpmsReporter.new
+    tcp = CheckRpmsTcp.new(reporter)
+    socket = nil
+
+    begin
+      socket = tcp.connect(addresses, 0.5)
+    rescue SystemExit => error
+      flunk "expected a connected socket, but connect exited with status #{error.status}"
+    end
+    assert_instance_of Socket, socket
+    assert_equal live_port, socket.peer_address.ip_port
+  ensure
+    accept_thread&.kill
+    socket&.close unless socket.nil? || socket.closed?
+  end
+
+  def test_tcp_connect_continues_after_socket_new_failure
+    load_check_rpms_script
+    live_server = TCPServer.new("127.0.0.1", 0)
+    live_port = live_server.addr[1]
+    @servers << live_server
+    accept_thread = Thread.new { live_server.accept }
+
+    addresses = [
+      Addrinfo.tcp("127.0.0.1", live_port),
+      Addrinfo.tcp("127.0.0.1", live_port)
+    ]
+    reporter = CheckRpmsReporter.new
+    tcp = CheckRpmsTcp.new(reporter)
+    original_new = Socket.method(:new)
+    calls = 0
+    socket = nil
+
+    socket = Socket.stub(
+      :new,
+      lambda do |*args, **kwargs, &block|
+        calls += 1
+        raise Errno::EAFNOSUPPORT, "synthetic" if calls == 1
+
+        original_new.call(*args, **kwargs, &block)
+      end
+    ) do
+      begin
+        socket = tcp.connect(addresses, 2)
+      rescue SystemExit => error
+        flunk "expected a connected socket, but connect exited with status #{error.status}"
+      end
+    end
+
+    assert_instance_of Socket, socket
+    assert_equal live_port, socket.peer_address.ip_port
+  ensure
+    accept_thread&.kill
+    socket&.close unless socket.nil? || socket.closed?
+  end
+
+  def test_tcp_connect_all_socket_new_failures_exit_4
+    load_check_rpms_script
+    live_server = TCPServer.new("127.0.0.1", 0)
+    live_port = live_server.addr[1]
+    @servers << live_server
+
+    addresses = [
+      Addrinfo.tcp("127.0.0.1", live_port),
+      Addrinfo.tcp("127.0.0.1", live_port)
+    ]
+    reporter = CheckRpmsReporter.new
+    tcp = CheckRpmsTcp.new(reporter)
+    error = nil
+    stdout = nil
+
+    Socket.stub(:new, ->(*_args, **_kwargs, &_block) { raise Errno::EAFNOSUPPORT, "synthetic" }) do
+      stdout, = capture_io do
+        error = assert_raises(SystemExit) { tcp.connect(addresses, 0.5) }
+      end
+    end
+
+    assert_equal CheckRpmsStatus::TCP, error.status
+    assert_match(/tcp FAIL/, stdout)
+  end
+
+  def test_tcp_connect_empty_address_list_exits_5
+    load_check_rpms_script
+    reporter = CheckRpmsReporter.new
+    tcp = CheckRpmsTcp.new(reporter)
+    error = nil
+    stdout = nil
+
+    stdout, = capture_io do
+      error = assert_raises(SystemExit) { tcp.connect([], 0.5) }
+    end
+
+    assert_equal CheckRpmsStatus::DNS, error.status
+    assert_match(/no address/, stdout)
   end
 end
