@@ -30,6 +30,38 @@ class Corvid::PermissionsTest < Minitest::Test
     end
   end
 
+  class NotImplementedRaisingUser
+    def corvid_can?(_capability)
+      raise NotImplementedError, "synthetic-secret-detail"
+    end
+  end
+
+  class RespondToRaisesUser
+    def respond_to?(*)
+      raise StandardError, "synthetic-secret-detail"
+    end
+
+    def corvid_can?(_capability)
+      true
+    end
+  end
+
+  class BasicObjectCorvidUser < BasicObject
+    def corvid_can?(_capability)
+      true
+    end
+  end
+
+  class LeakyInspectObject
+    def inspect
+      "synthetic-leak-payload"
+    end
+
+    def to_s
+      "synthetic-leak-payload"
+    end
+  end
+
   class CanOnlyUser
     def can?(_capability)
       true
@@ -80,9 +112,28 @@ class Corvid::PermissionsTest < Minitest::Test
 
     assert_equal :undetermined, decision.outcome
     assert_equal :unknown_capability, decision.reason
-    assert_equal "approve_referral", decision.capability
+    assert_nil decision.capability
     refute decision.permitted?
     assert_empty user.calls
+  end
+
+  def test_decide_unknown_capability_leaky_object_holds_no_caller_value
+    user = RecordingUser.new
+    leaky = LeakyInspectObject.new
+    decision = Corvid::Permissions.decide(user, leaky)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :unknown_capability, decision.reason
+    assert_nil decision.capability
+    refute_includes decision.inspect, "synthetic-leak-payload"
+    assert_empty user.calls
+  end
+
+  def test_decide_known_capability_retains_symbol_on_decision
+    user = RecordingUser.new(approve_referral: true)
+    decision = Corvid::Permissions.decide(user, :approve_referral)
+
+    assert_equal :approve_referral, decision.capability
   end
 
   def test_decide_unknown_capability_nil_does_not_call_user
@@ -132,6 +183,49 @@ class Corvid::PermissionsTest < Minitest::Test
     refute_includes decision.reason.to_s, "synthetic-secret-detail"
     refute_includes decision.inspect, "synthetic-secret-detail"
     refute_includes decision.to_s, "synthetic-secret-detail"
+  end
+
+  def test_decide_basic_object_user_with_corvid_can_returns_check_failed
+    decision = Corvid::Permissions.decide(BasicObjectCorvidUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    assert_equal false, Corvid::Permissions.permitted?(BasicObjectCorvidUser.new, :approve_referral)
+  end
+
+  def test_decide_respond_to_raises_returns_check_failed_without_leaking_message
+    decision = Corvid::Permissions.decide(RespondToRaisesUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+    assert_equal false, Corvid::Permissions.permitted?(RespondToRaisesUser.new, :approve_referral)
+  end
+
+  def test_decide_corvid_can_raises_not_implemented_returns_check_failed_without_leaking
+    decision = Corvid::Permissions.decide(NotImplementedRaisingUser.new, :approve_referral)
+
+    assert_equal :undetermined, decision.outcome
+    assert_equal :check_failed, decision.reason
+    refute decision.permitted?
+    refute_includes decision.inspect, "synthetic-secret-detail"
+    assert_equal false, Corvid::Permissions.permitted?(NotImplementedRaisingUser.new, :approve_referral)
+  end
+
+  def test_decision_permitted_requires_permitted_outcome_symbol_not_equality_liar
+    liar = Object.new
+    def liar.==(other)
+      true
+    end
+    decision = Corvid::Permissions::Decision.new(
+      capability: :approve_referral,
+      outcome: liar,
+      reason: :granted
+    )
+
+    refute decision.permitted?
   end
 
   def test_decide_returns_permitted_when_corvid_can_true
@@ -268,13 +362,44 @@ class Corvid::PermissionsTest < Minitest::Test
   end
 
   def test_vista_user_blank_duz_does_not_call_has_key
-    [ nil, "", "0", 0 ].each do |duz|
+    absent_duz_values = [
+      nil, "", "0", 0,
+      false, true, "00", "0.0", 0.0, 1.5, -5, "-1", "+1",
+      "abc", " 5001", "5001\n", [], Object.new
+    ]
+    absent_duz_values.each do |duz|
       host = VistaHostUser.new(duz: duz, has_key_results: { "REF KEY" => true })
       adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
 
       assert_nil adapter.corvid_can?(:approve_referral), "expected nil for duz #{duz.inspect}"
       assert_empty host.has_key_calls, "has_key? should not run for duz #{duz.inspect}"
     end
+  end
+
+  def test_vista_user_positive_integer_duz_calls_has_key
+    host = VistaHostUser.new(duz: 5001, has_key_results: { "REF KEY" => true })
+    adapter = Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: "REF KEY" })
+
+    assert_equal true, adapter.corvid_can?(:approve_referral)
+    assert_equal [ "REF KEY" ], host.has_key_calls
+  end
+
+  def test_vista_user_mapped_key_name_must_be_nil_or_string
+    host = VistaHostUser.new(duz: "5001", has_key_results: { "REF KEY" => true })
+    [ 0, false, true, [], Object.new, :SYMBOL_KEY ].each do |bad_name|
+      assert_raises(ArgumentError) do
+        Corvid::Permissions::VistaUser.new(host, security_keys: { approve_referral: bad_name })
+      end
+    end
+  end
+
+  def test_vista_user_unknown_capability_error_does_not_leak_non_symbol_key_inspect
+    host = VistaHostUser.new(duz: "5001", has_key_results: {})
+    leaky_key = LeakyInspectObject.new
+    error = assert_raises(ArgumentError) do
+      Corvid::Permissions::VistaUser.new(host, security_keys: { leaky_key => "KEY" })
+    end
+    refute_includes error.message, "synthetic-leak-payload"
   end
 
   def test_vista_user_has_key_true_false_other
