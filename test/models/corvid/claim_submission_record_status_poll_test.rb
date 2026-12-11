@@ -79,6 +79,124 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  test "record_status_poll! rejects Float paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-TYPE-FLOAT")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 100.0
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects negative paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-TYPE-NEG")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: -1
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects String paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-TYPE-STR")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: "9000"
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects negative adjustment_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-TYPE-ADJ-NEG")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000,
+          adjustment_amount_cents: -5
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects paid_date that is not a Date without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-TYPE-PDATE")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000,
+          paid_date: "2025-07-01"
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! treats string billed_amount_cents key like symbol key and refuses" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-STR-KEY")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          "status" => "accepted",
+          "last_checked_at" => @poll_at,
+          "billed_amount_cents" => 1
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! refuses poll write when stored status is paid" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-STORED-PAID")
+      claim.update_columns(status: "paid", paid_amount_cents: 8_000)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "accepted", last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
   test "record_status_poll! allows only poll keys and allowed statuses" do
     with_tenant(TENANT) do
       claim = sent_claim(claim_identifier: "CLM-POLL-OK")
