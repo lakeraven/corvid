@@ -5,9 +5,18 @@ require "test_helper"
 module Corvid
   class DataGovernanceTest < ActiveSupport::TestCase
     TENANT = "tnt_dg"
-    AUTHORITY = "Example Tribe Tribal Council"
-    AGREEMENT_REF = "DGA-EXAMPLE-001"
-    RESOLUTION_REF = "Resolution EX-2026-01"
+    AUTHORITY = "auth_example_tribe_council"
+    AGREEMENT_REF = "dga_example_001"
+    RESOLUTION_REF = "res_example_2026_01"
+    SECOND_AUTHORITY = "auth_example_second"
+    NBSP = "\u00A0"
+    ZWSP = "\u200B"
+
+    IDENTIFIER_ATTRIBUTES = %i[
+      governing_authority_identifier
+      governance_agreement_identifier
+      resolution_identifier
+    ].freeze
 
     test "table is corvid_data_governances" do
       assert_equal "corvid_data_governances", DataGovernance.table_name
@@ -31,11 +40,11 @@ module Corvid
     test "new record has all five metadata attributes nil and never safe_harbor as deidentification" do
       with_tenant(TENANT) do
         row = DataGovernance.new
-        assert_nil row.governing_authority
-        assert_nil row.governance_agreement_reference
+        assert_nil row.governing_authority_identifier
+        assert_nil row.governance_agreement_identifier
         assert_nil row.sovereignty_framework
         assert_nil row.deidentification_method
-        assert_nil row.resolution_reference
+        assert_nil row.resolution_identifier
         refute_equal "safe_harbor", row.deidentification_method
       end
     end
@@ -48,17 +57,17 @@ module Corvid
         row.reload
         assert_equal "ocap", row.sovereignty_framework
         assert_nil row.deidentification_method
-        assert_nil row.governing_authority
-        assert_nil row.governance_agreement_reference
-        assert_nil row.resolution_reference
+        assert_nil row.governing_authority_identifier
+        assert_nil row.governance_agreement_identifier
+        assert_nil row.resolution_identifier
 
-        row.update!(governing_authority: AUTHORITY)
+        row.update!(governing_authority_identifier: AUTHORITY)
         row.reload
-        assert_equal AUTHORITY, row.governing_authority
+        assert_equal AUTHORITY, row.governing_authority_identifier
         assert_equal "ocap", row.sovereignty_framework
         assert_nil row.deidentification_method
-        assert_nil row.governance_agreement_reference
-        assert_nil row.resolution_reference
+        assert_nil row.governance_agreement_identifier
+        assert_nil row.resolution_identifier
       end
     end
 
@@ -93,10 +102,20 @@ module Corvid
       end
     end
 
+    %w[Kernel Nope::Nope].each do |unsupported_type|
+      test "unsupported governable_type #{unsupported_type} is invalid on governable without raising" do
+        with_tenant(TENANT) do
+          row = DataGovernance.new(governable_type: unsupported_type, governable_id: 1)
+          assert_nothing_raised { refute row.valid? }
+          assert row.errors[:governable].present?
+        end
+      end
+    end
+
     test "case has_one data_governance" do
       with_tenant(TENANT) do
         kase = create_case!
-        row = DataGovernance.create!(governable: kase, governing_authority: AUTHORITY)
+        row = DataGovernance.create!(governable: kase, governing_authority_identifier: AUTHORITY)
         assert_equal row, kase.reload.data_governance
       end
     end
@@ -105,7 +124,7 @@ module Corvid
       with_tenant(TENANT) do
         kase = create_case!
         referral = create_referral!(kase)
-        row = DataGovernance.create!(governable: referral, governing_authority: AUTHORITY)
+        row = DataGovernance.create!(governable: referral, governing_authority_identifier: AUTHORITY)
         assert_equal row, referral.reload.data_governance
       end
     end
@@ -195,33 +214,83 @@ module Corvid
       end
     end
 
-    test "blank free-text metadata is stored as nil" do
+    test "blank identifier metadata is stored as nil" do
       with_tenant(TENANT) do
         row = DataGovernance.create!(
           governable: create_case!,
-          governing_authority: "   ",
-          governance_agreement_reference: "",
-          resolution_reference: "\t"
+          governing_authority_identifier: "   ",
+          governance_agreement_identifier: "",
+          resolution_identifier: "\t"
         )
         row.reload
-        assert_nil row.governing_authority
-        assert_nil row.governance_agreement_reference
-        assert_nil row.resolution_reference
+        assert_nil row.governing_authority_identifier
+        assert_nil row.governance_agreement_identifier
+        assert_nil row.resolution_identifier
       end
     end
 
-    test "free-text metadata strips surrounding whitespace" do
+    test "identifier metadata strips surrounding ASCII whitespace" do
       with_tenant(TENANT) do
         row = DataGovernance.create!(
           governable: create_case!,
-          governing_authority: "  #{AUTHORITY}  ",
-          governance_agreement_reference: " #{AGREEMENT_REF}\n",
-          resolution_reference: "  #{RESOLUTION_REF} "
+          governing_authority_identifier: "  #{AUTHORITY}  ",
+          governance_agreement_identifier: " #{AGREEMENT_REF}\n",
+          resolution_identifier: "  #{RESOLUTION_REF} "
         )
         row.reload
-        assert_equal AUTHORITY, row.governing_authority
-        assert_equal AGREEMENT_REF, row.governance_agreement_reference
-        assert_equal RESOLUTION_REF, row.resolution_reference
+        assert_equal AUTHORITY, row.governing_authority_identifier
+        assert_equal AGREEMENT_REF, row.governance_agreement_identifier
+        assert_equal RESOLUTION_REF, row.resolution_identifier
+      end
+    end
+
+    test "identifier and code metadata strip Unicode surrounding whitespace" do
+      with_tenant(TENANT) do
+        row = DataGovernance.create!(
+          governable: create_case!,
+          governing_authority_identifier: "#{NBSP}auth_x#{NBSP}",
+          governance_agreement_identifier: "#{ZWSP}auth_x#{ZWSP}",
+          sovereignty_framework: "#{NBSP}ocap"
+        )
+        row.reload
+        assert_equal "auth_x", row.governing_authority_identifier
+        assert_equal "auth_x", row.governance_agreement_identifier
+        assert_equal "ocap", row.sovereignty_framework
+
+        blank_row = DataGovernance.create!(
+          governable: create_case!,
+          governing_authority_identifier: ZWSP,
+          governance_agreement_identifier: NBSP
+        )
+        blank_row.reload
+        assert_nil blank_row.governing_authority_identifier
+        assert_nil blank_row.governance_agreement_identifier
+      end
+    end
+
+    [
+      [ "inner whitespace", "auth example" ],
+      [ "NUL control character", "auth\u0000x" ],
+      [ "newline control character", "auth\nx" ]
+    ].each do |label, invalid_value|
+      IDENTIFIER_ATTRIBUTES.each do |attribute|
+        test "#{attribute} rejects #{label}" do
+          with_tenant(TENANT) do
+            row = DataGovernance.new(governable: create_case!, attribute => invalid_value)
+            assert_nothing_raised { refute row.valid? }
+            assert row.errors[attribute].present?
+          end
+        end
+      end
+    end
+
+    IDENTIFIER_ATTRIBUTES.each do |attribute|
+      test "#{attribute} rejects values longer than 255 characters" do
+        with_tenant(TENANT) do
+          row = DataGovernance.new(governable: create_case!, attribute => "a" * 256)
+          assert_nothing_raised { refute row.valid? }
+          assert row.errors[attribute].present?
+        end
       end
     end
 
@@ -255,7 +324,7 @@ module Corvid
     test "referral does not inherit case data governance" do
       with_tenant(TENANT) do
         kase = create_case!
-        DataGovernance.create!(governable: kase, governing_authority: AUTHORITY)
+        DataGovernance.create!(governable: kase, governing_authority_identifier: AUTHORITY)
         referral = create_referral!(kase)
         assert_nil referral.data_governance
       end
@@ -265,7 +334,7 @@ module Corvid
       with_tenant(TENANT) do
         kase = create_case!
         referral = create_referral!(kase)
-        DataGovernance.create!(governable: referral, governing_authority: AUTHORITY)
+        DataGovernance.create!(governable: referral, governing_authority_identifier: AUTHORITY)
         assert_nil kase.reload.data_governance
       end
     end
@@ -273,37 +342,227 @@ module Corvid
     test "recording governance on referral does not change case governance row" do
       with_tenant(TENANT) do
         kase = create_case!
-        case_row = DataGovernance.create!(governable: kase, governing_authority: AUTHORITY)
+        case_row = DataGovernance.create!(governable: kase, governing_authority_identifier: AUTHORITY)
         referral = create_referral!(kase)
-        DataGovernance.create!(governable: referral, governance_agreement_reference: AGREEMENT_REF)
+        DataGovernance.create!(governable: referral, governance_agreement_identifier: AGREEMENT_REF)
         case_row.reload
-        assert_equal AUTHORITY, case_row.governing_authority
-        assert_nil case_row.governance_agreement_reference
+        assert_equal AUTHORITY, case_row.governing_authority_identifier
+        assert_nil case_row.governance_agreement_identifier
       end
     end
 
-    test "inspect omits governing authority agreement and resolution values" do
+    test "inspect omits all five recorded metadata values" do
       with_tenant(TENANT) do
         row = DataGovernance.create!(
           governable: create_case!,
-          governing_authority: AUTHORITY,
-          governance_agreement_reference: AGREEMENT_REF,
-          resolution_reference: RESOLUTION_REF,
-          sovereignty_framework: "ocap"
+          governing_authority_identifier: AUTHORITY,
+          governance_agreement_identifier: AGREEMENT_REF,
+          resolution_identifier: RESOLUTION_REF,
+          sovereignty_framework: "ocap",
+          deidentification_method: "expert_determination"
         )
         inspected = row.inspect
-        refute_includes inspected, AUTHORITY
-        refute_includes inspected, AGREEMENT_REF
-        refute_includes inspected, RESOLUTION_REF
+        sensitive_values = [
+          AUTHORITY,
+          AGREEMENT_REF,
+          RESOLUTION_REF,
+          "ocap",
+          "expert_determination"
+        ]
+        sensitive_values.each do |value|
+          refute_includes inspected, %("#{value}")
+        end
+        assert_includes inspected, "[FILTERED]"
       end
     end
 
-    test "case as_json default omits governing authority string" do
+    test "SQL logging does not contain identifier values" do
+      with_tenant(TENANT) do
+        io = StringIO.new
+        original_logger = ActiveRecord::Base.logger
+        ActiveRecord::Base.logger = Logger.new(io)
+        ActiveRecord::Base.logger.level = Logger::DEBUG
+        begin
+          row = DataGovernance.create!(
+            governable: create_case!,
+            governing_authority_identifier: AUTHORITY,
+            governance_agreement_identifier: AGREEMENT_REF,
+            resolution_identifier: RESOLUTION_REF
+          )
+          row.update!(governing_authority_identifier: SECOND_AUTHORITY)
+          log = io.string
+          [ AUTHORITY, AGREEMENT_REF, RESOLUTION_REF, SECOND_AUTHORITY ].each do |value|
+            refute_includes log, value
+          end
+        ensure
+          ActiveRecord::Base.logger = original_logger
+        end
+      end
+    end
+
+    test "case as_json default omits governing authority identifier string" do
       with_tenant(TENANT) do
         kase = create_case!
-        DataGovernance.create!(governable: kase, governing_authority: AUTHORITY)
+        DataGovernance.create!(governable: kase, governing_authority_identifier: AUTHORITY)
         payload = kase.as_json
         refute_includes payload.to_s, AUTHORITY
+      end
+    end
+
+    test "build_data_governance on case with existing row raises RecordNotSaved for bogus replacement" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        row = DataGovernance.create!(
+          governable: kase,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        row_id = row.id
+        assert_raises(ActiveRecord::RecordNotSaved) do
+          kase.build_data_governance(sovereignty_framework: "bogus")
+        end
+        unchanged = DataGovernance.find(row_id)
+        assert_equal AUTHORITY, unchanged.governing_authority_identifier
+        assert_equal "ocap", unchanged.sovereignty_framework
+      end
+    end
+
+    test "build_data_governance on case with existing row raises RecordNotSaved for valid replacement" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        row = DataGovernance.create!(
+          governable: kase,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        row_id = row.id
+        assert_raises(ActiveRecord::RecordNotSaved) do
+          kase.build_data_governance(sovereignty_framework: "tribal_irb")
+        end
+        unchanged = DataGovernance.find(row_id)
+        assert_equal AUTHORITY, unchanged.governing_authority_identifier
+        assert_equal "ocap", unchanged.sovereignty_framework
+      end
+    end
+
+    test "case data_governance updates in place via association" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        DataGovernance.create!(
+          governable: kase,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        kase.data_governance.update!(sovereignty_framework: "tribal_irb")
+        assert_equal "tribal_irb", kase.data_governance.reload.sovereignty_framework
+        assert_equal AUTHORITY, kase.data_governance.governing_authority_identifier
+      end
+    end
+
+    test "build_data_governance on referral with existing row raises RecordNotSaved for bogus replacement" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        row = DataGovernance.create!(
+          governable: referral,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        row_id = row.id
+        assert_raises(ActiveRecord::RecordNotSaved) do
+          referral.build_data_governance(sovereignty_framework: "bogus")
+        end
+        unchanged = DataGovernance.find(row_id)
+        assert_equal AUTHORITY, unchanged.governing_authority_identifier
+        assert_equal "ocap", unchanged.sovereignty_framework
+      end
+    end
+
+    test "build_data_governance on referral with existing row raises RecordNotSaved for valid replacement" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        row = DataGovernance.create!(
+          governable: referral,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        row_id = row.id
+        assert_raises(ActiveRecord::RecordNotSaved) do
+          referral.build_data_governance(sovereignty_framework: "tribal_irb")
+        end
+        unchanged = DataGovernance.find(row_id)
+        assert_equal AUTHORITY, unchanged.governing_authority_identifier
+        assert_equal "ocap", unchanged.sovereignty_framework
+      end
+    end
+
+    test "referral data_governance updates in place via association" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        DataGovernance.create!(
+          governable: referral,
+          governing_authority_identifier: AUTHORITY,
+          sovereignty_framework: "ocap"
+        )
+        referral.data_governance.update!(sovereignty_framework: "tribal_irb")
+        assert_equal "tribal_irb", referral.data_governance.reload.sovereignty_framework
+        assert_equal AUTHORITY, referral.data_governance.governing_authority_identifier
+      end
+    end
+
+    test "cannot reassign data governance row to another case" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        other_kase = create_case!
+        row = DataGovernance.create!(governable: kase, governing_authority_identifier: AUTHORITY)
+        refute row.update(governable: other_kase)
+        assert row.errors[:governable].present?
+        row.reload
+        assert_equal kase, row.governable
+      end
+    end
+
+    test "cannot reassign data governance row to another referral" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        other_referral = create_referral!(kase)
+        row = DataGovernance.create!(governable: referral, governing_authority_identifier: AUTHORITY)
+        refute row.update(governable: other_referral)
+        assert row.errors[:governable].present?
+        row.reload
+        assert_equal referral, row.governable
+      end
+    end
+
+    test "data governance row copies facility from case governable when unset" do
+      with_tenant(TENANT) do
+        kase = create_case!(facility_identifier: "fac_dg_a")
+        row = kase.build_data_governance
+        row.save!
+        assert_equal "fac_dg_a", row.reload.facility_identifier
+      end
+    end
+
+    test "data governance row rejects facility_identifier mismatch with case governable" do
+      with_tenant(TENANT) do
+        kase = create_case!(facility_identifier: "fac_dg_a")
+        row = kase.build_data_governance(facility_identifier: "fac_dg_b")
+        refute row.valid?
+        assert row.errors[:facility_identifier].present?
+      end
+    end
+
+    test "case and data governance with nil facility remain valid" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        row = kase.build_data_governance
+        assert row.valid?, row.errors.full_messages.join(", ")
+        assert row.save
+        assert_nil kase.facility_identifier
+        assert_nil row.reload.facility_identifier
       end
     end
 
@@ -317,10 +576,23 @@ module Corvid
       end
     end
 
+    test "destroying referral destroys its data governance row" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        row = DataGovernance.create!(governable: referral)
+        governance_id = row.id
+        referral.destroy!
+        assert_nil DataGovernance.unscoped.find_by(id: governance_id)
+      end
+    end
+
     private
 
-    def create_case!
-      Case.create!(patient_identifier: "pt_dg_#{SecureRandom.hex(3)}")
+    def create_case!(facility_identifier: nil)
+      attrs = { patient_identifier: "pt_dg_#{SecureRandom.hex(3)}" }
+      attrs[:facility_identifier] = facility_identifier if facility_identifier
+      Case.create!(attrs)
     end
 
     def create_referral!(kase)
