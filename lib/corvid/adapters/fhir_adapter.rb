@@ -12,6 +12,7 @@ require "zlib"
 require "corvid/adapters/base"
 require "corvid/value_objects"
 require "corvid/fhir_reference"
+require "corvid/rcm/eligibility_response"
 
 module Corvid
   module Adapters
@@ -598,6 +599,12 @@ module Corvid
 
       def fetch_remittances(date_range: nil)
         []
+      end
+
+      # Stock FHIR has no 270/271 exchange. With no 271, the check is
+      # undetermined and does not report active coverage.
+      def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
+        Corvid::Rcm::EligibilityResponse.undetermined(:no_response)
       end
 
       def check_eligibility_detailed(_patient_identifier, _payer_id)

@@ -5,6 +5,7 @@ require "active_support/time"
 require "ulid"
 require "corvid/adapters/base"
 require "corvid/value_objects"
+require "corvid/rcm/edi_271_reader"
 
 module Corvid
   module Adapters
@@ -39,6 +40,20 @@ module Corvid
       SEEDED_PAYERS = [
         { payer_identifier: "MOCK_PAYER", name: "Mock Payer" }
       ].freeze
+
+      # Synthetic 271s under lib/corvid/rcm/fixtures/271. :payer_timeout has
+      # no file: the payer did not answer, which is undetermined.
+      ELIGIBILITY_SCENARIOS = %i[
+        active_with_benefits
+        inactive
+        invalid_member_id
+        dual_eligible
+        coordination_of_benefits
+        unparseable
+        payer_timeout
+      ].freeze
+
+      ELIGIBILITY_FIXTURE_DIR = File.expand_path("../rcm/fixtures/271", __dir__)
 
       def initialize
         reset!
@@ -388,6 +403,29 @@ module Corvid
         @remittances.values
       end
 
+      # A blank request, a date of service that is not a Date, or a service
+      # type that is not one or two uppercase letters or digits, is
+      # undetermined. The service-type check uses Edi271Reader::REQUESTED_SERVICE_TYPE
+      # and runs before the 271 is read. A patient, payer, or service-type
+      # String that is not valid UTF-8, or whose encoding is not
+      # ASCII-compatible (UTF-16LE, for example), is missing request data.
+      # Those strings are recognized before `strip`, so a blank check does
+      # not raise. An unseeded patient or payer has no 271, which is
+      # undetermined. A seeded scenario is the matching synthetic 271, parsed
+      # for this service type and date of service. A 271 that does not parse
+      # is undetermined (:unparseable) and does not raise. A missing fixture
+      # file is undetermined (:no_response).
+      def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
+        if missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
+          return Corvid::Rcm::EligibilityResponse.undetermined(:missing_request_data)
+        end
+
+        scenario = @eligibility_scenarios[[ patient_identifier.to_s, payer_identifier.to_s ]]
+        return Corvid::Rcm::EligibilityResponse.undetermined(:no_response) if scenario.nil?
+
+        read_eligibility_scenario(scenario, service_type_code, date_of_service)
+      end
+
       # A check that names no payer is undetermined, never the first coverage.
       def check_eligibility_detailed(patient_identifier, payer_identifier)
         return undetermined_detailed_eligibility if payer_identifier.to_s.strip.empty?
@@ -460,6 +498,16 @@ module Corvid
         @remittances[reference] = attrs
       end
 
+      # Seeds the synthetic 271 `check_eligibility` will parse for this pair.
+      # An unknown scenario Symbol is refused here, at seeding time.
+      def add_eligibility_scenario(patient_identifier, payer_identifier, scenario)
+        unless scenario.is_a?(Symbol) && ELIGIBILITY_SCENARIOS.include?(scenario)
+          raise ArgumentError, "unknown eligibility scenario #{scenario.inspect}"
+        end
+
+        @eligibility_scenarios[[ patient_identifier.to_s, payer_identifier.to_s ]] = scenario
+      end
+
       def add_coverage(patient_identifier, attrs = {}, **extra)
         row = attrs.is_a?(Hash) ? attrs.merge(extra) : extra
         @coverages[patient_identifier.to_s] ||= []
@@ -530,6 +578,7 @@ module Corvid
         @claims = {}
         @remittances = {}
         @payments_store = {}
+        @eligibility_scenarios = {}
       end
 
       private
@@ -663,6 +712,49 @@ module Corvid
 
       def blank_patient_identifier?(patient_identifier)
         patient_identifier.nil? || patient_identifier.to_s.strip.empty?
+      end
+
+      def missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
+        [ patient_identifier, payer_identifier, service_type_code ].any? { |value| blank_request_value?(value) } ||
+          !date_of_service.is_a?(Date) ||
+          !Corvid::Rcm::Edi271Reader.requested_service_type?(service_type_code)
+      end
+
+      def blank_request_value?(value)
+        return true if value.nil?
+        return true if unreadable_request_string?(value)
+        return false unless value.is_a?(String)
+
+        value.strip.empty?
+      rescue ArgumentError, Encoding::CompatibilityError
+        true
+      end
+
+      # Invalid UTF-8, or an encoding that is not ASCII-compatible. Checked
+      # before strip so a blank test cannot raise.
+      def unreadable_request_string?(value)
+        return false unless value.is_a?(String)
+
+        !value.encoding.ascii_compatible? || !value.valid_encoding?
+      rescue StandardError
+        true
+      end
+
+      def read_eligibility_scenario(scenario, service_type_code, date_of_service)
+        if scenario == :payer_timeout
+          return Corvid::Rcm::EligibilityResponse.undetermined(:payer_timeout)
+        end
+
+        path = File.join(ELIGIBILITY_FIXTURE_DIR, "#{scenario}.271")
+        Corvid::Rcm::Edi271Reader.read(
+          path,
+          service_type_code: service_type_code.to_s,
+          date_of_service: date_of_service
+        )
+      rescue Corvid::Rcm::Edi271Reader::ParseError
+        Corvid::Rcm::EligibilityResponse.undetermined(:unparseable)
+      rescue Errno::ENOENT
+        Corvid::Rcm::EligibilityResponse.undetermined(:no_response)
       end
 
       # Frozen string copies so a caller cannot mutate stored clinical data.

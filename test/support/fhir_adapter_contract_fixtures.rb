@@ -166,6 +166,7 @@ FHIR_ADAPTER_CONTRACT_FAIL_CLOSED_STUBS = {
   check_claim_status: "Stock FHIR has no remittance read; check_claim_status returns status unsupported",
   process_payment: "Stock FHIR has no payment rail; process_payment returns status unsupported",
   refund_payment: "Stock FHIR has no payment rail; refund_payment returns status unsupported",
+  check_eligibility: "Stock FHIR has no 270/271 exchange; check_eligibility returns undetermined",
   check_eligibility_detailed: "Stock FHIR has no 270/271 exchange; check_eligibility_detailed returns eligible: false",
   search_payers: "Stock FHIR has no payer directory; search_payers returns []"
 }.freeze

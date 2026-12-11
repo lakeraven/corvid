@@ -36,6 +36,9 @@ module Corvid
           address: "123 Main St, Test City, WA 99999",
           service_area: "test_service_area"
         )
+        # Directory payer from MockAdapter::SEEDED_PAYERS. The 271 is the
+        # synthetic active-with-benefits fixture (service type 98).
+        add_eligibility_scenario("pt-demo-enrolled", "MOCK_PAYER", :active_with_benefits)
 
         # Non-enrolled person
         add_patient("pt-demo-nonenrolled",

@@ -304,6 +304,32 @@ module Corvid
         raise NotImplementedError, "#{self.class}#fetch_remittances not implemented"
       end
 
+      # Eligibility for one service type on a date of service (X12 271).
+      #
+      # Returns a Corvid::Rcm::EligibilityResponse.
+      # `active` true: the payer determined the patient has active coverage
+      # for that service type on that date, and the date of service falls
+      # inside every stated plan, eligibility, and policy window.
+      # `active` false: the payer determined coverage is inactive. That is an
+      # explicit inactive status with no counted dates, or with counted dates
+      # that exclude the date of service.
+      # `active` nil: the check could not determine coverage. `determination`
+      # is :could_not_determine and `reason` names why — a rejected or
+      # unreadable 271, a pending or conflicting status (including an inactive
+      # status whose counted dates still cover the date of service), dates
+      # that do not confirm the date of service, no subscriber, an ambiguous
+      # subscriber, an unrecognized date, a service type the response does
+      # not confirm, a blank request, a date of service that is not a Date,
+      # no response, or a timeout. Could not determine is a different answer
+      # from determined inactive. A missing 271 stays undetermined.
+      #
+      # Amounts are set only when `active` is true. Otherwise copay,
+      # deductible, coinsurance, and oop_max are nil, `service_type_details`
+      # is empty, and `benefits` is empty.
+      def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
+        raise NotImplementedError, "#{self.class}#check_eligibility not implemented"
+      end
+
       # Detailed eligibility check (270/271). Returns coverage details hash.
       def check_eligibility_detailed(patient_identifier, payer_identifier)
         raise NotImplementedError, "#{self.class}#check_eligibility_detailed not implemented"

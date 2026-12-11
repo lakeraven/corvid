@@ -131,6 +131,7 @@ class Corvid::Adapters::MockAdapterContractTest < Minitest::Test
       adjustment_amount: 0.0,
       paid_date: Date.new(2026, 1, 1)
     )
+    adapter.add_eligibility_scenario("pt_contract_001", "MOCK_PAYER", :active_with_benefits)
     adapter.add_claim_line(
       "pt_contract_001",
       Corvid::ClaimLineReference.new(
