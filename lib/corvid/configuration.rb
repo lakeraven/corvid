@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_support/json"
+
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:
   #
@@ -24,6 +26,7 @@ module Corvid
   #       "2026-10" => secret_store.fetch("corvid/verification-snapshot/2026-10")
   #     }
   #     c.verification_snapshot_key_version = "2026-10"
+  #     c.policy_template_overrides = { "tenant-a" => { "citation_blocks" => {} } }
   #   end
   #
   # Per ADR 0003, phi_sanitizer defaults to fail-safe redact-all so that
@@ -31,7 +34,8 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes.
+  # fields and omit key bytes. Policy template overrides are omitted from
+  # those forms as well.
   class Configuration
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -46,6 +50,7 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
+    attr_reader :policy_template_overrides
 
     def initialize
       @adapter = nil
@@ -58,6 +63,7 @@ module Corvid
       @fetch_provenance = ->(**) { [] }
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
+      @policy_template_overrides = {}.freeze
     end
 
     def inspect
@@ -91,6 +97,14 @@ module Corvid
 
     def alternate_resource_check_max_age=(overrides)
       @alternate_resource_check_max_age_overrides = validated_max_ages(overrides)
+    end
+
+    # Shape only: keys are stringified and the tree is frozen. Letter text is
+    # checked when a letter renders, so booting configuration stays plain Ruby.
+    def policy_template_overrides=(overrides)
+      raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
+
+      @policy_template_overrides = deep_stringify_and_freeze(overrides)
     end
 
     def self.default_alternate_resource_check_max_age
@@ -138,6 +152,21 @@ module Corvid
 
         [ type, value ]
       }.freeze
+    end
+
+    def deep_stringify_and_freeze(value)
+      case value
+      when Hash
+        value.each_with_object({}) { |(key, nested), copy|
+          copy[key.to_s] = deep_stringify_and_freeze(nested)
+        }.freeze
+      when Array
+        value.map { |nested| deep_stringify_and_freeze(nested) }.freeze
+      when String
+        value.frozen? ? value : value.dup.freeze
+      else
+        value
+      end
     end
   end
 
