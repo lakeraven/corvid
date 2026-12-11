@@ -13,6 +13,7 @@ require "corvid/adapters/base"
 require "corvid/adapters/mock_adapter"
 require "corvid/adapters/fhir_adapter"
 require "corvid/auth/backend_services_client"
+require "corvid/permissions"
 require "corvid/rcm"
 require "corvid/data_dictionary"
 
