@@ -127,7 +127,17 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
   end
 
   test "record_entry! raises ArgumentError for non-String tenant with no ambient tenant" do
-    assert_rejects_non_string_tenant(:record_entry!, tenant: :"tnt_122")
+    entry_kwargs = {
+      cost_type: "csc",
+      program_identifier: PRG_A,
+      period_start: JAN_START,
+      period_end: JAN_END,
+      amount_cents: 1,
+      source_note: "n",
+      recorded_by_identifier: STAFF
+    }
+    assert_rejects_non_string_tenant(:record_entry!, **entry_kwargs, tenant: :tnt_122)
+    assert_rejects_non_string_tenant(:record_entry!, **entry_kwargs, tenant: [ TENANT ])
   end
 
   # -- tenant guards (period_summary) -----------------------------------------
@@ -164,10 +174,9 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
   end
 
   test "period_summary raises ArgumentError for non-String tenant with no ambient tenant" do
-    assert_rejects_non_string_tenant(:period_summary,
-                                    tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
-    assert_rejects_non_string_tenant(:period_summary,
-                                    tenant: [ TENANT ], period_start: SUMMARY_START, period_end: SUMMARY_END)
+    period_kwargs = { period_start: SUMMARY_START, period_end: SUMMARY_END }
+    assert_rejects_non_string_tenant(:period_summary, **period_kwargs, tenant: :tnt_122)
+    assert_rejects_non_string_tenant(:period_summary, **period_kwargs, tenant: [ TENANT ])
   end
 
   test "period_summary allows matching ambient tenant" do
@@ -436,9 +445,10 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
     assert_nil Corvid::TenantContext.current_tenant_identifier
     tenant_value = kwargs.delete(:tenant)
     sql = capture_sql do
-      assert_raises(ArgumentError) do
+      error = assert_raises(ArgumentError) do
         send(method_name, **kwargs.merge(tenant: tenant_value))
       end
+      refute_match(/missing keyword/, error.message)
     end
     assert_empty sql
     assert_nil Corvid::TenantContext.current_tenant_identifier
