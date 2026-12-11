@@ -15,8 +15,10 @@ Corvid's controllers do not enforce it yet (follow-up on #138).
 | `read_eligibility_decisions` | Reading `GET /corvid/api/v1/decisions` and `GET /corvid/api/v1/decisions/:id`. |
 
 Pass these as symbols. A string, `nil`, or any other value is an unknown
-capability and is not permission. Corvid ships no roles and no security-key
-names. The host decides which of its own roles or keys grant each capability.
+capability and is not permission. An unknown capability is recorded as
+`capability: nil`. A known capability is recorded as that symbol. Corvid
+ships no roles and no security-key names. The host decides which of its own
+roles or keys grant each capability.
 
 ## Interface
 
@@ -28,13 +30,17 @@ A host user implements `corvid_can?(capability)` and returns:
 
 `Corvid::Permissions.decide(user, capability)` returns a
 `Corvid::Permissions::Decision` with `capability`, `outcome`, and `reason`.
-The decision does not hold the user.
+The decision does not hold the user. `capability` is the symbol that was
+checked, or nil when the capability is unknown.
 
 `Corvid::Permissions.permitted?(user, capability)` is
-`decide(user, capability).permitted?`.
+`decide(user, capability).permitted?`. `Decision#permitted?` is true only
+when the outcome is the symbol `:permitted` (`:permitted.equal?(outcome)`).
 
 `true` and `false` match those literals with `equal?`. A value that only
-claims to be equal to `true` is not a grant.
+claims to be equal to `true` is not a grant. Checks run in order: unknown
+capability, no user, the interface probe, then the host answer. Only the
+probe and the answer touch the user.
 
 ## Outcomes
 
@@ -51,10 +57,13 @@ completed.
 
 `:undetermined` reasons:
 
-- `:unknown_capability` — the argument is not one of `CAPABILITIES`
+- `:unknown_capability` — the argument is not one of `CAPABILITIES`. The decision's `capability` is nil
 - `:no_user` — the user is `nil`
-- `:interface_not_implemented` — the user does not respond to `corvid_can?`
-- `:check_failed` — `corvid_can?` raised. The exception and its message are discarded
+- `:interface_not_implemented` — `respond_to?(:corvid_can?)` returned false
+- `:check_failed` — `respond_to?(:corvid_can?)` is missing or raised, or
+  `corvid_can?` raised `StandardError` or `NotImplementedError`. The
+  exception and its message are discarded. `Interrupt`, `SignalException`,
+  `NoMemoryError`, and `SystemExit` propagate
 - `:no_answer` — `corvid_can?` returned `nil`
 - `:non_boolean_answer` — `corvid_can?` returned something other than `true`, `false`, or `nil`
 
@@ -80,9 +89,21 @@ Corvid::Permissions.permitted?(adapter, :approve_referral)
 
 The wrapped user answers `duz` and `has_key?(key_name)`:
 
-- A capability left out of the map, or mapped to a nil or blank key name, is not granted (`false`). The wrapped user is not called.
-- A nil user, or a user that does not respond to `duz` and `has_key?`, does not answer (`nil`).
-- A `duz` that is nil, blank, or `"0"` / `0` does not answer (`nil`). The key check is not called.
+- Each mapped key name must be `nil` or a String. Any other value raises
+  `ArgumentError` when the adapter is built. An unknown capability key also
+  raises `ArgumentError`. The message names the key when it is a Symbol, and
+  otherwise names only the key's class (for example, `unknown capability key
+  of class Foo`).
+- A capability left out of the map, or mapped to a nil or blank key name,
+  is not granted (`false`). The wrapped user is not called.
+- A nil user, or a user that does not respond to `duz` and `has_key?`,
+  does not answer (`nil`).
+- A DUZ is present only when it is a positive internal entry number: an
+  `Integer` greater than 0, or a `String` matching `/\A[1-9]\d*\z/`. The
+  class is checked with `is_a?` before the value is used. Other types are
+  not coerced with `to_s`, and strings are not stripped. `5001` and
+  `"5001"` count; `0`, `"0"`, `" 5001"`, `1.5`, and `true` do not. Anything
+  else does not answer (`nil`), and `has_key?` is not called.
 - `has_key?` must return exactly `true` or `false`. Any other value is `nil`.
 - An exception from `duz` or `has_key?` propagates to `decide`, which records `:check_failed` and drops the exception message.
 
