@@ -20,6 +20,8 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
+| auto_verification_result | character varying | yes |  | code | Automatic verification outcome (enrolled, not_enrolled, not_verified); null until an automatic run writes one. A technician status change does not clear it. |
+| auto_verified_at | timestamp(6) without time zone | yes |  | value | When the automatic verification result was recorded; present exactly when that result is. |
 | checked_at | timestamp(6) without time zone | yes |  | value | When eligibility was answered for this resource; null until verified. |
 | coverage_end | date | yes |  | value | Coverage end date returned by the eligibility check. |
 | coverage_start | date | yes |  | value | Coverage start date returned by the eligibility check. |

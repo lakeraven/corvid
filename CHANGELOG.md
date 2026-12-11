@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Automatic alternate-resource verification when a referral commits into
+  `alternate_resource_review` (#136). `AlternateResourceAutoVerifyJob`
+  runs after that commit, under the tenant captured with the transition.
+  `AlternateResourceAutoVerification` creates the twelve check rows and
+  asks `medicare_a`, `medicare_b`, `medicaid`, and `private_insurance`
+  while they are still `not_checked`. The outcome is stored in
+  `auto_verification_result` (`enrolled`, `not_enrolled`, or
+  `not_verified`) together with `auto_verified_at`. An absent, unreadable,
+  or failed payer answer stays `not_checked` and is recorded as
+  `not_verified`. A technician status change is left in place and does
+  not clear the automatic result.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

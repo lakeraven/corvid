@@ -10,6 +10,14 @@ module Corvid
       state_program tribal_program charity_care
     ].freeze
 
+    # Payers the adapter can answer. Automatic verification asks only
+    # these, and only while the row is still not_checked.
+    AUTO_VERIFY_TYPES = %w[medicare_a medicare_b medicaid private_insurance].freeze
+
+    # Recorded automatic outcome. Null until an automatic run writes one.
+    # A later technician status change does not clear it.
+    AUTO_VERIFICATION_RESULTS = %w[enrolled not_enrolled not_verified].freeze
+
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     enum :status, {
@@ -25,6 +33,7 @@ module Corvid
 
     validates :resource_type, inclusion: { in: RESOURCE_TYPES }
     validates :resource_type, uniqueness: { scope: :prc_referral_id }
+    validates :auto_verification_result, inclusion: { in: AUTO_VERIFICATION_RESULTS }, allow_nil: true
 
     # ADR 0002: string values, same sets the Postgres CHECKs allow.
     # Not an integer enum. Null on a non-medicaid row; group and source
@@ -172,21 +181,21 @@ module Corvid
     # callers still default to Corvid.adapter; decoupling those paths
     # from the global is #264.
     def verify!(adapter: Corvid.adapter)
-      patient_identifier = prc_referral.case&.patient_identifier
-      return false unless patient_identifier
+      return false unless apply_readable_answer!(fetch_eligibility_result(adapter))
 
-      result = adapter.verify_eligibility(patient_identifier, resource_type)
-      # An unreadable answer is not a determination (42 CFR 136.61).
-      # coverage_start, coverage_end, and renewal_date must be an exact
-      # Date or nil. Any other type updates nothing. Absent keys store nil.
-      return false unless readable_answer?(result)
-
-      next_status = status_for_eligibility(result)
-      return false if next_status.nil?
-
-      update!(verification_attributes(result, next_status))
       record_medicaid_eligibility_group
       true
+    end
+
+    # Automatic answer for one payer. The row is locked and written only
+    # while it is still not_checked; a technician change discards the
+    # answer and leaves auto_verification_result nil. An unreadable
+    # result records not_verified without changing status or checked_at.
+    # Medicaid group recording runs after that lock is released.
+    def commit_auto_verification!(result)
+      applied = lock_auto_verification(result)
+      record_medicaid_eligibility_group if applied
+      applied
     end
 
     # Record that coordination of benefits for this service is done.
@@ -231,6 +240,58 @@ module Corvid
     end
 
     private
+
+    # Asks the adapter when a patient identifier is present. Nil means
+    # the identifier is absent (no call) or the adapter returned nil.
+    def fetch_eligibility_result(adapter)
+      patient_identifier = prc_referral.case&.patient_identifier
+      return unless patient_identifier
+
+      adapter.verify_eligibility(patient_identifier, resource_type)
+    end
+
+    # An unreadable answer is not a determination (42 CFR 136.61).
+    # coverage_start, coverage_end, and renewal_date must be an exact
+    # Date or nil. Any other type updates nothing. Absent keys store nil.
+    # auto_verification stamps the automatic outcome on the same write.
+    def apply_readable_answer!(result, auto_verification: false)
+      return false unless readable_answer?(result)
+
+      next_status = status_for_eligibility(result)
+      return false if next_status.nil?
+
+      update!(verification_attributes_for(result, next_status, auto_verification))
+      true
+    end
+
+    def verification_attributes_for(result, next_status, auto_verification)
+      attributes = verification_attributes(result, next_status)
+      return attributes unless auto_verification
+
+      attributes.merge(auto_verification_stamp(next_status))
+    end
+
+    def auto_verification_stamp(next_status)
+      {
+        auto_verification_result: next_status.to_s,
+        auto_verified_at: Time.current
+      }
+    end
+
+    def lock_auto_verification(result)
+      applied = false
+      with_lock do
+        if not_checked?
+          applied = apply_readable_answer!(result, auto_verification: true)
+          stamp_auto_not_verified unless applied
+        end
+      end
+      applied
+    end
+
+    def stamp_auto_not_verified
+      update!(auto_verification_result: "not_verified", auto_verified_at: Time.current)
+    end
 
     # checked_at is when eligibility was answered. Only a persisted row
     # leaving not_checked or checking records one. Coordination is not an

@@ -38,6 +38,10 @@ corvid_alternate_resource_checks:
     eligibility_group_set_at: When the eligibility group was recorded; present exactly when the group is.
     renewal_date: Coverage renewal date returned by the eligibility check.
     eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
+    auto_verification_result:
+      description: Automatic verification outcome (enrolled, not_enrolled, not_verified); null until an automatic run writes one. A technician status change does not clear it.
+      code: true
+    auto_verified_at: When the automatic verification result was recorded; present exactly when that result is.
 
 corvid_api_call_logs:
   description: One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).

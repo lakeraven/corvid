@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -32,6 +32,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.datetime "eligibility_group_set_at"
     t.date "renewal_date"
     t.datetime "eligibility_group_as_of"
+    t.string "auto_verification_result"
+    t.datetime "auto_verified_at"
     t.index ["prc_referral_id", "resource_type"], name: "idx_corvid_arc_referral_type", unique: true
     t.index ["prc_referral_id"], name: "index_corvid_alternate_resource_checks_on_prc_referral_id"
     t.check_constraint "eligibility_group IS NULL AND eligibility_group_set_at IS NULL OR eligibility_group IS NOT NULL AND eligibility_group_set_at IS NOT NULL", name: "corvid_arc_eligibility_group_set_at_check"
@@ -42,6 +44,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.check_constraint "eligibility_group_as_of IS NULL OR eligibility_group_source IS NOT NULL AND (eligibility_group_source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'registration'::character varying]::text[]))", name: "corvid_arc_eligibility_group_as_of_stated_source_check"
     t.check_constraint "resource_type::text = ANY (ARRAY['medicare_a'::character varying, 'medicare_b'::character varying, 'medicare_d'::character varying, 'medicaid'::character varying, 'va_benefits'::character varying, 'private_insurance'::character varying, 'workers_comp'::character varying, 'auto_insurance'::character varying, 'liability_coverage'::character varying, 'state_program'::character varying, 'tribal_program'::character varying, 'charity_care'::character varying]::text[])", name: "corvid_arc_resource_type_check"
     t.check_constraint "status::text = ANY (ARRAY['not_checked'::character varying, 'checking'::character varying, 'enrolled'::character varying, 'not_enrolled'::character varying, 'denied'::character varying, 'exhausted'::character varying, 'pending_enrollment'::character varying, 'coordinated'::character varying]::text[])", name: "corvid_arc_status_check"
+    t.check_constraint "auto_verification_result IS NULL OR (auto_verification_result::text = ANY (ARRAY['enrolled'::character varying, 'not_enrolled'::character varying, 'not_verified'::character varying]::text[]))", name: "corvid_arc_auto_verification_result_check"
+    t.check_constraint "auto_verification_result IS NULL AND auto_verified_at IS NULL OR auto_verification_result IS NOT NULL AND auto_verified_at IS NOT NULL", name: "corvid_arc_auto_verification_pair_check"
   end
 
   create_table "corvid_api_call_logs", force: :cascade do |t|
