@@ -4,9 +4,17 @@ module Corvid
   # Polls claim status through a Billing::ClearinghouseAdapter.
   #
   # The claim's persisted tenant, and its facility when this service was
-  # given one, are checked before the adapter is called. check_all refuses
-  # a conflicting ambient tenant before it enters the service tenant. A
-  # submitted or accepted claim with an identifier is eligible. That rule
+  # given one, are checked before the adapter is called. A direct check of
+  # another tenant's or facility's claim raises CrossTenantAccessError.
+  # check_all applies that persisted-row guard to each claim before its
+  # turn: a row that is gone, or whose persisted tenant or facility no
+  # longer matches, is skipped, nothing is written, and the batch
+  # continues. The same skip applies when the row changes during the
+  # adapter call. Locking it then raises RecordNotFound, and so does the
+  # follow-up reload. check_all refuses a conflicting ambient tenant
+  # before it enters the service tenant.
+  #
+  # A submitted or accepted claim with an identifier is eligible. That rule
   # is applied again after the adapter returns, on a row locked and loaded
   # fresh: the locked status must still be submitted or accepted, and the
   # locked identifier must be the one that was polled. Otherwise the poll
@@ -18,28 +26,40 @@ module Corvid
   # report records the poll time and leaves status as it is. Paid records
   # a paid_amount_cents greater than zero and, when the report includes
   # them, the adjustment and paid date. A paid report without that positive
-  # amount, a paid report that omits an adjustment the locked row already
-  # stores, anything that is not a ClaimStatusReport, and a not_found
-  # report leave the claim row unchanged, including last_checked_at. An
-  # unavailable report, and StandardError or Timeout::Error from the
-  # adapter, do the same and are retry. NotImplementedError from the
-  # adapter is needs_review. The stored error is a fixed message or the
-  # exception class name, never the exception message.
+  # amount, a paid report that omits an adjustment or a paid date the
+  # locked row already stores, anything that is not a ClaimStatusReport,
+  # and a not_found report leave the claim row unchanged, including
+  # last_checked_at. An unavailable report, and StandardError or
+  # Timeout::Error from the adapter, do the same and are retry. ScriptError
+  # from the adapter, including NotImplementedError and LoadError, is
+  # needs_review. The stored error is a fixed message or the exception
+  # class name, never the exception message.
   #
   # A determined poll (:updated or :unchanged) writes the locked claim and
   # a completed claim_status BillingTransaction in one transaction, through
   # ClaimSubmission#record_status_poll! so the PRC submission gate still
   # applies. An undetermined poll logs a failed claim_status transaction
-  # and does not write the claim. A StandardError from that write, including
-  # the completed audit insert, rolls the row back and becomes needs_review.
-  # The failed audit is logged in a following step. A StandardError from
-  # that log still returns the outcome. CrossTenantAccessError still raises.
+  # and does not write the claim. Completed and failed audit rows are built
+  # from the locked row or a fresh read of persisted identifiers, never
+  # from unsaved attributes on the caller's object. If that read fails, the
+  # identifiers verified at the start of the poll are used. A missing or
+  # out-of-scope row is skipped and not audited. A StandardError from the
+  # claim write, including the completed audit insert, rolls the row back
+  # and becomes needs_review. Every failed audit insert uses the same
+  # rescued writer: a StandardError while logging still returns the
+  # outcome. CrossTenantAccessError still raises on a direct check.
   # Database work runs inside the service tenant.
   class ClaimStatusService
     include ExplicitTenantScope
 
     Outcome = Data.define(:kind, :claim, :error, :reason)
     PollDecision = Data.define(:kind, :attrs, :error, :reason)
+    AuditIdentity = Data.define(
+      :tenant_identifier,
+      :facility_identifier,
+      :claim_identifier,
+      :patient_identifier
+    )
 
     NOT_FOUND_MESSAGE = "Claim not found"
     UNAVAILABLE_MESSAGE = "Claim status unavailable"
@@ -60,16 +80,18 @@ module Corvid
     end
 
     def check(claim)
+      @verified_identity = nil
       guard_referral!(claim)
       return outcome(:skipped, claim) unless pollable?(claim)
 
+      remember_verified_identity(claim)
       polled_identifier = claim.claim_identifier
       deliver(claim, read_adapter(polled_identifier), polled_identifier)
     end
 
     def check_all(max_age: 1.hour)
       guard_ambient_tenant!
-      with_service_tenant { due_claims(max_age).map { |claim| check(claim) } }
+      with_service_tenant { due_claims(max_age).map { |claim| check_in_batch(claim) } }
     end
 
     private
@@ -83,10 +105,31 @@ module Corvid
 
     def read_adapter(polled_identifier)
       @adapter.check_status(polled_identifier)
-    rescue NotImplementedError
+    rescue ScriptError
       NOT_IMPLEMENTED
     rescue StandardError => error
       error
+    end
+
+    # Before this claim's turn. The caller's object can still show the
+    # tenant and facility from when the batch was loaded.
+    def check_in_batch(claim)
+      return outcome(:skipped, claim) unless batch_claim_in_scope?(claim)
+
+      check(claim)
+    rescue CrossTenantAccessError, ActiveRecord::RecordNotFound
+      outcome(:skipped, claim)
+    end
+
+    def batch_claim_in_scope?(claim)
+      values = persisted_scope_values(claim)
+      return false if values.nil?
+
+      tenant_in_scope?(values.first) && facility_in_scope?(values.last)
+    end
+
+    def persisted_scope_values(claim)
+      ClaimSubmission.unscoped.where(id: claim.id).pick(:tenant_identifier, :facility_identifier)
     end
 
     def apply_report(claim, report, polled_identifier)
@@ -109,6 +152,8 @@ module Corvid
       write_locked(claim, report, polled_identifier)
     rescue CrossTenantAccessError
       raise
+    rescue ActiveRecord::RecordNotFound
+      outcome(:skipped, claim)
     rescue StandardError
       finish_failed_write(claim)
     end
@@ -127,9 +172,14 @@ module Corvid
     end
 
     def locked_decision(locked, report, polled_identifier)
+      return poll_decision(:skipped) unless locked_still_in_scope?(locked)
       return poll_decision(:skipped) unless pollable_locked?(locked, polled_identifier)
 
       decision_for(locked, report)
+    end
+
+    def locked_still_in_scope?(locked)
+      tenant_in_scope?(locked.tenant_identifier) && facility_in_scope?(locked.facility_identifier)
     end
 
     def pollable_locked?(locked, polled_identifier)
@@ -169,9 +219,13 @@ module Corvid
 
     def paid_refusal(locked, report)
       return poll_decision(:needs_review, error: PAID_AMOUNT_MISSING) unless positive_cents?(report.paid_amount_cents)
-      return poll_decision(:needs_review, error: REVIEW_MESSAGE) if omitted_stored_adjustment?(locked, report)
+      return poll_decision(:needs_review, error: REVIEW_MESSAGE) if omitted_stored_value?(locked, report)
 
       nil
+    end
+
+    def omitted_stored_value?(locked, report)
+      omitted_stored_adjustment?(locked, report) || omitted_stored_paid_date?(locked, report)
     end
 
     def positive_cents?(value)
@@ -180,6 +234,10 @@ module Corvid
 
     def omitted_stored_adjustment?(locked, report)
       report.adjustment_amount_cents.nil? && !locked.adjustment_amount_cents.nil?
+    end
+
+    def omitted_stored_paid_date?(locked, report)
+      report.paid_date.nil? && !locked.paid_date.nil?
     end
 
     def paid_attributes(report)
@@ -199,7 +257,7 @@ module Corvid
 
     def persist_locked!(locked, decision)
       locked.record_status_poll!(decision.attrs)
-      log_claim_status!(locked, status: "completed")
+      log_claim_status!(identity_from_record(locked), status: "completed")
     end
 
     def determined?(decision)
@@ -211,32 +269,38 @@ module Corvid
       return failure(claim, decision.kind, decision.error) if decision.error
 
       outcome(decision.kind, claim, reason: decision.reason)
+    rescue ActiveRecord::RecordNotFound
+      outcome(:skipped, claim)
     end
 
     def finish_failed_write(claim)
       sync_claim!(claim)
-      log_failed_quietly(claim, REVIEW_MESSAGE)
-      outcome(:needs_review, claim, error: REVIEW_MESSAGE)
+      failure(claim, :needs_review, REVIEW_MESSAGE)
+    rescue ActiveRecord::RecordNotFound
+      outcome(:skipped, claim)
     end
 
     def failure(claim, kind, message)
-      log_failed!(claim, message)
+      source = failed_audit_source(claim)
+      return outcome(:skipped, claim) unless source
+
+      log_failed_quietly(source, message)
       outcome(kind, claim, error: message)
     end
 
-    def log_failed!(claim, message)
+    def log_failed!(source, message)
       with_service_tenant do
         ClaimSubmission.transaction(requires_new: true) do
-          log_claim_status!(claim, status: "failed", error: message)
+          log_claim_status!(source, status: "failed", error: message)
         end
       end
     end
 
-    # The claim write already rolled back. A second failure here must not
-    # escape check_all. CrossTenantAccessError is not a logging failure of
-    # that kind and still raises.
-    def log_failed_quietly(claim, message)
-      log_failed!(claim, message)
+    # Every undetermined path logs here. A second failure must not escape
+    # check or check_all. CrossTenantAccessError is not a logging failure
+    # of that kind and still raises.
+    def log_failed_quietly(source, message)
+      log_failed!(source, message)
     rescue CrossTenantAccessError
       raise
     rescue StandardError
@@ -260,22 +324,96 @@ module Corvid
       claim.claim_identifier.present? && claim.pending?
     end
 
-    def log_claim_status!(claim, status:, error: nil)
+    def log_claim_status!(source, status:, error: nil)
       BillingTransaction.log_transaction!(
-        tenant: claim.tenant_identifier,
-        facility: claim.facility_identifier,
+        tenant: source.tenant_identifier,
+        facility: source.facility_identifier,
         type: "claim_status",
-        reference: claim.claim_identifier,
-        patient: claim.patient_identifier,
+        reference: source.claim_identifier,
+        patient: source.patient_identifier,
         status: status,
         error: error
       )
     end
 
+    def remember_verified_identity(claim)
+      @verified_identity = fresh_audit_identity(claim) || identity_from_loaded(claim)
+    end
+
+    # Nil when the row is gone or no longer in this service's scope: the
+    # caller skips and writes nothing. A read that raises falls back to
+    # the identifiers already verified for this poll.
+    def failed_audit_source(claim)
+      fresh_audit_identity(claim)
+    rescue StandardError
+      @verified_identity
+    end
+
+    def fresh_audit_identity(claim)
+      values = persisted_audit_values(claim)
+      return if values.nil?
+
+      identity = identity_from_values(values)
+      identity if identity_in_scope?(identity)
+    end
+
+    def persisted_audit_values(claim)
+      ClaimSubmission.unscoped.where(id: claim.id).pick(
+        :tenant_identifier, :facility_identifier, :claim_identifier, :patient_identifier
+      )
+    end
+
+    def identity_from_values(values)
+      AuditIdentity.new(
+        tenant_identifier: values[0],
+        facility_identifier: values[1],
+        claim_identifier: values[2],
+        patient_identifier: values[3]
+      )
+    end
+
+    def identity_from_record(record)
+      AuditIdentity.new(
+        tenant_identifier: record.tenant_identifier,
+        facility_identifier: record.facility_identifier,
+        claim_identifier: record.claim_identifier,
+        patient_identifier: record.patient_identifier
+      )
+    end
+
+    def identity_from_loaded(claim)
+      AuditIdentity.new(
+        tenant_identifier: tenant,
+        facility_identifier: loaded_facility_identifier(claim),
+        claim_identifier: claim.attribute_in_database(:claim_identifier),
+        patient_identifier: claim.attribute_in_database(:patient_identifier)
+      )
+    end
+
+    def loaded_facility_identifier(claim)
+      return facility if facility
+
+      claim.attribute_in_database(:facility_identifier)
+    end
+
+    def identity_in_scope?(identity)
+      tenant_in_scope?(identity.tenant_identifier) && facility_in_scope?(identity.facility_identifier)
+    end
+
+    def tenant_in_scope?(persisted_tenant)
+      persisted_tenant.present? && persisted_tenant == tenant
+    end
+
+    def facility_in_scope?(persisted_facility)
+      return true unless facility
+
+      persisted_facility.present? && persisted_facility == facility
+    end
+
     def due_claims(max_age)
       scope = ClaimSubmission.needs_status_check(max_age)
       scope = scope.for_facility(facility) if facility
-      scope.to_a
+      scope.order(:id).to_a
     end
 
     # Class name only. Exception#to_s and #message repeat the detail text

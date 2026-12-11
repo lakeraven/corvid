@@ -50,6 +50,9 @@ module Corvid
     # check_status! does not use this list; it calls save_status_poll!.
     STATUS_POLL_KEYS = %i[status last_checked_at paid_amount_cents adjustment_amount_cents paid_date].freeze
     STATUS_POLL_STATUSES = %w[accepted rejected denied paid].freeze
+    # The row must already be in one of these statuses. Read from the
+    # database at write time, not from unsaved in-memory attributes.
+    POLLABLE_STORED_STATUSES = %w[submitted accepted].freeze
 
     # Raised by #submit! when this claim bills a PRC referral that has not been
     # authorized. PRC authorizes before care is purchased, so billing an
@@ -282,13 +285,17 @@ module Corvid
       result
     end
 
-    # One save for a clearinghouse status poll. Only status,
-    # last_checked_at, paid_amount_cents, adjustment_amount_cents, and
-    # paid_date are accepted. Status, when present, must be accepted,
-    # rejected, denied, or paid. Anything else raises ArgumentError before
-    # a write. Same private writer as #check_status!, so the PRC submission
-    # gate is unchanged: a poll may record status only when the claim was
-    # already sent, and a plain save stays on the gate.
+    # One save for a clearinghouse status poll. Keys are normalised to
+    # symbols first. Only status, last_checked_at, paid_amount_cents,
+    # adjustment_amount_cents, and paid_date are accepted. Status, when
+    # present, must be accepted, rejected, denied, or paid. Amounts must
+    # be integer cents, zero or greater, or nil. paid_date must be a Date
+    # or nil; a DateTime is refused. The status stored on the row, read
+    # from the database, must be submitted or accepted. Anything else
+    # raises ArgumentError before a write. Same private writer as
+    # #check_status!, so the PRC submission gate is unchanged: a poll may
+    # record status only when the claim was already sent, and a plain
+    # save stays on the gate.
     def record_status_poll!(attributes)
       save_status_poll!(permitted_status_poll_attributes(attributes))
     end
@@ -335,6 +342,9 @@ module Corvid
       attrs = attributes.symbolize_keys
       reject_unknown_status_poll_keys!(attrs)
       reject_unpollable_status!(attrs)
+      reject_invalid_poll_amounts!(attrs)
+      reject_invalid_paid_date!(attrs)
+      reject_unless_stored_pollable!
       attrs
     end
 
@@ -349,6 +359,41 @@ module Corvid
       return if STATUS_POLL_STATUSES.include?(attrs[:status])
 
       raise ArgumentError, "status is not a poll result"
+    end
+
+    def reject_invalid_poll_amounts!(attrs)
+      %i[paid_amount_cents adjustment_amount_cents].each do |key|
+        next unless attrs.key?(key)
+
+        reject_poll_cents!(attrs[key])
+      end
+    end
+
+    def reject_poll_cents!(value)
+      return if value.nil?
+      raise ArgumentError, "amount must be integer cents" unless value.is_a?(Integer)
+      raise ArgumentError, "amount must be zero or greater" if value.negative?
+    end
+
+    def reject_invalid_paid_date!(attrs)
+      return unless attrs.key?(:paid_date)
+
+      value = attrs[:paid_date]
+      return if value.nil? || value.instance_of?(Date)
+
+      raise ArgumentError, "paid_date must be a Date"
+    end
+
+    def reject_unless_stored_pollable!
+      return if POLLABLE_STORED_STATUSES.include?(stored_poll_status)
+
+      raise ArgumentError, "claim is not awaiting a status poll"
+    end
+
+    # In-memory status can disagree with the row. The poll gate follows
+    # the database.
+    def stored_poll_status
+      self.class.unscoped.where(id: id).pick(:status)
     end
 
     # A poll may record any valid status, including "submitted", once the
