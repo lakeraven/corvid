@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 module Corvid
+  # One recorded decision. The declared determinable_type must name a class
+  # that includes Corvid::Determinable, and a present determinable_id must
+  # load that record in this tenant. The validation and the save-time guard
+  # use that same predicate.
   class Determination < ::ActiveRecord::Base
     self.table_name = "corvid_determinations"
 
@@ -54,9 +58,11 @@ module Corvid
       errors.add(:determinable, "must belong to the same tenant")
     end
 
-    # A determination is a PRC/eligibility decision. Records outside that
-    # path (social care referrals) cannot carry one. before_save uses the
-    # same predicate, so skipping validation cannot attach one either.
+    # Decides on the declared type, not only a loaded object. A present
+    # determinable_type must name a class that includes Corvid::Determinable.
+    # A present determinable_id must load (a missing row or another tenant
+    # does not). before_save uses this same predicate, so skipping validation
+    # cannot attach any other record.
     def determinable_includes_determinable
       return if determinable_can_carry_determination?
 
@@ -70,7 +76,21 @@ module Corvid
     end
 
     def determinable_can_carry_determination?
+      return false if declared_type_not_determinable?
+      return false if determinable_not_loaded?
+
       determinable.nil? || determinable.class.include?(Corvid::Determinable)
+    end
+
+    def declared_type_not_determinable?
+      return false if determinable_type.blank?
+
+      klass = determinable_type.safe_constantize
+      !(klass.is_a?(Class) && klass.include?(Corvid::Determinable))
+    end
+
+    def determinable_not_loaded?
+      determinable_id.present? && determinable.nil?
     end
 
     def set_determined_at

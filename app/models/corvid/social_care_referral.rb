@@ -20,7 +20,8 @@ module Corvid
   # already gone returns false and records that the referral no longer
   # exists. Transitions that still see the row use that same stale check;
   # they already hold the lock, so it passes. A closed referral cannot be
-  # changed. part2_restricted stays derived from the need category.
+  # changed, including by touch. touch of a lifecycle, flag, or identity
+  # column is refused. part2_restricted stays derived from the need category.
   #
   # Integrity is one set of rules: the tenant check, a bare create, a closed
   # row, lifecycle columns only through one transition with its precondition,
@@ -29,7 +30,9 @@ module Corvid
   # report the same rules. part2_restricted is derived in before_save as well.
   # A transition stores routed_at, outcome_recorded_at, or closed_at as server
   # time. community_resource_identifier is stored stripped. Referrals are
-  # retained: destroy is refused until a retention decision exists.
+  # retained: destroy and delete are refused until a retention decision
+  # exists. touch and delete cannot change or remove a referral; a
+  # determination's declared type must be Determinable.
   #
   # part2_restricted fails closed. It is true unless the need category is
   # present and is not a Part 2 possible category (behavioral health or
@@ -179,6 +182,23 @@ module Corvid
       super
     end
 
+    # A plain touch on an open referral still stamps timestamps. Touching a
+    # lifecycle, flag, or identity column, or any touch while the stored row
+    # is closed, is refused.
+    def touch(*names, time: nil)
+      if touch_refused?(names)
+        raise ActiveRecord::ActiveRecordError, "cannot touch a guarded column or a closed referral"
+      end
+
+      super(*names, time: time)
+    end
+
+    # Instance delete is refused. Bulk delete_all, update_all, and raw SQL
+    # are outside the model's reach.
+    def delete
+      raise ActiveRecord::ActiveRecordError, RETAINED_ROW_ERROR
+    end
+
     private
 
     def screened?
@@ -271,6 +291,14 @@ module Corvid
     def refuse_destroy
       errors.add(:base, RETAINED_ROW_ERROR)
       throw(:abort)
+    end
+
+    def touch_refused?(names)
+      guarded_touch_names(names).any? || attribute_in_database("status") == "closed"
+    end
+
+    def guarded_touch_names(names)
+      names.map(&:to_s) & GUARDED_UPDATE_COLUMNS
     end
 
     # True unless the category is present and outside PART2_POSSIBLE_CATEGORIES.
