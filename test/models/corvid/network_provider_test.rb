@@ -191,6 +191,62 @@ class Corvid::NetworkProviderTest < ActiveSupport::TestCase
     end
   end
 
+  test "binary-tagged NBSP-only specialty_code is invalid" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(
+        practitioner_identifier: "pr_syn_binary_nbsp_spec",
+        specialty_code: NBSP.b
+      )
+      refute provider.valid?
+      assert provider.errors[:specialty_code].any?
+    end
+  end
+
+  test "binary-tagged NBSP-only practitioner_identifier is invalid" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(practitioner_identifier: NBSP.b)
+      refute provider.valid?
+      assert provider.errors[:practitioner_identifier].any?
+    end
+  end
+
+  test "binary-tagged specialty_code with trailing NBSP saves normalized UTF-8" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(
+        practitioner_identifier: "pr_syn_binary_trim_spec",
+        specialty_code: "spec_card_001#{NBSP}".b
+      )
+      assert provider.valid?, provider.errors.full_messages.join(", ")
+      provider.save!
+      assert_equal "spec_card_001", provider.specialty_code
+      assert_equal Encoding::UTF_8, provider.specialty_code.encoding
+      provider.reload
+      assert_equal "spec_card_001", provider.specialty_code
+      assert_equal Encoding::UTF_8, provider.specialty_code.encoding
+    end
+  end
+
+  test "invalid UTF-8 specialty_code is invalid without raising on valid?" do
+    invalid = "\xFF".dup.force_encoding("UTF-8")
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(
+        practitioner_identifier: "pr_syn_invalid_utf8_spec",
+        specialty_code: invalid
+      )
+      assert_nothing_raised { refute provider.valid? }
+      assert provider.errors[:specialty_code].any?
+    end
+  end
+
+  test "invalid UTF-8 practitioner_identifier is invalid without raising on valid?" do
+    invalid = "\xFF".dup.force_encoding("UTF-8")
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(practitioner_identifier: invalid)
+      assert_nothing_raised { refute provider.valid? }
+      assert provider.errors[:practitioner_identifier].any?
+    end
+  end
+
   private
 
   def assert_db_rejects(&block)

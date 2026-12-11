@@ -247,6 +247,37 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
     end
   end
 
+  test "binary-tagged NBSP-only specialty_code raises ArgumentError as blank" do
+    assert_raises(ArgumentError) do
+      search(tenant: TENANT, specialty_code: NBSP.b)
+    end
+  end
+
+  test "binary-tagged specialty_code with leading whitespace matches stored row" do
+    with_tenant(TENANT) do
+      create_network_provider(
+        practitioner_identifier: "pr_syn_binary_lead_spec",
+        specialty_code: SPECIALTY_CARD,
+        accepts_ihs_chs: true
+      )
+    end
+
+    result = search(
+      tenant: TENANT,
+      specialty_code: "#{NBSP}#{SPECIALTY_CARD}".b,
+      accepts_ihs_chs: true
+    )
+    assert_equal [ "pr_syn_binary_lead_spec" ], practitioner_ids(result.matches)
+  end
+
+  test "invalid UTF-8 specialty_code raises ArgumentError mentioning specialty_code" do
+    invalid = "\xFF".dup.force_encoding("UTF-8")
+    error = assert_raises(ArgumentError) do
+      search(tenant: TENANT, specialty_code: invalid)
+    end
+    assert_match(/specialty_code/, error.message)
+  end
+
   test "specialty_code request with unicode surrounding whitespace matches trimmed stored code" do
     with_tenant(TENANT) do
       create_network_provider(
