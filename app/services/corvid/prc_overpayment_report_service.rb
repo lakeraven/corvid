@@ -24,8 +24,10 @@ module Corvid
   # that form would silently break audit-tool ingestion and rounding-
   # sensitive recovery math downstream.
   module PrcOverpaymentReportService
-    # Latest analysis currency_iso disagrees with the obligation. The message
-    # names obligation ids only — never amounts — so a fail-closed report
+    # Latest analysis currency_iso disagrees with the obligation. Raised by
+    # summary and to_csv_summary only. to_audit_packet and to_json_export
+    # keep the row-based path and do not check yet. The message names
+    # obligation ids and a count — never amounts — so a fail-closed report
     # cannot leak figures that were not summed.
     class CurrencyMismatchError < StandardError; end
 
@@ -59,8 +61,18 @@ module Corvid
                        "corvid_prc_obligations.obligation_id ASC"
 
     # How many mismatched obligation ids to name. The error still fires if
-    # more exist; the message just stops listing them.
+    # more exist; the message just stops listing them and reports the total.
     CURRENCY_MISMATCH_ID_LIMIT = 10
+
+    # Case-insensitive, NULL-safe comparison of the latest analysis currency
+    # to the obligation currency. UPPER(NULL) is NULL, and IS DISTINCT FROM
+    # still treats a one-sided NULL as a mismatch (`<>` would drop it).
+    # Both-NULL is not a mismatch. The reported group currency stays the
+    # obligation's currency_iso as stored.
+    CURRENCY_MISMATCH_PREDICATE_SQL = (
+      "UPPER(corvid_prc_overpayment_analyses.currency_iso) IS DISTINCT FROM " \
+      "UPPER(corvid_prc_obligations.currency_iso)"
+    ).freeze
 
     # select_rows column order from #fine_group_sql. Indexes are the contract
     # between that SELECT list and #fine_group_from_row.
@@ -77,7 +89,8 @@ module Corvid
       paid_cents: 9,
       medicare_cents: 10,
       overpayment_cents: 11,
-      min_pos: 12
+      min_pos: 12,
+      currency_mismatch: 13
     }.freeze
 
     class << self
@@ -85,11 +98,11 @@ module Corvid
       # by payment_system, vendor, and fiscal_year.
       #
       # Computed from a SQL aggregate of the filtered latest analyses, not
-      # from detail rows. The audit packet and JSON export keep their own
-      # in-memory snapshot via summary_from_rows.
+      # from detail rows. A currency mismatch is flagged in that same
+      # statement. The audit packet and JSON export keep their own
+      # in-memory snapshot via summary_from_rows and do not check yet.
       def summary(tenant:, **filters)
         with_latest_analyses(tenant: tenant, **filters) do |scope|
-          raise_on_currency_mismatch!(scope)
           summary_from_fine_groups(load_fine_groups(scope))
         end
       end
@@ -127,7 +140,6 @@ module Corvid
       # bucket; populated only when the include_legacy_stub flag is set).
       def to_csv_summary(tenant:, include_legacy_stub: false, **filters)
         with_latest_analyses(tenant: tenant, **filters) do |scope|
-          raise_on_currency_mismatch!(scope)
           csv_summary_from_fine_groups(
             load_fine_groups(scope),
             include_legacy_stub: include_legacy_stub
@@ -331,31 +343,74 @@ module Corvid
         scope
       end
 
-      # Fail closed before any money is summed. Names obligation ids (sorted,
-      # capped) and no amounts. NULL currency is a mismatch: `<>` would
-      # drop it because NULL comparisons are unknown.
-      def raise_on_currency_mismatch!(scope)
-        ids = scope
-                .where(Arel.sql(
-                  "corvid_prc_overpayment_analyses.currency_iso IS DISTINCT FROM " \
-                  "corvid_prc_obligations.currency_iso"
-                ))
-                .order(Arel.sql("corvid_prc_obligations.obligation_id ASC"))
-                .limit(CURRENCY_MISMATCH_ID_LIMIT)
-                .pluck(Arel.sql("corvid_prc_obligations.obligation_id"))
-        return if ids.empty?
+      # Fail closed before any Money is built. The flag shares the aggregate
+      # snapshot, so a mismatch committed between a pre-check and the sum
+      # cannot be totaled under the obligation currency. Names are a second
+      # statement, and only after a flag: the first 10 obligation ids sorted,
+      # plus the total number of mismatched obligations, and no amounts.
+      def raise_on_currency_mismatch!(scope, rows)
+        return unless rows.any? { |row| fine_group_currency_mismatch?(row) }
 
-        listed = ids.map { |id| id.to_s }.sort
-        raise CurrencyMismatchError,
-              "latest analysis currency_iso differs from the obligation for " \
-              "obligation_id(s): #{listed.join(', ')}"
+        ids, total = mismatched_obligation_names(scope)
+        raise CurrencyMismatchError, currency_mismatch_message(ids, total)
+      end
+
+      def fine_group_currency_mismatch?(row)
+        ensure_fine_group_width!(row)
+        strict_boolean!(row[FINE_GROUP_ROW[:currency_mismatch]])
+      end
+
+      def ensure_fine_group_width!(row)
+        return if row.length == FINE_GROUP_ROW.size
+
+        raise ArgumentError, "fine-group aggregate returned #{row.length} columns"
+      end
+
+      def mismatched_obligation_names(scope)
+        rows = mismatched_obligation_rows(scope)
+        return [ [], nil ] if rows.empty?
+
+        ids = rows.map { |row| row[0].to_s }.sort
+        total = exact_integer!(rows.first[1], allow_nil: false)
+        [ ids, total ]
+      end
+
+      def mismatched_obligation_rows(scope)
+        Corvid::PrcOverpaymentAnalysis.with_connection do |connection|
+          connection.select_rows(mismatched_obligation_sql(scope))
+        end
+      end
+
+      # One statement: the window count is every mismatched obligation, and
+      # LIMIT keeps the named ids to the first page in obligation_id order.
+      def mismatched_obligation_sql(scope)
+        inner = scope
+                  .where(Arel.sql(CURRENCY_MISMATCH_PREDICATE_SQL))
+                  .select(Arel.sql("corvid_prc_obligations.obligation_id AS obligation_id"))
+                  .to_sql
+        <<~SQL.squish
+          SELECT obligation_id, COUNT(*) OVER () AS mismatch_count
+          FROM (#{inner}) AS mismatched_obligations
+          ORDER BY obligation_id ASC
+          LIMIT #{CURRENCY_MISMATCH_ID_LIMIT.to_i}
+        SQL
+      end
+
+      def currency_mismatch_message(ids, total)
+        if ids.empty?
+          "latest analysis currency_iso differs from the obligation"
+        else
+          "latest analysis currency_iso differs from the obligation for " \
+            "#{total} obligation(s), first #{ids.size}: #{ids.join(', ')}"
+        end
       end
 
       def load_fine_groups(scope)
-        sql = fine_group_sql(scope)
-        Corvid::PrcOverpaymentAnalysis.with_connection do |connection|
-          connection.select_rows(sql).map { |row| fine_group_from_row(row) }
+        rows = Corvid::PrcOverpaymentAnalysis.with_connection do |connection|
+          connection.select_rows(fine_group_sql(scope))
         end
+        raise_on_currency_mismatch!(scope, rows)
+        rows.map { |row| fine_group_from_row(row) }
       end
 
       # One row per fine key, with the position of that group's first detail
@@ -370,7 +425,8 @@ module Corvid
                  SUM(paid_amount_cents) AS paid_cents,
                  SUM(medicare_equivalent_cents) AS medicare_cents,
                  SUM(overpayment_cents) AS overpayment_cents,
-                 MIN(pos) AS min_pos
+                 MIN(pos) AS min_pos,
+                 BOOL_OR(currency_mismatch) AS currency_mismatch
           FROM (#{inner}) AS ranked_analyses
           GROUP BY fiscal_year, vendor_id, payment_system, currency_iso,
                    recovery_confidence, rate_source, stub_release
@@ -393,14 +449,13 @@ module Corvid
           corvid_prc_obligations.paid_amount_cents AS paid_amount_cents,
           corvid_prc_overpayment_analyses.medicare_equivalent_cents AS medicare_equivalent_cents,
           corvid_prc_overpayment_analyses.overpayment_cents AS overpayment_cents,
-          ROW_NUMBER() OVER (ORDER BY #{DETAIL_ORDER_SQL}) AS pos
+          ROW_NUMBER() OVER (ORDER BY #{DETAIL_ORDER_SQL}) AS pos,
+          #{CURRENCY_MISMATCH_PREDICATE_SQL} AS currency_mismatch
         SQL
       end
 
       def fine_group_from_row(row)
-        unless row.length == FINE_GROUP_ROW.size
-          raise ArgumentError, "fine-group aggregate returned #{row.length} columns"
-        end
+        ensure_fine_group_width!(row)
 
         {
           fiscal_year: exact_integer!(row[FINE_GROUP_ROW[:fiscal_year]], allow_nil: true),
@@ -415,12 +470,14 @@ module Corvid
           paid_cents: exact_integer!(row[FINE_GROUP_ROW[:paid_cents]], allow_nil: true),
           medicare_cents: exact_integer!(row[FINE_GROUP_ROW[:medicare_cents]], allow_nil: true),
           overpayment_cents: exact_integer!(row[FINE_GROUP_ROW[:overpayment_cents]], allow_nil: true),
-          min_pos: exact_positive_integer!(row[FINE_GROUP_ROW[:min_pos]])
+          min_pos: exact_positive_integer!(row[FINE_GROUP_ROW[:min_pos]]),
+          currency_mismatch: strict_boolean!(row[FINE_GROUP_ROW[:currency_mismatch]])
         }
       end
 
       # PostgreSQL numeric arrives as BigDecimal. Refuse a fractional part
       # instead of rounding, and refuse Float so cents cannot drift.
+      # Messages name the failure and not the amount.
       def exact_integer!(value, allow_nil:)
         return nil if value.nil? && allow_nil
         raise ArgumentError, "missing integer value" if value.nil?
@@ -439,7 +496,7 @@ module Corvid
 
       def integer_from_decimal!(decimal)
         truncated = decimal.truncate
-        raise ArgumentError, "fractional money sum #{decimal.to_s('F')}" unless decimal == truncated
+        raise ArgumentError, "fractional money sum" unless decimal == truncated
 
         integer = truncated.to_i
         raise ArgumentError, "money sum is not an exact integer" unless BigDecimal(integer) == decimal
