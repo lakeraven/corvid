@@ -5,8 +5,9 @@ require "optparse"
 require "socket"
 
 # Read-only RPMS broker reachability check. Resolves the host, opens one TCP
-# connection, writes one CIA or XWB connect frame, and reads one reply.
-# It never signs on, never calls an RPC, and never reads the environment.
+# connection, writes one CIA or XWB connect frame, and reads one reply. After an
+# accepted handshake it sends one disconnect frame. It never signs on, never
+# calls any other RPC, and never reads the environment.
 
 module CheckRpmsStatus
   OK = 0
@@ -25,7 +26,11 @@ class CheckRpmsReporter
   end
 
   def ok(stage, started)
-    $stdout.puts "#{stage} ok #{elapsed_ms(started)}ms"
+    ok_ms(stage, elapsed_ms(started))
+  end
+
+  def ok_ms(stage, ms)
+    $stdout.puts "#{stage} ok #{ms}ms"
   end
 
   def success(host, port, protocol)
@@ -55,18 +60,22 @@ end
 class CheckRpmsOptions
   PROTOCOLS = %w[cia xwb].freeze
   DEFAULT_TIMEOUT = 5
+  MIN_TIMEOUT = 0.1
   MAX_TIMEOUT = 60
+  TIMEOUT_TEXT = /\A\d+(\.\d+)?\z/
+  HELP_ONLY = [ %w[--help], %w[-h] ].freeze
   HELP = <<~HELP
     Usage: corvid_check_rpms --host HOST --port PORT --protocol cia|xwb [--timeout SECONDS]
 
     Read-only check that an RPMS broker accepts a CIA or XWB connect handshake.
-    Sends one connect frame and nothing else. Does not read environment variables.
+    Sends one connect frame and, only if the broker accepts, one disconnect frame.
+    Does not read environment variables.
 
     Options:
       --host HOST          broker host name or IP address (required)
       --port PORT          TCP port, an integer from 1 to 65535 (required)
       --protocol PROTOCOL  cia or xwb (required)
-      --timeout SECONDS    seconds allowed for each stage (default 5, maximum 60)
+      --timeout SECONDS    seconds per stage, and per address in the tcp stage (default 5, range 0.1 to 60)
       --help               print this help and exit
 
     Exit codes:
@@ -89,7 +98,7 @@ class CheckRpmsOptions
 
   def initialize(argv)
     @timeout = DEFAULT_TIMEOUT
-    show_help if argv.include?("--help") || argv.include?("-h")
+    show_help if HELP_ONLY.include?(argv)
     parse_args(argv)
   end
 
@@ -116,16 +125,20 @@ class CheckRpmsOptions
 
   def parser
     OptionParser.new do |opts|
+      opts.require_exact = true
       opts.on("--host HOST", "Broker host name or address") { |value| @host = value }
       opts.on("--port PORT", "TCP port from 1 to 65535") { |value| @port_text = value }
       opts.on("--protocol PROTOCOL", "cia or xwb") { |value| @protocol = value }
-      opts.on("--timeout SECONDS", "Seconds per stage") { |value| @timeout_text = value }
+      opts.on("--timeout SECONDS", "Seconds per stage and per address") { |value| @timeout_text = value }
+      # Own handlers so OptionParser's built-in --help/--version cannot exit 0.
+      opts.on("--help", "-h") { usage!("invalid option") }
+      opts.on("--version", "-v") { usage!("invalid option") }
     end
   end
 
   def validate_host
     usage!("missing --host") if @host.nil?
-    usage!("invalid --host") if @host.empty? || @host.match?(/[[:cntrl:]]/)
+    usage!("invalid --host") if @host.empty? || @host.match?(/[[:space:][:cntrl:]]/)
   end
 
   def validate_protocol
@@ -143,16 +156,13 @@ class CheckRpmsOptions
 
   def parsed_timeout
     return DEFAULT_TIMEOUT if @timeout_text.nil?
+    usage!("invalid --timeout") unless @timeout_text.match?(TIMEOUT_TEXT)
 
     value = Float(@timeout_text)
-    usage!("invalid --timeout") unless valid_timeout?(value)
+    usage!("invalid --timeout") unless value.between?(MIN_TIMEOUT, MAX_TIMEOUT)
     value
   rescue ArgumentError, TypeError
     usage!("invalid --timeout")
-  end
-
-  def valid_timeout?(value)
-    value.finite? && value.positive? && value <= MAX_TIMEOUT
   end
 
   def usage!(reason)
@@ -162,7 +172,9 @@ class CheckRpmsOptions
   end
 end
 
-# Forward lookup. A resolver timeout is exit 3; any other resolution error is exit 5.
+# Forward lookup. A resolver timeout is exit 3. An empty result, ArgumentError
+# (for example a host name the resolver rejects), or any other resolution error
+# is exit 5.
 class CheckRpmsDns
   def initialize(options, reporter)
     @options = options
@@ -170,26 +182,39 @@ class CheckRpmsDns
   end
 
   def resolve
-    Addrinfo.getaddrinfo(@options.host, @options.port, nil, :STREAM, timeout: @options.timeout)
+    addresses = lookup
+    return addresses unless addresses.empty?
+
+    dns_fail("no address")
   rescue IO::TimeoutError, Errno::ETIMEDOUT
     @reporter.stage_fail("dns", "timeout", CheckRpmsStatus::TIMEOUT, "name resolution timed out")
-  rescue SocketError => error
-    @reporter.stage_fail("dns", @reporter.one_line(error), CheckRpmsStatus::DNS, "name resolution failed")
+  rescue SocketError, ArgumentError => error
+    dns_fail(@reporter.one_line(error))
+  end
+
+  private
+
+  def lookup
+    Addrinfo.getaddrinfo(@options.host, @options.port, nil, :STREAM, timeout: @options.timeout)
+  end
+
+  def dns_fail(reason)
+    @reporter.stage_fail("dns", reason, CheckRpmsStatus::DNS, "name resolution failed")
   end
 end
 
-# Non-blocking connect against each resolved address, under one stage deadline.
+# Non-blocking connect. Each address gets the full timeout, in seconds.
 class CheckRpmsTcp
   def initialize(reporter)
     @reporter = reporter
   end
 
-  def connect(addresses, deadline)
+  def connect(addresses, timeout)
+    return no_address if addresses.empty?
+
     errors = []
     addresses.each do |address|
-      break if @reporter.clock >= deadline
-
-      socket = attempt(address, deadline, errors)
+      socket = attempt(address, @reporter.clock + timeout, errors)
       return socket if socket
     end
     finish(errors)
@@ -198,6 +223,7 @@ class CheckRpmsTcp
   private
 
   def attempt(address, deadline, errors)
+    socket = nil
     socket = Socket.new(address.afamily, Socket::SOCK_STREAM)
     socket.connect_nonblock(address)
     socket
@@ -243,11 +269,15 @@ class CheckRpmsTcp
   end
 
   def finish(errors)
-    return tcp_fail("no address") if errors.empty?
+    return no_address if errors.empty?
     return timeout_fail if errors.all? { |error| error == :timeout }
 
     error = errors.reverse.find { |item| item != :timeout }
     tcp_fail(@reporter.one_line(error))
+  end
+
+  def no_address
+    @reporter.stage_fail("dns", "no address", CheckRpmsStatus::DNS, "name resolution failed")
   end
 
   def timeout_fail
@@ -263,14 +293,25 @@ class CheckRpmsTcp
   end
 
   def close_socket(socket)
-    socket.close unless socket.closed?
-  rescue IOError, SystemCallError
+    return if socket.nil? || socket.closed?
+
+    socket.close
+  rescue IOError, SystemCallError, IO::TimeoutError
     nil
   end
 end
 
-# Connect frames. CIA uses a one-byte length prefix; XWB uses a 3-digit length.
+# Connect and disconnect frames. CIA uses a one-byte length prefix; XWB uses a 3-digit length.
 class CheckRpmsFrames
+  CIA_DISCONNECT = "{CIA}\x7f2D\x03UID\x00\x011\x7f".b.freeze
+  XWB_DISCONNECT = (
+    "[XWB]1130" + "2" + "\x01" + "1" + "\x05#BYE#" + "5" + "4f" + "\x04"
+  ).b.freeze
+
+  def self.disconnect(protocol)
+    protocol == "cia" ? CIA_DISCONNECT : XWB_DISCONNECT
+  end
+
   def self.for(protocol, port, socket)
     protocol == "cia" ? cia(port) : xwb(socket)
   end
@@ -309,6 +350,30 @@ module CheckRpmsHandshakeFail
       "unrecognised handshake reply"
     )
   end
+
+  def handshake_closed(reporter)
+    reporter.stage_fail(
+      "handshake",
+      "connection closed",
+      CheckRpmsStatus::UNRECOGNISED,
+      "connection closed"
+    )
+  end
+
+  def handshake_io(reporter, error)
+    return handshake_timeout(reporter) if timeout_error?(error)
+
+    reporter.stage_fail(
+      "handshake",
+      reporter.one_line(error),
+      CheckRpmsStatus::UNRECOGNISED,
+      "handshake failed"
+    )
+  end
+
+  def timeout_error?(error)
+    error.is_a?(Errno::ETIMEDOUT) || error.is_a?(IO::TimeoutError)
+  end
 end
 
 # Non-blocking write of one connect frame under the handshake deadline.
@@ -337,14 +402,24 @@ class CheckRpmsWriter
     handshake_timeout(@reporter) if remaining <= 0
     ready = IO.select(nil, [ @socket ], nil, remaining)
     handshake_timeout(@reporter) unless ready
+  rescue EOFError
+    handshake_closed(@reporter)
+  rescue IO::TimeoutError
+    handshake_timeout(@reporter)
+  rescue SystemCallError => error
+    handshake_io(@reporter, error)
   end
 
   def write_some(pending)
     @socket.write_nonblock(pending)
   rescue IO::WaitWritable
     0
-  rescue EOFError, Errno::EPIPE, Errno::ECONNRESET
-    handshake_unknown(@reporter, 0)
+  rescue EOFError
+    handshake_closed(@reporter)
+  rescue IO::TimeoutError
+    handshake_timeout(@reporter)
+  rescue SystemCallError => error
+    handshake_io(@reporter, error)
   end
 end
 
@@ -398,16 +473,24 @@ class CheckRpmsReader
     return :timeout unless ready
 
     read_available(limit)
+  rescue EOFError
+    :eof
+  rescue IO::TimeoutError
+    :timeout
+  rescue SystemCallError => error
+    error
   end
 
   def read_available(limit)
     @socket.read_nonblock(limit)
   rescue IO::WaitReadable
     +"".b
-  rescue EOFError, Errno::ECONNRESET, Errno::EPIPE
+  rescue EOFError
     :eof
-  rescue IO::TimeoutError, Errno::ETIMEDOUT
+  rescue IO::TimeoutError
     :timeout
+  rescue SystemCallError => error
+    error
   end
 end
 
@@ -430,7 +513,7 @@ class CheckRpmsVerdict
   end
 
   def call(reply)
-    return reply if reply.is_a?(Symbol)
+    return reply if reply.is_a?(Symbol) || reply.is_a?(SystemCallError)
     return :unrecognised if reply.empty?
 
     @protocol == "cia" ? classify_cia(reply) : classify_xwb(reply)
@@ -441,14 +524,25 @@ class CheckRpmsVerdict
   def classify_cia(reply)
     body = before_term(reply)
     return :unrecognised if body.bytesize < 2
-    return :refused if cia_byte?(body, 1)
-    return :accept if cia_byte?(body, 0) && body.bytesize > 2
+    return :refused if cia_flag?(body, 1)
+    return :accept if cia_accept?(body)
 
     :unrecognised
   end
 
-  def cia_byte?(body, flag)
+  def cia_flag?(body, flag)
     body.getbyte(0) == 0x31 && body.getbyte(1) == flag
+  end
+
+  def cia_accept?(body)
+    return false unless cia_flag?(body, 0)
+
+    data = body.byteslice(2, body.bytesize - 2).to_s
+    printable_ascii?(data) && data.count("^") >= 4
+  end
+
+  def printable_ascii?(data)
+    !data.empty? && data.bytes.all? { |byte| byte.between?(0x20, 0x7e) }
   end
 
   def classify_xwb(reply)
@@ -459,7 +553,7 @@ class CheckRpmsVerdict
     return :refused if security.positive? || application.positive?
     return :accept if strip_crlf(data) == "accept"
 
-    :unrecognised
+    :refused
   end
 
   def parse_xwb(body)
@@ -488,7 +582,64 @@ class CheckRpmsVerdict
   end
 end
 
-# Write one connect frame, read one reply, and report accept, refusal, or failure.
+# One disconnect frame after an accepted handshake. Failures here do not
+# change the accept result: the caller still reports exit 0.
+class CheckRpmsDisconnect
+  CAP = 1
+
+  def initialize(socket, options, reporter)
+    @socket = socket
+    @options = options
+    @reporter = reporter
+  end
+
+  def call
+    deadline = @reporter.clock + [ CAP, @options.timeout ].min
+    return unless write_frame(deadline)
+
+    await_peer(deadline)
+  end
+
+  private
+
+  def write_frame(deadline)
+    pending = CheckRpmsFrames.disconnect(@options.protocol)
+    until pending.empty?
+      return false unless writable?(deadline)
+
+      wrote = write_once(pending)
+      pending = pending.byteslice(wrote, pending.bytesize - wrote).to_s
+    end
+    true
+  rescue IOError, SystemCallError, IO::TimeoutError
+    false
+  end
+
+  def writable?(deadline)
+    remaining = deadline - @reporter.clock
+    return false if remaining <= 0
+
+    IO.select(nil, [ @socket ], nil, remaining)
+  end
+
+  def write_once(pending)
+    @socket.write_nonblock(pending)
+  rescue IO::WaitWritable
+    0
+  end
+
+  def await_peer(deadline)
+    remaining = deadline - @reporter.clock
+    return if remaining <= 0
+    return unless IO.select([ @socket ], nil, nil, remaining)
+
+    @socket.read_nonblock(CheckRpmsReader::MAX_BYTES)
+  rescue IO::WaitReadable, IOError, SystemCallError, IO::TimeoutError
+    nil
+  end
+end
+
+# Write one connect frame, read one reply, and on accept send one disconnect.
 class CheckRpmsHandshake
   include CheckRpmsHandshakeFail
 
@@ -500,7 +651,7 @@ class CheckRpmsHandshake
   def run(socket)
     started = @reporter.clock
     verdict, reply, read_bytes = exchange(socket, started + @options.timeout)
-    report(verdict, reply, read_bytes, started)
+    finish_handshake(socket, verdict, reply, read_bytes, started)
   ensure
     close_socket(socket)
   end
@@ -513,20 +664,34 @@ class CheckRpmsHandshake
     reader = CheckRpmsReader.new(socket, term, deadline, @reporter)
     reply = reader.read
     [ CheckRpmsVerdict.call(@options.protocol, reply), reply, reader.read_bytes ]
+  rescue EOFError
+    [ :eof, :eof, 0 ]
+  rescue IO::TimeoutError
+    [ :timeout, :timeout, 0 ]
+  rescue SystemCallError => error
+    [ error, error, 0 ]
   end
 
-  def report(verdict, reply, read_bytes, started)
+  def finish_handshake(socket, verdict, reply, read_bytes, started)
     if verdict == :accept
-      @reporter.ok("handshake", started)
-      @reporter.success(@options.host, @options.port, @options.protocol)
+      accept(socket, started)
     else
       fail_verdict(verdict, reply, read_bytes)
     end
   end
 
+  def accept(socket, started)
+    handshake_ms = ((@reporter.clock - started) * 1000).round
+    CheckRpmsDisconnect.new(socket, @options, @reporter).call
+    @reporter.ok_ms("handshake", handshake_ms)
+    @reporter.success(@options.host, @options.port, @options.protocol)
+  end
+
   def fail_verdict(verdict, reply, read_bytes)
     return handshake_timeout(@reporter) if verdict == :timeout
     return handshake_refused(@reporter) if verdict == :refused
+    return handshake_closed(@reporter) if verdict == :eof
+    return handshake_io(@reporter, verdict) if verdict.is_a?(SystemCallError)
 
     count = reply.is_a?(String) ? reply.bytesize : read_bytes
     handshake_unknown(@reporter, count)
@@ -537,15 +702,16 @@ class CheckRpmsHandshake
   end
 
   def close_socket(socket)
-    return if socket.closed?
+    return if socket.nil? || socket.closed?
 
     socket.close
-  rescue IOError, SystemCallError
+  rescue IOError, SystemCallError, IO::TimeoutError
     nil
   end
 end
 
-# Runs dns, then tcp, then the connect handshake. Each stage has its own deadline.
+# Runs dns, then tcp, then the connect handshake. Each stage has its own
+# timeout, and each resolved address gets that full timeout.
 class CorvidCheckRpms
   def self.run(argv)
     BasicSocket.do_not_reverse_lookup = true
@@ -563,7 +729,7 @@ class CorvidCheckRpms
 
   def check
     addresses = timed("dns") { CheckRpmsDns.new(@options, @reporter).resolve }
-    socket = timed("tcp") { |deadline| CheckRpmsTcp.new(@reporter).connect(addresses, deadline) }
+    socket = timed("tcp") { CheckRpmsTcp.new(@reporter).connect(addresses, @options.timeout) }
     CheckRpmsHandshake.new(@options, @reporter).run(socket)
   end
 
