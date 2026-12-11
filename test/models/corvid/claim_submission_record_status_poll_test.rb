@@ -282,7 +282,7 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
   end
 
   def row_snapshot(claim)
-    claim.reload.attributes.slice(*ALLOWED_KEYS.map(&:to_s), "status")
+    Corvid::ClaimSubmission.unscoped.find(claim.id).attributes.slice(*ALLOWED_KEYS.map(&:to_s), "status")
   end
 
   def assert_row_unchanged(claim, snapshot)
