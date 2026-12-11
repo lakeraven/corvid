@@ -278,6 +278,14 @@ module Corvid
       result
     end
 
+    # One save for a clearinghouse status poll. Same private writer as
+    # #check_status!, so the PRC submission gate is unchanged: a poll may
+    # record status only when the claim was already sent, and a plain save
+    # stays on the gate.
+    def record_status_poll!(attributes)
+      save_status_poll!(attributes)
+    end
+
     # All four operands share a single row's currency, so Money
     # arithmetic is safe (the gem raises across mixed currencies, but
     # within one row that's impossible by construction).
