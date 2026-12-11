@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -687,6 +687,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.check_constraint "chs_approval_status::text = ANY (ARRAY['A'::character varying, 'D'::character varying, 'P'::character varying]::text[])", name: "corvid_status_syncs_chs_status_check"
     t.check_constraint "state::text = ANY (ARRAY['pending'::character varying, 'synced'::character varying, 'superseded'::character varying, 'dead_lettered'::character varying]::text[])", name: "corvid_status_syncs_state_check"
     t.check_constraint "target_status::text = ANY (ARRAY['authorized'::character varying, 'denied'::character varying, 'deferred'::character varying]::text[])", name: "corvid_status_syncs_target_status_check"
+  end
+
+  create_table "corvid_social_care_referrals", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "patient_identifier", null: false
+    t.string "status", default: "screened", null: false
+    t.string "need_category"
+    t.boolean "part2_restricted", default: true, null: false
+    t.string "community_resource_identifier"
+    t.string "connection_outcome"
+    t.string "need_outcome"
+    t.string "closure_reason"
+    t.datetime "routed_at"
+    t.datetime "outcome_recorded_at"
+    t.datetime "closed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "patient_identifier"], name: "idx_corvid_social_care_referrals_tenant_patient"
+    t.check_constraint "btrim(patient_identifier) <> ''", name: "corvid_social_care_referrals_patient_identifier_check"
+    t.check_constraint "closure_reason IS NULL OR closure_reason IN ('no_need_identified', 'patient_declined', 'no_resource_available', 'loop_closed')", name: "corvid_social_care_referrals_closure_reason_check"
+    t.check_constraint "community_resource_identifier IS NULL OR NOT part2_restricted", name: "corvid_social_care_referrals_community_resource_check"
+    t.check_constraint "connection_outcome IS NULL OR connection_outcome IN ('connected', 'not_connected')", name: "corvid_social_care_referrals_connection_outcome_check"
+    t.check_constraint "need_category IS NULL OR need_category IN ('housing', 'food', 'transportation', 'behavioral_health', 'substance_use_treatment')", name: "corvid_social_care_referrals_need_category_check"
+    t.check_constraint "(status = 'screened' OR need_category IS NOT NULL) OR status = 'closed'", name: "corvid_social_care_referrals_need_category_required_check"
+    t.check_constraint "need_outcome IS NULL OR need_outcome IN ('met', 'partially_met', 'not_met', 'not_determined')", name: "corvid_social_care_referrals_need_outcome_check"
+    t.check_constraint "part2_restricted OR (need_category IS NOT NULL AND need_category NOT IN ('behavioral_health', 'substance_use_treatment'))", name: "corvid_social_care_referrals_part2_restricted_check"
+    t.check_constraint "status IN ('screened', 'need_identified', 'routed', 'outcome_recorded', 'closed')", name: "corvid_social_care_referrals_status_check"
   end
 
   create_table "corvid_tasks", force: :cascade do |t|

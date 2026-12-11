@@ -59,6 +59,9 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end
+  if Corvid.const_defined?(:SocialCareReferral, false)
+    Corvid::SocialCareReferral.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all

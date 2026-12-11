@@ -731,6 +731,29 @@ Durable outbox of EHR referral-status syncs; one row per referral and terminal s
 | tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_social_care_referrals
+
+Social care referral from screening through close, codes only. Separate from PRC (no budget, priority, or authorization). Part 2 possible needs stay restricted, and nothing is disclosed outside the tenant.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| closed_at | timestamp(6) without time zone | yes |  | value | When the referral was closed. |
+| closure_reason | character varying | yes |  | code | Why the referral closed (no_need_identified, patient_declined, no_resource_available, loop_closed). Null until closed. |
+| community_resource_identifier | character varying | yes |  | identifier | Opaque identifier of the community resource the referral was routed to. Null when not routed, and never stored while the referral is Part 2 restricted. |
+| connection_outcome | character varying | yes |  | code | Whether the patient connected (connected, not_connected). Null until an outcome is recorded. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the referral belongs to, when set. |
+| need_category | character varying | yes |  | code | Identified need (housing, food, transportation, behavioral_health, substance_use_treatment). Null until a need is identified, and unchanged once set. |
+| need_outcome | character varying | yes |  | code | Whether the need was met (met, partially_met, not_met, not_determined). Null until an outcome is recorded. |
+| outcome_recorded_at | timestamp(6) without time zone | yes |  | value | When the connection and need outcomes were recorded. |
+| part2_restricted | boolean | no |  | value | True unless the need category is present and is not behavioral health or substance use treatment. Defaults to true, and an assigned value is ignored. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the patient. Required, and blank is refused. |
+| routed_at | timestamp(6) without time zone | yes |  | value | When the referral was routed to a community resource. |
+| status | character varying | no |  | code | Workflow state (screened, need_identified, routed, outcome_recorded, closed). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_tasks
 
 A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
