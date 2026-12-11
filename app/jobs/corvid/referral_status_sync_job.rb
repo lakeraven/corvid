@@ -5,59 +5,149 @@ module Corvid
   #
   # Idempotency key: "prc_referral:<id>:chs_status:<target_status>"
   # (ReferralStatusSync.idempotency_key_for). One outbox row per referral
-  # and terminal status. A second delivery locks that row and returns
-  # without a remote call unless the row is still pending.
+  # and terminal status.
   #
-  # Retry policy: the row's attempts count is the only budget
-  # (MAX_ATTEMPTS). Every remote call increments attempts, and that write
-  # is saved before a retry is enqueued. Exactly true marks the row
-  # synced. AdapterError::Permanent and NotImplementedError dead-letter
-  # on that attempt. A transient error, any other StandardError, or a
-  # result other than true records last_error_class and re-enqueues with
-  # a growing wait of 2**attempts seconds while attempts < MAX_ATTEMPTS,
-  # then dead-letters. The job does not raise for those outcomes. A
-  # missing or non-true result is never treated as synced. Logs carry
-  # class names and ids only, never exception messages.
+  # Exclusion is a session advisory lock on (ADVISORY_LOCK_NAMESPACE, row
+  # id), taken with pg_try_advisory_lock on one connection held for the
+  # whole perform. If that lock is not acquired, perform returns without
+  # a remote call and without changing the row. pg_advisory_unlock runs
+  # in ensure when the lock was acquired. If the process dies, Postgres
+  # drops the session lock with the connection. The row lock is not held
+  # across the remote call, and that call runs with no open transaction.
+  #
+  # Claim is a short transaction: lock the row, return when it is not
+  # pending, dead-letter ReferralNotFound when the referral is not
+  # visible under the row's tenant, supersede when its status differs
+  # from target_status, otherwise increment attempts and commit. The
+  # attempt is counted before the call. A crash during the call leaves
+  # a pending row whose attempts includes that interrupted call.
+  #
+  # A second short transaction records the outcome. Exactly true marks
+  # the row synced. AdapterError::Permanent and NotImplementedError
+  # dead-letter on that attempt. A transient error, any StandardError
+  # other than AdapterError::Permanent, or a result other than true
+  # records last_error_class and, while attempts is below MAX_ATTEMPTS,
+  # re-enqueues outside any transaction at retry_wait (30s, then 2m,
+  # 8m, 32m). On that path the fifth failure dead-letters. A missing or
+  # non-true result is never treated as synced. The job does not raise
+  # for those outcomes. If retry_job raises, the failure is logged by
+  # id, attempts, and class, and the row stays pending. A sync id that
+  # is not visible under the job's tenant returns without a call and
+  # without changing the row. Logs carry class names, ids, and attempt
+  # counts only, never exception messages.
   class ReferralStatusSyncJob < ::ActiveJob::Base
     MAX_ATTEMPTS = 5
+
+    # First key of pg_try_advisory_lock(int, int) for this job. The row
+    # id, cast to PostgreSQL integer, is the second key. Fixed for the
+    # life of the job; do not reuse this namespace for another lock.
+    ADVISORY_LOCK_NAMESPACE = 391
 
     # A remote result other than exactly true. Named so last_error_class
     # can record it without treating the call as synced.
     class UnconfirmedResult < StandardError; end
 
+    # The referral is not visible under the sync row's tenant.
+    class ReferralNotFound < StandardError; end
+
+    def self.retry_wait(attempts) = 30.seconds * 4**(attempts - 1)
+
     def perform(sync_id, tenant_identifier)
       Corvid::TenantContext.with_tenant(tenant_identifier) do
-        sync = ReferralStatusSync.find_by(id: sync_id)
-        return if sync.nil?
-
-        retry_later = false
-        sync.with_lock { retry_later = handle_locked(sync) }
-        reenqueue(sync) if retry_later
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          deliver(connection, sync_id)
+        end
       end
     end
 
     private
 
-    def handle_locked(sync)
-      return false unless sync.state == "pending"
-      return supersede(sync) if status_drifted?(sync)
+    def deliver(connection, sync_id)
+      locked = false
+      begin
+        locked = acquire_session_lock(connection, sync_id)
+        return unless locked
 
-      deliver(sync)
+        sync = ReferralStatusSync.find_by(id: sync_id)
+        return if sync.nil?
+        return unless claim_attempt(sync)
+
+        result = remote_result(sync)
+        enqueue_retry(sync) if record_outcome(sync, result)
+      ensure
+        release_session_lock(connection, sync_id) if locked
+      end
     end
 
-    def status_drifted?(sync)
-      sync.prc_referral.status.to_s != sync.target_status.to_s
+    def acquire_session_lock(connection, sync_id)
+      sql = "SELECT pg_try_advisory_lock(?::integer, ?::integer)"
+      cast_lock_result(session_lock_value(connection, sql, sync_id))
+    end
+
+    def release_session_lock(connection, sync_id)
+      sql = "SELECT pg_advisory_unlock(?::integer, ?::integer)"
+      session_lock_value(connection, sql, sync_id)
+    end
+
+    def session_lock_value(connection, sql, sync_id)
+      quoted = self.class.sanitize_sql_array([
+        sql,
+        ADVISORY_LOCK_NAMESPACE,
+        Integer(sync_id)
+      ])
+      connection.select_value(quoted)
+    end
+
+    def cast_lock_result(value)
+      return false if value.nil?
+
+      ActiveRecord::Type::Boolean.new.cast(value)
+    end
+
+    def claim_attempt(sync)
+      claimed = false
+      sync.transaction do
+        claimed = claim_locked(sync)
+      end
+      claimed
+    end
+
+    def claim_locked(sync)
+      sync.lock!
+      return false unless sync.state == "pending"
+
+      referral = referral_under_row_tenant(sync)
+      return dead_letter_missing_referral(sync) if referral.nil?
+      return supersede(sync) if referral.status.to_s != sync.target_status.to_s
+
+      sync.update!(attempts: sync.attempts + 1)
+      true
+    end
+
+    def referral_under_row_tenant(sync)
+      Corvid::TenantContext.with_tenant(sync.tenant_identifier) do
+        PrcReferral.find_by(id: sync.prc_referral_id)
+      end
+    end
+
+    # The referral is outside this tenant's scope, so belongs_to
+    # presence fails and update! would roll the dead-letter back.
+    # The outbox row is still dead-lettered.
+    def dead_letter_missing_referral(sync)
+      now = Time.current
+      sync.update_columns(
+        state: "dead_lettered",
+        dead_lettered_at: now,
+        last_error_class: ReferralNotFound.name,
+        updated_at: now
+      )
+      log_failure(sync, ReferralNotFound)
+      false
     end
 
     def supersede(sync)
       sync.update!(state: "superseded")
       false
-    end
-
-    def deliver(sync)
-      result = remote_result(sync)
-      record_attempt(sync)
-      finish_attempt(sync, result)
     end
 
     def remote_result(sync)
@@ -73,8 +163,8 @@ module Corvid
       )
     end
 
-    def record_attempt(sync)
-      sync.attempts += 1
+    def record_outcome(sync, result)
+      sync.with_lock { finish_attempt(sync, result) }
     end
 
     def finish_attempt(sync, result)
@@ -119,8 +209,17 @@ module Corvid
       false
     end
 
-    def reenqueue(sync)
-      retry_job(wait: 2**sync.attempts)
+    def enqueue_retry(sync)
+      retry_job(wait: self.class.retry_wait(sync.attempts))
+    rescue StandardError, NotImplementedError => error
+      log_retry_enqueue_failure(sync, error)
+    end
+
+    def log_retry_enqueue_failure(sync, error)
+      Rails.logger.warn(
+        "ReferralStatusSyncJob retry_enqueue_failed id=#{sync.id} attempts=#{sync.attempts} " \
+        "error_class=#{error.class.name}"
+      )
     end
 
     def log_failure(sync, error)
