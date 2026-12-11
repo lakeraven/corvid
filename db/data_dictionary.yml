@@ -299,7 +299,7 @@ corvid_data_governances:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the record belongs to.
-    facility_identifier: Facility the record belongs to. Follows the case or referral; an explicit value that differs is rejected.
+    facility_identifier: Facility the record belongs to. The row's facility is set from its record's facility when the row is saved; it does not change when only the case or referral is saved. An explicit value that differs is rejected.
     governable_type:
       description: "Record the metadata is about (Corvid::Case, Corvid::PrcReferral)."
       code: true

@@ -6,9 +6,9 @@ module Corvid
   # default. A value is never inferred from another field, and it is never
   # copied from the case onto the referral or from the referral onto the case.
   # facility_identifier is the facility the row belongs to, not one of the
-  # five metadata values. Unless this save changes facility_identifier, the
-  # row takes the governable's current facility before validation. A facility
-  # that differs from the governable is rejected.
+  # five metadata values. The row's facility is set from its record's facility
+  # when the row is saved; it does not change when only the case or referral
+  # is saved. A facility that differs from the governable is rejected.
   #
   # The engine only stores the record. It does not enforce or interpret it.
   # What OCAP or an agreement permits is for the tribe and a person to
