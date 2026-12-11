@@ -362,6 +362,193 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  # -- payment policy: paid amount vs stored billed (Rule 2) ------------------
+
+  test "record_status_poll! rejects paid amount above stored billed_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-OVER-BILLED")
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 60_000
+        )
+      end
+      assert_match(/billed/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects paid when stored billed_amount_cents is nil without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-NIL-BILLED")
+      claim.update_columns(billed_amount_cents: nil)
+      snapshot = row_snapshot(claim)
+
+      err = assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000
+        )
+      end
+      assert_match(/billed/i, err.message)
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! uses database billed_amount_cents not in-memory when capping paid" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-DB-BILLED")
+      Corvid::ClaimSubmission.where(id: claim.id).update_all(billed_amount_cents: 100)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+      assert_equal 100, claim.reload.billed_amount_cents
+    end
+  end
+
+  test "record_status_poll! allows paid amount equal to stored billed_amount_cents from database" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-EQ-BILLED")
+      Corvid::ClaimSubmission.where(id: claim.id).update_all(billed_amount_cents: 1_000)
+
+      travel_to @poll_at do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000
+        )
+      end
+
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 1_000, claim.paid_amount_cents
+    end
+  end
+
+  # -- hardening: strict integer and status types -----------------------------
+
+  class FakeIntegerCents < Object
+    def is_a?(klass)
+      klass == Integer || super
+    end
+
+    def kind_of?(klass)
+      klass == Integer || super
+    end
+
+    def positive?
+      true
+    end
+
+    def negative?
+      false
+    end
+
+    def to_s
+      "0"
+    end
+
+    alias to_str to_s
+
+    def to_i
+      0
+    end
+
+    def <=>(other)
+      to_i <=> other.to_i
+    end
+
+    def >(other)
+      to_i > other.to_i
+    end
+  end
+
+  class FakePaidStatus < Object
+    def to_str
+      "paid"
+    end
+
+    def ==(other)
+      other == "paid"
+    end
+
+    def eql?(other)
+      other.eql?("paid")
+    end
+
+    def hash
+      "paid".hash
+    end
+  end
+
+  test "record_status_poll! rejects fake Integer paid_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-PAID-CENTS")
+      snapshot = row_snapshot(claim)
+      fake = FakeIntegerCents.new
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: fake
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects fake Integer adjustment_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-ADJ-CENTS")
+      snapshot = row_snapshot(claim)
+      fake = FakeIntegerCents.new
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 2_000,
+          adjustment_amount_cents: fake
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects non-String status with paid to_str without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-STATUS")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: FakePaidStatus.new,
+          last_checked_at: @poll_at,
+          paid_amount_cents: 1_000
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
   test "record_status_poll! writes paid when paid_amount_cents is positive" do
     with_tenant(TENANT) do
       claim = sent_claim(claim_identifier: "CLM-POLL-PAID-AMT-1")
