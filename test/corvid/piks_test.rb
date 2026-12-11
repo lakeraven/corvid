@@ -93,6 +93,30 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     assert_includes err.message, "-1"
   end
 
+  test "category rejects strings that are not exactly a FileMan file number" do
+    piks = synthetic_piks
+    [
+      " 1001", "1001 ", "1001\n", "1001abc", "1001; x", "01001", "1001.", ".07"
+    ].each do |label|
+      assert_raises(Corvid::Piks::UnclassifiedFileError, "expected UnclassifiedFileError for #{label.inspect}") do
+        piks.category(label)
+      end
+    end
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001.0) }
+  end
+
+  test "category returns a frozen string that cannot mutate the classification table" do
+    assert_predicate Corvid::Piks.default.category(19), :frozen?
+    piks = Corvid::Piks.new(SYNTHETIC_ENTRIES.transform_values { |e| e.transform_values(&:dup) })
+    assert_predicate piks.category(1001), :frozen?
+    begin
+      piks.category(4001).replace("P")
+    rescue FrozenError
+      # expected when the category string is frozen
+    end
+    assert piks.review_boundary?(4001, 1001)
+  end
+
   # -- boundary -----------------------------------------------------------------
 
   test "boundary joins categories with an arrow" do
@@ -173,6 +197,28 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     assert(errors.all? { |msg| msg.match?(/could not be determined/i) })
   end
 
+  test "verify_access reports exactly one error for nil non-Hash and empty access maps" do
+    piks = synthetic_piks
+    [ [ nil, 1 ], [ [ "not", "a", "hash" ], 1 ], [ {}, 1 ] ].each do |access_map, expected_size|
+      errors = piks.verify_access(access_map)
+      assert_equal expected_size, errors.size,
+                   "expected #{expected_size} error(s) for access_map #{access_map.inspect}"
+      assert_match(/could not be determined/i, errors.first)
+    end
+  end
+
+  test "verify_access fails closed when operation name is nil empty or whitespace-only" do
+    piks = synthetic_piks
+    [ nil, "", "  " ].each do |operation|
+      errors = piks.verify_access(operation => [ 1001 ])
+      refute_empty errors, "expected errors for operation #{operation.inspect}"
+      assert(
+        errors.all? { |msg| msg.match?(/could not be determined/i) },
+        "expected could-not-be-determined messages for operation #{operation.inspect}"
+      )
+    end
+  end
+
   test "verify_access fails closed when an operation value is nil not an Array or empty" do
     piks = synthetic_piks
     %w[synthetic_nil synthetic_scalar synthetic_empty].zip([ nil, "not-an-array", [] ]).each do |op, value|
@@ -224,6 +270,37 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     end
   end
 
+  test "invalid table entries are never classified" do
+    bad = Corvid::Piks.new(
+      "not-a-file" => { "name" => "BAD_KEY", "category" => "P", "basis" => "Synthetic basis." },
+      "6001" => { "name" => "", "category" => "P", "basis" => "Synthetic basis." },
+      "6002" => { "name" => "NO_BASIS", "category" => "P", "basis" => "   " },
+      "6003" => { "name" => "LOWER", "category" => "p", "basis" => "Synthetic basis." },
+      "6004" => { "name" => "NIL_CAT", "category" => nil, "basis" => "Synthetic basis." },
+      "6005" => { "name" => "WRONG_CAT", "category" => "X", "basis" => "Synthetic basis." }
+    )
+    %w[6001 6002 6003 6004 6005].each do |file_key|
+      assert_raises(Corvid::Piks::UnclassifiedFileError, "expected #{file_key} to be unclassified") do
+        bad.category(file_key)
+      end
+    end
+  end
+
+  test "table keys must be strings not integers" do
+    basis = "Synthetic unit-test basis."
+    mixed = Corvid::Piks.new(
+      1001 => { "name" => "INT_KEY", "category" => "P", "basis" => basis },
+      "2001" => { "name" => "STR_KEY", "category" => "I", "basis" => basis }
+    )
+    assert(
+      mixed.errors.any? { |msg| msg.include?("1001") },
+      "expected an error mentioning integer key 1001"
+    )
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { mixed.category(1001) }
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { mixed.category("1001") }
+    assert_equal "I", mixed.category("2001")
+  end
+
   test "errors reports empty and non-Hash tables without raising on new" do
     empty = Corvid::Piks.new({})
     refute_empty empty.errors
@@ -251,6 +328,26 @@ class Corvid::PiksTest < ActiveSupport::TestCase
 
   test "default memoises the same instance" do
     assert_same Corvid::Piks.default, Corvid::Piks.default
+  end
+
+  test "shipped classification table content is pinned for representative files" do
+    piks = Corvid::Piks.default
+    {
+      2 => "P",
+      9_000_001 => "P",
+      200 => "I",
+      4 => "I",
+      80 => "K",
+      81 => "K",
+      19 => "S",
+      8994 => "S"
+    }.each do |file, expected_category|
+      assert_equal expected_category, piks.category(file),
+                   "expected file #{file} to classify as #{expected_category}"
+    end
+    assert piks.review_boundary?(19, 2)
+    assert piks.review_boundary?(80, 2)
+    refute piks.review_boundary?(2, 4)
   end
 
   # -- adapter fileman_file_access ----------------------------------------------
