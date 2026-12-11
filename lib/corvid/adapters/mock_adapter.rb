@@ -406,11 +406,15 @@ module Corvid
       # A blank request, a date of service that is not a Date, or a service
       # type that is not one or two uppercase letters or digits, is
       # undetermined. The service-type check uses Edi271Reader::REQUESTED_SERVICE_TYPE
-      # and runs before the 271 is read. An unseeded patient or payer has no
-      # 271, which is undetermined. A seeded scenario is the matching synthetic
-      # 271, parsed for this service type and date of service. A 271 that does
-      # not parse is undetermined (:unparseable) and does not raise. A missing
-      # fixture file is undetermined (:no_response).
+      # and runs before the 271 is read. A patient, payer, or service-type
+      # String that is not valid UTF-8, or whose encoding is not
+      # ASCII-compatible (UTF-16LE, for example), is missing request data.
+      # Those strings are recognized before `strip`, so a blank check does
+      # not raise. An unseeded patient or payer has no 271, which is
+      # undetermined. A seeded scenario is the matching synthetic 271, parsed
+      # for this service type and date of service. A 271 that does not parse
+      # is undetermined (:unparseable) and does not raise. A missing fixture
+      # file is undetermined (:no_response).
       def check_eligibility(patient_identifier:, payer_identifier:, service_type_code:, date_of_service:)
         if missing_eligibility_request?(patient_identifier, payer_identifier, service_type_code, date_of_service)
           return Corvid::Rcm::EligibilityResponse.undetermined(:missing_request_data)
@@ -718,9 +722,22 @@ module Corvid
 
       def blank_request_value?(value)
         return true if value.nil?
-        return true if value.is_a?(String) && value.strip.empty?
+        return true if unreadable_request_string?(value)
+        return false unless value.is_a?(String)
 
-        false
+        value.strip.empty?
+      rescue ArgumentError, Encoding::CompatibilityError
+        true
+      end
+
+      # Invalid UTF-8, or an encoding that is not ASCII-compatible. Checked
+      # before strip so a blank test cannot raise.
+      def unreadable_request_string?(value)
+        return false unless value.is_a?(String)
+
+        !value.encoding.ascii_compatible? || !value.valid_encoding?
+      rescue StandardError
+        true
       end
 
       def read_eligibility_scenario(scenario, service_type_code, date_of_service)

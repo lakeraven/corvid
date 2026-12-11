@@ -26,7 +26,12 @@ module Corvid
     #
     # The requested service type is stripped, then matched to
     # REQUESTED_SERVICE_TYPE: one or two characters, each an uppercase
-    # letter or a digit. Anything else is a parse error.
+    # letter or a digit. Anything else is a parse error. A value that is
+    # not String-compatible, or whose encoding is not valid ASCII-compatible
+    # text (invalid UTF-8 bytes, or UTF-16LE), makes
+    # `requested_service_type?` return false and makes `#parse` raise
+    # ParseError. Neither path raises ArgumentError or Encoding::CompatibilityError,
+    # and the message does not repeat the value.
     #
     # Inside ST/SE the segment ID is element 0, compared exactly: it is not
     # stripped and not case-folded. The allowed IDs are ST, SE, BHT, HL, TRN,
@@ -39,44 +44,82 @@ module Corvid
     # an amount, or a date.
     #
     # Eligibility fails closed. `active` is true only for an explicit EB01
-    # `1` when the date of service sits inside every stated coverage window,
-    # and no applicable EB01 `I`, `V`, `U`, or `E` is present. Those
-    # restricting rows use the same applicability as a status row (blank
-    # EB03, the requested code, or `30`) and yield
-    # `:service_type_not_confirmed`. Plan (291 as RD8, 346 begin, 347 end),
-    # eligibility (307 as RD8, 356 begin, 357 end), and policy (539
-    # effective, 540 expiration) each bound coverage. A begin with no end
-    # covers every date of service on or after the begin. `coverage_start`
-    # and `coverage_end` are that narrowest window: the latest begin and the
-    # earliest end. `active` is false only for an applicable EB01 `6` with
-    # no counted date, or with counted dates that exclude the date of
-    # service. An applicable EB01 `6` whose counted dates still cover the
-    # date of service (it lies inside every stated window, and at least one
-    # date is stated) is undetermined `:conflicting_status`. Anything else
-    # is undetermined (`active` nil) with a reason: no applicable status,
-    # any AAA, a pending EB01 (5, 7, or 8), conflicting status rows, dates
-    # that cannot be confirmed, a date of service outside the stated
-    # windows, no subscriber, an unrecognized date qualifier, a service type
-    # the 271 does not confirm, or more than one subscriber. A non-active
-    # answer carries no amounts.
+    # `1` at coverage level IND or blank, when the date of service sits
+    # inside every stated coverage window and that window has both a begin
+    # and an end, and no broad blocking row applies. A non-active answer
+    # carries no amounts.
     #
-    # A DTP counts only after `NM1*IL` and before the first EB, or after an
-    # applicable status EB and before the next EB. A DTP on an other-payer
-    # `EB*R`, on a status EB for another service type, or on a benefit row
-    # does not confirm coverage. Qualifiers 472, 636, 102, 318, and 382 are
-    # ignored. Any other qualifier is `:unrecognized_date`. RD8 is valid only
-    # on 291 and 307; anywhere else it is a parse error. A D8 value must be
-    # eight digits, and an RD8 value eight digits, a hyphen, and eight digits.
+    # Applicability is split. Broad: EB03 is blank, lists `30`, or lists
+    # the requested code. Explicit: EB03 lists the requested code; when
+    # the requested code is `30`, a blank EB03 or `30` is also explicit.
+    # Broad rows block and open the status-date zone. Explicit status rows
+    # alone decide active or inactive. `insurance_types` (explicit EB01
+    # `1` only) and `plan_name` come from explicit rows only.
     #
-    # EB01 `2`, `3`, and `4` (capitated active) are not read as active in this
-    # slice and yield `:no_status` (fail closed).
+    # Broad blocking, in order after the subscriber and date checks below:
+    # conflicting status; pending EB01 `5`, `7`, or `8`
+    # (`:pending_investigation`); restricting EB01 `I`, `V`, `U`, or `E`
+    # (`:service_type_not_confirmed`); spend-down EB01 `Y`
+    # (`:spend_down`); provider-restricted EB01 `N`
+    # (`:provider_restricted`). Capitated EB01 `2`, `3`, and `4` are never
+    # active. Capitated plus any other broad status code (`1`, `5`, `6`,
+    # `7`, `8`) is `:conflicting_status`. Capitated alone, or no broad
+    # status row, is `:no_status`. Conflict also includes active with
+    # inactive, and pending with active or inactive. Every coverage level
+    # counts toward a conflict.
     #
-    # One subscriber per answer. More than one `NM1*IL`, or any dependent
-    # loop (an `NM1*03`, or an `HL` whose HL03 is `23`), is undetermined with
-    # reason `:ambiguous_subscriber`. An `INS` is the subscriber only when
-    # INS01 is `Y` and INS02 is `18` (self). INS01 `N`, an INS02 other than
-    # `18`, or any other INS value is `:ambiguous_subscriber`. No `NM1*IL`,
-    # or a blank NM109, is `:no_subscriber`. An AAA still takes precedence.
+    # After blocking: broad status with no explicit status row is
+    # `:service_type_not_listed`, and `missing_service_type` is the
+    # requested code. Explicit status rows of which none is EB02 `IND` or
+    # blank are `:coverage_level_not_individual`. Only those IND or blank
+    # explicit rows decide what follows.
+    #
+    # Inactive decision (explicit EB01 `6` at IND or blank): no counted
+    # dates is `:no_plan_dates`; counted dates that exclude the date of
+    # service are determined inactive (`active` false); counted dates that
+    # still cover it are `:conflicting_status`. Active decision: a date of
+    # service outside any bound is `:date_of_service_outside_plan_dates`;
+    # no begin is `:no_plan_dates`; a begin with no end is
+    # `:open_ended_coverage`; otherwise active. A begin with no end does
+    # not exclude a date of service on or after that begin, so an inactive
+    # row in that case still covers and conflicts.
+    #
+    # Checked in this order: AAA; ambiguous subscriber; no subscriber;
+    # unrecognized date; conflicting status (including capitated);
+    # pending; restricting I/V/U/E; spend-down Y; provider-restricted N;
+    # capitated alone or no broad status; no explicit status; no IND or
+    # blank explicit status; inactive decision; active decision.
+    #
+    # Plan (291 as RD8, 346 begin, 347 end), eligibility (307 as RD8, 356
+    # begin, 357 end), and policy (539 effective, 540 expiration) each
+    # bound coverage. `coverage_start` and `coverage_end` are the narrowest
+    # window: the latest begin and the earliest end. A DTP counts for that
+    # window only after `NM1*IL` and before the first EB, or after a
+    # broad-applicable status EB (`1`, `5`, `6`, `7`, `8`) and before the
+    # next EB. A DTP on an other-payer `EB*R`, on a status EB for another
+    # service type, or on a benefit row does not confirm coverage.
+    #
+    # A coverage DTP following a benefit row (EB01 `A`, `B`, `C`, or `G`),
+    # until the next EB, belongs to that row only. It does not bound
+    # `coverage_start`, `coverage_end`, or the determination. The row
+    # window is tracked by benefit index, beside the export, so the
+    # benefits shape is unchanged. If that row's own window excludes the
+    # date of service, the row contributes nothing to top-level amounts or
+    # to `service_type_details`. Qualifiers 472, 636, 102, 318, and 382 are
+    # ignored. Any other qualifier is `:unrecognized_date`, including on a
+    # benefit row. RD8 is valid only on 291 and 307; anywhere else it is a
+    # parse error. A D8 value must be eight digits, and an RD8 value eight
+    # digits, a hyphen, and eight digits.
+    #
+    # One subscriber per answer. An `NM1*IL` that arrives after any EB sets
+    # a flag and is `:ambiguous_subscriber`, checked with the other
+    # ambiguity checks. An EB with no `NM1*IL` at all stays
+    # `:no_subscriber`. More than one `NM1*IL`, or any dependent loop (an
+    # `NM1*03`, or an `HL` whose HL03 is `23`), is `:ambiguous_subscriber`.
+    # An `INS` is the subscriber only when INS01 is `Y` and INS02 is `18`
+    # (self). INS01 `N`, an INS02 other than `18`, or any other INS value
+    # is `:ambiguous_subscriber`. No `NM1*IL`, or a blank NM109, is
+    # `:no_subscriber`. An AAA still takes precedence.
     #
     # NM1*IL contributes element 09, the member identifier. The person's name
     # elements are never stored. Dependent names are never stored either. An
@@ -86,7 +129,7 @@ module Corvid
     # EB positions: EB01 info code, EB02 coverage level, EB03 service types
     # split on `^`, EB04 insurance type, EB05 plan description, EB06 time
     # period, EB07 amount, EB08 percent as a decimal fraction, EB12
-    # in-network indicator. `insurance_types` come from applicable EB01 `1`
+    # in-network indicator. `insurance_types` come from explicit EB01 `1`
     # rows only.
     class Edi271Reader
       class ParseError < StandardError; end
@@ -125,9 +168,13 @@ module Corvid
       ACTIVE_COVERAGE = "1"
       INACTIVE_COVERAGE = "6"
       PENDING_COVERAGE = %w[5 7 8].freeze
-      # EB01 2, 3, and 4 (capitated active) are omitted. This slice does not
-      # read them as active, so they yield :no_status.
+      # EB01 1, 5, 6, 7, and 8 are status. 2, 3, and 4 are capitated: they
+      # join conflict detection and never read as active. Alone they are
+      # :no_status.
       STATUS_CODES = %w[1 5 6 7 8].freeze
+      CAPITATED_CODES = %w[2 3 4].freeze
+      SPEND_DOWN_CODE = "Y"
+      PROVIDER_RESTRICTED_CODE = "N"
       OTHER_PAYER_CODE = "R"
       SUBSCRIBER_CODE = "IL"
       SUBSCRIBER_INDICATOR = "Y"
@@ -185,10 +232,27 @@ module Corvid
         new(File.read(path)).parse(service_type_code: service_type_code, date_of_service: date_of_service)
       end
 
-      # Blank and any other value that is not one or two uppercase letters
-      # or digits is not a requested service type.
+      # Blank, any other shape, and any value that is not readable as
+      # ASCII-compatible text (invalid UTF-8, UTF-16LE) is not a requested
+      # service type. This never raises.
       def self.requested_service_type?(value)
-        REQUESTED_SERVICE_TYPE.match?(value.to_s.strip)
+        code = service_type_text(value)
+        return false if code.nil?
+
+        REQUESTED_SERVICE_TYPE.match?(code)
+      rescue ArgumentError, Encoding::CompatibilityError
+        false
+      end
+
+      # Stripped text, or nil when the value cannot be read as
+      # ASCII-compatible characters. Rescues so callers can fail closed.
+      def self.service_type_text(value)
+        text = value.to_s
+        return unless text.encoding.ascii_compatible? && text.valid_encoding?
+
+        text.strip
+      rescue StandardError
+        nil
       end
 
       def initialize(source)
@@ -207,8 +271,9 @@ module Corvid
       private
 
       def normalize_service_type(value)
-        code = value.to_s.strip
-        return code if self.class.requested_service_type?(code)
+        code = self.class.service_type_text(value)
+        raise ParseError, "requested service type is not a service type code" if code.nil?
+        return code if REQUESTED_SERVICE_TYPE.match?(code)
 
         raise ParseError, service_type_parse_error(code)
       end
@@ -257,8 +322,11 @@ module Corvid
           before_first_eb: false,
           status_date_open: false,
           unrecognized_date: false,
-          service_type_blocked: false,
-          ins_ambiguous: false
+          ins_ambiguous: false,
+          seen_eb: false,
+          late_subscriber: false,
+          benefit_windows: [],
+          open_benefit_index: nil
         }
       end
 
@@ -363,37 +431,40 @@ module Corvid
       def consume_eb(state, elements, requested)
         row = parse_eb(elements)
         state[:benefits] << row
+        state[:benefit_windows] << nil
+        state[:seen_eb] = true
         note_benefit_context(state, row, requested)
       end
 
       def note_benefit_context(state, row, requested)
         state[:before_first_eb] = false
         state[:status_date_open] = status_date_zone?(row, requested)
+        state[:open_benefit_index] = benefit_window_index(state, row)
         note_other_payer(state, row, requested)
-        note_service_type_block(state, row, requested)
       end
 
-      # Dates that follow this EB count only when it is a status row for the
-      # requested service (blank EB03, the requested code, or 30).
+      # Until the next EB, coverage dates on an amount row belong to that
+      # row alone. Any other EB closes the zone.
+      def benefit_window_index(state, row)
+        return unless BENEFIT_FIELDS.key?(row[:info_code])
+
+        state[:benefits].size - 1
+      end
+
+      # Dates that follow this EB count only when it is a broad status row
+      # (blank EB03, the requested code, or 30). Capitated, benefit, and
+      # blocking rows do not open the zone.
       def status_date_zone?(row, requested)
-        STATUS_CODES.include?(row[:info_code]) && applicable?(row[:service_types], requested)
+        STATUS_CODES.include?(row[:info_code]) && broadly_applicable?(row[:service_types], requested)
       end
 
       def note_other_payer(state, row, requested)
-        if row[:info_code] == OTHER_PAYER_CODE && applicable?(row[:service_types], requested)
+        if row[:info_code] == OTHER_PAYER_CODE && broadly_applicable?(row[:service_types], requested)
           state[:other_payers] << { insurance_type: row[:insurance_type], name: nil, identifier: nil }
           state[:other_payer_open] = true
         else
           state[:other_payer_open] = false
         end
-      end
-
-      # Blank EB03, the requested code, or 30. Same applicability as a status row.
-      def note_service_type_block(state, row, requested)
-        return unless SERVICE_TYPE_BLOCK_CODES.include?(row[:info_code])
-        return unless applicable?(row[:service_types], requested)
-
-        state[:service_type_blocked] = true
       end
 
       def parse_eb(elements)
@@ -414,10 +485,20 @@ module Corvid
         value.to_s.split(REPETITION_SEPARATOR).map(&:strip).reject(&:empty?)
       end
 
-      # Status, restricting, and other-payer rows apply when EB03 is blank,
-      # lists the requested service type, or lists health-benefit plan coverage (30).
-      def applicable?(service_types, requested)
+      # Broad: blank EB03, the requested code, or health-benefit plan
+      # coverage (30). Used for blocking and for the status-date zone.
+      def broadly_applicable?(service_types, requested)
         service_types.empty? || service_types.include?(requested) || service_types.include?(HEALTH_PLAN_COVERAGE)
+      end
+
+      # Explicit: EB03 lists the requested code. When the request is 30,
+      # blank EB03 or 30 also counts. Only these status rows decide
+      # active or inactive, and only they supply plan name and insurance type.
+      def explicitly_applicable?(service_types, requested)
+        return true if service_types.include?(requested)
+        return false unless requested == HEALTH_PLAN_COVERAGE
+
+        service_types.empty? || service_types.include?(HEALTH_PLAN_COVERAGE)
       end
 
       def consume_nm1(state, elements)
@@ -437,9 +518,11 @@ module Corvid
       # closes at the next EB.
       def record_subscriber(state, elements)
         state[:subscriber_count] += 1
+        state[:late_subscriber] = true if state[:seen_eb]
         state[:seen_subscriber] = true
         state[:before_first_eb] = true
         state[:status_date_open] = false
+        state[:open_benefit_index] = nil
         member_id = text_or_nil(elements[9])
         state[:member_ids] << member_id if member_id
       end
@@ -520,14 +603,31 @@ module Corvid
           state[:unrecognized_date] = true
           return
         end
+
+        record_parsed_bound(state, start_on, end_on)
+      end
+
+      # A benefit-row window is not a coverage bound. Index 0 is a real row.
+      def record_parsed_bound(state, start_on, end_on)
+        index = state[:open_benefit_index]
+        return record_benefit_bound(state, index, start_on, end_on) unless index.nil?
         return unless counting_date?(state)
 
-        state[:starts] << start_on if start_on
-        state[:ends] << end_on if end_on
+        append_bound(state[:starts], state[:ends], start_on, end_on)
+      end
+
+      def record_benefit_bound(state, index, start_on, end_on)
+        window = (state[:benefit_windows][index] ||= { starts: [], ends: [] })
+        append_bound(window[:starts], window[:ends], start_on, end_on)
+      end
+
+      def append_bound(starts, ends, start_on, end_on)
+        starts << start_on if start_on
+        ends << end_on if end_on
       end
 
       # Subscriber level (after NM1*IL, before the first EB) or the open
-      # status-EB zone (after an applicable status EB, before the next EB).
+      # status-EB zone (after a broad-applicable status EB, before the next EB).
       def counting_date?(state)
         state[:seen_subscriber] && (state[:before_first_eb] || state[:status_date_open])
       end
@@ -541,70 +641,138 @@ module Corvid
       end
 
       def build_response(state, requested, dos)
+        decision = decide(state, requested, dos)
+        amount_rows = contributing_rows(state, dos)
+        amounts = top_level_amounts(amount_rows, requested, decision[:active])
+        identity = explicit_status_rows(state, requested)
         window = coverage_window(state[:starts], state[:ends])
-        active, determination, reason = decide(state, requested, dos)
-        amounts = top_level_amounts(state[:benefits], requested, active)
-        rows = applicable_rows(state, requested)
 
         EligibilityResponse.new(
-          active: active,
-          determination: determination,
-          reason: reason,
-          plan_name: plan_name_from(status_rows(rows)),
+          active: decision[:active],
+          determination: decision[:determination],
+          reason: decision[:reason],
+          plan_name: plan_name_from(identity),
           group_number: sole(state[:group_numbers]),
           member_identifier: sole(state[:member_ids]),
           coverage_start: window[:start],
           coverage_end: window[:end],
-          insurance_types: insurance_types_for(rows),
+          insurance_types: insurance_types_for(identity),
           copay: amounts[:copay],
           deductible: amounts[:deductible],
           coinsurance: amounts[:coinsurance],
           oop_max: amounts[:oop_max],
           benefits: state[:benefits],
-          service_type_details: service_type_details_for(state[:benefits]),
-          other_payers: state[:other_payers].map { |payer| export_other_payer(payer) }
+          service_type_details: service_type_details_for(amount_rows),
+          other_payers: state[:other_payers].map { |payer| export_other_payer(payer) },
+          missing_service_type: decision[:missing_service_type]
         )
       end
 
-      def decide(state, requested, dos)
-        if state[:aaa_reasons].any?
-          return [ nil, :could_not_determine, state[:aaa_reasons].first ]
+      # Benefit rows whose own window excludes the date of service drop out
+      # of amounts and service_type_details. The exported benefits stay whole.
+      def contributing_rows(state, dos)
+        state[:benefits].each_with_index.filter_map do |row, index|
+          row unless benefit_window_excludes?(state[:benefit_windows][index], dos)
         end
+      end
+
+      def benefit_window_excludes?(window, dos)
+        return false if window.nil?
+
+        bound_excludes_dos?(window[:starts], window[:ends], dos)
+      end
+
+      def decide(state, requested, dos)
+        return undetermined(state[:aaa_reasons].first) if state[:aaa_reasons].any?
         return undetermined(:ambiguous_subscriber) if ambiguous_subscriber?(state)
         return undetermined(:no_subscriber) if no_subscriber?(state)
         return undetermined(:unrecognized_date) if state[:unrecognized_date]
 
-        codes = status_codes(status_rows(applicable_rows(state, requested)))
-        determination_for(codes, state[:starts], state[:ends], dos, state[:service_type_blocked])
+        classify_coverage(state, requested, dos)
       end
 
       def ambiguous_subscriber?(state)
-        state[:subscriber_count] > 1 || state[:dependent_loop] || state[:ins_ambiguous]
+        state[:subscriber_count] > 1 || state[:dependent_loop] || state[:ins_ambiguous] || state[:late_subscriber]
       end
 
-      # No NM1*IL, or an NM1*IL whose NM109 is blank. More than one subscriber
-      # is :ambiguous_subscriber and is decided before this.
+      # No NM1*IL, or an NM1*IL whose NM109 is blank. A late NM1*IL is
+      # :ambiguous_subscriber and is decided before this. An EB with no
+      # NM1*IL at all stays here.
       def no_subscriber?(state)
         state[:subscriber_count].zero? || state[:member_ids].empty?
       end
 
-      def applicable_rows(state, requested)
-        state[:benefits].select { |row| applicable?(row[:service_types], requested) }
+      def classify_coverage(state, requested, dos)
+        return undetermined(:conflicting_status) if status_conflict?(state, requested)
+
+        reason = blocking_reason(state, requested)
+        return undetermined(reason) if reason
+        return undetermined(:no_status) if broad_status_rows(state, requested).empty?
+
+        explicit_decision(state, requested, dos)
       end
 
-      def status_rows(rows)
-        rows.select { |row| STATUS_CODES.include?(row[:info_code]) }
+      def status_conflict?(state, requested)
+        codes = status_codes(broad_status_rows(state, requested))
+        conflicting_status?(codes) || capitated_conflict?(state, requested, codes)
+      end
+
+      def capitated_conflict?(state, requested, codes)
+        return false if codes.empty?
+
+        state[:benefits].any? { |row| capitated_row?(row, requested) }
+      end
+
+      def capitated_row?(row, requested)
+        CAPITATED_CODES.include?(row[:info_code]) && broadly_applicable?(row[:service_types], requested)
+      end
+
+      def blocking_reason(state, requested)
+        rows = broadly_applicable_rows(state, requested)
+        return :pending_investigation if rows.any? { |row| PENDING_COVERAGE.include?(row[:info_code]) }
+        return :service_type_not_confirmed if rows.any? { |row| SERVICE_TYPE_BLOCK_CODES.include?(row[:info_code]) }
+        return :spend_down if rows.any? { |row| row[:info_code] == SPEND_DOWN_CODE }
+        return :provider_restricted if rows.any? { |row| row[:info_code] == PROVIDER_RESTRICTED_CODE }
+
+        nil
+      end
+
+      def broadly_applicable_rows(state, requested)
+        state[:benefits].select { |row| broadly_applicable?(row[:service_types], requested) }
+      end
+
+      def broad_status_rows(state, requested)
+        broadly_applicable_rows(state, requested).select { |row| status_row?(row) }
+      end
+
+      def explicit_status_rows(state, requested)
+        state[:benefits].select do |row|
+          status_row?(row) && explicitly_applicable?(row[:service_types], requested)
+        end
+      end
+
+      def status_row?(row)
+        STATUS_CODES.include?(row[:info_code])
       end
 
       def status_codes(rows)
         rows.map { |row| row[:info_code] }.uniq
       end
 
-      def determination_for(codes, starts, ends, dos, service_type_blocked)
+      def explicit_decision(state, requested, dos)
+        rows = explicit_status_rows(state, requested)
+        return undetermined(:service_type_not_listed, missing_service_type: requested) if rows.empty?
+
+        individual_rows = rows.select { |row| individual?(row) }
+        return undetermined(:coverage_level_not_individual) if individual_rows.empty?
+
+        status_decision(individual_rows, state[:starts], state[:ends], dos)
+      end
+
+      def status_decision(rows, starts, ends, dos)
+        codes = status_codes(rows)
         return undetermined(:conflicting_status) if conflicting_status?(codes)
         return undetermined(:pending_investigation) if PENDING_COVERAGE.intersect?(codes)
-        return undetermined(:service_type_not_confirmed) if service_type_blocked
-        return undetermined(:no_status) if codes.empty?
         return inactive_decision(starts, ends, dos) if codes.include?(INACTIVE_COVERAGE)
 
         active_decision(starts, ends, dos)
@@ -617,27 +785,22 @@ module Corvid
         (pending_status && (active_status || inactive_status)) || (active_status && inactive_status)
       end
 
-      # Counted dates that still cover the date of service disagree with an
-      # explicit inactive row. No dates, or dates that exclude it, stay inactive.
+      # No counted dates cannot confirm inactivity. Dates that exclude the
+      # date of service are a determined inactive. Dates that still cover it
+      # disagree with the inactive row.
       def inactive_decision(starts, ends, dos)
-        return [ false, :determined, nil ] unless counted_dates_cover?(starts, ends, dos)
+        return undetermined(:no_plan_dates) if starts.empty? && ends.empty?
+        return determined(false) if bound_excludes_dos?(starts, ends, dos)
 
         undetermined(:conflicting_status)
       end
 
-      def counted_dates_cover?(starts, ends, dos)
-        return false if starts.empty? && ends.empty?
-
-        !bound_excludes_dos?(starts, ends, dos)
-      end
-
       def active_decision(starts, ends, dos)
-        if bound_excludes_dos?(starts, ends, dos)
-          return undetermined(:date_of_service_outside_plan_dates)
-        end
+        return undetermined(:date_of_service_outside_plan_dates) if bound_excludes_dos?(starts, ends, dos)
         return undetermined(:no_plan_dates) if starts.empty?
+        return undetermined(:open_ended_coverage) if ends.empty?
 
-        [ true, :determined, nil ]
+        determined(true)
       end
 
       # Every stated begin and end is a bound. The date of service has to
@@ -646,8 +809,17 @@ module Corvid
         starts.any? { |start_on| dos < start_on } || ends.any? { |end_on| dos > end_on }
       end
 
-      def undetermined(reason)
-        [ nil, :could_not_determine, reason ]
+      def undetermined(reason, missing_service_type: nil)
+        {
+          active: nil,
+          determination: :could_not_determine,
+          reason: reason,
+          missing_service_type: missing_service_type
+        }
+      end
+
+      def determined(active)
+        { active: active, determination: :determined, reason: nil, missing_service_type: nil }
       end
 
       # Latest begin and earliest end: the intersection of every stated window.
@@ -659,7 +831,8 @@ module Corvid
         rows.filter_map { |row| row[:plan_description] }.first
       end
 
-      # Applicable EB01 `1` rows only. An other-payer or benefit row does not
+      # Explicit EB01 `1` rows only. A plan-level row that does not list the
+      # requested service, an other-payer row, or a benefit row does not
       # make the answer dual eligible.
       def insurance_types_for(rows)
         rows.select { |row| row[:info_code] == ACTIVE_COVERAGE }
@@ -673,9 +846,11 @@ module Corvid
       end
 
       # Top-level amounts use the requested service type only, at coverage
-      # level IND or blank. Two distinct numbers are ambiguous and yield nil.
-      # An active answer keeps every EB row in `benefits`. EligibilityResponse
-      # drops benefit rows and service-type amounts when the answer is not active.
+      # level IND or blank. Rows whose own window excludes the date of
+      # service are omitted by the caller. Two distinct numbers are
+      # ambiguous and yield nil. An active answer keeps every EB row in
+      # `benefits`. EligibilityResponse drops benefit rows and service-type
+      # amounts when the answer is not active.
       def top_level_amounts(rows, requested, active)
         return blank_amounts unless active == true
 
