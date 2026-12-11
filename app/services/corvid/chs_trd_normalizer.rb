@@ -53,17 +53,25 @@ module Corvid
   #
   # Classification, after a leading run of form feeds is removed for
   # classification only: blank; banner; the first remaining line as the
-  # header; a repeated header; a line with no comma; a field-count
-  # mismatch; a totals line; otherwise a data row. A comma-free line is a
-  # banner when it matches "press return/enter to continue" and contains
-  # no Unicode number (`/\p{N}/`), or when it ends with a PAGE n token and
-  # contains no Unicode number once that trailing token is removed. The
-  # PAGE token itself still matches ASCII digits (`\d`) only, so a
-  # fullwidth or Arabic-Indic digit elsewhere on the line keeps it from
-  # being a banner. A line that contains a comma is never a banner. It
-  # falls through to CSV parsing and normal validation, even when a field
-  # contains the press-return text. Any other comma-free line is an
+  # header; a repeated header; a conflicting header; a line with no
+  # comma; a field-count mismatch; a totals line; otherwise a data row.
+  # A comma-free line is a banner when it matches "press return/enter to
+  # continue" and contains no Unicode number (`/\p{N}/`), or when it ends
+  # with a PAGE n token and contains no Unicode number once that trailing
+  # token is removed. The PAGE token itself still matches ASCII digits
+  # (`\d`) only, so a fullwidth or Arabic-Indic digit elsewhere on the
+  # line keeps it from being a banner. A line that contains a comma is
+  # never a banner. It falls through to CSV parsing and normal
+  # validation, even when a field contains the press-return text. Any
+  # other comma-free line that is not a conflicting header is an
   # unrecognized line after the header, or a header candidate before it.
+  #
+  # After the first header is taken, a parsed line that is not an
+  # identical repeated header, and in which any cell equals a required
+  # column name after the cell strip and a downcase comparison, is a
+  # conflicting header. The whole file is rejected because later rows
+  # would be read through a stale column map. Re-mapping to the new
+  # header is deliberately not done.
   #
   # Every cell is read after stripping leading and trailing Unicode
   # whitespace, Unicode format characters, and default ignorable code
@@ -71,8 +79,9 @@ module Corvid
   # (`/\A[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+|[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+\z/`).
   # A value empty after that strip is missing. The strip applies to
   # required fields, optional fields, totals blank checks, repeated-header
-  # comparison, and header names. Optional pass-through columns and the
-  # totals blank checks keep that empty-after-strip rule.
+  # comparison, conflicting-header comparison, and header names. Optional
+  # pass-through columns and the totals blank checks keep that
+  # empty-after-strip rule.
   #
   # Data rows fail closed. A reason names the field, never the value.
   # document_number and vendor_name are required text fields. Each is
@@ -131,6 +140,7 @@ module Corvid
 
     NO_HEADER_MESSAGE = "CHS TRD CSV has no header row"
     DUPLICATE_HEADER_MESSAGE = "duplicate header column"
+    CONFLICTING_HEADER_PREFIX = "CHS TRD CSV has a conflicting header row at line "
 
     PRESS_CONTINUE_PATTERN = /press (return|enter) to continue/i
     PAGE_BANNER_PATTERN = /\bPAGE\s+\d+\s*\z/i
@@ -304,6 +314,8 @@ module Corvid
       body = without_leading_form_feeds(text)
       if repeated_header?(state, cells)
         skip_line(state, line_number, :header)
+      elsif conflicting_header?(cells)
+        raise ArgumentError, conflicting_header_message(line_number)
       elsif !body.include?(",")
         reject_line(state, line_number, "unrecognized line")
       elsif cells.length != state[:header].length
@@ -320,6 +332,17 @@ module Corvid
       cells.map { |cell| cell_text(cell).downcase } == state[:header_key]
     end
     private_class_method :repeated_header?
+
+    def self.conflicting_header?(cells)
+      cells.any? { |cell| REQUIRED_COLUMNS.include?(cell_text(cell).downcase) }
+    end
+    private_class_method :conflicting_header?
+
+    # Line number only. Cell text is never interpolated.
+    def self.conflicting_header_message(line_number)
+      "#{CONFLICTING_HEADER_PREFIX}#{line_number}"
+    end
+    private_class_method :conflicting_header_message
 
     def self.totals_line?(cells)
       cell_text(cells[0]).match?(TOTALS_PATTERN)
