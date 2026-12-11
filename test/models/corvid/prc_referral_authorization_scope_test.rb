@@ -1256,6 +1256,139 @@ module Corvid
       end
     end
 
+    # -- strict money setters: final currency_iso (issue #211 round 2, finding A) -
+
+    test "new referral authorized_amount string respects final JPY currency not pre-assignment USD parse" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(authorized_amount: "1250", currency_iso: "JPY")
+        assert_amount_respects_final_currency(
+          referral,
+          money_attr: :authorized_amount,
+          inflated_cents: 125_000,
+          expected_cents: 1_250
+        )
+      end
+    end
+
+    test "new referral authorized_amount integer respects final JPY currency not pre-assignment USD parse" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(authorized_amount: 1_250, currency_iso: "JPY")
+        assert_amount_respects_final_currency(
+          referral,
+          money_attr: :authorized_amount,
+          inflated_cents: 125_000,
+          expected_cents: 1_250
+        )
+      end
+    end
+
+    test "new referral used_amount respects final JPY currency not pre-assignment USD parse" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(
+          currency_iso: "JPY",
+          authorized_amount_cents: 1_000_000,
+          used_amount_cents: 0
+        )
+        referral.used_amount = "1250"
+        assert_amount_respects_final_currency(
+          referral,
+          money_attr: :used_amount,
+          inflated_cents: 125_000,
+          expected_cents: 1_250
+        )
+
+        referral = new_scope_referral(
+          currency_iso: "JPY",
+          authorized_amount_cents: 1_000_000,
+          used_amount_cents: 0
+        )
+        referral.used_amount = 1_250
+        assert_amount_respects_final_currency(
+          referral,
+          money_attr: :used_amount,
+          inflated_cents: 125_000,
+          expected_cents: 1_250
+        )
+      end
+    end
+
+    test "authorized_amount assigned before currency_iso must not keep USD-inflated cents for JPY" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(authorized_amount: "12")
+        referral.currency_iso = "JPY"
+        assert_amount_respects_final_currency(
+          referral,
+          money_attr: :authorized_amount,
+          inflated_cents: 1_200,
+          expected_cents: 12
+        )
+      end
+    end
+
+    test "new referral with currency_iso before authorized_amount keeps JPY cents" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(currency_iso: "JPY", authorized_amount: "1250")
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_equal 1_250, referral.authorized_amount_cents
+        assert_equal "JPY", referral.currency_iso
+      end
+    end
+
+    # -- strict money setters: cross-currency Money (issue #211 round 2, finding B) --
+
+    test "cross-currency authorized_amount Money on new USD referral does not rewrite currency_iso" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(estimated_cost: 5_000)
+        assert_equal "USD", referral.currency_iso
+        assert_equal 500_000, referral.estimated_cost_cents
+
+        referral.authorized_amount = Money.from_cents(1_000, "JPY")
+        assert_equal "USD", referral.currency_iso
+        assert_equal 500_000, referral.estimated_cost_cents
+        refute referral.valid?
+        assert referral.errors[:authorized_amount].present?
+        refute referral.save
+        assert_nil PrcReferral.find_by(referral_identifier: referral.referral_identifier)
+      end
+    end
+
+    test "cross-currency used_amount Money on new USD referral does not rewrite currency_iso" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(estimated_cost: 5_000)
+        assert_equal "USD", referral.currency_iso
+
+        referral.used_amount = Money.from_cents(5, "JPY")
+        assert_equal "USD", referral.currency_iso
+        refute referral.valid?
+        assert referral.errors[:used_amount].present?
+        refute referral.save
+      end
+    end
+
+    test "matching-currency authorized_amount Money on new JPY referral is accepted" do
+      with_tenant(TENANT) do
+        referral = new_scope_referral(currency_iso: "JPY")
+        referral.authorized_amount = Money.from_cents(1_000, "JPY")
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_equal 1_000, referral.authorized_amount_cents
+        assert_equal "JPY", referral.currency_iso
+      end
+    end
+
+    test "cross-currency authorized_amount Money on persisted USD referral leaves database unchanged" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000)
+        expected_currency = referral.currency_iso
+        expected_cents = referral.authorized_amount_cents
+
+        referral.authorized_amount = Money.from_cents(50_000, "EUR")
+        refute referral.save
+        referral.reload
+        assert_equal expected_currency, referral.currency_iso
+        assert_equal expected_cents, referral.authorized_amount_cents
+      end
+    end
+
     # -- balance readers with non-integer in memory (issue #211 finding 2) ----
 
     NON_INTEGER_COUNTER_INPUTS = [
@@ -1420,6 +1553,38 @@ module Corvid
       referral.public_send(:"#{money_attr}=", value)
       assert referral.valid?, "#{money_attr}=#{value.inspect}: #{referral.errors.full_messages.join(', ')}"
       assert_equal expected_cents, referral.public_send(cents_attr)
+    end
+
+    def new_scope_referral(**attrs)
+      kase = Case.create!(patient_identifier: "pt_authscope", facility_identifier: FACILITY)
+      defaults = {
+        case: kase,
+        referral_identifier: "ref-authscope-#{SecureRandom.hex(3)}",
+        facility_identifier: FACILITY,
+        estimated_cost: 5_000
+      }
+      PrcReferral.new(defaults.merge(attrs))
+    end
+
+    def assert_amount_respects_final_currency(referral, money_attr:, inflated_cents:, expected_cents:)
+      cents_attr = money_attr == :authorized_amount ? :authorized_amount_cents : :used_amount_cents
+      actual_cents = referral.public_send(cents_attr)
+
+      if referral.valid?
+        assert_equal expected_cents, actual_cents
+      else
+        assert referral.errors[money_attr].present?, referral.errors.full_messages.join(", ")
+      end
+
+      identifier = referral.referral_identifier
+      referral.save
+      persisted = PrcReferral.find_by(referral_identifier: identifier)
+      if persisted
+        persisted_cents = persisted.public_send(cents_attr)
+        refute_equal inflated_cents, persisted_cents,
+                     "save persisted inflated #{cents_attr}"
+        assert_equal expected_cents, persisted_cents
+      end
     end
 
     def create_referral
