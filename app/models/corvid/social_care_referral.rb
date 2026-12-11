@@ -20,7 +20,11 @@ module Corvid
   # already gone returns false and records that the referral no longer
   # exists. Transitions that still see the row use that same stale check;
   # they already hold the lock, so it passes. A closed referral cannot be
-  # changed, including by touch. touch of a lifecycle, flag, or identity
+  # changed, including by touch, update_columns, or increment!. decrement!
+  # calls increment!, so that refusal covers it. The closed check reads the
+  # status stored for this row under the current tenant. No id, no row, or a
+  # nil status cannot be read and is refused, not treated as open: absence of
+  # data is never verification. touch of a lifecycle, flag, or identity
   # column is refused. part2_restricted stays derived from the need category.
   #
   # Integrity is one set of rules: the tenant check, a bare create, a closed
@@ -174,15 +178,17 @@ module Corvid
     # default). Rails expands a truthy touch value, symbol or string key, into
     # timestamp writes after this check, which would rewrite a lifecycle
     # timestamp, so a truthy touch is refused; nil or false writes nothing.
-    # A call is also refused when the stored status is closed, the same way
-    # touch refuses a closed row. Guarded columns stay refused.
+    # The status checked next is the one stored for this row under the current
+    # tenant, not the value on this instance. Closed is refused. No id, no
+    # row, or a nil status cannot be read and is refused, not treated as open:
+    # absence of data is never verification. Guarded columns stay refused.
     # Bulk update_all and raw SQL are outside the model's reach and are
     # backstopped by the check constraints on corvid_social_care_referrals.
     def update_columns(attributes)
       if attributes[:touch] || attributes["touch"]
         raise ActiveRecord::ActiveRecordError, "cannot pass touch to update_columns"
       end
-      if attribute_in_database("status") == "closed"
+      if stored_status == "closed"
         raise ActiveRecord::ActiveRecordError, "cannot update a closed referral directly"
       end
 
@@ -196,13 +202,31 @@ module Corvid
 
     # A plain touch on an open referral still stamps timestamps. Touching a
     # lifecycle, flag, or identity column, or any touch while the stored row
-    # is closed, is refused.
+    # is closed, is refused. The status read is the stored one. A status that
+    # cannot be read is refused, not treated as open: absence of data is
+    # never verification.
     def touch(*names, time: nil)
       if touch_refused?(names)
         raise ActiveRecord::ActiveRecordError, "cannot touch a guarded column or a closed referral"
       end
 
       super(*names, time: time)
+    end
+
+    # increment! writes through update_counters, which bypasses update_columns
+    # and touch. decrement! calls increment!(attribute, -by, touch: touch), so
+    # this guard covers both. A truthy touch is refused. A stored status of
+    # closed is refused. A status that cannot be read is refused, not treated
+    # as open: absence of data is never verification.
+    def increment!(attribute, by = 1, touch: nil)
+      if touch
+        raise ActiveRecord::ActiveRecordError, "cannot pass touch to increment!"
+      end
+      if stored_status == "closed"
+        raise ActiveRecord::ActiveRecordError, "cannot update a closed referral directly"
+      end
+
+      super(attribute, by, touch: touch)
     end
 
     # Instance delete is refused. Bulk delete_all, update_all, and raw SQL
@@ -305,8 +329,18 @@ module Corvid
       throw(:abort)
     end
 
+    # Status stored for this row under the current tenant scope. No id, no
+    # row, or a nil status cannot be read. Absence of data is never
+    # verification: that case is refused here, not reported as open.
+    def stored_status
+      status = self.class.where(id: id).pick(:status) unless id.nil?
+      return status unless status.nil?
+
+      raise ActiveRecord::ActiveRecordError, "could not determine the stored referral status"
+    end
+
     def touch_refused?(names)
-      guarded_touch_names(names).any? || attribute_in_database("status") == "closed"
+      guarded_touch_names(names).any? || stored_status == "closed"
     end
 
     def guarded_touch_names(names)
