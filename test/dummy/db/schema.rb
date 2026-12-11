@@ -716,6 +716,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'in_progress'::character varying, 'completed'::character varying, 'cancelled'::character varying, 'on_hold'::character varying]::text[])", name: "corvid_tasks_status_check"
   end
 
+  create_table "corvid_tenant_connection_configs", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "adapter_type", null: false
+    t.string "endpoint"
+    t.string "secret_ref"
+    t.string "connector_identifier"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier"], name: "index_corvid_tenant_connection_configs_on_tenant_identifier", unique: true
+    t.check_constraint "adapter_type::text = ANY (ARRAY['rpms_direct'::character varying, 'rpms_connector'::character varying, 'fhir'::character varying, 'mock'::character varying]::text[])", name: "corvid_tenant_configs_adapter_type_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_tenant_configs_tenant_present_check"
+  end
+
   create_table "corvid_zip_cbsa_crosswalks", force: :cascade do |t|
     t.integer "fiscal_year", null: false
     t.string "zip", null: false
