@@ -38,7 +38,9 @@ module Corvid
   # and banner classification only (a form feed left on the first field is
   # removed when that cell is stripped). A form feed anywhere else in the
   # line is rejected with the same control-character reason. These checks
-  # run before banner or blank classification and before header detection.
+  # run before banner or blank classification and before the first header
+  # is detected. After the first header is taken, the raw header-like
+  # check below runs before these gates.
   #
   # Each remaining line is parsed on its own with CSV.parse_line, so one
   # malformed line is rejected with its physical line number and later
@@ -51,10 +53,11 @@ module Corvid
   #   skipped: [{ line:, kind: }] with kind :blank, :banner, :header, or :totals
   #   rejects: [{ line:, reason: }]
   #
-  # Classification, after a leading run of form feeds is removed for
-  # classification only: blank; banner; the first remaining line as the
-  # header; a repeated header; a conflicting header; a line with no
-  # comma; a field-count mismatch; a totals line; otherwise a data row.
+  # Classification of a line that is not header-like, after a leading run
+  # of form feeds is removed for classification only: blank; banner; the
+  # first remaining line as the header; a repeated header; a conflicting
+  # header; a line with no comma; a field-count mismatch; a totals line;
+  # otherwise a data row.
   # A comma-free line is a banner when it matches "press return/enter to
   # continue" and contains no Unicode number (`/\p{N}/`), or when it ends
   # with a PAGE n token and contains no Unicode number once that trailing
@@ -65,13 +68,23 @@ module Corvid
   # validation, even when a field contains the press-return text. Any
   # other comma-free line that is not a conflicting header is an
   # unrecognized line after the header, or a header candidate before it.
+  # A header-like line after the first header never reaches that step.
   #
-  # After the first header is taken, a parsed line that is not an
-  # identical repeated header, and in which any cell equals a required
-  # column name after the cell strip and a downcase comparison, is a
-  # conflicting header. The whole file is rejected because later rows
-  # would be read through a stale column map. Re-mapping to the new
-  # header is deliberately not done.
+  # After the first header is taken, the conflicting-header check runs on
+  # the raw line before the other gates. Each physical line is matched on
+  # its raw bytes, after the per-line trailing "\r" removal and before
+  # UTF-8 decoding, ahead of the encoding, carriage-return,
+  # control-character, blank/banner, and CSV-parse gates. The line is
+  # header-like when it matches, case-insensitively, a required column
+  # name as a token not adjacent to an ASCII letter, digit, or
+  # underscore. A header-like line is skipped as a repeated header only
+  # when it passes every one of those gates, parses, and is an identical
+  # repeated header. Every other header-like line rejects the whole file.
+  # The message carries the line number only, because later rows would be
+  # read through a stale column map. Re-mapping to the new header is
+  # deliberately not done. A parsed line in which any cell equals a
+  # required column name after the cell strip and a downcase comparison
+  # is still a conflicting header.
   #
   # Every cell is read after stripping leading and trailing Unicode
   # whitespace, Unicode format characters, and default ignorable code
@@ -103,9 +116,10 @@ module Corvid
   #
   # A header that omits a required column raises ArgumentError naming only
   # the missing column names. Duplicate header names after the strip raise
-  # ArgumentError. The message is "duplicate header column: <names>" when
-  # at least one duplicated name is a required or optional column, and
-  # `<names>` lists only those known names. When none of the duplicated
+  # ArgumentError. Names are compared ignoring case. The message is
+  # "duplicate header column: <names>" when at least one duplicated name
+  # is a required or optional column, and `<names>` lists only those known
+  # names, each the lowercase known name. When none of the duplicated
   # names is a known column, the message is exactly "duplicate header
   # column". Input with no header line raises ArgumentError with a fixed
   # message. Nothing from the input is placed in a reject reason, an
@@ -131,6 +145,15 @@ module Corvid
     ].freeze
 
     KNOWN_COLUMNS = (REQUIRED_COLUMNS + OPTIONAL_COLUMNS).freeze
+
+    # Required column names as tokens. NOENCODING so the match runs on raw
+    # bytes, including invalid UTF-8. A token is not adjacent to an ASCII
+    # letter, digit, or underscore.
+    HEADER_LIKE_ALTERNATION = REQUIRED_COLUMNS.map { |name| Regexp.escape(name) }.join("|").freeze
+    HEADER_LIKE_PATTERN = Regexp.new(
+      "(?<![A-Za-z0-9_])(?:#{HEADER_LIKE_ALTERNATION})(?![A-Za-z0-9_])".b,
+      Regexp::IGNORECASE | Regexp::NOENCODING
+    ).freeze
 
     PASS_THROUGH_COLUMNS = (OPTIONAL_COLUMNS - %w[patient_dfn]).freeze
 
@@ -162,8 +185,8 @@ module Corvid
 
     def self.normalize(input)
       state = fresh_state
-      each_physical_line(read_bytes(input)) do |line_number, text|
-        dispatch_line(state, line_number, text)
+      each_physical_line(read_bytes(input)) do |line_number, raw|
+        dispatch_line(state, line_number, raw)
       end
       raise ArgumentError, NO_HEADER_MESSAGE if state[:header].nil?
 
@@ -190,7 +213,7 @@ module Corvid
 
     def self.each_physical_line(raw)
       raw.split(NEWLINE).each_with_index do |line, index|
-        yield index + 1, decode_line(line.delete_suffix(CARRIAGE_RETURN))
+        yield index + 1, line.delete_suffix(CARRIAGE_RETURN)
       end
     end
     private_class_method :each_physical_line
@@ -201,7 +224,53 @@ module Corvid
     end
     private_class_method :decode_line
 
-    def self.dispatch_line(state, line_number, text)
+    def self.dispatch_line(state, line_number, raw)
+      if raw_header_like?(state, raw)
+        dispatch_raw_header(state, line_number, raw)
+      else
+        dispatch_gated_line(state, line_number, raw)
+      end
+    end
+    private_class_method :dispatch_line
+
+    def self.raw_header_like?(state, raw)
+      return false if state[:header].nil?
+
+      raw.match?(HEADER_LIKE_PATTERN)
+    end
+    private_class_method :raw_header_like?
+
+    def self.dispatch_raw_header(state, line_number, raw)
+      return skip_line(state, line_number, :header) if repeated_header_line?(state, raw)
+
+      raise ArgumentError, conflicting_header_message(line_number)
+    end
+    private_class_method :dispatch_raw_header
+
+    # Encoding, carriage return, control character, then blank or banner.
+    # CSV parse is the next gate, in repeated_header_line?.
+    def self.passes_line_gates?(text)
+      return false if text == :invalid_encoding
+      return false if text.include?("\r")
+      return false if control_character?(text)
+
+      preamble_kind(text).nil?
+    end
+    private_class_method :passes_line_gates?
+
+    def self.repeated_header_line?(state, raw)
+      text = decode_line(raw)
+      return false unless passes_line_gates?(text)
+
+      cells = parse_cells(text)
+      return false if cells.nil?
+
+      repeated_header?(state, cells)
+    end
+    private_class_method :repeated_header_line?
+
+    def self.dispatch_gated_line(state, line_number, raw)
+      text = decode_line(raw)
       return reject_line(state, line_number, "invalid encoding") if text == :invalid_encoding
       return reject_line(state, line_number, "embedded carriage return") if text.include?("\r")
       return reject_line(state, line_number, "control character in line") if control_character?(text)
@@ -214,7 +283,7 @@ module Corvid
 
       route_parsed_line(state, line_number, text, cells)
     end
-    private_class_method :dispatch_line
+    private_class_method :dispatch_gated_line
 
     def self.control_character?(text)
       without_leading_form_feeds(text).match?(CONTROL_CHARACTER_PATTERN)
@@ -283,12 +352,13 @@ module Corvid
     private_class_method :take_header
 
     def self.duplicated_header_names(names)
-      counts = names.tally
-      names.uniq.select { |name| counts[name] > 1 }
+      folded = names.map(&:downcase)
+      counts = folded.tally
+      folded.uniq.select { |name| counts[name] > 1 }
     end
     private_class_method :duplicated_header_names
 
-    # `duplicated` may contain header text. Only KNOWN_COLUMNS are interpolated.
+    # `duplicated` is downcased header text. Only KNOWN_COLUMNS are interpolated.
     def self.duplicate_header_message(duplicated)
       known = duplicated.select { |name| KNOWN_COLUMNS.include?(name) }
       return DUPLICATE_HEADER_MESSAGE if known.empty?
