@@ -56,6 +56,9 @@ def clean_corvid_tables!
   Corvid::PrcPayment.unscoped.delete_all
   Corvid::PrcObligation.unscoped.delete_all
   Corvid::Task.unscoped.delete_all
+  if Corvid.const_defined?(:DataGovernance, false)
+    Corvid::DataGovernance.unscoped.delete_all
+  end
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end

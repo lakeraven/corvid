@@ -38,6 +38,9 @@ def clean_corvid_tables!
   Corvid::PrcPayment.unscoped.delete_all
   Corvid::PrcObligation.unscoped.delete_all
   Corvid::Task.unscoped.delete_all
+  if Corvid.const_defined?(:DataGovernance, false)
+    Corvid::DataGovernance.unscoped.delete_all
+  end
   # Before referrals: the fulfilment trail's foreign key restricts, so a report
   # left behind by an interrupted run would fail the next setup on the FK
   # rather than being cleaned up. features/support/env.rb orders it the same way.
