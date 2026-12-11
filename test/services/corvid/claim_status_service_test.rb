@@ -24,6 +24,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   FACILITY_A = "fac_claim_st_a"
   FACILITY_B = "fac_claim_st_b"
   POLL_AT = Time.zone.parse("2025-08-01 10:00:00 UTC")
+  REMITTANCE_KEPT_MESSAGE = "Remittance kept; status poll disagreed"
 
   class RecordingAdapter < Corvid::Billing::MockClearinghouseAdapter
     attr_reader :check_calls
@@ -736,7 +737,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
 
   # -- stale stored adjustment -------------------------------------------------
 
-  test "paid report without adjustment is needs_review when row already has adjustment cents" do
+  test "paid report without adjustment is remittance_kept when row already has adjustment cents" do
     @adapter.register_claim("CLM-STALE-ADJ", status: "paid", paid_amount_cents: 12_000)
     with_tenant(TENANT_A) do
       claim = build_claim(
@@ -751,14 +752,20 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
       )
       service = service_for(TENANT_A)
 
-      outcome = service.check(claim)
+      travel_to POLL_AT do
+        outcome = service.check(claim)
 
-      assert_equal :needs_review, outcome.kind
-      claim.reload
-      assert_equal "accepted", claim.status
-      assert_equal 4_000, claim.adjustment_amount_cents
-      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
-      refute_nil billing_txn_for(claim, status: "failed")
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 4_000, claim.adjustment_amount_cents
+        assert_equal POLL_AT, claim.last_checked_at
+        txn = billing_txn_for(claim, status: "completed")
+        refute_nil txn
+        assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
     end
   end
 
@@ -982,7 +989,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
 
   # -- amendment 5: omitted paid_date over stored (E) --------------------------
 
-  test "paid report omitting paid_date is needs_review when row stores paid_date" do
+  test "paid report omitting paid_date is remittance_kept when row stores paid_date" do
   stored_paid_on = Date.new(2025, 6, 10)
   @adapter.register_claim(
     "CLM-OMIT-PDATE",
@@ -999,14 +1006,20 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
     claim.update_columns(paid_date: stored_paid_on, last_checked_at: prior_checked)
     service = service_for(TENANT_A)
 
-    outcome = service.check(claim)
+    travel_to POLL_AT do
+      outcome = service.check(claim)
 
-    assert_equal :needs_review, outcome.kind
-    claim.reload
-    assert_equal "accepted", claim.status
-    assert_equal stored_paid_on, claim.paid_date
-    assert_equal prior_checked.to_i, claim.last_checked_at.to_i
-    refute_nil billing_txn_for(claim, status: "failed")
+      assert_equal :remittance_kept, outcome.kind
+      assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal stored_paid_on, claim.paid_date
+      assert_equal POLL_AT, claim.last_checked_at
+      txn = billing_txn_for(claim, status: "completed")
+      refute_nil txn
+      assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+      assert_nil billing_txn_for(claim, status: "failed")
+    end
   end
   end
 
@@ -1136,7 +1149,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
 
   # -- amendment 6: paid values already stored (gate round 3) ---------------
 
-  test "paid report conflicting with stored payment fields is needs_review without row change" do
+  test "paid report conflicting with stored payment fields is remittance_kept without overwriting remittance" do
     stored_paid_on = Date.new(2025, 7, 1)
     @adapter.register_claim(
       "CLM-PAID-CONFLICT-1",
@@ -1159,20 +1172,26 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
       )
       service = service_for(TENANT_A)
 
-      outcome = service.check(claim)
+      travel_to POLL_AT do
+        outcome = service.check(claim)
 
-      assert_equal :needs_review, outcome.kind
-      claim.reload
-      assert_equal "accepted", claim.status
-      assert_equal 8_000, claim.paid_amount_cents
-      assert_equal 2_000, claim.adjustment_amount_cents
-      assert_equal stored_paid_on, claim.paid_date
-      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
-      refute_nil billing_txn_for(claim, status: "failed")
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 8_000, claim.paid_amount_cents
+        assert_equal 2_000, claim.adjustment_amount_cents
+        assert_equal stored_paid_on, claim.paid_date
+        assert_equal POLL_AT, claim.last_checked_at
+        txn = billing_txn_for(claim, status: "completed")
+        refute_nil txn
+        assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
     end
   end
 
-  test "paid report explicit zero adjustment over stored adjustment is needs_review without row change" do
+  test "paid report explicit zero adjustment over stored adjustment is remittance_kept without overwriting remittance" do
     stored_paid_on = Date.new(2025, 7, 1)
     @adapter.register_claim(
       "CLM-PAID-CONFLICT-ADJ",
@@ -1193,14 +1212,20 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
       )
       service = service_for(TENANT_A)
 
-      outcome = service.check(claim)
+      travel_to POLL_AT do
+        outcome = service.check(claim)
 
-      assert_equal :needs_review, outcome.kind
-      claim.reload
-      assert_equal "accepted", claim.status
-      assert_equal 4_000, claim.adjustment_amount_cents
-      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
-      refute_nil billing_txn_for(claim, status: "failed")
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 4_000, claim.adjustment_amount_cents
+        assert_equal POLL_AT, claim.last_checked_at
+        txn = billing_txn_for(claim, status: "completed")
+        refute_nil txn
+        assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
     end
   end
 
@@ -1233,6 +1258,227 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
       assert_equal 8_000, claim.paid_amount_cents
       assert_equal 2_000, claim.adjustment_amount_cents
       assert_equal stored_paid_on, claim.paid_date
+    end
+  end
+
+  # -- payment policy: remittance wins over status poll (Rule 1) --------------
+
+  test "accepted report with stored remittance is remittance_kept and advances last_checked_at" do
+    stored_paid_on = Date.new(2025, 7, 5)
+    @adapter.register_claim("CLM-REM-ACC", status: "accepted")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-REM-ACC", status: "submitted"
+      )
+      claim.update_columns(paid_amount_cents: 9_000, paid_date: stored_paid_on)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "submitted", claim.status
+        assert_equal 9_000, claim.paid_amount_cents
+        assert_equal stored_paid_on, claim.paid_date
+        assert_equal POLL_AT, claim.last_checked_at
+        txn = billing_txn_for(claim, status: "completed")
+        assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
+    end
+  end
+
+  test "rejected report with stored remittance is remittance_kept without status change" do
+    @adapter.register_claim("CLM-REM-REJ", status: "rejected", reason: "syn_rem_rej")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-REM-REJ", status: "accepted"
+      )
+      claim.update_columns(paid_amount_cents: 7_500)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 7_500, claim.paid_amount_cents
+        assert_equal POLL_AT, claim.last_checked_at
+        assert_equal REMITTANCE_KEPT_MESSAGE, billing_txn_for(claim, status: "completed").error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
+    end
+  end
+
+  test "denied report with stored remittance is remittance_kept without status change" do
+    @adapter.register_claim("CLM-REM-DEN", status: "denied", reason: "syn_rem_den")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-REM-DEN", status: "accepted"
+      )
+      claim.update_columns(adjustment_amount_cents: 1_200)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 1_200, claim.adjustment_amount_cents
+        assert_equal POLL_AT, claim.last_checked_at
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
+    end
+  end
+
+  test "pending poll with stored remittance leaves payment fields unchanged" do
+    stored_paid_on = Date.new(2025, 6, 20)
+    @adapter.register_claim("CLM-REM-PND", status: "pending")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-REM-PND", status: "accepted"
+      )
+      claim.update_columns(paid_amount_cents: 6_000, paid_date: stored_paid_on)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :unchanged, outcome.kind
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 6_000, claim.paid_amount_cents
+        assert_equal stored_paid_on, claim.paid_date
+        assert_equal POLL_AT, claim.last_checked_at
+        refute_nil billing_txn_for(claim, status: "completed")
+      end
+    end
+  end
+
+  # -- payment policy: paid amount vs billed (Rule 2) -------------------------
+
+  test "paid report above billed amount is needs_review without changing row or last_checked_at" do
+    @adapter.register_claim(
+      "CLM-R2-OVER",
+      status: "paid",
+      paid_amount_cents: 55_000,
+      paid_date: Date.new(2025, 7, 12)
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-R2-OVER", status: "accepted",
+        billed_amount_cents: 50_000
+      )
+      prior_checked = 1.day.ago
+      claim.update_columns(last_checked_at: prior_checked)
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      assert_equal "Paid amount exceeds billed amount", outcome.error
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_nil claim.paid_amount_cents
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  test "paid report equal to billed amount records paid normally" do
+    paid_on = Date.new(2025, 7, 18)
+    @adapter.register_claim(
+      "CLM-R2-EQ",
+      status: "paid",
+      paid_amount_cents: 50_000,
+      paid_date: paid_on
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-R2-EQ", status: "accepted",
+        billed_amount_cents: 50_000
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :updated, outcome.kind
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 50_000, claim.paid_amount_cents
+      assert_equal paid_on, claim.paid_date
+      refute_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  test "paid report on row with nil billed_amount_cents is needs_review with Billed amount missing" do
+    @adapter.register_claim(
+      "CLM-R2-NIL-BILLED",
+      status: "paid",
+      paid_amount_cents: 10_000
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-R2-NIL-BILLED", status: "accepted"
+      )
+      prior_checked = 3.hours.ago
+      claim.update_columns(billed_amount_cents: nil, last_checked_at: prior_checked)
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      assert_equal "Billed amount missing", outcome.error
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_nil claim.paid_amount_cents
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  test "paid above billed is needs_review before remittance_kept when remittance is stored" do
+    @adapter.register_claim(
+      "CLM-R2-BEFORE-R1",
+      status: "paid",
+      paid_amount_cents: 55_000,
+      paid_date: Date.new(2025, 7, 20)
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-R2-BEFORE-R1", status: "accepted",
+        billed_amount_cents: 50_000
+      )
+      prior_checked = 2.days.ago
+      claim.update_columns(paid_amount_cents: 8_000, last_checked_at: prior_checked)
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      assert_equal "Paid amount exceeds billed amount", outcome.error
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal 8_000, claim.paid_amount_cents
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+      assert_nil billing_txn_for(claim, status: "completed")
     end
   end
 
