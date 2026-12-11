@@ -155,4 +155,29 @@ class Corvid::SocialCareReferralRound4Test < ActiveSupport::TestCase
       assert_equal new_updated_at, referral.updated_at
     end
   end
+
+  test "update_column on a non-guarded column of an open referral still succeeds" do
+    with_tenant(TENANT) do
+      referral = housing_need_identified!(patient: "pt_118_r4_ucol_open")
+      new_updated_at = T0 + 2.hours
+
+      assert referral.update_column(:updated_at, new_updated_at)
+
+      referral.reload
+      assert_equal new_updated_at, referral.updated_at
+    end
+  end
+
+  test "update_column with a truthy touch is refused on a routed referral" do
+    with_tenant(TENANT) do
+      referral = routed_housing!(patient: "pt_118_r4_ucol_touch")
+      updated_before = referral.updated_at
+
+      assert_refused { referral.update_column(:updated_at, T0 + 3.hours, touch: true) }
+
+      referral.reload
+      assert_equal T0, referral.routed_at
+      assert_equal updated_before, referral.updated_at
+    end
+  end
 end
