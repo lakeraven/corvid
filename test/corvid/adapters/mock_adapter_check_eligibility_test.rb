@@ -50,7 +50,7 @@ class Corvid::Adapters::MockAdapterCheckEligibilityTest < Minitest::Test
 
   def test_inactive_scenario
     @adapter.add_eligibility_scenario(PATIENT, PAYER, :inactive)
-    response = check
+    response = check(date_of_service: Date.new(2026, 6, 1))
 
     refute response.active?
     assert_equal false, response.active
@@ -161,6 +161,29 @@ class Corvid::Adapters::MockAdapterCheckEligibilityTest < Minitest::Test
       refute response.active?, service_type_code.inspect
       assert_equal :missing_request_data, response.reason, service_type_code.inspect
     end
+  end
+
+  def test_invalid_utf8_request_fields_are_missing_request_data_without_raising
+    @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
+    invalid_utf8 = "\xFF".dup.force_encoding("UTF-8")
+
+    [
+      { patient_identifier: invalid_utf8 },
+      { payer_identifier: invalid_utf8 },
+      { service_type_code: invalid_utf8 }
+    ].each do |override|
+      response = check(**override)
+      refute response.active?, override.keys.inspect
+      assert_equal :missing_request_data, response.reason, override.keys.inspect
+    end
+  end
+
+  def test_utf16le_service_type_code_is_missing_request_data_without_raising
+    @adapter.add_eligibility_scenario(PATIENT, PAYER, :active_with_benefits)
+    response = check(service_type_code: "98".encode("UTF-16LE"))
+
+    refute response.active?
+    assert_equal :missing_request_data, response.reason
   end
 
   def test_reset_clears_eligibility_scenarios
