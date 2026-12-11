@@ -50,6 +50,27 @@ class Corvid::PayerEnrollmentTest < ActiveSupport::TestCase
     end
   end
 
+  test "normalize_status returns frozen canonical STATUSES object for mutable caller strings" do
+    Corvid::PayerEnrollment::STATUSES.each do |canonical|
+      caller_string = +canonical
+      refute_predicate caller_string, :frozen?
+
+      result = Corvid::PayerEnrollment.normalize_status(caller_string)
+
+      assert_predicate result, :frozen?, "expected frozen for #{canonical}"
+      assert result.equal?(canonical), "expected STATUSES entry object for #{canonical}"
+    end
+  end
+
+  test "normalize_status coerces String subclass to plain frozen UNKNOWN constant" do
+    subclass = Class.new(String)
+    value = subclass.new("UNKNOWN")
+    result = Corvid::PayerEnrollment.normalize_status(value)
+
+    assert_equal String, result.class
+    assert result.equal?(Corvid::PayerEnrollment::UNKNOWN)
+  end
+
   # -- live? -----------------------------------------------------------------
 
   test "live? is true only for exactly LIVE string" do

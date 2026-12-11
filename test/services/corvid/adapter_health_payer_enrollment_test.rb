@@ -171,6 +171,72 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
     assert_equal baseline[:edi_adapter], result[:edi_adapter]
   end
 
+  test "payer_enrollment payers NotImplementedError yields error status and preserves connections" do
+    baseline = connection_health(tenant: TENANT)
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_proc: ->(**) { raise NotImplementedError }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    result = connection_health(tenant: TENANT)
+
+    assert_equal({ status: "error", payers: [] }, result[:payer_enrollment])
+    assert_equal baseline[:connections], result[:connections]
+    assert_equal baseline[:edi_adapter], result[:edi_adapter]
+  end
+
+  test "payer_enrollment status NotImplementedError for one cell becomes UNKNOWN" do
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_list: [ PAYER_NORTH ],
+      status_proc: lambda { |transaction_type:, **|
+        raise NotImplementedError if transaction_type == "claim"
+
+        "LIVE"
+      }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    enrollment = connection_health(tenant: TENANT)[:payer_enrollment]
+
+    assert_equal "ok", enrollment[:status]
+    enrollments = enrollment[:payers][0][:enrollments]
+    assert_equal "LIVE", enrollments["eligibility"]
+    assert_equal "UNKNOWN", enrollments["claim"]
+    assert_equal "LIVE", enrollments["remittance"]
+  end
+
+  test "payer_enrollment report cell statuses survive reader buffer mutation after return" do
+    buffer = +"NOT_ENROLLED"
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_list: [ PAYER_NORTH, PAYER_EXAMPLE ],
+      status_proc: ->(**) { buffer }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    result = connection_health(tenant: TENANT)
+    buffer.replace("LIVE")
+
+    result[:payer_enrollment][:payers].each do |entry|
+      entry[:enrollments].each_value do |status|
+        assert_equal "NOT_ENROLLED", status
+      end
+    end
+  end
+
+  test "payer_enrollment gives the reader a frozen tenant copy it cannot mutate" do
+    tenant_arg = +"tenant-a"
+    reader = TenantMutatingPayerEnrollmentReader.new(payers_list: [ PAYER_NORTH ])
+    Corvid.configuration.payer_enrollment_reader = reader
+    result = connection_health(tenant: tenant_arg)
+
+    assert_equal "tenant-a", result[:tenant]
+    assert_equal "tenant-a", tenant_arg
+    refute_predicate tenant_arg, :frozen?
+    assert_predicate reader.received_tenant, :frozen?
+    assert_equal "tenant-a", reader.received_tenant
+    refute_empty reader.status_calls
+    reader.status_calls.each do |call|
+      assert_equal "tenant-a", call[:tenant]
+    end
+  end
+
   # -- case g: payers non-array ----------------------------------------------
 
   [ nil, "not-an-array", { payer: PAYER_NORTH } ].each do |bad_payers|
@@ -229,13 +295,19 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
 
   # -- case j: NullPayerEnrollmentReader explicit ----------------------------
 
-  test "payer_enrollment with NullPayerEnrollmentReader is ok with empty payers never LIVE" do
+  test "payer_enrollment with NullPayerEnrollmentReader is not_configured never LIVE" do
     Corvid.configuration.payer_enrollment_reader = Corvid::NullPayerEnrollmentReader.new
     enrollment = connection_health(tenant: TENANT)[:payer_enrollment]
 
-    assert_equal "ok", enrollment[:status]
-    assert_equal [], enrollment[:payers]
+    assert_equal({ status: "not_configured", payers: [] }, enrollment)
     refute_includes enrollment.inspect, "LIVE"
+  end
+
+  test "payer_enrollment ok with empty payers when reader returns empty array" do
+    Corvid.configuration.payer_enrollment_reader = RecordingPayerEnrollmentReader.new(payers_list: [])
+    enrollment = connection_health(tenant: TENANT)[:payer_enrollment]
+
+    assert_equal({ status: "ok", payers: [] }, enrollment)
   end
 
   private
@@ -292,6 +364,20 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
       else
         "UNKNOWN"
       end
+    end
+  end
+
+  class TenantMutatingPayerEnrollmentReader < RecordingPayerEnrollmentReader
+    attr_reader :received_tenant
+
+    def payers(tenant:)
+      @received_tenant = tenant
+      begin
+        tenant.replace("tenant-b")
+      rescue FrozenError
+        nil
+      end
+      super
     end
   end
 end
