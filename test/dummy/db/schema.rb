@@ -455,6 +455,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
     t.index ["fiscal_year", "locality"], name: "idx_corvid_ipps_hospital_rates_fy_locality", unique: true
   end
 
+  create_table "corvid_network_providers", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "practitioner_identifier", null: false
+    t.string "specialty_code"
+    t.boolean "accepts_ihs_chs"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "practitioner_identifier"], name: "idx_corvid_network_providers_tenant_practitioner", unique: true
+    t.check_constraint "practitioner_identifier::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_practitioner_present_check"
+    t.check_constraint "specialty_code IS NULL OR specialty_code::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_specialty_code_check"
+    t.check_constraint "tenant_identifier::text ~ '\\S'::text", name: "corvid_network_providers_tenant_present_check"
+  end
+
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
     t.string "npi", null: false
     t.string "ccn", null: false

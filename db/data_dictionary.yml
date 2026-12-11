@@ -505,6 +505,19 @@ corvid_ipps_hospital_rates:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_network_providers:
+  description: Practitioners a tenant may refer to. specialty_code and accepts_ihs_chs are null when unknown, and null is never a match.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the provider belongs to.
+    practitioner_identifier: Opaque adapter token for the practitioner.
+    specialty_code:
+      description: Specialty code when known; null means unknown and is never a match.
+      code: true
+    accepts_ihs_chs: Whether the practitioner accepts IHS/CHS. Null means unknown and is never a match; the column has no default.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_npi_ccn_crosswalks:
   description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
   columns:
