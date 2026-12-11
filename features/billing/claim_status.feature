@@ -16,6 +16,7 @@ Feature: Clearinghouse Claim Status Tracking
   Scenario: Check status of a submitted claim
     Given a claim submission exists with Clearinghouse ID "CLM-2025-001"
     And the claim has status "submitted"
+    And Clearinghouse reports the claim is "accepted"
     When I check the status of the claim
     Then I should see the current status from Clearinghouse
     And the claim status should be updated

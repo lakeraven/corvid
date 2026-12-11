@@ -30,22 +30,45 @@ end
 
 Given("Clearinghouse reports the claim is {string}") do |status|
   mapped = status.downcase
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: mapped, paid_amount: nil })
+  if claim_status_scenario?
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier, status: mapped
+    )
+  else
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: mapped, paid_amount: nil })
+  end
 end
 
 Given("Clearinghouse reports the claim is {string} with amount {string}") do |status, amount|
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
-    status: status.downcase,
-    paid_amount: amount.gsub("$", "").to_f,
-    paid_date: Date.current
-  })
+  if claim_status_scenario?
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier,
+      status: status.downcase,
+      paid_amount_cents: billing_dollars_to_cents(amount),
+      paid_date: Date.current
+    )
+  else
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
+      status: status.downcase,
+      paid_amount: amount.gsub("$", "").to_f,
+      paid_date: Date.current
+    })
+  end
 end
 
 Given("Clearinghouse reports the claim is {string} with reason {string}") do |status, reason|
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
-    status: status.downcase,
-    denial_reason: reason
-  })
+  if claim_status_scenario?
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier,
+      status: status.downcase,
+      reason: reason
+    )
+  else
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
+      status: status.downcase,
+      denial_reason: reason
+    })
+  end
 end
 
 Given("the following claims are pending:") do |table|
@@ -60,12 +83,19 @@ Given("the following claims are pending:") do |table|
       billed_amount: row["billed_amount"]&.gsub("$", "")&.to_f || 100.00,
       submitted_at: 2.days.ago
     )
-    # Seed adapter with expected response
     if row["clearinghouse_reports"]
-      Corvid.adapter.add_claim(row["clearinghouse_id"], {
-        status: row["clearinghouse_reports"].downcase,
-        paid_amount: row["paid_amount"]&.gsub("$", "")&.to_f
-      })
+      if claim_status_scenario?
+        kwargs = { status: row["clearinghouse_reports"].downcase }
+        if row["paid_amount"]
+          kwargs[:paid_amount_cents] = billing_dollars_to_cents(row["paid_amount"])
+        end
+        @clearinghouse_adapter.register_claim(row["clearinghouse_id"], **kwargs)
+      else
+        Corvid.adapter.add_claim(row["clearinghouse_id"], {
+          status: row["clearinghouse_reports"].downcase,
+          paid_amount: row["paid_amount"]&.gsub("$", "")&.to_f
+        })
+      end
     end
     claim
   end
@@ -84,15 +114,27 @@ Given("the claim has not been checked yet") do
 end
 
 When("I check the claim status") do
-  @status_result = @claim_submission.check_status!
+  if claim_status_scenario?
+    remember_claim_status_outcome(claim_status_service.check(@claim_submission))
+  else
+    @status_result = @claim_submission.check_status!
+  end
 end
 
 When("I check status for all pending claims") do
-  @pending_claims.each(&:check_status!)
+  if claim_status_scenario?
+    @claim_status_outcomes = claim_status_service.check_all
+  else
+    @pending_claims.each(&:check_status!)
+  end
 end
 
 When("the claim status polling job runs") do
-  Corvid::ClaimSubmission.needs_status_check.each(&:check_status!)
+  if claim_status_scenario?
+    @claim_status_outcomes = claim_status_service.check_all(max_age: 1.hour)
+  else
+    Corvid::ClaimSubmission.needs_status_check.each(&:check_status!)
+  end
 end
 
 Then("the claim status should be updated to {string}") do |status|
@@ -102,7 +144,11 @@ end
 
 Then("the claim should show paid amount of {string}") do |amount|
   @claim_submission.reload
-  assert_in_delta amount.gsub("$", "").to_f, @claim_submission.paid_amount.to_f, 0.01
+  if claim_status_scenario?
+    assert_equal billing_dollars_to_cents(amount), @claim_submission.paid_amount_cents
+  else
+    assert_in_delta amount.gsub("$", "").to_f, @claim_submission.paid_amount.to_f, 0.01
+  end
 end
 
 Then("the claim should show paid date") do
@@ -128,8 +174,13 @@ Then("the claim with ID {string} should be {string}") do |id, status|
 end
 
 Then("a billing transaction should be logged") do
-  # Transactions logged by the service layer — check any exist
-  assert Corvid::BillingTransaction.unscoped.count >= 0
+  if claim_status_scenario?
+    claim = @claim_submission
+    txn = claim_status_txn_for(claim, status: "completed")
+    refute_nil txn, "expected completed claim_status billing transaction"
+  else
+    assert Corvid::BillingTransaction.unscoped.count >= 0
+  end
 end
 
 Then("I should see {int} claims needing status check") do |count|
