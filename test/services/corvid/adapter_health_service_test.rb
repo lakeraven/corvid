@@ -94,6 +94,18 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     assert_nil Corvid::TenantContext.current_tenant_identifier
   end
 
+  test "connection_health raises ArgumentError for array tenant with no ambient tenant and runs no query" do
+    assert_rejects_non_string_tenant([ "tenant-a", "tenant-b" ])
+  end
+
+  test "connection_health raises ArgumentError for range tenant with no ambient tenant and runs no query" do
+    assert_rejects_non_string_tenant("tenant-a".."tenant-b")
+  end
+
+  test "connection_health raises ArgumentError for symbol tenant with no ambient tenant and runs no query" do
+    assert_rejects_non_string_tenant(:"tenant-a")
+  end
+
   # -- top-level contract ----------------------------------------------------
 
   test "connection_health returns top-level keys and frozen generated_at" do
@@ -105,6 +117,11 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
       assert result.key?(:edi_adapter)
       assert result.key?(:connections)
     end
+  end
+
+  test "connection_health result has exactly the expected top-level keys" do
+    result = connection_health(tenant: TENANT)
+    assert_equal %i[connections edi_adapter generated_at tenant window_hours].sort, result.keys.sort
   end
 
   test "connection_health edi_adapter matches EligibilityDashboardService when not configured" do
@@ -200,6 +217,31 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "connection_health status degraded not up when completed in window with pending backlog" do
+    travel_to(FROZEN_NOW) do
+      record_tx(tenant: TENANT, type: "payment", status: "completed", at: FROZEN_NOW - 1.hour)
+      record_tx(tenant: TENANT, type: "payment", status: "pending", at: FROZEN_NOW - 2.hours)
+      conn = connection_health(tenant: TENANT)[:connections]["payment"]
+      assert_equal "degraded", conn[:status]
+      assert_equal 1, conn[:completed_24h]
+      assert_equal 0, conn[:failed_24h]
+      assert_equal 1, conn[:pending_24h]
+      assert_equal 0.0, conn[:error_rate_24h]
+    end
+  end
+
+  test "connection_health status down when failed in window with pending backlog" do
+    travel_to(FROZEN_NOW) do
+      record_tx(tenant: TENANT, type: "remittance", status: "failed", at: FROZEN_NOW - 1.hour)
+      record_tx(tenant: TENANT, type: "remittance", status: "pending", at: FROZEN_NOW - 2.hours)
+      conn = connection_health(tenant: TENANT)[:connections]["remittance"]
+      assert_equal "down", conn[:status]
+      assert_equal 0, conn[:completed_24h]
+      assert_equal 1, conn[:failed_24h]
+      assert_equal 1, conn[:pending_24h]
+    end
+  end
+
   # -- last_success_at -------------------------------------------------------
 
   test "connection_health last_success_at is newest completed of any age for type" do
@@ -240,6 +282,56 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
       assert_equal 0, conn[:failed_24h]
       assert_equal "unknown", conn[:status]
       assert_nil conn[:error_rate_24h]
+    end
+  end
+
+  test "connection_health excludes future completed row from window counts and last_success_at" do
+    travel_to(FROZEN_NOW) do
+      future = FROZEN_NOW + 1.hour
+      record_tx(tenant: TENANT, type: "eligibility", status: "completed", at: future, updated_at: future)
+      conn = connection_health(tenant: TENANT)[:connections]["eligibility"]
+      assert_equal 0, conn[:completed_24h]
+      assert_nil conn[:last_success_at]
+      assert_equal "unknown", conn[:status]
+    end
+  end
+
+  test "connection_health counts failed in window by finish updated_at not pending created_at" do
+    travel_to(FROZEN_NOW) do
+      tx = record_tx(tenant: TENANT, type: "eligibility", status: "pending", at: FROZEN_NOW - 30.hours)
+      finish_at = FROZEN_NOW - 1.minute
+      Corvid::TenantContext.with_tenant(TENANT) { tx.reload.mark_error!("synthetic") }
+      tx.update_columns(updated_at: finish_at)
+      tx.reload
+      conn = connection_health(tenant: TENANT)[:connections]["eligibility"]
+      assert_equal "down", conn[:status]
+      assert_equal 0, conn[:completed_24h]
+      assert_equal 1, conn[:failed_24h]
+    end
+  end
+
+  test "connection_health counts completed in window by finish updated_at and last_success_at uses finish time" do
+    travel_to(FROZEN_NOW) do
+      tx = record_tx(tenant: TENANT, type: "eligibility", status: "pending", at: FROZEN_NOW - 30.hours)
+      finish_at = FROZEN_NOW - 1.minute
+      Corvid::TenantContext.with_tenant(TENANT) { tx.reload.mark_success! }
+      tx.update_columns(updated_at: finish_at)
+      tx.reload
+      conn = connection_health(tenant: TENANT)[:connections]["eligibility"]
+      assert_equal "up", conn[:status]
+      assert_equal 1, conn[:completed_24h]
+      assert_equal tx.updated_at, conn[:last_success_at]
+      refute_equal tx.created_at, conn[:last_success_at]
+    end
+  end
+
+  test "connection_health excludes completed row whose finish time is before the window" do
+    travel_to(FROZEN_NOW) do
+      outside = FROZEN_NOW - 30.hours
+      record_tx(tenant: TENANT, type: "claim", status: "completed", at: outside)
+      conn = connection_health(tenant: TENANT)[:connections]["claim"]
+      assert_equal 0, conn[:completed_24h]
+      assert_equal "unknown", conn[:status]
     end
   end
 
@@ -297,14 +389,50 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "connection_health restores ambient tenant after query failure" do
+    Corvid::TenantContext.current_tenant_identifier = TENANT
+    Corvid::BillingTransaction.stub(:where, ->(*) { raise StandardError, "synthetic" }) do
+      assert_raises(StandardError) do
+        connection_health(tenant: TENANT)
+      end
+    end
+    assert_equal TENANT, Corvid::TenantContext.current_tenant_identifier
+  end
+
   private
 
   def connection_health(tenant:)
     Corvid::AdapterHealthService.connection_health(tenant: tenant)
   end
 
-  def record_tx(tenant:, type:, status:, at:, with_secrets: true)
+  def assert_rejects_non_string_tenant(tenant_value)
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    sql = capture_sql do
+      assert_raises(ArgumentError) do
+        connection_health(tenant: tenant_value)
+      end
+    end
+    assert_empty sql
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+  end
+
+  def capture_sql
+    statements = []
+    callback = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql]
+      statements << sql if sql
+    end
+
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+      yield
+    end
+
+    statements
+  end
+
+  def record_tx(tenant:, type:, status:, at:, updated_at: nil, with_secrets: true)
     secrets = with_secrets ? SECRET_ATTRS : {}
+    stamp_updated_at = updated_at || at
     Corvid::TenantContext.with_tenant(tenant) do
       tx = Corvid::BillingTransaction.log_transaction!(
         **{
@@ -319,7 +447,7 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
           error: status == "failed" ? secrets[:error] : nil
         }.compact
       )
-      tx.update_columns(created_at: at, updated_at: at)
+      tx.update_columns(created_at: at, updated_at: stamp_updated_at)
       tx.reload
     end
   end
