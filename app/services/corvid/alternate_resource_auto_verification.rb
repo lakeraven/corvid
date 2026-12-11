@@ -11,10 +11,15 @@ module Corvid
   # only when the status is still not_checked. A technician change discards
   # the automatic answer.
   #
-  # A missing patient, an unreadable answer, or any StandardError
-  # (including Timeout::Error) leaves status not_checked and checked_at
-  # nil, and records not_verified. One payer failure does not stop the
-  # others. Medicaid group recording runs after the row lock commits.
+  # A missing patient, an unreadable answer, or a payer failure leaves
+  # status not_checked and checked_at nil, and records not_verified.
+  # StandardError (including Timeout::Error) and NotImplementedError are
+  # payer failures. NotImplementedError is a ScriptError, rescued beside
+  # StandardError. One payer failure does not stop the others. A failed
+  # answer write leaves the in-memory row dirty, so the not_verified
+  # fallback loads a fresh row before it locks and still writes only
+  # while status is not_checked.
+  # Medicaid group recording runs after the row lock commits.
   # The failure log is fixed text plus the exception class (ADR 0003).
   class AlternateResourceAutoVerification
     # Fixed text. No exception message and no patient identifier.
@@ -74,7 +79,7 @@ module Corvid
     def verify_one(check, patient_identifier)
       result = patient_identifier.blank? ? nil : ask_payer(check, patient_identifier)
       check.commit_auto_verification!(result)
-    rescue StandardError => error
+    rescue StandardError, NotImplementedError => error
       log_payer_failure(error)
       stamp_unverified(check)
     end
@@ -83,9 +88,17 @@ module Corvid
       @adapter.verify_eligibility(patient_identifier, check.resource_type)
     end
 
+    # save! can raise after assign_attributes. The rollback keeps those
+    # assignments, and lock! refuses a dirty row, so the stamp reads a
+    # clean instance. nil still records not_verified only while the row
+    # is not_checked, without writing a status. A failure of that write
+    # is logged by class and swallowed the same way.
     def stamp_unverified(check)
-      check.commit_auto_verification!(nil)
-    rescue StandardError => error
+      fresh = AlternateResourceCheck.find_by(id: check.id)
+      return unless fresh
+
+      fresh.commit_auto_verification!(nil)
+    rescue StandardError, NotImplementedError => error
       log_payer_failure(error)
     end
 
