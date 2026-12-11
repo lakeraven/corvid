@@ -73,4 +73,108 @@ class Corvid::NetworkProviderTest < ActiveSupport::TestCase
       Corvid::NetworkProvider.all.to_a
     end
   end
+
+  %w[unknown no maybe yes true].each do |invalid_value|
+    test "accepts_ihs_chs string #{invalid_value.inspect} is invalid" do
+      with_tenant(TENANT) do
+        provider = Corvid::NetworkProvider.new(
+          practitioner_identifier: "pr_syn_raw",
+          accepts_ihs_chs: invalid_value
+        )
+        refute provider.valid?
+        assert provider.errors[:accepts_ihs_chs].any?
+      end
+    end
+  end
+
+  [ 1, 0 ].each do |invalid_value|
+    test "accepts_ihs_chs #{invalid_value.inspect} is invalid" do
+      with_tenant(TENANT) do
+        provider = Corvid::NetworkProvider.new(
+          practitioner_identifier: "pr_syn_raw",
+          accepts_ihs_chs: invalid_value
+        )
+        refute provider.valid?
+        assert provider.errors[:accepts_ihs_chs].any?
+      end
+    end
+  end
+
+  test "specialty_code surrounding whitespace is stripped before validation" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(
+        practitioner_identifier: "pr_syn_spec_trim",
+        specialty_code: "  spec_card_001\t"
+      )
+      assert provider.valid?, provider.errors.full_messages.join(", ")
+      provider.save!
+      assert_equal "spec_card_001", provider.specialty_code
+      provider.reload
+      assert_equal "spec_card_001", provider.specialty_code
+    end
+  end
+
+  test "specialty_code whitespace only is invalid" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(
+        practitioner_identifier: "pr_syn_spec_blank",
+        specialty_code: "\t "
+      )
+      refute provider.valid?
+      assert provider.errors[:specialty_code].any?
+    end
+  end
+
+  test "database rejects whitespace-only practitioner_identifier on insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::NetworkProvider.insert_all([ raw_network_provider_row(practitioner_identifier: "\t") ])
+      end
+    end
+  end
+
+  test "database rejects whitespace-only specialty_code on insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::NetworkProvider.insert_all([
+          raw_network_provider_row(
+            practitioner_identifier: "pr_syn_db_tab_spec",
+            specialty_code: "\t"
+          )
+        ])
+      end
+    end
+  end
+
+  test "database rejects specialty_code with surrounding whitespace on insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::NetworkProvider.insert_all([
+          raw_network_provider_row(
+            practitioner_identifier: "pr_syn_db_pad_spec",
+            specialty_code: " spec_card_001"
+          )
+        ])
+      end
+    end
+  end
+
+  private
+
+  def assert_db_rejects(&block)
+    assert_raises(ActiveRecord::StatementInvalid) do
+      ActiveRecord::Base.transaction(requires_new: true, &block)
+    end
+  end
+
+  def raw_network_provider_row(overrides = {})
+    {
+      tenant_identifier: TENANT,
+      practitioner_identifier: "pr_syn_db",
+      specialty_code: nil,
+      accepts_ihs_chs: nil,
+      created_at: Time.current,
+      updated_at: Time.current
+    }.merge(overrides)
+  end
 end

@@ -135,6 +135,20 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
     assert_equal [ "pr_syn_trim" ], practitioner_ids(result.matches)
   end
 
+  test "stored specialty with surrounding whitespace matches search on trimmed code" do
+    with_tenant(TENANT) do
+      create_network_provider(
+        practitioner_identifier: "pr_syn_padded_spec",
+        specialty_code: " #{SPECIALTY_CARD} ",
+        accepts_ihs_chs: true
+      )
+    end
+
+    result = search(tenant: TENANT, specialty_code: SPECIALTY_CARD, accepts_ihs_chs: true)
+    assert_equal [ "pr_syn_padded_spec" ], practitioner_ids(result.matches)
+    assert_empty result.unknown
+  end
+
   test "other tenant identical record is absent from both lists without ambient tenant" do
     attrs = {
       specialty_code: SPECIALTY_CARD,
