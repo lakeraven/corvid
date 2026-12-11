@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -453,6 +453,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["fiscal_year", "locality"], name: "idx_corvid_ipps_hospital_rates_fy_locality", unique: true
+  end
+
+  create_table "corvid_network_providers", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "practitioner_identifier", null: false
+    t.string "specialty_code"
+    t.boolean "accepts_ihs_chs"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "practitioner_identifier"], name: "idx_corvid_network_providers_tenant_practitioner", unique: true
+    t.check_constraint "btrim(practitioner_identifier::text) <> ''::text", name: "corvid_network_providers_practitioner_present_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_network_providers_tenant_present_check"
+    t.check_constraint "specialty_code IS NULL OR btrim(specialty_code::text) <> ''::text", name: "corvid_network_providers_specialty_code_check"
   end
 
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
