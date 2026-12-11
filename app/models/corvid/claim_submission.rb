@@ -296,14 +296,15 @@ module Corvid
     # greater than zero; a stored paid amount does not satisfy the check.
     # paid_date must be a Date or nil; a DateTime is refused. The status
     # stored on the row, read from the database, must be submitted or
-    # accepted. Anything else raises ArgumentError before a write. Same
-    # private writer as #check_status!, so the PRC submission gate is
-    # unchanged: a poll may record status only when the claim was already
-    # sent, and a plain save stays on the gate.
+    # accepted. The stored-status read and the write run in one
+    # transaction under a row lock. Anything else raises ArgumentError
+    # before a write. Same private writer as #check_status!, so the PRC
+    # submission gate is unchanged: a poll may record status only when
+    # the claim was already sent, and a plain save stays on the gate.
     def record_status_poll!(attributes)
       raise ArgumentError, "claim has unsaved changes" if changed?
 
-      save_status_poll!(permitted_status_poll_attributes(attributes))
+      self.class.transaction { save_status_poll!(permitted_status_poll_attributes(attributes)) }
     end
 
     # All four operands share a single row's currency, so Money
@@ -379,7 +380,7 @@ module Corvid
     # Only the cents passed in this poll count. A paid amount already
     # stored on the row does not make a paid status legal.
     def reject_paid_without_positive_amount!(attrs)
-      return unless attrs[:status] == "paid"
+      return unless "paid" == attrs[:status]
 
       cents = attrs[:paid_amount_cents]
       return if cents.is_a?(Integer) && cents.positive?
@@ -411,7 +412,7 @@ module Corvid
     # In-memory status can disagree with the row. The poll gate follows
     # the database.
     def stored_poll_status
-      self.class.unscoped.where(id: id).pick(:status)
+      self.class.unscoped.lock.where(id: id).pick(:status)
     end
 
     # A poll may record any valid status, including "submitted", once the
