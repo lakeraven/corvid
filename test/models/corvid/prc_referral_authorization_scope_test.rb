@@ -1091,6 +1091,252 @@ module Corvid
       end
     end
 
+    # -- money setter parsing (issue #211 finding 1) ----------------------------
+
+    test "authorized_amount setter rejects unparseable money strings without persisting" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000)
+
+        %w[12abc abc 1,5 1,000 12.345 1e3].each do |value|
+          assert_rejected_money_assignment(referral, :authorized_amount, value, 100_000)
+        end
+
+        [ " 12 ", "$12", "--1", 12.5, 0.1, BigDecimal("12.345"),
+          Float::INFINITY, Float::NAN, true, [ 12 ] ].each do |value|
+          assert_rejected_money_assignment(referral, :authorized_amount, value, 100_000)
+        end
+      end
+    end
+
+    test "used_amount setter rejects unparseable money strings without persisting" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000, used_amount_cents: 0)
+
+        %w[12abc abc 1,5 1,000 12.345 1e3].each do |value|
+          assert_rejected_money_assignment(referral, :used_amount, value, 0)
+        end
+
+        [ " 12 ", "$12", "--1", 12.5, 0.1, BigDecimal("12.345"),
+          Float::INFINITY, Float::NAN, true, [ 12 ] ].each do |value|
+          assert_rejected_money_assignment(referral, :used_amount, value, 0)
+        end
+      end
+    end
+
+    test "authorized_amount setter accepts well-formed monetary input as integer cents" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: nil)
+
+        [
+          [ "12", 1_200 ],
+          [ "12.5", 1_250 ],
+          [ "12.50", 1_250 ],
+          [ "0", 0 ],
+          [ 12, 1_200 ],
+          [ BigDecimal("12.34"), 1_234 ],
+          [ Money.from_cents(1_234, "USD"), 1_234 ]
+        ].each do |value, expected_cents|
+          assert_accepted_money_assignment(referral, :authorized_amount, value, expected_cents)
+        end
+      end
+    end
+
+    test "used_amount setter accepts well-formed monetary input as integer cents" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000, used_amount_cents: 0)
+
+        [
+          [ "12", 1_200 ],
+          [ "12.5", 1_250 ],
+          [ "12.50", 1_250 ],
+          [ "0", 0 ],
+          [ 12, 1_200 ],
+          [ BigDecimal("12.34"), 1_234 ],
+          [ Money.from_cents(1_234, "USD"), 1_234 ]
+        ].each do |value, expected_cents|
+          assert_accepted_money_assignment(referral, :used_amount, value, expected_cents)
+        end
+      end
+    end
+
+    test "nil and blank authorized_amount leave the cap unset and valid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 5_000)
+        referral.authorized_amount = nil
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_nil referral.authorized_amount_cents
+
+        referral.reload
+        referral.authorized_amount = ""
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_nil referral.authorized_amount_cents
+      end
+    end
+
+    test "amount draw is undetermined when authorized_amount cap is nil after blank assignment" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: nil, authorized_units: 5)
+          referral.authorized_amount = ""
+          assert referral.valid?
+
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) do
+            referral.record_authorized_usage!(
+              units: 0,
+              amount: Money.from_cents(100, "USD"),
+              on: Date.new(2026, 6, 15)
+            )
+          end
+          assert_equal :amount_undetermined, error.reason
+        end
+      end
+    end
+
+    test "negative authorized_amount string is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+
+        [ "-1", -1 ].each do |value|
+          assert_rejected_money_assignment(referral, :authorized_amount, value, 1_000)
+        end
+      end
+    end
+
+    test "negative used_amount string is invalid" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000, used_amount_cents: 0)
+
+        [ "-1", -1 ].each do |value|
+          assert_rejected_money_assignment(referral, :used_amount, value, 0)
+        end
+      end
+    end
+
+    test "garbage authorized_amount assignment does not let a draw succeed against a mis-parsed cap" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_amount_cents: 1_000)
+          referral.authorized_amount = "12abc"
+          refute referral.save
+          referral.reload
+
+          error = assert_raises(PrcReferral::AuthorizationUsageRefused) do
+            referral.record_authorized_usage!(
+              units: 0,
+              amount: Money.from_cents(1_200, "USD"),
+              on: Date.new(2026, 6, 15)
+            )
+          end
+          assert_equal :insufficient_amount, error.reason
+        end
+      end
+    end
+
+    test "assigning authorized_amount_cents after a rejected money setter clears the bad input" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000)
+        referral.authorized_amount = "12abc"
+        refute referral.valid?
+
+        referral.authorized_amount_cents = 500
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_equal 500, referral.authorized_amount_cents
+      end
+    end
+
+    test "a later valid authorized_amount assignment works after a successful save" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_amount_cents: 100_000)
+        referral.authorized_amount = Money.from_cents(1_000, "USD")
+        assert referral.save
+
+        referral.authorized_amount = "20"
+        assert referral.valid?, referral.errors.full_messages.join(", ")
+        assert_equal 2_000, referral.authorized_amount_cents
+      end
+    end
+
+    # -- balance readers with non-integer in memory (issue #211 finding 2) ----
+
+    NON_INTEGER_COUNTER_INPUTS = [
+      "12abc",
+      Float::INFINITY,
+      Float::NAN,
+      1.5,
+      [ 5 ],
+      true
+    ].freeze
+
+    test "remaining_units does not raise when authorized_units is a non-integer in memory" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 10, used_units: 0)
+
+        NON_INTEGER_COUNTER_INPUTS.each do |value|
+          referral.reload
+          referral.authorized_units = value
+          assert_nothing_raised { assert_nil referral.remaining_units }
+          refute referral.units_exhausted?
+        end
+      end
+    end
+
+    test "remaining_units does not raise when used_units is a non-integer in memory" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(authorized_units: 10, used_units: 0)
+
+        NON_INTEGER_COUNTER_INPUTS.each do |value|
+          referral.reload
+          referral.used_units = value
+          assert_nothing_raised { assert_nil referral.remaining_units }
+          refute referral.units_exhausted?
+        end
+      end
+    end
+
+    test "remaining_amount does not raise when authorized_amount_cents is non-integer in memory" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_amount_cents: 100_000,
+          used_amount_cents: 0
+        )
+
+        NON_INTEGER_COUNTER_INPUTS.each do |value|
+          referral.reload
+          referral.authorized_amount_cents = value
+          assert_nothing_raised { assert_nil referral.remaining_amount }
+        end
+      end
+    end
+
+    test "remaining_amount does not raise when used_amount_cents is non-integer in memory" do
+      with_tenant(TENANT) do
+        referral = scoped_authorized_referral(
+          authorized_amount_cents: 100_000,
+          used_amount_cents: 0
+        )
+
+        NON_INTEGER_COUNTER_INPUTS.each do |value|
+          referral.reload
+          referral.used_amount_cents = value
+          assert_nothing_raised { assert_nil referral.remaining_amount }
+        end
+      end
+    end
+
+    test "record_authorized_usage! does not succeed while unit counters have non-integer unsaved changes" do
+      with_tenant(TENANT) do
+        travel_to Time.zone.parse("2026-06-15 12:00:00 UTC") do
+          referral = scoped_authorized_referral(authorized_units: 5, used_units: 0)
+          referral.authorized_units = "12abc"
+
+          assert_raises(RuntimeError, PrcReferral::AuthorizationUsageRefused) do
+            referral.record_authorized_usage!(units: 1)
+          end
+          assert_equal 0, PrcReferral.find(referral.id).used_units
+        end
+      end
+    end
+
     private
 
     def scoped_authorized_referral(**attrs)
@@ -1146,7 +1392,34 @@ module Corvid
     def destroy_referral_for_usage_rollback!(referral)
       referral.eligibility_checklist&.destroy!
       referral.alternate_resource_checks.destroy_all
+      rid = referral.id
+      ReferralStatusSync.unscoped.where(prc_referral_id: rid).delete_all
+      ReferralFulfilmentReport.unscoped.where(prc_referral_id: rid).delete_all
+      ReferralContactAttempt.unscoped.where(prc_referral_id: rid).delete_all
       referral.destroy!
+    end
+
+    def assert_rejected_money_assignment(referral, money_attr, value, expected_db_cents)
+      cents_attr = money_attr == :authorized_amount ? :authorized_amount_cents : :used_amount_cents
+      referral.reload
+      referral.public_send(:"#{money_attr}=", value)
+      refute referral.valid?, "expected #{money_attr}=#{value.inspect} to be invalid"
+      assert referral.errors[money_attr].present?, referral.errors.full_messages.join(", ")
+
+      referral.reload
+      referral.public_send(:"#{money_attr}=", value)
+      refute referral.save
+      referral.reload
+      assert_equal expected_db_cents, referral.public_send(cents_attr),
+                   "database #{cents_attr} changed after #{money_attr}=#{value.inspect}"
+    end
+
+    def assert_accepted_money_assignment(referral, money_attr, value, expected_cents)
+      cents_attr = money_attr == :authorized_amount ? :authorized_amount_cents : :used_amount_cents
+      referral.reload
+      referral.public_send(:"#{money_attr}=", value)
+      assert referral.valid?, "#{money_attr}=#{value.inspect}: #{referral.errors.full_messages.join(', ')}"
+      assert_equal expected_cents, referral.public_send(cents_attr)
     end
 
     def create_referral
