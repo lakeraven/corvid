@@ -949,4 +949,103 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     end
     assert_equal "CHS TRD CSV has a conflicting header row at line 5", error.message
   end
+
+  RAW_CONFLICT_FIXTURE_L1 = "document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount\n"
+  RAW_CONFLICT_FIXTURE_L2 = "1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00\n"
+  RAW_CONFLICT_FIXTURE_L4 = "1000002,250,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,54321\n"
+  REORDERED_CONFLICTING_HEADER = "document_number,paid_amount,vendor_name,procedure_code,service_date,patient_dfn"
+
+  def raw_conflict_csv(variant)
+    (RAW_CONFLICT_FIXTURE_L1 + RAW_CONFLICT_FIXTURE_L2).b + variant.b + RAW_CONFLICT_FIXTURE_L4.b
+  end
+
+  test "conflicting header before gates quoted paid_amount cell with trailing space in malformed CSV" do
+    variant = "document_number,\"paid_amount\" ,vendor_name,procedure_code,service_date,patient_dfn\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates trailing unmatched double quote on reordered header" do
+    variant = "#{REORDERED_CONFLICTING_HEADER}\"\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates embedded carriage return after reordered header" do
+    variant = "#{REORDERED_CONFLICTING_HEADER}\r\r\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates null byte after reordered header" do
+    variant = "#{REORDERED_CONFLICTING_HEADER}\x00\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates form feed mid reordered header line" do
+    variant = "document_number,paid_amount,\fvendor_name,procedure_code,service_date,patient_dfn\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates invalid UTF-8 suffix on reordered header" do
+    variant = "#{REORDERED_CONFLICTING_HEADER},caf\xE9\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates comma-free banner-shaped reordered header line" do
+    variant = "document_number paid_amount vendor_name procedure_code service_date patient_dfn PAGE 2\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header before gates tab-delimited reordered header" do
+    variant = "document_number\tpaid_amount\tvendor_name\tprocedure_code\tservice_date\tpatient_dfn\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header raw-gate error messages leak no following row or invalid suffix tokens" do
+    variants = [
+      "document_number,\"paid_amount\" ,vendor_name,procedure_code,service_date,patient_dfn\n",
+      "#{REORDERED_CONFLICTING_HEADER}\"\n",
+      "#{REORDERED_CONFLICTING_HEADER}\r\r\n",
+      "#{REORDERED_CONFLICTING_HEADER}\x00\n",
+      "document_number,paid_amount,\fvendor_name,procedure_code,service_date,patient_dfn\n",
+      "#{REORDERED_CONFLICTING_HEADER},caf\xE9\n",
+      "document_number paid_amount vendor_name procedure_code service_date patient_dfn PAGE 2\n",
+      "document_number\tpaid_amount\tvendor_name\tprocedure_code\tservice_date\tpatient_dfn\n"
+    ]
+    variants.each do |variant|
+      error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(raw_conflict_csv(variant)) }
+      refute_match(/QUILLBY/i, error.message, "variant #{variant.inspect}")
+      refute_match(/54321/, error.message, "variant #{variant.inspect}")
+      refute_match(/caf/i, error.message, "variant #{variant.inspect}")
+    end
+  end
+
+  test "duplicate required header column ignoring case raises exact duplicate message" do
+    header = "document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount,PAID_AMOUNT\n"
+    body = "1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00,99.00\n"
+    error = assert_raises(ArgumentError) { Corvid::ChsTrdNormalizer.normalize(header + body) }
+    assert_equal "duplicate header column: paid_amount", error.message
+  end
+
+  test "identical repeated header with leading form feed still skipped and data row uses first header column map" do
+    l1 = RAW_CONFLICT_FIXTURE_L1
+    l2 = RAW_CONFLICT_FIXTURE_L2
+    l3 = "\fdocument_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount\n"
+    l4 = "1000002,54321,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,250.00\n"
+    csv = l1 + l2 + l3 + l4
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rows].size
+    assert_empty result[:rejects]
+    header_skip = result[:skipped].find { |s| s[:kind] == :header }
+    assert_equal({ line: 3, kind: :header }, header_skip)
+    assert_equal "1000002", result[:rows][1][:document_number]
+    assert_equal "54321", result[:rows][1][:patient_dfn]
+    assert_equal 25_000, result[:rows][1][:paid_amount_cents]
+  end
 end
