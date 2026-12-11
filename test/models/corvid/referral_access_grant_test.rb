@@ -155,7 +155,7 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
           expires_at: T0 + 1.day
         )
         refute row.save
-        assert row.errors[:tenant_identifier].any? || row.errors[:prc_referral].any?
+        assert row.errors[:tenant_identifier].any?
         assert_equal before, Corvid::ReferralAccessGrant.unscoped.count
       end
     end
@@ -260,6 +260,94 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
           row.update_column(:expires_at, T0 + 10.years)
         end
         assert_equal snapshot, row.reload.attributes
+      end
+    end
+  end
+
+  test "increment! and decrement! on prc_referral_id are refused and do not widen access" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        referral_first = build_referral("inc_a")
+        referral_second = build_referral("inc_b")
+        adjacent_ids = referral_second.id == referral_first.id + 1
+        row = grant(referral_first)
+        snapshot = row.reload.attributes
+
+        assert_raises(ActiveRecord::ActiveRecordError) { row.increment!(:prc_referral_id, 1) }
+        assert_equal snapshot, row.reload.attributes
+        if adjacent_ids
+          decision = Corvid::ReferralAccess.check(grantee_identifier: GRANTEE, prc_referral: referral_second)
+          refute decision.permitted?
+          assert_equal :no_grant, decision.reason
+        end
+
+        assert_raises(ActiveRecord::ActiveRecordError) { row.decrement!(:prc_referral_id, 1) }
+        assert_equal snapshot, row.reload.attributes
+        if adjacent_ids
+          decision = Corvid::ReferralAccess.check(grantee_identifier: GRANTEE, prc_referral: referral_second)
+          refute decision.permitted?
+          assert_equal :no_grant, decision.reason
+        end
+      end
+    end
+  end
+
+  test "save with validations skipped on create cannot place a grant in another tenant" do
+    home_referral = nil
+    with_tenant(TENANT) { home_referral = build_referral("svf_home") }
+
+    with_tenant(OTHER_TENANT) do
+      travel_to(T0) do
+        before = Corvid::ReferralAccessGrant.unscoped.count
+        row = Corvid::ReferralAccessGrant.new(
+          tenant_identifier: TENANT,
+          prc_referral_id: home_referral.id,
+          facility_identifier: FACILITY,
+          grantee_identifier: GRANTEE,
+          granted_by_identifier: STAFF,
+          expires_at: T0 + 1.day
+        )
+        assert refused? { row.save(validate: false) }
+        assert_equal before, Corvid::ReferralAccessGrant.unscoped.count
+      end
+    end
+
+    other_referral = nil
+    with_tenant(OTHER_TENANT) { other_referral = build_referral("svf_other") }
+
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        before = Corvid::ReferralAccessGrant.count
+        row = Corvid::ReferralAccessGrant.new(
+          prc_referral: other_referral,
+          facility_identifier: FACILITY,
+          grantee_identifier: GRANTEE,
+          granted_by_identifier: STAFF,
+          expires_at: T0 + 1.day
+        )
+        assert refused? { row.save(validate: false) }
+        assert_equal before, Corvid::ReferralAccessGrant.count
+      end
+    end
+  end
+
+  test "a plain-update revoke cannot cross tenants" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral("plain_revoke_x"))
+        loaded = Corvid::ReferralAccessGrant.find(row.id)
+        revoke_attrs = { revoked_at: Time.current, revoked_by_identifier: "staff_86_other" }
+
+        with_tenant(OTHER_TENANT) do
+          refute loaded.update(**revoke_attrs)
+          copy = Corvid::ReferralAccessGrant.find(row.id)
+          copy.assign_attributes(**revoke_attrs)
+          assert refused? { copy.save(validate: false) }
+        end
+
+        fresh = Corvid::ReferralAccessGrant.find(row.id)
+        assert_nil fresh.revoked_at
+        assert_nil fresh.revoked_by_identifier
       end
     end
   end
