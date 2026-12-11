@@ -26,6 +26,7 @@ module Corvid
     validates :determined_by_identifier, presence: true, unless: :decision_method_automated?
     validates :reasons_token, presence: true, if: :denied?
 
+    before_save :enforce_determinable
     before_create :set_determined_at
 
     scope :chronological, -> { order(created_at: :asc) }
@@ -54,12 +55,22 @@ module Corvid
     end
 
     # A determination is a PRC/eligibility decision. Records outside that
-    # path (social care referrals) cannot carry one.
+    # path (social care referrals) cannot carry one. before_save uses the
+    # same predicate, so skipping validation cannot attach one either.
     def determinable_includes_determinable
-      return if determinable.nil?
-      return if determinable.class.include?(Corvid::Determinable)
+      return if determinable_can_carry_determination?
 
       errors.add(:determinable, "must include Corvid::Determinable")
+    end
+
+    def enforce_determinable
+      mark = errors.count
+      determinable_includes_determinable
+      throw(:abort) if errors.count > mark
+    end
+
+    def determinable_can_carry_determination?
+      determinable.nil? || determinable.class.include?(Corvid::Determinable)
     end
 
     def set_determined_at

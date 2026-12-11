@@ -16,9 +16,20 @@ module Corvid
   # persisted save that changes a lifecycle column reads the current row
   # under a lock inside the save transaction and compares it with the values
   # this record loaded, including part2_restricted. A missing row, or any
-  # difference, adds an error and writes nothing. Transitions use that same
-  # check; they already hold the lock, so it passes. A closed referral
-  # cannot be changed. part2_restricted stays derived from the need category.
+  # difference, adds an error and writes nothing. A transition whose row is
+  # already gone returns false and records that the referral no longer
+  # exists. Transitions that still see the row use that same stale check;
+  # they already hold the lock, so it passes. A closed referral cannot be
+  # changed. part2_restricted stays derived from the need category.
+  #
+  # Integrity is one set of rules: the tenant check, a bare create, a closed
+  # row, lifecycle columns only through one transition with its precondition,
+  # the need category rules, and the Part 2 resource rule. before_save always
+  # runs that set, including when validation is skipped, and the validations
+  # report the same rules. part2_restricted is derived in before_save as well.
+  # A transition stores routed_at, outcome_recorded_at, or closed_at as server
+  # time. community_resource_identifier is stored stripped. Referrals are
+  # retained: destroy is refused until a retention decision exists.
   #
   # part2_restricted fails closed. It is true unless the need category is
   # present and is not a Part 2 possible category (behavioral health or
@@ -84,6 +95,16 @@ module Corvid
       "needs a consent decision not available in this slice"
 
     STALE_ROW_ERROR = "referral changed since it was loaded; reload and try again"
+    VANISHED_ROW_ERROR = "referral no longer exists"
+    RETAINED_ROW_ERROR =
+      "social care referrals are retained; deletion needs a retention decision"
+
+    # Timestamps written by a transition. Caller values are replaced with server time.
+    SERVER_TIME_COLUMNS = {
+      route: "routed_at",
+      record_outcome: "outcome_recorded_at",
+      close: "closed_at"
+    }.freeze
 
     validates :patient_identifier, presence: true
     validates :status, inclusion: { in: STATUSES }
@@ -91,16 +112,12 @@ module Corvid
     validates :connection_outcome, inclusion: { in: CONNECTION_OUTCOMES }, allow_nil: true
     validates :need_outcome, inclusion: { in: NEED_OUTCOMES }, allow_nil: true
     validates :closure_reason, inclusion: { in: CLOSURE_REASONS }, allow_nil: true
-    validate :need_category_required_for_status
-    validate :need_category_immutable
-    validate :community_resource_absent_when_part2
-    validate :guard_direct_writes
+    validate :run_integrity_checks
 
-    before_validation :strip_patient_identifier
-    before_validation :fill_screened_status, on: :create
-    before_validation :clear_blank_community_resource
-    before_validation :derive_part2_restricted
+    before_validation :prepare_for_persistence
+    before_save :enforce_save_integrity
     before_update :refuse_stale_lifecycle_write
+    before_destroy :refuse_destroy
 
     def identify_need!(category)
       errors.clear
@@ -190,11 +207,70 @@ module Corvid
       self.patient_identifier = patient_identifier.strip
     end
 
-    def clear_blank_community_resource
-      return unless community_resource_identifier.is_a?(String)
-      return unless community_resource_identifier.strip.empty?
+    # Normalization and the derived Part 2 flag. before_validation keeps
+    # valid? honest; before_save runs the same work when validation is skipped.
+    def prepare_for_persistence
+      strip_patient_identifier
+      fill_screened_status if new_record?
+      strip_community_resource_identifier
+      derive_part2_restricted
+    end
 
-      self.community_resource_identifier = nil
+    def strip_community_resource_identifier
+      return unless community_resource_identifier.is_a?(String)
+
+      text = community_resource_identifier.strip
+      self.community_resource_identifier = text.empty? ? nil : text
+    end
+
+    # One definition of the lifecycle, immutability, and Part 2 rules.
+    def run_integrity_checks
+      need_category_required_for_status
+      need_category_immutable
+      community_resource_absent_when_part2
+      guard_direct_writes
+    end
+
+    def enforce_save_integrity
+      prepare_for_persistence
+      apply_transition_server_time
+      throw(:abort) if integrity_violated?
+    end
+
+    def integrity_violated?
+      mark = errors.count
+      run_integrity_checks
+      errors.count > mark
+    end
+
+    def apply_transition_server_time
+      column = SERVER_TIME_COLUMNS[transition_being_saved]
+      return unless column
+
+      self[column] = Time.current
+    end
+
+    def transition_being_saved
+      return marked_transition_name if @allowed_transition_columns
+
+      direct_transition_name
+    end
+
+    def marked_transition_name
+      TRANSITION_COLUMNS.key(@allowed_transition_columns)
+    end
+
+    def direct_transition_name
+      case changed_immutable_columns.sort
+      when ROUTE_WRITE then :route if direct_route?
+      when OUTCOME_WRITE then :record_outcome if direct_outcome?
+      when CLOSE_WRITE then :close if direct_close?
+      end
+    end
+
+    def refuse_destroy
+      errors.add(:base, RETAINED_ROW_ERROR)
+      throw(:abort)
     end
 
     # True unless the category is present and outside PART2_POSSIBLE_CATEGORIES.
@@ -362,12 +438,12 @@ module Corvid
     end
 
     def locked_transition(name, attributes)
-      return refuse(:base, "cannot transition a new record") unless persisted?
+      return refuse_unpersisted_transition unless persisted?
 
       saved = false
       assigned = false
       transaction do
-        lock!
+        next unless lock_for_transition
         next unless yield
 
         assigned = true
@@ -375,6 +451,17 @@ module Corvid
       end
       reload_keeping_errors if assigned && !saved
       saved
+    end
+
+    def refuse_unpersisted_transition
+      message = new_record? ? "cannot transition a new record" : VANISHED_ROW_ERROR
+      refuse(:base, message)
+    end
+
+    def lock_for_transition
+      lock!
+    rescue ActiveRecord::RecordNotFound
+      refuse(:base, VANISHED_ROW_ERROR)
     end
 
     def write_transition(name, attributes)
@@ -409,6 +496,8 @@ module Corvid
       snapshot.each do |attribute, messages|
         messages.each { |message| errors.add(attribute, message) }
       end
+    rescue ActiveRecord::RecordNotFound
+      errors.add(:base, VANISHED_ROW_ERROR)
     end
 
     def refuse(attribute, message)
