@@ -734,6 +734,21 @@ A work item on a polymorphic record (a case or a referral), optionally a named w
 | tenant_identifier | character varying | no |  | identifier | Tenant the task belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_tenant_connection_configs
+
+Per-tenant adapter connection. The row stores a secret reference only, never a secret value (ADR 0006 Decision 3).
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| adapter_type | character varying | no |  | code | Adapter kind (rpms_direct, rpms_connector, fhir, mock). |
+| connector_id | character varying | yes |  | identifier | Opaque identifier of the customer-side connector, when the adapter type is rpms_connector. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | yes |  | value | Adapter base URL, when the adapter type needs one. |
+| secret_ref | character varying | yes |  | value | Scheme-qualified reference to a secret. The column stores the reference only, never the secret value. |
+| tenant_identifier | character varying | no |  | identifier | Tenant this connection belongs to. Unique. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_zip_cbsa_crosswalks
 
 CMS ZIP code to wage area by federal fiscal year; one wage area per ZIP per year.

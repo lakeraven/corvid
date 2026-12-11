@@ -767,6 +767,20 @@ corvid_tasks:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_tenant_connection_configs:
+  description: Per-tenant adapter connection. The row stores a secret reference only, never a secret value (ADR 0006 Decision 3).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant this connection belongs to. Unique.
+    adapter_type:
+      description: Adapter kind (rpms_direct, rpms_connector, fhir, mock).
+      code: true
+    endpoint: Adapter base URL, when the adapter type needs one.
+    secret_ref: Scheme-qualified reference to a secret. The column stores the reference only, never the secret value.
+    connector_id: Opaque identifier of the customer-side connector, when the adapter type is rpms_connector.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_zip_cbsa_crosswalks:
   description: CMS ZIP code to wage area by federal fiscal year; one wage area per ZIP per year.
   columns:

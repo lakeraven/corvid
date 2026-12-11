@@ -58,6 +58,8 @@ def clean_corvid_tables!
   Corvid::Case.unscoped.delete_all
   Corvid::CareTeamMember.unscoped.delete_all
   Corvid::CareTeam.unscoped.delete_all
+  Corvid::TenantConnectionConfig.delete_all
+  Corvid::AdapterRouter.reset!
 end
 
 After do

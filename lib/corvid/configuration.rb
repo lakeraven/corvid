@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "active_support/json"
+require "corvid/secret_reader"
 
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:
@@ -10,6 +11,8 @@ module Corvid
   #     # https://fhir.vendor.example/r4. Bearer tokens and search next
   #     # links are scoped to that base path.
   #     c.adapter = Corvid::Adapters::FhirAdapter.new(base_url: ENV["FHIR_BASE_URL"])
+  #     c.secret_reader = MyVaultReader.new
+  #     c.adapter_router_ttl = 60
   #     # Optional. When unset, Corvid.vault_text_gateway builds a
   #     # VaultTextGateway that resolves Corvid.adapter on each call.
   #     # The gateway must be assigned from
@@ -34,8 +37,8 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes. Policy template overrides are omitted from
-  # those forms as well.
+  # fields and omit key bytes. Policy template overrides and secret_reader
+  # are omitted from those forms as well.
   class Configuration
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -50,6 +53,7 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
+    attr_accessor :secret_reader, :adapter_router_ttl
     attr_reader :policy_template_overrides
 
     def initialize
@@ -64,6 +68,8 @@ module Corvid
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
       @policy_template_overrides = {}.freeze
+      @secret_reader = SecretReader::Env.new
+      @adapter_router_ttl = 60
     end
 
     def inspect

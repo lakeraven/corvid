@@ -130,6 +130,29 @@ Examples: `test/corvid/adapters/*_contract_test.rb`.
 
 The module lives under `test/`, which the packaged gem does not ship. A vendor repo loads it from a git checkout of corvid, for example `require File.join(Gem.loaded_specs["corvid"].full_gem_path, "test/support/adapter_contract_tests")` with corvid as a Bundler git dependency.
 
+### Per-tenant adapter routing
+
+`Corvid::AdapterRouter.resolve(tenant_identifier)` loads that tenant's `TenantConnectionConfig` and builds an adapter through `AdapterFactory`. The row stores a secret reference (`secret_ref`), never a secret value. `resolve` never falls back to `Corvid.adapter`.
+
+A host registers a `SecretReader` and the RPMS builders. `fhir` and `mock` are built in. `rpms_direct` and `rpms_connector` are registered by the host or a private repo:
+
+```ruby
+Corvid.configure do |c|
+  c.secret_reader = MyVaultReader.new
+  c.adapter_router_ttl = 60
+end
+
+Corvid::AdapterFactory.register("rpms_direct") do |config, reader|
+  # return a Corvid::Adapters::Base
+end
+
+Corvid::AdapterFactory.register("rpms_connector") do |config, reader|
+  # return a Corvid::Adapters::Base
+end
+```
+
+Credential-rotation docs and webhook invalidation are later slices.
+
 ## Tenancy model
 
 Corvid supports a two-level tenancy hierarchy:
