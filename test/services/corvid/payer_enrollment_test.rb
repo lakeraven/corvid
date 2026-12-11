@@ -71,6 +71,22 @@ class Corvid::PayerEnrollmentTest < ActiveSupport::TestCase
     assert result.equal?(Corvid::PayerEnrollment::UNKNOWN)
   end
 
+  test "normalize_status does not trust is_a? on non-string status impersonators" do
+    impostor = Object.new
+    impostor.define_singleton_method(:is_a?) do |klass|
+      klass == String ? true : super(klass)
+    end
+    impostor.define_singleton_method(:==) do |other|
+      other == "NOT_ENROLLED"
+    end
+    impostor.define_singleton_method(:to_str) do
+      "NOT_ENROLLED"
+    end
+
+    assert_equal "UNKNOWN", Corvid::PayerEnrollment.normalize_status(impostor)
+    refute Corvid::PayerEnrollment.live?(impostor)
+  end
+
   # -- live? -----------------------------------------------------------------
 
   test "live? is true only for exactly LIVE string" do

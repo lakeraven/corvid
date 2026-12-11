@@ -310,6 +310,66 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
     assert_equal({ status: "ok", payers: [] }, enrollment)
   end
 
+  # -- round 2: immutable payer names in report ------------------------------
+
+  test "payer_enrollment report payer name survives reader buffer mutation after return" do
+    buffer = +PAYER_NORTH
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_list: [ buffer ],
+      status_proc: ->(**) { "LIVE" }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    result = connection_health(tenant: TENANT)
+    buffer.replace(PAYER_EXAMPLE)
+
+    held = result[:payer_enrollment][:payers][0][:payer]
+    assert_equal PAYER_NORTH, held
+    assert_predicate held, :frozen?
+    refute held.equal?(buffer)
+  end
+
+  test "payer_enrollment freezes payer names passed to reader status" do
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_list: [ +PAYER_NORTH, +PAYER_EXAMPLE ],
+      status_proc: lambda { |payer:, **|
+        intended = payer.dup
+        begin
+          payer.replace(PAYER_EXAMPLE)
+        rescue FrozenError
+          nil
+        end
+        intended == PAYER_NORTH ? "LIVE" : "REJECTED"
+      }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    enrollment = connection_health(tenant: TENANT)[:payer_enrollment]
+
+    assert_equal "ok", enrollment[:status]
+    assert_equal 2, enrollment[:payers].size
+    assert_equal PAYER_NORTH, enrollment[:payers][0][:payer]
+    enrollment[:payers][0][:enrollments].each_value { |status| assert_equal "LIVE", status }
+    assert_equal PAYER_EXAMPLE, enrollment[:payers][1][:payer]
+    enrollment[:payers][1][:enrollments].each_value { |status| assert_equal "REJECTED", status }
+
+    reader.status_calls.each do |call|
+      assert_predicate call[:payer], :frozen?, "status must receive a frozen payer copy"
+    end
+  end
+
+  test "payer_enrollment coerces payer String subclass to plain String in report" do
+    subclass = Class.new(String)
+    payer_name = subclass.new(PAYER_NORTH)
+    reader = RecordingPayerEnrollmentReader.new(
+      payers_list: [ payer_name ],
+      status_proc: ->(**) { "LIVE" }
+    )
+    Corvid.configuration.payer_enrollment_reader = reader
+    payer = connection_health(tenant: TENANT).dig(:payer_enrollment, :payers, 0, :payer)
+
+    assert_equal String, payer.class
+    assert_equal PAYER_NORTH, payer
+  end
+
   private
 
   def connection_health(tenant:)
