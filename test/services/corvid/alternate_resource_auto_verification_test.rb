@@ -205,6 +205,38 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
     end
   end
 
+  test "technician entry made while the payer call is in flight is not overwritten" do
+    with_tenant(TENANT) do
+      referral = create_referral!
+      adapter = recording_adapter(
+        responses: {
+          "medicare_a" => lambda {
+            Corvid::AlternateResourceCheck.where(
+              prc_referral_id: referral.id,
+              resource_type: "medicare_a"
+            ).update_all(status: "exhausted", checked_at: Time.current)
+            { eligible: true, policy_token: "AUTO" }
+          }
+        },
+        default: { eligible: false }
+      )
+
+      Corvid::AlternateResourceAutoVerification.new(adapter: adapter).run(referral)
+
+      medicare_a = referral.alternate_resource_checks.find_by!(resource_type: "medicare_a")
+      assert_equal "exhausted", medicare_a.status
+      refute_equal "AUTO", medicare_a.policy_token
+      assert_nil medicare_a.auto_verification_result
+
+      %w[medicare_b medicaid private_insurance].each do |type|
+        check = referral.alternate_resource_checks.find_by!(resource_type: type)
+        assert_equal "not_enrolled", check.status
+        assert_equal "not_enrolled", check.auto_verification_result
+        assert_not_nil check.auto_verified_at
+      end
+    end
+  end
+
   test "does not touch or call adapter for rows already answered by a technician" do
     with_tenant(TENANT) do
       referral = create_referral!
