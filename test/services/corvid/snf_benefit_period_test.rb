@@ -305,6 +305,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission
     )
@@ -323,6 +324,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 19
     )
@@ -341,6 +343,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 20
     )
@@ -359,6 +362,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 99
     )
@@ -377,6 +381,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 100
     )
@@ -395,6 +400,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 95,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 5
     )
@@ -413,6 +419,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 100,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission
     )
@@ -426,11 +433,52 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
     )
   end
 
+  test "benefit_day is day 96 in days_21_to_100 when five non-utilization days fall within the stay" do
+    admission = Date.new(2027, 5, 1)
+    date_of_service = Date.new(2027, 8, 9)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 5,
+      snf_admission_date: admission,
+      date_of_service: date_of_service
+    )
+
+    assert_benefit_day(
+      result,
+      status: "determined",
+      day_number: 96,
+      phase: "days_21_to_100",
+      reasons: []
+    )
+  end
+
+  test "benefit_day is determined day one when non_utilization_days equals elapsed calendar days" do
+    admission = Date.new(2027, 5, 1)
+    date_of_service = Date.new(2027, 5, 4)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 3,
+      snf_admission_date: admission,
+      date_of_service: date_of_service
+    )
+
+    assert_benefit_day(
+      result,
+      status: "determined",
+      day_number: 1,
+      phase: "days_1_to_20",
+      reasons: []
+    )
+  end
+
   test "benefit_day returns Integer day_number when determined" do
     admission = Date.new(2027, 7, 1)
 
     result = benefit_day(
       prior_snf_days_used: 10,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission + 3
     )
@@ -445,6 +493,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: nil,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission
     )
@@ -461,6 +510,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
   test "benefit_day is undetermined when SNF admission date is missing" do
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: nil,
       date_of_service: Date.new(2027, 5, 1)
     )
@@ -479,6 +529,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: nil
     )
@@ -495,6 +546,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
   test "benefit_day lists missing inputs in argument order when all inputs are missing" do
     result = benefit_day(
       prior_snf_days_used: nil,
+      non_utilization_days: nil,
       snf_admission_date: nil,
       date_of_service: nil
     )
@@ -506,9 +558,68 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
       phase: nil,
       reasons: [
         "prior_snf_days_used_unknown",
+        "non_utilization_days_unknown",
         "snf_admission_date_missing",
         "date_of_service_missing"
       ]
+    )
+  end
+
+  test "benefit_day is undetermined when non_utilization_days is unknown" do
+    admission = Date.new(2027, 5, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: nil,
+      snf_admission_date: admission,
+      date_of_service: admission
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "non_utilization_days_unknown" ]
+    )
+  end
+
+  test "benefit_day is undetermined when prior SNF days used exceeds benefit period" do
+    admission = Date.new(2027, 5, 1)
+
+    result = benefit_day(
+      prior_snf_days_used: 101,
+      non_utilization_days: 0,
+      snf_admission_date: admission,
+      date_of_service: admission
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "prior_snf_days_used_exceeds_benefit_period" ]
+    )
+  end
+
+  test "benefit_day is undetermined when non_utilization_days exceeds elapsed stay" do
+    admission = Date.new(2027, 5, 1)
+    date_of_service = Date.new(2027, 5, 4)
+
+    result = benefit_day(
+      prior_snf_days_used: 0,
+      non_utilization_days: 4,
+      snf_admission_date: admission,
+      date_of_service: date_of_service
+    )
+
+    assert_benefit_day(
+      result,
+      status: "undetermined",
+      day_number: nil,
+      phase: nil,
+      reasons: [ "non_utilization_days_exceed_stay" ]
     )
   end
 
@@ -517,6 +628,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission - 1
     )
@@ -537,6 +649,7 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
 
     result = benefit_day(
       prior_snf_days_used: 0,
+      non_utilization_days: 0,
       snf_admission_date: admission,
       date_of_service: admission
     )
@@ -552,15 +665,32 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
   test "benefit_day raises ArgumentError for invalid prior_snf_days_used types" do
     admission = Date.new(2027, 5, 1)
 
-    [ -1, 1.5, "3" ].each do |bad_prior|
+    [ -1, 1.5, "3", true, false ].each do |bad_prior|
       error = assert_raises(ArgumentError) do
         benefit_day(
           prior_snf_days_used: bad_prior,
+          non_utilization_days: 0,
           snf_admission_date: admission,
           date_of_service: admission
         )
       end
-      refute_includes error.message, bad_prior.to_s unless bad_prior.is_a?(Float)
+      refute_includes error.message, bad_prior.to_s
+    end
+  end
+
+  test "benefit_day raises ArgumentError for invalid non_utilization_days types" do
+    admission = Date.new(2027, 5, 1)
+
+    [ -1, 1.5, "2", true ].each do |bad_non_util|
+      error = assert_raises(ArgumentError) do
+        benefit_day(
+          prior_snf_days_used: 0,
+          non_utilization_days: bad_non_util,
+          snf_admission_date: admission,
+          date_of_service: admission
+        )
+      end
+      refute_includes error.message, bad_non_util.to_s
     end
   end
 
@@ -568,9 +698,15 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
     dos = Date.new(2027, 5, 1)
 
     [ "2027-05-01", Time.utc(2027, 5, 1), DateTime.new(2027, 5, 1) ].each do |bad_date|
-      assert_raises(ArgumentError) do
-        benefit_day(prior_snf_days_used: 0, snf_admission_date: bad_date, date_of_service: dos)
+      error = assert_raises(ArgumentError) do
+        benefit_day(
+          prior_snf_days_used: 0,
+          non_utilization_days: 0,
+          snf_admission_date: bad_date,
+          date_of_service: dos
+        )
       end
+      assert_includes error.message, "snf_admission_date"
     end
   end
 
@@ -578,9 +714,15 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
     admission = Date.new(2027, 5, 1)
 
     [ "2027-05-01", Time.utc(2027, 5, 1), DateTime.new(2027, 5, 1) ].each do |bad_date|
-      assert_raises(ArgumentError) do
-        benefit_day(prior_snf_days_used: 0, snf_admission_date: admission, date_of_service: bad_date)
+      error = assert_raises(ArgumentError) do
+        benefit_day(
+          prior_snf_days_used: 0,
+          non_utilization_days: 0,
+          snf_admission_date: admission,
+          date_of_service: bad_date
+        )
       end
+      assert_includes error.message, "date_of_service"
     end
   end
 
@@ -594,9 +736,10 @@ class Corvid::SnfBenefitPeriodTest < ActiveSupport::TestCase
     )
   end
 
-  def benefit_day(prior_snf_days_used:, snf_admission_date:, date_of_service:)
+  def benefit_day(prior_snf_days_used:, non_utilization_days:, snf_admission_date:, date_of_service:)
     Corvid::SnfBenefitPeriod.benefit_day(
       prior_snf_days_used:,
+      non_utilization_days:,
       snf_admission_date:,
       date_of_service:
     )
