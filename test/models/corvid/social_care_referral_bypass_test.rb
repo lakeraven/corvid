@@ -59,9 +59,9 @@ class Corvid::SocialCareReferralBypassTest < ActiveSupport::TestCase
     Corvid::SocialCareReferral.unscoped.where(id: referral.id).delete_all
   end
 
-  def assert_vanished_transition_refused(referral, method_name, *args)
+  def assert_vanished_transition_refused(referral, method_name, *args, **kwargs)
     assert_nothing_raised do
-      refute referral.public_send(method_name, *args), "#{method_name} should return false"
+      refute referral.public_send(method_name, *args, **kwargs), "#{method_name} should return false"
     end
     assert referral.errors[:base].any?, referral.errors.full_messages.inspect
   end
