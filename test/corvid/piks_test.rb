@@ -215,6 +215,12 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     )
     refute_empty bad.errors
     bad.errors.each { |msg| refute_empty msg }
+    %w[not-a-file 6001 6002 6003 6004 6005].each do |key|
+      assert(
+        bad.errors.any? { |msg| msg.include?(key) },
+        "expected an error mentioning #{key.inspect}"
+      )
+    end
   end
 
   test "errors reports empty and non-Hash tables without raising on new" do
