@@ -9,6 +9,7 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
 
   SPECIALTY_CARD = "spec_card_001"
   SPECIALTY_DERM = "spec_derm_002"
+  NBSP = "\u00A0"
 
   setup do
     Corvid::TenantContext.reset!
@@ -237,6 +238,56 @@ class Corvid::ProviderNetworkSearchTest < ActiveSupport::TestCase
   test "blank specialty_code string raises ArgumentError" do
     assert_raises(ArgumentError) do
       search(tenant: TENANT, specialty_code: "  ")
+    end
+  end
+
+  test "unicode-blank specialty_code string raises ArgumentError" do
+    assert_raises(ArgumentError) do
+      search(tenant: TENANT, specialty_code: NBSP)
+    end
+  end
+
+  test "specialty_code request with unicode surrounding whitespace matches trimmed stored code" do
+    with_tenant(TENANT) do
+      create_network_provider(
+        practitioner_identifier: "pr_syn_nbsp_spec",
+        specialty_code: SPECIALTY_CARD,
+        accepts_ihs_chs: true
+      )
+    end
+
+    result = search(
+      tenant: TENANT,
+      specialty_code: "#{NBSP}#{SPECIALTY_CARD}#{NBSP}",
+      accepts_ihs_chs: true
+    )
+    assert_equal [ "pr_syn_nbsp_spec" ], practitioner_ids(result.matches)
+    assert_empty result.unknown
+  end
+
+  [
+    [ TENANT, OTHER_TENANT ],
+    (TENANT..OTHER_TENANT),
+    :"tenant-a"
+  ].each do |invalid_tenant|
+    test "non-String tenant #{invalid_tenant.inspect} raises ArgumentError and returns nothing" do
+      attrs = {
+        specialty_code: SPECIALTY_CARD,
+        accepts_ihs_chs: true
+      }
+      with_tenant(TENANT) do
+        create_network_provider(practitioner_identifier: "pr_syn_tenant_a", **attrs)
+      end
+      with_tenant(OTHER_TENANT) do
+        create_network_provider(practitioner_identifier: "pr_syn_tenant_b", **attrs)
+      end
+      Corvid::TenantContext.reset!
+
+      result = nil
+      assert_raises(ArgumentError) do
+        result = search(tenant: invalid_tenant, specialty_code: SPECIALTY_CARD, accepts_ihs_chs: true)
+      end
+      assert_nil result
     end
   end
 

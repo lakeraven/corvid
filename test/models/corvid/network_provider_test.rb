@@ -5,6 +5,7 @@ require "test_helper"
 class Corvid::NetworkProviderTest < ActiveSupport::TestCase
   TENANT = "tenant-a"
   OTHER_TENANT = "tenant-b"
+  NBSP = "\u00A0"
 
   test "valid with tenant and practitioner_identifier; specialty and acceptance may be nil" do
     with_tenant(TENANT) do
@@ -43,6 +44,27 @@ class Corvid::NetworkProviderTest < ActiveSupport::TestCase
       duplicate = Corvid::NetworkProvider.new(practitioner_identifier: "pr_syn_dup")
       refute duplicate.valid?
       assert duplicate.errors[:practitioner_identifier].any?
+    end
+  end
+
+  test "practitioner_identifier surrounding whitespace is stripped and enforces uniqueness on normalized value" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.create!(practitioner_identifier: "  pr_syn_pad\t")
+      assert_equal "pr_syn_pad", provider.practitioner_identifier
+      provider.reload
+      assert_equal "pr_syn_pad", provider.practitioner_identifier
+
+      duplicate = Corvid::NetworkProvider.new(practitioner_identifier: "pr_syn_pad")
+      refute duplicate.valid?
+      assert duplicate.errors[:practitioner_identifier].any?
+    end
+  end
+
+  test "invalid practitioner_identifier when unicode whitespace only" do
+    with_tenant(TENANT) do
+      provider = Corvid::NetworkProvider.new(practitioner_identifier: NBSP)
+      refute provider.valid?
+      assert provider.errors[:practitioner_identifier].any?
     end
   end
 
@@ -129,6 +151,16 @@ class Corvid::NetworkProviderTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       assert_db_rejects do
         Corvid::NetworkProvider.insert_all([ raw_network_provider_row(practitioner_identifier: "\t") ])
+      end
+    end
+  end
+
+  test "database rejects practitioner_identifier with surrounding whitespace on insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::NetworkProvider.insert_all([
+          raw_network_provider_row(practitioner_identifier: " pr_syn_db_pad")
+        ])
       end
     end
   end
