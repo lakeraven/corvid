@@ -42,7 +42,7 @@ class Corvid::PrcImporterCbsaWageAreaTest < ActiveSupport::TestCase
     Corvid::ZipCbsaCrosswalk.unscoped.delete_all if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
   end
 
-  test "reanalyze persists CBSA-adjusted medicare_equivalent and wage area notes" do
+  test "reanalyze persists NATIONAL medicare_equivalent and records resolved CBSA not applied" do
     Corvid::ZipCbsaCrosswalk.create!(
       fiscal_year: 2009, zip: "88101", cbsa: "13740", release_label: "spec_synthetic"
     )
@@ -53,8 +53,10 @@ class Corvid::PrcImporterCbsaWageAreaTest < ActiveSupport::TestCase
       Corvid::PrcImporter.reanalyze(tenant: TENANT)
 
       analysis = Corvid::PrcObligation.find_by!(obligation_id: "OBL-CBSA-PERSIST").latest_analysis
-      assert_equal BigDecimal("1595.64"), analysis.medicare_equivalent.to_d
-      assert_match(/wage area: CBSA 13740/, analysis.notes)
+      assert_equal BigDecimal("1780.65"), analysis.medicare_equivalent.to_d
+      assert_match(/CBSA 13740/, analysis.notes)
+      assert_match(/not applied/, analysis.notes)
+      refute_match(/wage area: CBSA 13740/, analysis.notes)
     end
   end
 

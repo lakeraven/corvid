@@ -14,9 +14,7 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
   HCPCS = "12345"
 
   OPPS_NATIONAL = BigDecimal("1780.65")
-  OPPS_CBSA = BigDecimal("1595.64")
   ASC_NATIONAL = BigDecimal("840.00")
-  ASC_CBSA = BigDecimal("752.72")
 
   def setup
     Corvid::PrcProcedureDictionary.register(
@@ -40,12 +38,13 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
     Corvid::PrcProcedureDictionary.reset!
     Corvid::PrcFacilityDictionary.reset!
     Corvid::AscFacility.unscoped.delete_all
+    Corvid::CahFacility.unscoped.delete_all
     cleanup_crosswalk!
   end
 
-  # -- OPPS: facility CBSA resolves and wage row loaded ----------------------
+  # -- OPPS: CBSA resolved and recorded, NATIONAL row still applied ----------
 
-  test "OPPS prices with facility CBSA wage index when crosswalk and wage row exist" do
+  test "OPPS records resolved facility CBSA but prices at NATIONAL when crosswalk and wage rows exist" do
     seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
     seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX)
 
@@ -53,10 +52,14 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
 
     assert_equal :opps, result.payment_system
     assert_equal :clear, result.recovery_confidence
-    assert_equal OPPS_CBSA, BigDecimal(result.medicare_equivalent.to_s)
-    assert_equal CBSA, result.wage_area
-    assert_equal :facility_cbsa, result.wage_area_basis
-    assert_match(/wage area: CBSA 13740/, result.notes)
+    assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
+    assert_equal CBSA, result.facility_cbsa
+    assert_equal "NATIONAL", result.wage_area
+    assert_equal :national_cbsa_not_applied, result.wage_area_basis
+    assert_match(/CBSA 13740/, result.notes)
+    assert_match(/NATIONAL/, result.notes)
+    assert_match(/not applied/, result.notes)
+    refute_match(/wage area: CBSA 13740/, result.notes)
   end
 
   test "OPPS falls back to NATIONAL when facility ZIP has no crosswalk row" do
@@ -64,6 +67,7 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
 
     result = analyze(procedure: "OUTPATIENT_CBSA", facility: "SEA").results.first
 
+    assert_nil result.facility_cbsa
     assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
     assert_equal "NATIONAL", result.wage_area
     assert_equal :national_no_cbsa, result.wage_area_basis
@@ -71,17 +75,19 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
     assert_match(/no CBSA crosswalk row/, result.notes)
   end
 
-  test "OPPS falls back to NATIONAL when CBSA resolves but no wage row for that CBSA" do
+  test "OPPS records NATIONAL not applied when CBSA resolves but only a NATIONAL wage row is loaded" do
     seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
     seed_national_wage_only
 
     result = analyze(procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY).results.first
 
+    assert_equal CBSA, result.facility_cbsa
     assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
     assert_equal "NATIONAL", result.wage_area
-    assert_equal :national_no_wage_index, result.wage_area_basis
-    assert_match(/NATIONAL fallback/, result.notes)
-    assert_match(/no wage index loaded for CBSA 13740/, result.notes)
+    assert_equal :national_cbsa_not_applied, result.wage_area_basis
+    assert_match(/CBSA 13740/, result.notes)
+    assert_match(/not applied/, result.notes)
+    refute_match(/no wage index loaded for CBSA 13740/, result.notes)
   end
 
   test "OPPS uses wage_index 1.0 with nil wage_area when no IPPS wage rows are loaded" do
@@ -89,10 +95,24 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
 
     result = analyze(procedure: "OUTPATIENT_CBSA", facility: "SEA").results.first
 
+    assert_nil result.facility_cbsa
     assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
     assert_nil result.wage_area
     assert_equal :no_wage_index, result.wage_area_basis
     assert_match(/no wage index loaded/, result.notes)
+  end
+
+  test "OPPS records resolved CBSA in notes when no wage row is loaded at all" do
+    seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
+    Corvid::IppsHospitalRate.unscoped.delete_all
+
+    result = analyze(procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY).results.first
+
+    assert_equal CBSA, result.facility_cbsa
+    assert_nil result.wage_area
+    assert_equal :no_wage_index, result.wage_area_basis
+    assert_match(/no wage index loaded/, result.notes)
+    assert_match(/CBSA 13740/, result.notes)
   end
 
   test "OPPS NATIONAL fallback when facility ZIP is nil" do
@@ -108,11 +128,32 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
 
     result = analyze(procedure: "OUTPATIENT_CBSA", facility: "NOZIP").results.first
 
+    assert_nil result.facility_cbsa
     assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
     assert_equal "NATIONAL", result.wage_area
-    assert_equal :national_no_cbsa, result.wage_area_basis
+    assert_equal :national_no_zip, result.wage_area_basis
     assert_match(/NATIONAL fallback/, result.notes)
-    assert_match(/no CBSA crosswalk row/, result.notes)
+    assert_match(/ZIP missing or malformed/, result.notes)
+    refute_match(/no CBSA crosswalk row/, result.notes)
+  end
+
+  test "OPPS NATIONAL fallback when facility ZIP is malformed" do
+    Corvid::PrcFacilityDictionary.register(
+      "BADZIP",
+      name: "Malformed ZIP facility",
+      city: "Synthetic",
+      state: "TS",
+      zip: "8810",
+      locality: "99"
+    )
+    seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX)
+
+    result = analyze(procedure: "OUTPATIENT_CBSA", facility: "BADZIP").results.first
+
+    assert_nil result.facility_cbsa
+    assert_equal :national_no_zip, result.wage_area_basis
+    assert_match(/ZIP missing or malformed/, result.notes)
+    refute_match(/no CBSA crosswalk row/, result.notes)
   end
 
   test "OPPS ignores crosswalk row for a different federal fiscal year than the service date" do
@@ -121,15 +162,33 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
 
     result = analyze(procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY).results.first
 
+    assert_nil result.facility_cbsa
     assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
-    assert_equal "NATIONAL", result.wage_area
     assert_equal :national_no_cbsa, result.wage_area_basis
     assert_match(/no CBSA crosswalk row/, result.notes)
   end
 
-  # -- ASC: same wage-area contract --------------------------------------------
+  test "OPPS on FY 2010 service date does not use a crosswalk row seeded only for FY 2009" do
+    seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
+    seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX, national_base_rate: 6_000.0)
+    Corvid::IppsHospitalRate.create!(
+      fiscal_year: 2010, locality: "NATIONAL",
+      base_rate: 6_000.0, wage_index: BigDecimal("1.0")
+    )
 
-  test "ASC prices with facility CBSA wage index when crosswalk and wage row exist" do
+    result = analyze(
+      procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY, service_date: Date.new(2009, 10, 1)
+    ).results.first
+
+    assert_nil result.facility_cbsa
+    assert_equal :national_no_cbsa, result.wage_area_basis
+    assert_match(/no CBSA crosswalk row/, result.notes)
+    assert_match(/FY 2010/, result.notes)
+  end
+
+  # -- ASC: same record-CBSA / price-NATIONAL contract -----------------------
+
+  test "ASC records resolved facility CBSA but prices at NATIONAL when crosswalk and wage rows exist" do
     seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
     seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX)
 
@@ -138,10 +197,12 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
     ).results.first
 
     assert_equal :asc, result.payment_system
-    assert_equal ASC_CBSA, BigDecimal(result.medicare_equivalent.to_s)
-    assert_equal CBSA, result.wage_area
-    assert_equal :facility_cbsa, result.wage_area_basis
-    assert_match(/wage area: CBSA 13740/, result.notes)
+    assert_equal ASC_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
+    assert_equal CBSA, result.facility_cbsa
+    assert_equal "NATIONAL", result.wage_area
+    assert_equal :national_cbsa_not_applied, result.wage_area_basis
+    assert_match(/not applied/, result.notes)
+    refute_match(/wage area: CBSA 13740/, result.notes)
   end
 
   test "ASC falls back to NATIONAL when facility ZIP has no crosswalk row" do
@@ -151,24 +212,11 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
       procedure: "OUTPATIENT_CBSA", facility: "SEA", vendor_id: "ASC-VENDOR-1"
     ).results.first
 
+    assert_nil result.facility_cbsa
     assert_equal ASC_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
-    assert_equal "NATIONAL", result.wage_area
     assert_equal :national_no_cbsa, result.wage_area_basis
     assert_match(/NATIONAL fallback/, result.notes)
     assert_match(/no CBSA crosswalk row/, result.notes)
-  end
-
-  test "ASC falls back to NATIONAL when CBSA resolves but no wage row for that CBSA" do
-    seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
-    seed_national_wage_only
-
-    result = analyze(
-      procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY, vendor_id: "ASC-VENDOR-1"
-    ).results.first
-
-    assert_equal ASC_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
-    assert_equal :national_no_wage_index, result.wage_area_basis
-    assert_match(/no wage index loaded for CBSA 13740/, result.notes)
   end
 
   test "ASC uses wage_index 1.0 with nil wage_area when no IPPS wage rows are loaded" do
@@ -184,6 +232,48 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
     assert_match(/no wage index loaded/, result.notes)
   end
 
+  test "ASC vendor without ASC HCPCS row falls through to OPPS and records facility CBSA" do
+    Corvid::AscHcpcsRate.unscoped.delete_all
+    seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
+    seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX)
+
+    result = analyze(
+      procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY, vendor_id: "ASC-VENDOR-1"
+    ).results.first
+
+    assert_equal :opps, result.payment_system
+    assert_equal OPPS_NATIONAL, BigDecimal(result.medicare_equivalent.to_s)
+    assert_equal CBSA, result.facility_cbsa
+    assert_equal "NATIONAL", result.wage_area
+    assert_equal :national_cbsa_not_applied, result.wage_area_basis
+    assert_match(/CBSA 13740/, result.notes)
+    assert_match(/not applied/, result.notes)
+  end
+
+  test "CAH outpatient OPPS keeps wage-area note and appends CAH note after it" do
+    Corvid::CahFacility.create!(
+      ccn: "CAH-OPPS", facility_name: "Test CAH",
+      effective_date: Date.new(2009, 1, 1)
+    )
+    seed_crosswalk(fiscal_year: FY, zip: RTF_ZIP, cbsa: CBSA)
+    seed_wage_rows(cbsa_wage_index: CBSA_WAGE_INDEX)
+
+    result = analyze(
+      procedure: "OUTPATIENT_CBSA", facility: RTF_FACILITY, vendor_id: "CAH-OPPS"
+    ).results.first
+
+    assert_equal CBSA, result.facility_cbsa
+    assert_equal :national_cbsa_not_applied, result.wage_area_basis
+    wage_pos = result.notes.index("not applied")
+    cah_pos = result.notes.index("CAH 1.01")
+    assert wage_pos, "expected wage-area note with not applied"
+    assert cah_pos, "expected CAH note"
+    assert_operator wage_pos, :<, cah_pos,
+                    "CAH note must follow the wage-area note"
+    expected_cah_rate = (OPPS_NATIONAL * BigDecimal("1.01")).round(2)
+    assert_equal expected_cah_rate, BigDecimal(result.medicare_equivalent.to_s)
+  end
+
   # -- IPPS unchanged: NATIONAL even when facility CBSA resolves ---------------
 
   test "inpatient IPPS still prices at NATIONAL wage when facility CBSA resolves" do
@@ -196,6 +286,8 @@ class Corvid::PrcOverpaymentAnalyzerCbsaTest < ActiveSupport::TestCase
     result = analyze(procedure: "HIP_REPLACE_THR", facility: RTF_FACILITY, paid: 42_000).results.first
 
     assert_equal :ipps, result.payment_system
+    assert_nil result.facility_cbsa
+    assert_nil result.wage_area
     # 2.0743 × 6000 × 1.0 (NATIONAL), not × 0.8961
     assert_equal BigDecimal("12445.80"), BigDecimal(result.medicare_equivalent.to_s)
   end
