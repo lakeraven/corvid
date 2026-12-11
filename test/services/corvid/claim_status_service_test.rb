@@ -106,6 +106,33 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
     end
   end
 
+  class FacilityRehomingDuringCheckAdapter < Corvid::Billing::MockClearinghouseAdapter
+    def initialize(rehome_claim_id:, new_facility:)
+      super()
+      @rehome_claim_id = rehome_claim_id
+      @new_facility = new_facility
+    end
+
+    def check_status(claim_identifier)
+      Corvid::ClaimSubmission.unscoped.where(id: @rehome_claim_id).update_all(
+        facility_identifier: @new_facility
+      )
+      super(claim_identifier)
+    end
+  end
+
+  class DeleteRowDuringCheckAdapter < Corvid::Billing::MockClearinghouseAdapter
+    def initialize(delete_claim_id:)
+      super()
+      @delete_claim_id = delete_claim_id
+    end
+
+    def check_status(claim_identifier)
+      Corvid::ClaimSubmission.unscoped.where(id: @delete_claim_id).delete_all
+      super(claim_identifier)
+    end
+  end
+
   class IdentifierMutatingAdapter < Corvid::Billing::MockClearinghouseAdapter
     def initialize(claim_id:, claim_identifier:)
       super()
@@ -1091,6 +1118,294 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   end
   end
 
+  # -- amendment 6: paid values already stored (gate round 3) ---------------
+
+  test "paid report conflicting with stored payment fields is needs_review without row change" do
+    stored_paid_on = Date.new(2025, 7, 1)
+    @adapter.register_claim(
+      "CLM-PAID-CONFLICT-1",
+      status: "paid",
+      paid_amount_cents: 1,
+      adjustment_amount_cents: 0,
+      paid_date: Date.new(2030, 1, 1)
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PAID-CONFLICT-1", status: "accepted"
+      )
+      prior_checked = 1.day.ago
+      claim.update_columns(
+        paid_amount_cents: 8_000,
+        adjustment_amount_cents: 2_000,
+        paid_date: stored_paid_on,
+        last_checked_at: prior_checked
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal 8_000, claim.paid_amount_cents
+      assert_equal 2_000, claim.adjustment_amount_cents
+      assert_equal stored_paid_on, claim.paid_date
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+    end
+  end
+
+  test "paid report explicit zero adjustment over stored adjustment is needs_review without row change" do
+    stored_paid_on = Date.new(2025, 7, 1)
+    @adapter.register_claim(
+      "CLM-PAID-CONFLICT-ADJ",
+      status: "paid",
+      paid_amount_cents: 12_000,
+      adjustment_amount_cents: 0,
+      paid_date: stored_paid_on
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PAID-CONFLICT-ADJ", status: "accepted"
+      )
+      prior_checked = 2.days.ago
+      claim.update_columns(
+        adjustment_amount_cents: 4_000,
+        last_checked_at: prior_checked
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :needs_review, outcome.kind
+      claim.reload
+      assert_equal "accepted", claim.status
+      assert_equal 4_000, claim.adjustment_amount_cents
+      assert_equal prior_checked.to_i, claim.last_checked_at.to_i
+      refute_nil billing_txn_for(claim, status: "failed")
+    end
+  end
+
+  test "PIN paid report matching stored payment fields updates to paid" do
+    stored_paid_on = Date.new(2025, 7, 1)
+    @adapter.register_claim(
+      "CLM-PAID-AGREE-1",
+      status: "paid",
+      paid_amount_cents: 8_000,
+      adjustment_amount_cents: 2_000,
+      paid_date: stored_paid_on
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PAID-AGREE-1", status: "accepted"
+      )
+      claim.update_columns(
+        paid_amount_cents: 8_000,
+        adjustment_amount_cents: 2_000,
+        paid_date: stored_paid_on
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :updated, outcome.kind
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 8_000, claim.paid_amount_cents
+      assert_equal 2_000, claim.adjustment_amount_cents
+      assert_equal stored_paid_on, claim.paid_date
+    end
+  end
+
+  test "PIN paid report with empty stored payment fields updates row as today" do
+    paid_on = Date.new(2025, 8, 10)
+    @adapter.register_claim(
+      "CLM-PAID-FRESH-1",
+      status: "paid",
+      paid_amount_cents: 11_000,
+      adjustment_amount_cents: 1_500,
+      paid_date: paid_on
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PAID-FRESH-1", status: "accepted"
+      )
+      service = service_for(TENANT_A)
+
+      outcome = service.check(claim)
+
+      assert_equal :updated, outcome.kind
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 11_000, claim.paid_amount_cents
+      assert_equal 1_500, claim.adjustment_amount_cents
+      assert_equal paid_on, claim.paid_date
+    end
+  end
+
+  # -- amendment 6: undetermined outcome not relabelled skipped --------------
+
+  test "check not_found stays not_found when adapter rehomes facility during poll and logs failed audit" do
+    poll_id = "CLM-UNDET-NF-REHOME"
+    adapter = FacilityRehomingDuringCheckAdapter.new(rehome_claim_id: nil, new_facility: FACILITY_B)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: poll_id, status: "submitted"
+      )
+      adapter.instance_variable_set(:@rehome_claim_id, claim.id)
+      service = Corvid::ClaimStatusService.new(
+        tenant: TENANT_A, facility: FACILITY_A, adapter: adapter
+      )
+
+      outcome = service.check(claim)
+
+      refute_equal :skipped, outcome.kind
+      assert_equal :not_found, outcome.kind
+      txn = Corvid::BillingTransaction.unscoped.find_by(
+        tenant_identifier: TENANT_A,
+        transaction_type: "claim_status",
+        reference_identifier: poll_id,
+        status: "failed"
+      )
+      refute_nil txn
+    end
+  end
+
+  test "check zero paid stays needs_review when adapter deletes row during poll and logs failed audit" do
+    poll_id = "CLM-UNDET-ZERO-DEL"
+    adapter = DeleteRowDuringCheckAdapter.new(delete_claim_id: nil)
+    adapter.register_claim(poll_id, status: "paid", paid_amount_cents: 0)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: poll_id, status: "accepted"
+      )
+      adapter.instance_variable_set(:@delete_claim_id, claim.id)
+      service = Corvid::ClaimStatusService.new(tenant: TENANT_A, adapter: adapter)
+
+      outcome = service.check(claim)
+
+      refute_equal :skipped, outcome.kind
+      assert_equal :needs_review, outcome.kind
+      txn = Corvid::BillingTransaction.unscoped.find_by(
+        tenant_identifier: TENANT_A,
+        transaction_type: "claim_status",
+        reference_identifier: poll_id,
+        status: "failed"
+      )
+      refute_nil txn
+    end
+  end
+
+  # -- amendment 6: persisted poll identifier --------------------------------
+
+  test "check uses persisted claim_identifier for adapter not dirty in-memory value" do
+    @adapter.register_claim("CLM-PERSISTED-1", status: "accepted")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PERSISTED-1", status: "submitted"
+      )
+      claim.claim_identifier = "CLM-DIRTY-1"
+      service = service_for(TENANT_A)
+
+      service.check(claim)
+
+      assert_includes @adapter.check_calls, "CLM-PERSISTED-1"
+      refute_includes @adapter.check_calls, "CLM-DIRTY-1"
+    end
+  end
+
+  # -- amendment 6: no per-call service instance state -----------------------
+
+  test "check leaves service instance variables unchanged after success and failure paths" do
+    @adapter.register_claim("CLM-IVAR-OK", status: "accepted")
+    with_tenant(TENANT_A) do
+      ok = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-IVAR-OK", status: "submitted"
+      )
+      fail_claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-IVAR-NF", status: "submitted"
+      )
+      service = service_for(TENANT_A)
+      before = service.instance_variables.sort
+
+      service.check(ok)
+      service.check(fail_claim)
+
+      assert_equal before, service.instance_variables.sort
+    end
+  end
+
+  # -- amendment 6: batch survives post-write reload failure ---------------
+
+  test "check_all returns three outcomes when post-write reload fails on first claim only" do
+    @adapter.register_claim("CLM-RELOAD-1", status: "accepted")
+    @adapter.register_claim("CLM-RELOAD-2", status: "accepted")
+    @adapter.register_claim("CLM-RELOAD-3", status: "accepted")
+    with_tenant(TENANT_A) do
+      first = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RELOAD-1", status: "submitted",
+        last_checked_at: nil
+      )
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RELOAD-2", status: "submitted",
+        last_checked_at: nil
+      )
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-RELOAD-3", status: "submitted",
+        last_checked_at: nil
+      )
+      service = service_for(TENANT_A)
+
+      outcomes = with_post_write_reload_failure(claim_id: first.id) do
+        service.check_all(max_age: 1.hour)
+      end
+
+      assert_equal 3, outcomes.size
+      by_id = outcomes.index_by { |o| o.claim.claim_identifier }
+      assert_equal :updated, by_id["CLM-RELOAD-1"].kind
+      assert_equal :updated, by_id["CLM-RELOAD-2"].kind
+      assert_equal :updated, by_id["CLM-RELOAD-3"].kind
+      first.reload
+      assert_equal "accepted", first.status
+    end
+  end
+
+  test "PIN facility scoped check skips update when adapter moves row to another facility during poll" do
+    poll_id = "CLM-SCOPE-REHOME"
+    adapter = FacilityRehomingDuringCheckAdapter.new(rehome_claim_id: nil, new_facility: FACILITY_B)
+    adapter.register_claim(poll_id, status: "accepted")
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: poll_id, status: "submitted"
+      )
+      adapter.instance_variable_set(:@rehome_claim_id, claim.id)
+      prior_status = claim.status
+      service = Corvid::ClaimStatusService.new(
+        tenant: TENANT_A, facility: FACILITY_A, adapter: adapter
+      )
+
+      outcome = service.check(claim)
+
+      refute_equal :updated, outcome.kind
+      row = Corvid::ClaimSubmission.unscoped.find(claim.id)
+      assert_equal prior_status, row.status
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
   test "check_all continues after one claim raises and skips recently checked" do
     @adapter.register_claim("CLM-ALL-1", status: "accepted")
     @adapter.fail_with("CLM-ALL-2", Timeout::Error)
@@ -1167,6 +1482,24 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
     yield
   ensure
     klass.define_method(:log_transaction!, original)
+  end
+
+  def with_post_write_reload_failure(claim_id:)
+    mod = Module.new do
+      define_method(:reload) do
+        if id == claim_id && Thread.current[:corvid_claim_reload_fail_id] == claim_id
+          raise ActiveRecord::StatementInvalid, "PG::SyntheticFailure: synthetic post-write reload"
+        end
+
+        super()
+      end
+    end
+    Corvid::ClaimSubmission.prepend(mod)
+    Thread.current[:corvid_claim_reload_fail_id] = claim_id
+    yield
+  ensure
+    Thread.current[:corvid_claim_reload_fail_id] = nil
+    Corvid::ClaimSubmission.unprepend(mod) if defined?(mod) && mod
   end
 
   def with_failing_completed_audit_log(claim_identifier:)
