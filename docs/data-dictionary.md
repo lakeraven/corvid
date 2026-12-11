@@ -295,12 +295,12 @@ Optional data-governance metadata for one case or one PRC referral. Null means n
 | id | bigint | no |  | identifier | Primary key. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | deidentification_method | character varying | yes |  | code | Deidentification method as recorded (expert_determination); null when not recorded. |
-| facility_identifier | character varying | yes |  | identifier | Facility the record belongs to. Copied from the case or referral when nil. |
+| facility_identifier | character varying | yes |  | identifier | Facility the record belongs to. Follows the case or referral; an explicit value that differs is rejected. |
 | governable_id | bigint | no |  | identifier | Id of the case or PRC referral the metadata is about. |
 | governable_type | character varying | no |  | code | Record the metadata is about (Corvid::Case, Corvid::PrcReferral). |
-| governance_agreement_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the governance agreement; null when not recorded. |
-| governing_authority_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the governing authority; null when not recorded. |
-| resolution_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the resolution; null when not recorded. |
+| governance_agreement_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the governance agreement. Printable ASCII, at most 255 characters; null when not recorded. |
+| governing_authority_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the governing authority. Printable ASCII, at most 255 characters; null when not recorded. |
+| resolution_identifier | character varying | yes |  | identifier | Opaque host-owned identifier of the resolution. Printable ASCII, at most 255 characters; null when not recorded. |
 | sovereignty_framework | character varying | yes |  | code | Sovereignty framework as recorded (ocap, tribal_irb, ihs_standard); null when not recorded. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the record belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |

@@ -10,8 +10,8 @@ module Corvid
   class Engine < ::Rails::Engine
     isolate_namespace Corvid
 
-    # Same five names as Corvid::DataGovernance::RECORDED_ATTRIBUTES. Listed
-    # here so boot does not load the model. active_record.set_filter_attributes
+    # Corvid::DataGovernance::RECORDED_ATTRIBUTES is this list. Defined here
+    # so boot does not load the model. active_record.set_filter_attributes
     # copies config.filter_parameters onto ActiveRecord::Base.filter_attributes
     # when Active Record loads; SQL bind logging reads that copy, so these
     # names have to be on filter_parameters first.

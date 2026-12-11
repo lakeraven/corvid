@@ -5,7 +5,7 @@
 # inferred from another field or copied from the case to the referral, and
 # this table is stored only — the engine does not enforce or interpret it.
 # The authority, agreement, and resolution columns are opaque host-owned
-# identifiers.
+# identifiers: null, or printable ASCII (no spaces) at most 255 characters.
 class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
   GOVERNABLE_TYPES = %w[Corvid::Case Corvid::PrcReferral].freeze
   SOVEREIGNTY_FRAMEWORKS = %w[ocap tribal_irb ihs_standard].freeze
@@ -59,6 +59,7 @@ class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
       nullable_in_list("deidentification_method", DEIDENTIFICATION_METHODS),
       name: "corvid_data_governances_deidentification_method_check"
     add_identifier_length_checks
+    add_identifier_format_checks
   end
 
   def add_identifier_length_checks
@@ -66,6 +67,14 @@ class CreateCorvidDataGovernances < ActiveRecord::Migration[8.1]
       add_check_constraint :corvid_data_governances,
         "#{column} IS NULL OR char_length(#{column}) <= 255",
         name: "corvid_data_governances_#{column}_len"
+    end
+  end
+
+  def add_identifier_format_checks
+    IDENTIFIER_COLUMNS.each do |column|
+      add_check_constraint :corvid_data_governances,
+        "#{column} IS NULL OR #{column} ~ '^[!-~]+$'",
+        name: "corvid_data_governances_#{column}_ascii"
     end
   end
 

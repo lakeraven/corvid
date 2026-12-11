@@ -283,9 +283,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["governable_type", "governable_id"], name: "idx_corvid_data_governances_governable", unique: true
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_corvid_data_governances_tenant_facility"
     t.check_constraint "deidentification_method IS NULL OR (deidentification_method::text = ANY (ARRAY['expert_determination'::character varying]::text[]))", name: "corvid_data_governances_deidentification_method_check"
+    t.check_constraint "governance_agreement_identifier IS NULL OR governance_agreement_identifier ~ '^[!-~]+$'", name: "corvid_data_governances_governance_agreement_identifier_ascii"
     t.check_constraint "governance_agreement_identifier IS NULL OR char_length(governance_agreement_identifier) <= 255", name: "corvid_data_governances_governance_agreement_identifier_len"
     t.check_constraint "governable_type::text = ANY (ARRAY['Corvid::Case'::character varying, 'Corvid::PrcReferral'::character varying]::text[])", name: "corvid_data_governances_governable_type_check"
+    t.check_constraint "governing_authority_identifier IS NULL OR governing_authority_identifier ~ '^[!-~]+$'", name: "corvid_data_governances_governing_authority_identifier_ascii"
     t.check_constraint "governing_authority_identifier IS NULL OR char_length(governing_authority_identifier) <= 255", name: "corvid_data_governances_governing_authority_identifier_len"
+    t.check_constraint "resolution_identifier IS NULL OR resolution_identifier ~ '^[!-~]+$'", name: "corvid_data_governances_resolution_identifier_ascii"
     t.check_constraint "resolution_identifier IS NULL OR char_length(resolution_identifier) <= 255", name: "corvid_data_governances_resolution_identifier_len"
     t.check_constraint "sovereignty_framework IS NULL OR (sovereignty_framework::text = ANY (ARRAY['ocap'::character varying, 'tribal_irb'::character varying, 'ihs_standard'::character varying]::text[]))", name: "corvid_data_governances_sovereignty_framework_check"
   end

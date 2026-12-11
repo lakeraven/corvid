@@ -5,8 +5,10 @@ module Corvid
   # attributes start nil: nil means "not recorded", and none of them has a
   # default. A value is never inferred from another field, and it is never
   # copied from the case onto the referral or from the referral onto the case.
-  # facility_identifier is copied from the governable when it is nil. That is
-  # the facility the row belongs to, not one of the five metadata values.
+  # facility_identifier is the facility the row belongs to, not one of the
+  # five metadata values. Unless this save changes facility_identifier, the
+  # row takes the governable's current facility before validation. A facility
+  # that differs from the governable is rejected.
   #
   # The engine only stores the record. It does not enforce or interpret it.
   # What OCAP or an agreement permits is for the tribe and a person to
@@ -27,23 +29,18 @@ module Corvid
       resolution_identifier
     ].freeze
 
-    RECORDED_ATTRIBUTES = %i[
-      governing_authority_identifier
-      governance_agreement_identifier
-      resolution_identifier
-      sovereignty_framework
-      deidentification_method
-    ].freeze
+    # The engine owns the list so boot does not load this model.
+    RECORDED_ATTRIBUTES = Corvid::Engine::DATA_GOVERNANCE_FILTER_PARAMETERS
 
     # Leading and trailing Unicode whitespace, plus U+200B, U+200C, U+200D,
     # U+2060, and U+FEFF. Inner characters are left for validation.
     RECORDED_EDGE_PATTERN =
       /\A[[:space:]\u200B\u200C\u200D\u2060\uFEFF]+|[[:space:]\u200B\u200C\u200D\u2060\uFEFF]+\z/
-    # Same rule as /\A[^[:space:][:cntrl:]]+\z/. Those POSIX classes overlap,
-    # and Ruby warns on the union, so whitespace and controls are checked apart.
-    IDENTIFIER_FORMATS = [ /\A[^[:space:]]+\z/, /\A[^[:cntrl:]]+\z/ ].freeze
+    # Printable ASCII, excluding space (U+0021 through U+007E). Length is a
+    # separate check, and the database checks the same shape.
+    IDENTIFIER_FORMAT = /\A[\x21-\x7E]+\z/
 
-    # to_s so a non-string cannot raise. Blank after stripping is nil.
+    # Strings are cast before normalising. Blank after stripping is nil.
     NORMALIZE_RECORDED = lambda { |value|
       value.to_s.gsub(RECORDED_EDGE_PATTERN, "").presence
     }.freeze
@@ -60,24 +57,22 @@ module Corvid
 
     IDENTIFIER_ATTRIBUTES.each do |attribute|
       validates attribute, length: { maximum: 255 }, allow_nil: true
-      IDENTIFIER_FORMATS.each do |format|
-        validates attribute, format: { with: format }, allow_nil: true
-      end
+      validates attribute, format: { with: IDENTIFIER_FORMAT }, allow_nil: true
     end
 
     validate :governable_stays_put
     validate :governable_is_recordable
     validate :governable_in_same_tenant
     validate :facility_matches_governable
-    before_validation :copy_facility_identifier
+    before_validation :follow_governable_facility
 
-    # Inspect filters governing_authority_identifier,
-    # governance_agreement_identifier, resolution_identifier,
-    # sovereignty_framework, and deidentification_method via filter_attributes.
+    # Inspect filters the five recorded attributes via filter_attributes.
     # The Corvid::Engine initializer corvid.filter_data_governance_parameters
-    # appends those five names to the host's config.filter_parameters before
+    # appends those names to the host's config.filter_parameters before
     # active_record.set_filter_attributes copies that list onto
-    # ActiveRecord::Base.filter_attributes, which is what SQL bind logging reads.
+    # ActiveRecord::Base.filter_attributes. The SQL-log filter masks bind
+    # parameters only. With prepared statements disabled, Active Record
+    # inlines values into SQL text and Rails cannot filter them.
     self.filter_attributes += RECORDED_ATTRIBUTES
 
     private
@@ -107,11 +102,13 @@ module Corvid
       errors.add(:governable, "must belong to the same tenant")
     end
 
-    def copy_facility_identifier
-      return unless facility_identifier.nil?
-
+    # Unless this save changes facility_identifier, copy the governable's
+    # current facility. An explicit change is left for the equality check,
+    # including when the governable's facility is nil.
+    def follow_governable_facility
       record = loaded_governable
       return unless record&.respond_to?(:facility_identifier)
+      return if will_save_change_to_facility_identifier?
 
       self.facility_identifier = record.facility_identifier
     end
@@ -119,7 +116,6 @@ module Corvid
     def facility_matches_governable
       record = loaded_governable
       return unless record&.respond_to?(:facility_identifier)
-      return if facility_identifier.nil? || record.facility_identifier.nil?
       return if facility_identifier == record.facility_identifier
 
       errors.add(:facility_identifier, "does not match the governable facility")
