@@ -290,21 +290,27 @@ module Corvid
     # nothing, before any poll attribute is applied. Keys are normalised
     # to symbols first. Only status, last_checked_at, paid_amount_cents,
     # adjustment_amount_cents, and paid_date are accepted. Status, when
-    # present, must be accepted, rejected, denied, or paid. Amounts must
-    # be integer cents, zero or greater, or nil. When status is paid,
-    # paid_amount_cents in the passed attributes must be an integer
-    # greater than zero; a stored paid amount does not satisfy the check.
-    # paid_date must be a Date or nil; a DateTime is refused. The status
-    # stored on the row, read from the database, must be submitted or
-    # accepted. The stored-status read and the write run in one
-    # transaction under a row lock. Anything else raises ArgumentError
-    # before a write. Same private writer as #check_status!, so the PRC
-    # submission gate is unchanged: a poll may record status only when
-    # the claim was already sent, and a plain save stays on the gate.
+    # present, must be a String and one of accepted, rejected, denied, or
+    # paid. Amounts must be real integer cents (Integer ===), zero or
+    # greater, or nil. When status is paid, paid_amount_cents in the
+    # passed attributes must be a real Integer greater than zero and no
+    # greater than the billed amount stored on the row; a stored paid
+    # amount does not satisfy the check, and a nil stored billed amount
+    # is refused. paid_date must be a Date or nil; a DateTime is refused.
+    # The stored status and billed amount are read together in one locked
+    # query. That read and the write run in one transaction. The stored
+    # status must be submitted or accepted. Anything else raises
+    # ArgumentError before a write. Same private writer as #check_status!,
+    # so the PRC submission gate is unchanged: a poll may record status
+    # only when the claim was already sent, and a plain save stays on the
+    # gate.
     def record_status_poll!(attributes)
       raise ArgumentError, "claim has unsaved changes" if changed?
 
-      self.class.transaction { save_status_poll!(permitted_status_poll_attributes(attributes)) }
+      self.class.transaction do
+        stored = locked_poll_columns
+        save_status_poll!(permitted_status_poll_attributes(attributes, stored))
+      end
     end
 
     # All four operands share a single row's currency, so Money
@@ -345,14 +351,14 @@ module Corvid
       errors.add(:status, "must be submitted with submit! or mark_submitted!")
     end
 
-    def permitted_status_poll_attributes(attributes)
+    def permitted_status_poll_attributes(attributes, stored)
       attrs = attributes.symbolize_keys
       reject_unknown_status_poll_keys!(attrs)
       reject_unpollable_status!(attrs)
       reject_invalid_poll_amounts!(attrs)
-      reject_paid_without_positive_amount!(attrs)
+      reject_paid_without_positive_amount!(attrs, stored[:billed_amount_cents])
       reject_invalid_paid_date!(attrs)
-      reject_unless_stored_pollable!
+      reject_unless_stored_pollable!(stored[:status])
       attrs
     end
 
@@ -364,9 +370,17 @@ module Corvid
 
     def reject_unpollable_status!(attrs)
       return unless attrs.key?(:status)
-      return if STATUS_POLL_STATUSES.include?(attrs[:status])
+      return if poll_status?(attrs[:status])
 
       raise ArgumentError, "status is not a poll result"
+    end
+
+    # String === before the allow-list, so a non-String with to_str or ==
+    # cannot pass. Module#=== ignores an override of is_a?.
+    def poll_status?(status)
+      return false unless String === status
+
+      STATUS_POLL_STATUSES.include?(status)
     end
 
     def reject_invalid_poll_amounts!(attrs)
@@ -378,19 +392,31 @@ module Corvid
     end
 
     # Only the cents passed in this poll count. A paid amount already
-    # stored on the row does not make a paid status legal.
-    def reject_paid_without_positive_amount!(attrs)
+    # stored on the row does not make a paid status legal. The amount
+    # must be a real Integer, positive, and no greater than the billed
+    # amount from the locked row. A missing billed amount is refused.
+    def reject_paid_without_positive_amount!(attrs, billed_cents)
       return unless "paid" == attrs[:status]
 
       cents = attrs[:paid_amount_cents]
-      return if cents.is_a?(Integer) && cents.positive?
+      reject_nonpositive_paid_cents!(cents)
+      reject_paid_above_stored_billed!(cents, billed_cents)
+    end
+
+    def reject_nonpositive_paid_cents!(cents)
+      return if Integer === cents && cents.positive?
 
       raise ArgumentError, "paid status requires a positive paid amount"
     end
 
+    def reject_paid_above_stored_billed!(cents, billed_cents)
+      raise ArgumentError, "Billed amount missing" if billed_cents.nil?
+      raise ArgumentError, "Paid amount exceeds billed amount" if cents > billed_cents
+    end
+
     def reject_poll_cents!(value)
       return if value.nil?
-      raise ArgumentError, "amount must be integer cents" unless value.is_a?(Integer)
+      raise ArgumentError, "amount must be integer cents" unless Integer === value
       raise ArgumentError, "amount must be zero or greater" if value.negative?
     end
 
@@ -403,16 +429,17 @@ module Corvid
       raise ArgumentError, "paid_date must be a Date"
     end
 
-    def reject_unless_stored_pollable!
-      return if POLLABLE_STORED_STATUSES.include?(stored_poll_status)
+    def reject_unless_stored_pollable!(status)
+      return if POLLABLE_STORED_STATUSES.include?(status)
 
       raise ArgumentError, "claim is not awaiting a status poll"
     end
 
-    # In-memory status can disagree with the row. The poll gate follows
-    # the database.
-    def stored_poll_status
-      self.class.unscoped.lock.where(id: id).pick(:status)
+    # In-memory status and billed amount can disagree with the row. The
+    # poll gate and the paid cap follow this one locked read.
+    def locked_poll_columns
+      status, billed_amount_cents = self.class.unscoped.lock.where(id: id).pick(:status, :billed_amount_cents)
+      { status: status, billed_amount_cents: billed_amount_cents }
     end
 
     # A poll may record any valid status, including "submitted", once the

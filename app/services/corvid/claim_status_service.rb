@@ -15,20 +15,30 @@ module Corvid
   # scope. Nothing is written. Those checks — before the adapter, and on
   # the locked row — are the only :skipped paths.
   #
-  # Accepted, rejected, and denied record that status. Pending records
-  # the poll time and leaves status unchanged. Paid requires a positive
-  # paid_amount_cents. A stored paid amount, adjustment, or paid date is
-  # kept when the report omits it or reports a different value, and that
-  # poll is needs_review. Equal values are recorded. A non-report and
-  # not_found leave the row unchanged. Unavailable, and StandardError or
-  # Timeout::Error from the adapter, are retry. ScriptError, including
-  # NotImplementedError and LoadError, is needs_review. The stored error
-  # is a fixed message or the exception class name, never the exception
-  # message.
+  # Accepted, rejected, and denied record that status unless the locked
+  # row already stores a remittance. Pending records the poll time and
+  # leaves status unchanged, including when a remittance is stored. Paid
+  # requires a positive paid_amount_cents. On the locked row a paid
+  # report is checked against the billed amount before any remittance
+  # rule. A nil billed amount is needs_review ("Billed amount missing").
+  # A paid amount above the billed amount is needs_review ("Paid amount
+  # exceeds billed amount"). Neither writes the claim; both log a failed
+  # claim_status audit. A stored remittance is any non-nil paid amount,
+  # adjustment, or paid date. A paid report that omits or disagrees with
+  # a stored field, and an accepted, rejected, or denied report while a
+  # remittance is stored, are :remittance_kept. That kind writes only
+  # last_checked_at and one completed claim_status audit whose error is
+  # "Remittance kept; status poll disagreed". It does not log a failure.
+  # A paid report that agrees with every stored non-nil field is recorded
+  # as paid. A non-report and not_found leave the row unchanged.
+  # Unavailable, and StandardError or Timeout::Error from the adapter,
+  # are retry. ScriptError, including NotImplementedError and LoadError,
+  # is needs_review. The stored error is a fixed message or the exception
+  # class name, never the exception message.
   #
-  # :updated and :unchanged write the locked claim and a completed
-  # claim_status BillingTransaction in one transaction, through
-  # ClaimSubmission#record_status_poll!. :not_found, :retry, and
+  # :updated, :unchanged, and :remittance_kept write the locked claim and
+  # a completed claim_status BillingTransaction in one transaction,
+  # through ClaimSubmission#record_status_poll!. :not_found, :retry, and
   # :needs_review log a failed claim_status transaction and do not write
   # the claim. That kind is kept when the row is deleted or leaves scope
   # during the poll. The failed audit uses the service tenant and the
@@ -58,12 +68,15 @@ module Corvid
       tenant_identifier facility_identifier claim_identifier patient_identifier status
     ].freeze
     PAYMENT_FIELDS = %i[paid_amount_cents adjustment_amount_cents paid_date].freeze
-    DETERMINED = %i[updated unchanged].freeze
+    DETERMINED = %i[updated unchanged remittance_kept].freeze
 
     NOT_FOUND_MESSAGE = "Claim not found"
     UNAVAILABLE_MESSAGE = "Claim status unavailable"
     REVIEW_MESSAGE = "Claim status needs review"
     PAID_AMOUNT_MISSING = "Paid amount missing"
+    BILLED_AMOUNT_MISSING = "Billed amount missing"
+    PAID_EXCEEDS_BILLED = "Paid amount exceeds billed amount"
+    REMITTANCE_KEPT_MESSAGE = "Remittance kept; status poll disagreed"
     NOT_IMPLEMENTED_MESSAGE = "Claim status is not implemented"
     ADAPTER_ERROR = "StandardError"
     NOT_IMPLEMENTED = :not_implemented
@@ -212,10 +225,16 @@ module Corvid
       when "paid"
         paid_decision(locked, report)
       when "accepted", "rejected", "denied"
-        timed_decision(locked, report, status: report.status)
+        reported_status_decision(locked, report)
       else
         poll_decision(:needs_review, error: REVIEW_MESSAGE)
       end
+    end
+
+    def reported_status_decision(locked, report)
+      return remittance_kept_decision(report) if remittance_stored?(locked)
+
+      timed_decision(locked, report, status: report.status)
     end
 
     def timed_decision(locked, report, status: nil)
@@ -224,11 +243,41 @@ module Corvid
       poll_decision(poll_kind(locked, attrs), attrs: attrs, reason: report.reason)
     end
 
+    # Billed amount first, then a stored remittance. Both use the locked row.
     def paid_decision(locked, report)
-      if stored_payment_conflict?(locked, report)
-        return poll_decision(:needs_review, error: REVIEW_MESSAGE)
-      end
+      refusal = billed_refusal(locked, report)
+      return refusal if refusal
+      return remittance_kept_decision(report) if stored_payment_conflict?(locked, report)
 
+      record_paid_decision(locked, report)
+    end
+
+    def billed_refusal(locked, report)
+      billed = locked.billed_amount_cents
+      return poll_decision(:needs_review, error: BILLED_AMOUNT_MISSING) if billed.nil?
+      return unless paid_above_billed?(report, billed)
+
+      poll_decision(:needs_review, error: PAID_EXCEEDS_BILLED)
+    end
+
+    def paid_above_billed?(report, billed)
+      report.paid_amount_cents > billed
+    end
+
+    def remittance_stored?(locked)
+      PAYMENT_FIELDS.any? { |field| !locked.public_send(field).nil? }
+    end
+
+    def remittance_kept_decision(report)
+      poll_decision(
+        :remittance_kept,
+        attrs: { last_checked_at: Time.current },
+        error: REMITTANCE_KEPT_MESSAGE,
+        reason: report.reason
+      )
+    end
+
+    def record_paid_decision(locked, report)
       attrs = paid_attributes(report)
       poll_decision(poll_kind(locked, attrs), attrs: attrs, reason: report.reason)
     end
@@ -263,18 +312,37 @@ module Corvid
 
     def persist_locked!(locked, decision)
       locked.record_status_poll!(decision.attrs)
-      log_claim_status!(identity_from_record(locked), status: "completed")
+      log_claim_status!(
+        identity_from_record(locked),
+        status: "completed",
+        error: completed_audit_error(decision)
+      )
+    end
+
+    def completed_audit_error(decision)
+      REMITTANCE_KEPT_MESSAGE if remittance_kept?(decision)
+    end
+
+    def remittance_kept?(decision)
+      decision.kind == :remittance_kept
     end
 
     def determined?(decision)
       DETERMINED.include?(decision.kind)
     end
 
+    # :remittance_kept carries an error for the outcome and the completed
+    # audit. It is already persisted, so it must not take the failure path.
     def finish_decision(claim, identity, decision)
       sync_caller(claim)
+      return remittance_kept_outcome(claim, decision) if remittance_kept?(decision)
       return failure(claim, identity, decision.kind, decision.error) if decision.error
 
       outcome(decision.kind, claim, reason: decision.reason)
+    end
+
+    def remittance_kept_outcome(claim, decision)
+      outcome(decision.kind, claim, error: REMITTANCE_KEPT_MESSAGE, reason: decision.reason)
     end
 
     def finish_failed_write(claim, identity)
