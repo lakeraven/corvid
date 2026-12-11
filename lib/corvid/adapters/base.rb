@@ -16,6 +16,15 @@ module Corvid
     #
     # Vendor adapters (e.g. RPMS, IRIS, Clearinghouse) live in private repos.
     class Base
+      # FileMan files this adapter reads, as `{ operation_name => [file numbers] }`.
+      # A FileMan-backed adapter (the RPMS adapter in its host repo) overrides
+      # it, and its own test asserts `Corvid::Piks.default.verify_access(...)`
+      # is empty. nil means undeclared, which verify_access reports as
+      # "could not be determined".
+      def self.fileman_file_access
+        nil
+      end
+
       # ----------------------------------------------------------------------
       # Patient
       # ----------------------------------------------------------------------
