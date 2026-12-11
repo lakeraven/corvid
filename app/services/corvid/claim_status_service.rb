@@ -24,13 +24,16 @@ module Corvid
   # A paid amount above the billed amount is needs_review ("Paid amount
   # exceeds billed amount"). Neither writes the claim; both log a failed
   # claim_status audit. A stored remittance is any non-nil paid amount,
-  # adjustment, or paid date. A paid report that omits or disagrees with
-  # a stored field, and an accepted, rejected, or denied report while a
-  # remittance is stored, are :remittance_kept. That kind writes only
-  # last_checked_at and one completed claim_status audit whose error is
-  # "Remittance kept; status poll disagreed". It does not log a failure.
-  # A paid report that agrees with every stored non-nil field is recorded
-  # as paid. A non-report and not_found leave the row unchanged.
+  # adjustment, or paid date. A poll never fills a remittance's empty
+  # field. A paid report conflicts when any of those three fields differs
+  # from the stored value, including a nil stored field against a reported
+  # value and a reported nil against a stored value. That conflict, and an
+  # accepted, rejected, or denied report while a remittance is stored, are
+  # :remittance_kept. That kind writes only last_checked_at and one
+  # completed claim_status audit whose error is "Remittance kept; status
+  # poll disagreed". It does not log a failure. A paid report that agrees
+  # with every stored payment field is recorded as paid. A non-report and
+  # not_found leave the row unchanged.
   # Unavailable, and StandardError or Timeout::Error from the adapter,
   # are retry. ScriptError, including NotImplementedError and LoadError,
   # is needs_review. The stored error is a fixed message or the exception
@@ -38,18 +41,19 @@ module Corvid
   #
   # :updated, :unchanged, and :remittance_kept write the locked claim and
   # a completed claim_status BillingTransaction in one transaction,
-  # through ClaimSubmission#record_status_poll!. :not_found, :retry, and
-  # :needs_review log a failed claim_status transaction and do not write
-  # the claim. That kind is kept when the row is deleted or leaves scope
-  # during the poll. The failed audit uses the service tenant and the
-  # facility, claim, and patient identifiers verified at the start. A
-  # StandardError from the write rolls the row back and becomes
-  # needs_review. A StandardError while logging the failure still returns
-  # the outcome. After that transaction the caller's object is reloaded
-  # when the read succeeds; a StandardError from the reload keeps a
-  # determined kind and does not stop check_all. CrossTenantAccessError
-  # still raises on a direct check. Database work runs inside the
-  # service tenant.
+  # through ClaimSubmission#record_status_poll!. The model enforces the
+  # billed cap on any passed paid amount and the remittance rule too.
+  # :not_found, :retry, and :needs_review log a failed claim_status
+  # transaction and do not write the claim. That kind is kept when the
+  # row is deleted or leaves scope during the poll. The failed audit uses
+  # the service tenant and the facility, claim, and patient identifiers
+  # verified at the start. A StandardError from the write rolls the row
+  # back and becomes needs_review. A StandardError while logging the
+  # failure still returns the outcome. After that transaction the caller's
+  # object is reloaded when the read succeeds; a StandardError from the
+  # reload keeps a determined kind and does not stop check_all.
+  # CrossTenantAccessError still raises on a direct check. Database work
+  # runs inside the service tenant.
   class ClaimStatusService
     include ExplicitTenantScope
 
@@ -282,13 +286,18 @@ module Corvid
       poll_decision(poll_kind(locked, attrs), attrs: attrs, reason: report.reason)
     end
 
-    # A stored payment field wins when the report omits it or disagrees.
-    # Nil in the row is not a stored value. Equal values are not a conflict.
+    # With a stored remittance, every payment field is compared. A nil
+    # stored field and a reported value differ, so a poll cannot fill an
+    # empty field. A reported nil and a stored value differ too. Equal
+    # values are not a conflict. With no remittance, nothing conflicts.
     def stored_payment_conflict?(locked, report)
-      PAYMENT_FIELDS.any? do |field|
-        stored = locked.public_send(field)
-        !stored.nil? && report.public_send(field) != stored
-      end
+      return false unless remittance_stored?(locked)
+
+      PAYMENT_FIELDS.any? { |field| payment_field_differs?(locked, report, field) }
+    end
+
+    def payment_field_differs?(locked, report, field)
+      locked.public_send(field) != report.public_send(field)
     end
 
     def positive_cents?(value)
