@@ -553,7 +553,7 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
 
   test "connection_health leaves ambient tenant nil after query failure when none was set" do
     assert_nil Corvid::TenantContext.current_tenant_identifier
-    Corvid::BillingTransaction.stub(:where, ->(*) { raise StandardError, "synthetic" }) do
+    Corvid::BillingTransaction.stub(:unscoped, ->(*) { raise StandardError, "synthetic" }) do
       assert_raises(StandardError) do
         connection_health(tenant: TENANT)
       end
