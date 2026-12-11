@@ -563,7 +563,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
       assert_equal :updated, by_id["CLM-WRT-B3"].kind
       failing.reload
       assert_equal prior_status, failing.status
-      assert_equal prior_paid, failing.paid_amount_cents
+      assert_same_value prior_paid, failing.paid_amount_cents
       refute_nil billing_txn_for(failing, status: "failed")
     end
   end
@@ -713,6 +713,10 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
   end
 
   private
+
+  def assert_same_value(expected, actual, msg = nil)
+    expected.nil? ? assert_nil(actual, msg) : assert_equal(expected, actual, msg)
+  end
 
   def service_for(tenant, facility: nil)
     Corvid::ClaimStatusService.new(tenant: tenant, facility: facility, adapter: @adapter)
