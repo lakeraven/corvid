@@ -45,6 +45,9 @@ module Corvid
         assert_equal "A", sync.chs_approval_status
         assert_equal ReferralStatusSync.idempotency_key_for(referral, "authorized"), sync.idempotency_key
         assert_equal 1, ReferralStatusSync.where(idempotency_key: sync.idempotency_key).count
+        assert_not_nil sync.facility_identifier
+        assert_equal FACILITY, sync.facility_identifier
+        assert_equal referral.facility_identifier, sync.facility_identifier
       end
     end
 
@@ -60,6 +63,9 @@ module Corvid
         sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
         assert_equal "denied", sync.target_status
         assert_equal "D", sync.chs_approval_status
+        assert_not_nil sync.facility_identifier
+        assert_equal FACILITY, sync.facility_identifier
+        assert_equal referral.facility_identifier, sync.facility_identifier
       end
     end
 
@@ -75,6 +81,9 @@ module Corvid
         sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
         assert_equal "deferred", sync.target_status
         assert_equal "P", sync.chs_approval_status
+        assert_not_nil sync.facility_identifier
+        assert_equal FACILITY, sync.facility_identifier
+        assert_equal referral.facility_identifier, sync.facility_identifier
       end
     end
 
