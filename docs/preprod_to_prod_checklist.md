@@ -57,7 +57,7 @@ Before the first production-like deployment, this list must be true:
 - [ ] Audit packet methodology.json reviewed by counsel or compliance for tribal/HIPAA accuracy
 - [ ] Recovery-letter language reviewed and approved
 - [ ] Backup + DR procedures documented
-- [ ] Each site's RPMS broker passes `bin/corvid_check_rpms` and a first sign-on test, per `docs/on_premises_runbook.md` (#392)
+- [ ] Each site's RPMS broker passes the reachability check (`bin/corvid_check_rpms`; for a BMX-only broker, the sign-on test) and a first sign-on test, per `docs/on_premises_runbook.md` (#392)
 - [ ] Customer-visible error surfaces documented (what an operator sees when an import fails)
 - [ ] FHIR base URL (`FHIR_BASE_URL` / `base_url`) must be path-qualified, e.g. `https://fhir.vendor.example/r4`, because bearer tokens and search next links are scoped to that path
 

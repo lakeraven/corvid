@@ -18,12 +18,13 @@ copy of this runbook, a site's addresses or its credentials to this repository.
 | 2, multi-tenant inbound | hosted corvid reaches into each customer network over VPN | **not built**; do not set it up |
 | 3, customer-side connector | a connector inside the customer network dials **out** to corvid over mTLS and talks to the broker on the customer LAN | the production target |
 
-The connector itself (its install, enrollment certificate and configuration) lives in the
-private integrations repository (ADR 0006, decision 7), and so does its install guide.
+The connector itself lives in the private integrations repository (ADR 0006, decision 7);
+its install, enrollment certificate and configuration steps are not in this repository.
 From the broker's side the connector is an ordinary Mode 1 client
 ([rpms-rpc `docs/tls.md`](https://github.com/lakeraven/rpms-rpc/blob/main/docs/tls.md#mode-3-a-customer-side-connector)),
 so the broker checks below apply to both modes. In Mode 1 run them from the corvid host;
-in Mode 3 run them from the connector host.
+in Mode 3 run them from the connector host (the check needs Ruby 4.0 or later and a copy of
+`bin/corvid_check_rpms`, which uses only the standard library).
 
 ## Who controls the firewall
 
@@ -74,18 +75,23 @@ before choosing a path; never route broker traffic across an untrusted network u
 
 `bin/corvid_check_rpms` checks, in order, that the broker host name resolves, that a TCP
 connection opens, and that the broker answers its connect handshake. It is read-only: it
-sends only the connect frame, never signs on, never calls an RPC and never writes. It takes
-no credentials and reads no environment variables.
+sends the connect frame and, only after the broker accepts it, the protocol's disconnect
+frame (CIA action `D`, XWB `#BYE#`), so the broker frees the connection at once instead of
+holding a dead session that delays the next one. It never signs on, never calls any other
+RPC and never writes. It takes no credentials and reads no environment variables.
 
 ```sh
 bin/corvid_check_rpms --host <SITE: broker host> --port <SITE: port> --protocol cia
-bin/corvid_check_rpms --host 127.0.0.1 --port 9100 --protocol xwb --timeout 10
+bin/corvid_check_rpms --host <SITE: broker host> --port <SITE: port> --protocol xwb --timeout 10
 bin/corvid_check_rpms --help
 ```
 
-`--protocol` is `cia` (the IHS CIA broker) or `xwb` (the VistA RPC broker). `--timeout` is
-the limit for each stage in seconds (default 5, at most 60). It prints one line per stage
-with its time, then a last line that starts `OK` or `FAIL`:
+`--protocol` is `cia` (the IHS CIA broker) or `xwb` (the VistA RPC broker). The tool does
+not check a BMX broker yet; for a site that serves only BMX, the first sign-on test below
+(with `BROKER=bmx`) is the reachability check until it does. `--timeout` is the limit in
+seconds for each stage, and for each address in the `tcp` stage when the host resolves to
+more than one (default 5, at most 60). It prints one line per stage with its time, then a
+last line that starts `OK` or `FAIL`. Against a CIA broker forwarded to the local host:
 
 ```
 dns ok 1ms
@@ -97,10 +103,10 @@ OK 127.0.0.1:9100 accepted the cia connect handshake
 | Exit | Meaning | What to check |
 |---|---|---|
 | 0 | the broker accepted the handshake | go on to the sign-on test |
-| 1 | the broker answered and refused the handshake | the broker's own log; the namespace the listener runs in |
-| 2 | the reply was not one the protocol defines, or the connection closed without one | the protocol: a broker sent the wrong protocol usually just hangs up |
-| 3 | a stage timed out | a firewall dropping packets, a forward that is not up, or a broker that is not running |
-| 4 | the TCP connection was refused or the host unreachable | the port, the firewall rule, the listener |
+| 1 | the broker answered and refused the handshake | the broker's own log |
+| 2 | the reply was not one the protocol defines, or the connection closed without one | `--protocol`: a broker sent another protocol usually just hangs up; or the port is not an RPMS broker |
+| 3 | a stage timed out | a firewall dropping packets, or a port forward that is not up |
+| 4 | the TCP connection was refused or the host unreachable | the port, the firewall rule, whether the broker's listener is running |
 | 5 | the host name did not resolve | DNS on the host running the check |
 | 64 | bad options | `--help` |
 
@@ -120,8 +126,8 @@ Reachability is not sign-on. Sign on once, by hand, before pointing corvid at th
    (`bin/console` in rpms-rpc; it reads `BROKER`, `BROKER_HOST`, `BROKER_PORT`,
    `RPMS_ACCESS` and `RPMS_VERIFY` from the environment). Load the codes from the secret
    manager into the environment of that one command, so they never reach shell history.
-4. A successful sign-on returns a user; call `rpc "ORWU USERINFO"` and check it names the
-   service account and the expected division. Do not call RPCs that read patient data
+4. A successful sign-on reports the signed-on user. Check it is the service account and
+   that the bound division is the expected one. Do not call RPCs that read patient data
    during this test.
 5. If sign-on is refused, the console says why (bad codes, a disabled account, a division
    to choose). Fix it with the site; do not retry in a loop, which can lock the account.
@@ -134,5 +140,6 @@ These parts of #392 follow in later slices:
 - credential rotation for the service account;
 - a log-review checklist for PHI patterns;
 - private CA installation;
+- a BMX handshake in `bin/corvid_check_rpms`;
 - a Mode 3 check run from the corvid side (`bin/corvid_check_connector`), which waits on
   the connector's envelope protocol.
