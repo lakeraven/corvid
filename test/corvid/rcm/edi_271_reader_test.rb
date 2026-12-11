@@ -1329,6 +1329,232 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     refute response.dual_eligible?
   end
 
+  # -- spec seat gate round 5 (#137 / 271 reader) ----------------------------
+
+  GATE5_SUBSCRIBER = "NM1*IL*1*SYNTH*ALPHA****MI*MBR0001"
+  GATE5_ECHO_FORBIDDEN = %w[SYNTH ALPHA MBR0001 SYNTHNAME].freeze
+
+  def gate5_body(*segments_after_subscriber)
+    Documents.wrap(GATE5_SUBSCRIBER, *segments_after_subscriber)
+  end
+
+  def parse_gate5(source, **kwargs)
+    parse(source, date_of_service: DATE_OF_SERVICE, **kwargs)
+  end
+
+  def test_gate5_fam_status_dates_do_not_confirm_ind_active_row
+    body = gate5_body(
+      "EB*1*FAM*#{SERVICE_TYPE}",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :no_plan_dates)
+  end
+
+  def test_gate5_fam_plan_dates_and_ind_begin_only_is_open_ended_coverage
+    body = gate5_body(
+      "EB*1*FAM*#{HEALTH_PLAN_SERVICE_TYPE}",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "DTP*346*D8*20260101"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :open_ended_coverage)
+  end
+
+  def test_gate5_ind_health_plan_dates_do_not_confirm_requested_service_begin_only
+    body = gate5_body(
+      "EB*1*IND*#{HEALTH_PLAN_SERVICE_TYPE}",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "DTP*356*D8*20260301"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :open_ended_coverage)
+  end
+
+  def test_gate5_fam_inactive_end_does_not_confirm_ind_inactive_row
+    body = gate5_body(
+      "EB*6*FAM*#{SERVICE_TYPE}",
+      "DTP*347*D8*20251231",
+      "EB*6*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :no_plan_dates)
+  end
+
+  def test_gate5_health_plan_inactive_end_does_not_confirm_requested_service_inactive
+    body = gate5_body(
+      "EB*6*IND*#{HEALTH_PLAN_SERVICE_TYPE}",
+      "DTP*347*D8*20251231",
+      "EB*6*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :no_plan_dates)
+  end
+
+  def test_gate5_subscriber_level_dates_still_confirm_active_ind_status
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  def test_gate5_deciding_row_own_dates_still_confirm_active_ind_status
+    body = gate5_body(
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "DTP*291*RD8*20260101-20261231"
+    )
+    response = parse_gate5(body)
+
+    assert response.active?
+    assert_nil response.reason
+  end
+
+  def test_gate5_subscriber_level_end_before_dos_still_determined_inactive
+    body = gate5_body(
+      "DTP*347*D8*20251231",
+      "EB*6*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+  end
+
+  def test_gate5_deciding_row_own_end_before_dos_still_determined_inactive
+    body = gate5_body(
+      "EB*6*IND*#{SERVICE_TYPE}",
+      "DTP*347*D8*20251231"
+    )
+    response = parse_gate5(body)
+
+    refute response.active?
+    assert_equal false, response.active
+    assert_equal :determined, response.determination
+    assert_nil response.reason
+  end
+
+  def test_gate5_other_status_row_dates_still_narrow_active_decision
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*FAM*#{SERVICE_TYPE}",
+      "DTP*347*D8*20260301",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :date_of_service_outside_plan_dates)
+  end
+
+  def test_gate5_insurance_types_from_deciding_rows_only
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}*MA",
+      "EB*1*FAM*#{SERVICE_TYPE}*MC"
+    )
+    response = parse_gate5(body)
+
+    assert response.active?
+    assert_equal [ "MA" ], response.insurance_types
+    refute response.dual_eligible?
+  end
+
+  def test_gate5_late_subscriber_has_no_coverage_window
+    body = Documents.wrap(
+      "EB*1*IND*#{SERVICE_TYPE}",
+      GATE5_SUBSCRIBER,
+      "DTP*291*RD8*20260101-20261231"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :ambiguous_subscriber)
+    assert_nil response.coverage_start
+    assert_nil response.coverage_end
+  end
+
+  def test_gate5_two_subscriber_document_has_no_coverage_window
+    body = Documents.wrap(
+      GATE5_SUBSCRIBER,
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{HEALTH_PLAN_SERVICE_TYPE}",
+      "NM1*IL*1*SYNTH*BETA****MI*MBR0002",
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{HEALTH_PLAN_SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :ambiguous_subscriber)
+    assert_nil response.coverage_start
+    assert_nil response.coverage_end
+  end
+
+  def test_gate5_no_subscriber_document_has_no_coverage_window
+    body = Documents.wrap(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{HEALTH_PLAN_SERVICE_TYPE}"
+    )
+    response = parse_gate5(body)
+
+    assert_could_not_determine(response, :no_subscriber)
+    assert_nil response.coverage_start
+    assert_nil response.coverage_end
+  end
+
+  def test_gate5_bad_eb_amount_token_parse_error_never_echoes_input
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "EB*B*IND*#{SERVICE_TYPE}****SYNTHNAME"
+    )
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse_gate5(body) }
+    assert_parse_error_never_echoes_forbidden_values(error, "SYNTHNAME")
+  end
+
+  def test_gate5_bad_eb08_percent_parse_error_never_echoes_input
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}",
+      "EB*A*IND*#{SERVICE_TYPE}*****SYNTHNAME"
+    )
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse_gate5(body) }
+    assert_parse_error_never_echoes_forbidden_values(error, "SYNTHNAME")
+  end
+
+  def test_gate5_bad_d8_date_parse_error_never_echoes_input
+    body = gate5_body(
+      "DTP*347*D8*2026AB01",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse_gate5(body) }
+    assert_parse_error_never_echoes_forbidden_values(error, "2026AB01")
+  end
+
+  def test_gate5_reader_inspect_never_echoes_subscriber_or_raw_271
+    body = gate5_body(
+      "DTP*291*RD8*20260101-20261231",
+      "EB*1*IND*#{SERVICE_TYPE}"
+    )
+    inspected = Corvid::Rcm::Edi271Reader.new(body).inspect
+
+    GATE5_ECHO_FORBIDDEN.each do |fragment|
+      refute_includes inspected, fragment
+    end
+    refute_includes inspected, body
+  end
+
   private
 
   def parse_spec(source, service_type_code: SERVICE_TYPE, date_of_service: SPEC_DATE_OF_SERVICE)
@@ -1346,6 +1572,21 @@ class Corvid::Rcm::Edi271ReaderTest < Minitest::Test
     error = assert_raises(Corvid::Rcm::Edi271Reader::ParseError) { parse(source) }
     PARSE_ERROR_ECHO_FORBIDDEN.each do |fragment|
       refute_includes error.message, fragment, error.message
+    end
+  end
+
+  def assert_parse_error_never_echoes_forbidden_values(error, *forbidden)
+    messages = []
+    current = error
+    while current
+      messages << current.message
+      current = current.cause
+    end
+    forbidden.each do |fragment|
+      messages.each do |message|
+        refute_includes message, fragment, message
+      end
+      refute_includes error.full_message, fragment, error.full_message
     end
   end
 
