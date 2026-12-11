@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "bigdecimal"
+require "pathname"
 
 class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
   CANONICAL_CSV = <<~CSV
@@ -14,6 +15,7 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     result = Corvid::ChsTrdNormalizer.normalize(CANONICAL_CSV)
     assert_equal 2, result[:rows].size
     assert_empty result[:rejects]
+    assert_empty result[:skipped]
 
     first = result[:rows][0]
     assert_equal "1234567", first[:document_number]
@@ -22,6 +24,11 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_equal "99213", first[:procedure_code]
     assert_equal "2024-06-15", first[:service_date]
     assert_equal BigDecimal("180.00"), first[:paid_amount]
+    assert_equal 18_000, first[:paid_amount_cents]
+    assert_kind_of Integer, first[:paid_amount_cents]
+
+    second = result[:rows][1]
+    assert_equal 25_050, second[:paid_amount_cents]
   end
 
   test "missing required header raises ArgumentError" do
@@ -31,6 +38,32 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     CSV
     assert_raises(ArgumentError) do
       Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+  end
+
+  test "missing required header error does not include first-line data values" do
+    csv = "1234567,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00\n"
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    refute_match(/ZEPHYR/i, error.message)
+    refute_match(/1234567/, error.message)
+  end
+
+  test "input with only blank and banner lines raises ArgumentError" do
+    csv = <<~CSV
+      DOCUMENT TRANSACTION REPORT          PAGE 1
+
+      Press RETURN to continue
+    CSV
+    assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+  end
+
+  test "empty string input raises ArgumentError" do
+    assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize("")
     end
   end
 
@@ -46,11 +79,13 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_equal "1234569", result[:rows][0][:document_number]
     assert_equal 2, result[:rejects].size
 
-    line1_reject = result[:rejects].find { |r| r[:line] == 1 }
+    line1_reject = result[:rejects].find { |r| r[:line] == 2 }
     assert_match(/document_number/, line1_reject[:reason])
+    refute_match(/ACME REGIONAL/, line1_reject[:reason])
 
-    line2_reject = result[:rejects].find { |r| r[:line] == 2 }
+    line2_reject = result[:rejects].find { |r| r[:line] == 3 }
     assert_match(/vendor_name/, line2_reject[:reason])
+    refute_match(/1234568/, line2_reject[:reason])
   end
 
   test "malformed service_date is rejected" do
@@ -63,8 +98,9 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_equal 1, result[:rows].size
     assert_equal "1234568", result[:rows][0][:document_number]
     assert_equal 1, result[:rejects].size
-    assert_equal 1, result[:rejects][0][:line]
+    assert_equal 2, result[:rejects][0][:line]
     assert_match(/service_date/, result[:rejects][0][:reason])
+    refute_match(/NOT-A-DATE/, result[:rejects][0][:reason])
   end
 
   test "malformed paid_amount is rejected" do
@@ -77,8 +113,9 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_equal 1, result[:rows].size
     assert_equal "1234568", result[:rows][0][:document_number]
     assert_equal 1, result[:rejects].size
-    assert_equal 1, result[:rejects][0][:line]
+    assert_equal 2, result[:rejects][0][:line]
     assert_match(/paid_amount/, result[:rejects][0][:reason])
+    refute_match(/not-a-number/, result[:rejects][0][:reason])
   end
 
   test "optional columns absent: row included, optional fields nil" do
@@ -121,6 +158,16 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     assert_empty result[:rejects]
   end
 
+  test "accepts Pathname input" do
+    Dir.mktmpdir do |dir|
+      path = Pathname.new(File.join(dir, "synthetic_trd.csv"))
+      path.write(CANONICAL_CSV)
+      result = Corvid::ChsTrdNormalizer.normalize(path)
+      assert_equal 2, result[:rows].size
+      assert_empty result[:rejects]
+    end
+  end
+
   test "strips whitespace from required string fields" do
     csv = <<~CSV
       document_number,vendor_name,procedure_code,service_date,paid_amount
@@ -146,5 +193,267 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     result = Corvid::ChsTrdNormalizer.normalize(io)
     assert_equal 2, result[:rows].size
     assert_empty result[:rejects]
+  end
+
+  test "physical line numbers: header is line 1, first data row is line 2" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,NOT-A-DATE,100.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rejects].sole[:line]
+  end
+
+  test "blank and form-feed-only lines are skipped" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,2024-06-15,100.00
+
+      \f
+      1234568,BETA,99214,2024-06-16,150.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rows].size
+    assert_empty result[:rejects]
+    blank_skips = result[:skipped].select { |s| s[:kind] == :blank }
+    assert_equal [ 3, 4 ], blank_skips.map { |s| s[:line] }.sort
+  end
+
+  test "page-break and press-return banners are skipped" do
+    csv = <<~CSV
+      DOCUMENT TRANSACTION REPORT          PAGE 1
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,2024-06-15,100.00
+      \fCHS DOCUMENT TRANSACTION REPORT   PAGE 2
+      Press ENTER to continue
+      1234568,BETA,99214,2024-06-16,150.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal(
+      [
+        { line: 1, kind: :banner },
+        { line: 4, kind: :banner },
+        { line: 5, kind: :banner }
+      ],
+      result[:skipped].select { |s| s[:kind] == :banner }.sort_by { |s| s[:line] }
+    )
+  end
+
+  test "repeated header after first header is skipped" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,2024-06-15,100.00
+      Document_Number , VENDOR_NAME , Procedure_Code , Service_Date , Paid_Amount
+      1234568,BETA,99214,2024-06-16,150.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rows].size
+    assert_empty result[:rejects]
+    header_skip = result[:skipped].find { |s| s[:kind] == :header }
+    assert_equal 3, header_skip[:line]
+  end
+
+  test "totals lines with empty vendor procedure and service date are skipped" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,2024-06-15,100.00
+      GRAND TOTAL,,,,,1234.56
+      subtotal,,,,,99.00
+      TOTAL,,,,,50.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    totals = result[:skipped].select { |s| s[:kind] == :totals }.sort_by { |s| s[:line] }
+    assert_equal [ 3, 4, 5 ], totals.map { |s| s[:line] }
+  end
+
+  test "unrecognized non-banner line without comma is rejected" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      REPORT RUN BY SYNTHETIC CLERK
+      1234567,ACME,99213,2024-06-15,100.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects][0][:line]
+    assert_match(/unrecognized/i, result[:rejects][0][:reason])
+    refute_match(/SYNTHETIC CLERK/, result[:rejects][0][:reason])
+  end
+
+  test "totals-shaped line with data in vendor procedure or date is rejected not skipped" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      TOTAL,ZEPHYR TEST HOSPITAL,99213,2024-06-15,10.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects][0][:line]
+    refute result[:skipped].any? { |s| s[:kind] == :totals }
+    refute_match(/ZEPHYR/, result[:rejects][0][:reason])
+  end
+
+  test "malformed CSV quoting rejects line and continues with following rows" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234570,"ZEPHYR TEST HOSPITAL,99213,2024-06-15,10.00
+      1234571,QUILLBY SYNTHETIC CLINIC,99213,2024-06-16,20.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal "1234571", result[:rows][0][:document_number]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects][0][:line]
+    assert_match(/malformed/i, result[:rejects][0][:reason])
+    refute_match(/ZEPHYR/, result[:rejects][0][:reason])
+  end
+
+  test "row with wrong field count versus header is rejected" do
+    csv = <<~CSV
+      document_number,vendor_name,procedure_code,service_date,paid_amount
+      1234567,ACME,99213,2024-06-15
+      1234568,BETA,99214,2024-06-16,150.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects][0][:line]
+  end
+
+  test "paid_amount_cents parses accepted money shapes as integers" do
+    cases = {
+      "180.00" => 18_000,
+      "180" => 18_000,
+      "180.5" => 18_050,
+      "$1,234.56" => 123_456,
+      "0.00" => 0,
+      "0.50" => 50
+    }
+    cases.each do |amount, expected_cents|
+      csv = <<~CSV
+        document_number,vendor_name,procedure_code,service_date,paid_amount
+        1234567,ACME,99213,2024-06-15,#{amount}
+      CSV
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rejects], "expected no reject for paid_amount #{amount.inspect}"
+      row = result[:rows].sole
+      assert_equal expected_cents, row[:paid_amount_cents], "cents for #{amount.inspect}"
+      assert_equal BigDecimal(expected_cents) / 100, row[:paid_amount]
+      assert_kind_of Integer, row[:paid_amount_cents]
+    end
+  end
+
+  test "invalid paid_amount shapes are rejected with reason mentioning paid_amount" do
+    invalid = [ "1,80.00", "12.345", "-10.00", "(10.00)", "1e3", "NaN", "Infinity", ".50", "" ]
+    invalid.each do |amount|
+      csv = <<~CSV
+        document_number,vendor_name,procedure_code,service_date,paid_amount
+        1234567,ACME,99213,2024-06-15,#{amount}
+      CSV
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rows], "expected reject for #{amount.inspect}"
+      assert_equal 1, result[:rejects].size
+      assert_match(/paid_amount/, result[:rejects][0][:reason])
+      refute_includes result[:rejects][0][:reason], amount unless amount.empty?
+    end
+  end
+
+  test "procedure_code must be exactly five alphanumeric characters" do
+    accepted = { "99213" => "99213", "J1885" => "J1885", "g0008" => "G0008" }
+    accepted.each do |raw, expected|
+      csv = <<~CSV
+        document_number,vendor_name,procedure_code,service_date,paid_amount
+        1234567,ACME,#{raw},2024-06-15,100.00
+      CSV
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rejects], "expected accept for procedure #{raw.inspect}"
+      assert_equal expected, result[:rows].sole[:procedure_code]
+    end
+
+    %w[99213-25 9921 992133].each do |bad_code|
+      csv = <<~CSV
+        document_number,vendor_name,procedure_code,service_date,paid_amount
+        1234567,ACME,#{bad_code},2024-06-15,100.00
+      CSV
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rows]
+      assert_match(/procedure_code/, result[:rejects].sole[:reason])
+      refute_includes result[:rejects].sole[:reason], bad_code
+    end
+  end
+
+  test "patient_dfn when present must be digits only; blank becomes nil" do
+    csv_blank = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1234567,,ACME,99213,2024-06-15,100.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv_blank)
+    assert_empty result[:rejects]
+    assert_nil result[:rows].sole[:patient_dfn]
+
+    csv_bad = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1234567,DFN-12A,ACME,99213,2024-06-15,100.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv_bad)
+    assert_empty result[:rows]
+    assert_match(/patient_dfn/, result[:rejects].sole[:reason])
+    refute_match(/DFN-12A/, result[:rejects].sole[:reason])
+  end
+
+  test "service_date rejects non-ISO and invalid calendar dates" do
+    %w[06/15/2024 2024-02-30].each do |bad_date|
+      csv = <<~CSV
+        document_number,vendor_name,procedure_code,service_date,paid_amount
+        1234567,ACME,99213,#{bad_date},100.00
+      CSV
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rows]
+      assert_match(/service_date/, result[:rejects].sole[:reason])
+      refute_includes result[:rejects].sole[:reason], bad_date
+    end
+  end
+
+  test "print-to-file style multi-page synthetic TRD" do
+    csv = <<~CSV
+      DOCUMENT TRANSACTION REPORT          PAGE 1
+
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      9001001,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+      9001002,10002,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,250.50
+      \fCHS DOCUMENT TRANSACTION REPORT   PAGE 2
+      Press RETURN to continue
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      9001003,10003,ZEPHYR TEST HOSPITAL,J1885,2024-06-17,$1,234.56
+      9001004,,BETA SYNTHETIC LAB,g0008,2024-06-18,99.00
+      SUBTOTAL,,,,,1764.06
+
+      GRAND TOTAL,,,,,1764.06
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 4, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal(
+      %w[9001001 9001002 9001003 9001004],
+      result[:rows].map { |r| r[:document_number] }
+    )
+    assert_equal 123_456, result[:rows][2][:paid_amount_cents]
+    assert_equal "G0008", result[:rows][3][:procedure_code]
+
+    expected_skips = [
+      { line: 1, kind: :banner },
+      { line: 2, kind: :blank },
+      { line: 6, kind: :banner },
+      { line: 7, kind: :banner },
+      { line: 8, kind: :header },
+      { line: 11, kind: :totals },
+      { line: 12, kind: :blank },
+      { line: 13, kind: :totals }
+    ]
+    assert_equal expected_skips, result[:skipped].sort_by { |s| s[:line] }
   end
 end
