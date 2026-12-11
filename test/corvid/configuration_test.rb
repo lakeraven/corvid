@@ -520,6 +520,24 @@ class Corvid::ConfigurationTest < Minitest::Test
     end
   end
 
+  def test_prc_policy_parameters_key_to_s_nested_invalid_policy_parameters_message_still_latches
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    bad = Class.new(Corvid::Configuration::InvalidPolicyParameters) { def message = raise("synthetic-nested") }
+
+    key = Object.new
+    key.define_singleton_method(:to_s) { raise bad }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
   def test_prc_policy_parameters_key_to_s_throw_still_latches
     key = Object.new
     def key.to_s
