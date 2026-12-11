@@ -13,14 +13,14 @@ module Corvid
       PROVIDER_ACTION_REQUIRED
       UNKNOWN
     ].freeze
-    UNKNOWN = "UNKNOWN"
-    LIVE = "LIVE"
+    UNKNOWN = STATUSES.find { |status| status == "UNKNOWN" }
+    LIVE = STATUSES.find { |status| status == "LIVE" }
     TRANSACTION_TYPES = %w[eligibility claim remittance].freeze
 
     def self.normalize_status(value)
-      return value if value.is_a?(String) && STATUSES.include?(value)
+      return UNKNOWN unless value.is_a?(String)
 
-      UNKNOWN
+      STATUSES.find { |status| status == value } || UNKNOWN
     end
 
     def self.live?(value)

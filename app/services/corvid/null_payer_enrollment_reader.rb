@@ -7,8 +7,8 @@ module Corvid
   #   payers(tenant:) -> Array of payer names
   #   status(tenant:, payer:, transaction_type:) -> status String
   #
-  # This reader has no enrollment data. payers is empty. status is UNKNOWN,
-  # which means the enrollment could not be determined.
+  # The null reader means no enrollment source configured. payers is empty.
+  # status is UNKNOWN, which means the enrollment could not be determined.
   class NullPayerEnrollmentReader
     def payers(tenant:)
       []

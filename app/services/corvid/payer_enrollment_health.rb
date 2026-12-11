@@ -1,15 +1,18 @@
 # frozen_string_literal: true
 
 module Corvid
-  # Report only: never decides enrollment. A nil reader is "not_configured".
-  # payers that raises, or returns a non-Array, is "error" with no payers.
-  # One status call that raises is UNKNOWN for that cell only. Exception
-  # text is neither recorded nor logged. tenant: is the explicit argument.
+  # Report only: never decides enrollment. A nil reader, or a
+  # NullPayerEnrollmentReader (no enrollment source configured), is
+  # "not_configured". payers that raises, or returns a non-Array, is "error"
+  # with no payers. One status call that raises is UNKNOWN for that cell
+  # only. Exception text is neither recorded nor logged. The reader receives
+  # a frozen copy of tenant:; the caller's string is left unchanged.
   class PayerEnrollmentHealth
     class << self
       def report(tenant:, reader:)
-        return not_configured if reader.nil?
+        return not_configured if reader.nil? || reader.is_a?(NullPayerEnrollmentReader)
 
+        tenant = tenant.dup.freeze
         names = payer_names(reader, tenant)
         return error_report if names.nil?
 
@@ -25,7 +28,7 @@ module Corvid
         return unless listed.is_a?(Array)
 
         listed.select { |name| payer_name?(name) }.uniq
-      rescue StandardError
+      rescue StandardError, NotImplementedError
         nil
       end
 
@@ -50,7 +53,7 @@ module Corvid
       def cell_status(tenant, reader, payer, transaction_type)
         raw = reader.status(tenant: tenant, payer: payer, transaction_type: transaction_type)
         PayerEnrollment.normalize_status(raw)
-      rescue StandardError
+      rescue StandardError, NotImplementedError
         PayerEnrollment::UNKNOWN
       end
 
