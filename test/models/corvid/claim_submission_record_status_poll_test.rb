@@ -348,6 +348,20 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  test "record_status_poll! rejects String subclass status that bypasses paid amount equality without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-PAID-SLY")
+      snapshot = row_snapshot(claim)
+      sly_paid = Class.new(String) { def ==(_) = false }.new("paid")
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: sly_paid, last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
   test "record_status_poll! writes paid when paid_amount_cents is positive" do
     with_tenant(TENANT) do
       claim = sent_claim(claim_identifier: "CLM-POLL-PAID-AMT-1")
