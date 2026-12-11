@@ -777,4 +777,81 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     banner = result[:skipped].find { |s| s[:kind] == :banner }
     assert_equal 2, banner[:line]
   end
+
+  test "required text field present only when edge-stripped value contains a letter or number" do
+    valid_doc = "1234567"
+    valid_vendor = "ZEPHYR TEST HOSPITAL"
+    invalid_values = [
+      [ "\u2800", "\u2800" ],
+      [ "\u0301", "\u0301" ],
+      [ "\uE000", "\uE000" ],
+      [ "\u0378", "\u0378" ],
+      [ "\uFFFC", "\uFFFC" ],
+      [ ".", "." ],
+      [ "-", "-" ],
+      [ "&", "&" ]
+    ]
+
+    invalid_values.each do |offending, leak_check|
+      csv_doc = "#{H}\n#{offending},10001,#{valid_vendor},99213,2024-06-15,100.00\n"
+      result = Corvid::ChsTrdNormalizer.normalize(csv_doc)
+      assert_empty result[:rows], "expected reject when document_number is #{offending.inspect}"
+      assert_equal 1, result[:rejects].size
+      assert_match(/missing required field: document_number/, result[:rejects].sole[:reason])
+      refute_includes result[:rejects].sole[:reason], leak_check
+
+      csv_vendor = "#{H}\n#{valid_doc},10001,#{offending},99213,2024-06-15,100.00\n"
+      result = Corvid::ChsTrdNormalizer.normalize(csv_vendor)
+      assert_empty result[:rows], "expected reject when vendor_name is #{offending.inspect}"
+      assert_equal 1, result[:rejects].size
+      assert_match(/missing required field: vendor_name/, result[:rejects].sole[:reason])
+      refute_includes result[:rejects].sole[:reason], leak_check
+    end
+  end
+
+  test "document_number D1 and lone zero digit are accepted as present" do
+    %w[D1 0].each do |doc|
+      csv = "#{H}\n#{doc},10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rejects], "expected accept for document_number #{doc.inspect}"
+      assert_equal doc, result[:rows].sole[:document_number]
+    end
+  end
+
+  test "vendor_name with ASCII and accented Unicode letters is accepted" do
+    vendors = [
+      "ZEPHYR TEST HOSPITAL",
+      "\u00D1and\u00FA Synthetic Clinic"
+    ]
+    vendors.each do |vendor|
+      csv = "#{H}\n1234567,10001,#{vendor},99213,2024-06-15,100.00\n"
+      result = Corvid::ChsTrdNormalizer.normalize(csv)
+      assert_empty result[:rejects], "expected accept for vendor_name #{vendor.inspect}"
+      assert_equal vendor, result[:rows].sole[:vendor_name]
+    end
+  end
+
+  test "fullwidth digits on press return line rejects line 2 not skip" do
+    fullwidth_123 = "\uFF11\uFF12\uFF13"
+    csv = "#{H}\n#{fullwidth_123} press return to continue\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_empty result[:skipped].select { |s| s[:kind] == :banner }
+    refute_includes result[:rejects].sole[:reason], fullwidth_123
+    refute_match(/press return/i, result[:rejects].sole[:reason])
+  end
+
+  test "Arabic-Indic digit before PAGE token rejects line 2 not skip" do
+    arabic_one = "\u0661"
+    csv = "#{H}\nREPORT #{arabic_one} PAGE 2\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_empty result[:skipped].select { |s| s[:kind] == :banner }
+    refute_includes result[:rejects].sole[:reason], arabic_one
+    refute_match(/PAGE 2/i, result[:rejects].sole[:reason])
+  end
 end
