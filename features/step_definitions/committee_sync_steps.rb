@@ -3,7 +3,7 @@
 # Committee sync step definitions (ported from the predecessor app)
 
 Given("the referral is in committee review state") do
-  # Seed adapter with the referral so sync_status_to_ehr can update it
+  # Seed adapter with the referral so the status sync job can update it
   Corvid.adapter.add_referral(@referral.referral_identifier,
     patient_identifier: @case.patient_identifier,
     status: "pending", estimated_cost: 100_000,
@@ -44,6 +44,7 @@ When("a committee review approves the referral for {int}") do |amount|
   )
   exhaust_alternate_resources!(@referral)
   @referral.authorize!
+  perform_enqueued_jobs
 end
 
 When("alternate resource checks are created for all resource types") do

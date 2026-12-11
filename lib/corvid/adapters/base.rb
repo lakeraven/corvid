@@ -60,6 +60,12 @@ module Corvid
         raise NotImplementedError, "#{self.class}#create_referral not implemented"
       end
 
+      # Contract for an adapter that implements this method: return exactly
+      # true only when the EHR confirmed the write, return false or nil when
+      # the write could not be confirmed, raise Corvid::AdapterError::Permanent
+      # for a write that will never be accepted, and raise
+      # Corvid::AdapterError::Transient for a retryable failure. This base
+      # method raises NotImplementedError.
       def update_referral(referral_identifier, params)
         raise NotImplementedError, "#{self.class}#update_referral not implemented"
       end

@@ -16,9 +16,9 @@ module Corvid
       # Auto-generate a reasons token for denied determinations if not provided
       token = reasons_token
       if token.nil? && outcome.to_s == "denied" && reasons.any?
-        token = Corvid.adapter.store_text(case_token: id.to_s, kind: :reason, text: reasons.join("; "))
+        token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: reasons.join("; "))
       elsif token.nil? && outcome.to_s == "denied"
-        token = Corvid.adapter.store_text(case_token: id.to_s, kind: :reason, text: "Denied")
+        token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: "Denied")
       end
 
       determinations.create!(

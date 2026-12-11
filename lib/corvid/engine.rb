@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails/engine"
+require "active_job"
 require "aasm"
 require "money-rails"
 require "ostruct"
