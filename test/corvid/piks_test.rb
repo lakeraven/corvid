@@ -1,0 +1,296 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class Corvid::PiksTest < ActiveSupport::TestCase
+  ADAPTER_GLOB = File.expand_path("../../lib/corvid/adapters/*.rb", __dir__)
+  EXPECTED_CLASSIFICATION_PATH =
+    File.expand_path("../../lib/corvid/data/piks_classification.yml", __dir__).freeze
+
+  UNCLASSIFIED_FILE = 99_999_001
+
+  SYNTHETIC_ENTRIES = {
+    "1001" => { "name" => "SYNTH_PATIENT", "category" => "P", "basis" => "Synthetic unit-test patient file." },
+    "2001" => { "name" => "SYNTH_INSTITUTION", "category" => "I", "basis" => "Synthetic unit-test institution file." },
+    "3001" => { "name" => "SYNTH_KNOWLEDGE", "category" => "K", "basis" => "Synthetic unit-test knowledge file." },
+    "4001" => { "name" => "SYNTH_SYSTEM", "category" => "S", "basis" => "Synthetic unit-test system file." },
+    "5001.07" => { "name" => "SYNTH_SUBFILE", "category" => "P", "basis" => "Synthetic unit-test subfile." }
+  }.freeze
+
+  def synthetic_piks
+    Corvid::Piks.new(SYNTHETIC_ENTRIES)
+  end
+
+  # -- Constants ----------------------------------------------------------------
+
+  test "CATEGORIES maps PIKS codes to display names and is frozen" do
+    expected = {
+      "P" => "Patient",
+      "I" => "Institution",
+      "K" => "Knowledge",
+      "S" => "System"
+    }
+    assert_equal expected, Corvid::Piks::CATEGORIES
+    assert_predicate Corvid::Piks::CATEGORIES, :frozen?
+  end
+
+  test "REVIEW_BOUNDARIES lists S->P and K->P and is frozen" do
+    assert_equal %w[S->P K->P], Corvid::Piks::REVIEW_BOUNDARIES
+    assert_predicate Corvid::Piks::REVIEW_BOUNDARIES, :frozen?
+  end
+
+  test "CLASSIFICATION_PATH points at the shipped YAML file" do
+    assert_equal EXPECTED_CLASSIFICATION_PATH, Corvid::Piks::CLASSIFICATION_PATH
+    assert_predicate Corvid::Piks::CLASSIFICATION_PATH, :absolute?
+  end
+
+  test "UnclassifiedFileError is a StandardError subclass" do
+    assert_operator Corvid::Piks::UnclassifiedFileError, :<, StandardError
+  end
+
+  # -- category -----------------------------------------------------------------
+
+  test "category accepts Integer and numeric String for the same file" do
+    piks = synthetic_piks
+    assert_equal "P", piks.category(1001)
+    assert_equal "P", piks.category("1001")
+  end
+
+  test "category accepts FileMan decimal file numbers" do
+    piks = synthetic_piks
+    assert_equal "P", piks.category("5001.07")
+    assert_equal "P", piks.category(5001.07)
+  end
+
+  test "category raises UnclassifiedFileError for a file not in the table" do
+    piks = synthetic_piks
+    err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(UNCLASSIFIED_FILE) }
+    assert_match(/could not be determined/i, err.message)
+    assert_match(/#{UNCLASSIFIED_FILE}/, err.message)
+  end
+
+  test "category raises UnclassifiedFileError for nil empty and whitespace-only values" do
+    piks = synthetic_piks
+    [ nil, "", "  " ].each do |value|
+      err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(value) }
+      assert_match(/could not be determined/i, err.message)
+      assert_includes err.message, value.inspect
+    end
+  end
+
+  test "category raises UnclassifiedFileError for non-numeric file labels" do
+    piks = synthetic_piks
+    err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category("SYNTH_LABEL") }
+    assert_match(/could not be determined/i, err.message)
+    assert_includes err.message, "SYNTH_LABEL"
+  end
+
+  test "category raises UnclassifiedFileError for negative file numbers" do
+    piks = synthetic_piks
+    err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(-1) }
+    assert_match(/could not be determined/i, err.message)
+    assert_includes err.message, "-1"
+  end
+
+  # -- boundary -----------------------------------------------------------------
+
+  test "boundary joins categories with an arrow" do
+    piks = synthetic_piks
+    assert_equal "P->I", piks.boundary("1001", "2001")
+    assert_equal "S->P", piks.boundary(4001, 1001)
+  end
+
+  test "boundary raises UnclassifiedFileError when either endpoint is unclassified" do
+    piks = synthetic_piks
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.boundary("1001", UNCLASSIFIED_FILE) }
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.boundary(UNCLASSIFIED_FILE, "1001") }
+  end
+
+  # -- review_boundary? ---------------------------------------------------------
+
+  test "review_boundary? is true for S->P and K->P crossings" do
+    piks = synthetic_piks
+    assert piks.review_boundary?("4001", "1001")
+    assert piks.review_boundary?("3001", "1001")
+  end
+
+  test "review_boundary? is false for other classified crossings" do
+    piks = synthetic_piks
+    refute piks.review_boundary?("1001", "2001")
+    refute piks.review_boundary?("1001", "3001")
+    refute piks.review_boundary?("2001", "1001")
+    refute piks.review_boundary?("1001", "1001")
+  end
+
+  test "review_boundary? raises when either endpoint is unclassified" do
+    piks = synthetic_piks
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.review_boundary?("1001", UNCLASSIFIED_FILE) }
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.review_boundary?(UNCLASSIFIED_FILE, "1001") }
+  end
+
+  # -- verify_access ------------------------------------------------------------
+
+  test "verify_access returns empty array when every declared file is classified" do
+    piks = synthetic_piks
+    map = {
+      "synthetic_find" => [1001, 2001],
+      synthetic_search: [3001]
+    }
+    assert_equal [], piks.verify_access(map)
+  end
+
+  test "verify_access returns one error per unclassified file access" do
+    piks = synthetic_piks
+    errors = piks.verify_access(
+      "synthetic_lookup" => [1001, UNCLASSIFIED_FILE],
+      synthetic_other: [UNCLASSIFIED_FILE]
+    )
+    assert_equal 2, errors.size
+    errors.each { |msg| assert_match(/could not be determined/i, msg) }
+    assert(errors.any? { |msg| msg.include?("synthetic_lookup") && msg.include?(UNCLASSIFIED_FILE.to_s) })
+    assert(errors.any? { |msg| msg.include?("synthetic_other") && msg.include?(UNCLASSIFIED_FILE.to_s) })
+  end
+
+  test "verify_access fails closed when access_map is nil" do
+    piks = synthetic_piks
+    errors = piks.verify_access(nil)
+    refute_empty errors
+    assert(errors.all? { |msg| msg.match?(/could not be determined/i) })
+  end
+
+  test "verify_access fails closed when access_map is not a Hash" do
+    piks = synthetic_piks
+    errors = piks.verify_access([ "not", "a", "hash" ])
+    refute_empty errors
+    assert(errors.all? { |msg| msg.match?(/could not be determined/i) })
+  end
+
+  test "verify_access fails closed for an empty Hash" do
+    piks = synthetic_piks
+    errors = piks.verify_access({})
+    refute_empty errors
+    assert(errors.all? { |msg| msg.match?(/could not be determined/i) })
+  end
+
+  test "verify_access fails closed when an operation value is nil not an Array or empty" do
+    piks = synthetic_piks
+    %w[synthetic_nil synthetic_scalar synthetic_empty].zip([ nil, "not-an-array", [] ]).each do |op, value|
+      errors = piks.verify_access(op => value)
+      refute_empty errors, "expected errors for #{op} => #{value.inspect}"
+      assert(errors.any? { |msg| msg.include?(op) && msg.match?(/could not be determined/i) })
+    end
+  end
+
+  test "verify_access! raises UnclassifiedFileError listing problems unless the map is clean" do
+    piks = synthetic_piks
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.verify_access!(nil) }
+
+    dirty = { synthetic_bad: [UNCLASSIFIED_FILE] }
+    err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.verify_access!(dirty) }
+    assert_match(/could not be determined/i, err.message)
+    assert_includes err.message, UNCLASSIFIED_FILE.to_s
+  end
+
+  test "verify_access! returns without raising on a clean map" do
+    piks = synthetic_piks
+    assert_nothing_raised do
+      piks.verify_access!("synthetic_clean" => [1001, 2001])
+    end
+  end
+
+  # -- table errors -------------------------------------------------------------
+
+  test "errors is empty for a valid synthetic table" do
+    assert_equal [], synthetic_piks.errors
+  end
+
+  test "errors reports invalid categories names basis and file keys" do
+    bad = Corvid::Piks.new(
+      "not-a-file" => { "name" => "BAD_KEY", "category" => "P", "basis" => "Synthetic basis." },
+      "6001" => { "name" => "", "category" => "P", "basis" => "Synthetic basis." },
+      "6002" => { "name" => "NO_BASIS", "category" => "P", "basis" => "   " },
+      "6003" => { "name" => "LOWER", "category" => "p", "basis" => "Synthetic basis." },
+      "6004" => { "name" => "NIL_CAT", "category" => nil, "basis" => "Synthetic basis." },
+      "6005" => { "name" => "WRONG_CAT", "category" => "X", "basis" => "Synthetic basis." }
+    )
+    refute_empty bad.errors
+    bad.errors.each { |msg| refute_empty msg }
+  end
+
+  test "errors reports empty and non-Hash tables without raising on new" do
+    empty = Corvid::Piks.new({})
+    refute_empty empty.errors
+
+    assert_nothing_raised do
+      non_hash = Corvid::Piks.new("not-a-hash")
+      refute_empty non_hash.errors
+    end
+  end
+
+  # -- shipped default table ----------------------------------------------------
+
+  test "default classification table has no structural errors" do
+    assert_equal [], Corvid::Piks.default.errors
+  end
+
+  test "default classification table is non-empty with basis on every entry" do
+    yaml = YAML.load_file(Corvid::Piks::CLASSIFICATION_PATH)
+    files = yaml.fetch("files")
+    refute_empty files
+    files.each_value do |entry|
+      refute entry["basis"].to_s.strip.empty?, "expected non-blank basis for every shipped file entry"
+    end
+  end
+
+  test "default memoises the same instance" do
+    assert_same Corvid::Piks.default, Corvid::Piks.default
+  end
+
+  # -- adapter fileman_file_access ----------------------------------------------
+
+  test "Base MockAdapter and FhirAdapter fileman_file_access default to nil" do
+    assert_nil Corvid::Adapters::Base.fileman_file_access
+    assert_nil Corvid::Adapters::MockAdapter.fileman_file_access
+    assert_nil Corvid::Adapters::FhirAdapter.fileman_file_access
+  end
+
+  test "verify_access on undeclared adapter access fails closed" do
+    errors = Corvid::Piks.default.verify_access(Corvid::Adapters::Base.fileman_file_access)
+    refute_empty errors
+    assert(errors.all? { |msg| msg.match?(/could not be determined/i) })
+  end
+
+  test "every in-repo adapter with declared fileman_file_access passes PIKS verification" do
+    load_in_repo_adapters!
+
+    Corvid::Adapters.constants.sort.each do |name|
+      const = Corvid::Adapters.const_get(name)
+      next unless const.is_a?(Class) && const < Corvid::Adapters::Base
+
+      access = const.fileman_file_access
+      next if access.nil?
+
+      errors = Corvid::Piks.default.verify_access(access)
+      assert_equal [], errors,
+                   "#{const} declares FileMan access but PIKS verification failed: #{errors.inspect}"
+    end
+  end
+
+  test "synthetic adapter subclass with an unclassified file fails PIKS verification" do
+    stub = Class.new(Corvid::Adapters::Base) do
+      def self.fileman_file_access
+        { synthetic_operation: [UNCLASSIFIED_FILE] }
+      end
+    end
+
+    errors = Corvid::Piks.default.verify_access(stub.fileman_file_access)
+    refute_empty errors
+    assert(errors.any? { |msg| msg.include?("synthetic_operation") && msg.include?(UNCLASSIFIED_FILE.to_s) })
+  end
+
+  private
+
+  def load_in_repo_adapters!
+    Dir[ADAPTER_GLOB].sort.each { |path| require path }
+  end
+end
