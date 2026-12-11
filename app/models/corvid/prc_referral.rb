@@ -400,7 +400,7 @@ module Corvid
 
     def document_late_notification!(reason:, documented_by:)
       update!(
-        late_notification_reason_token: Corvid.adapter.store_text(
+        late_notification_reason_token: Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :reason,
           text: reason
@@ -413,7 +413,7 @@ module Corvid
     def approve_exception_review!(rationale:, approved_by:)
       update!(
         exception_approved: true,
-        exception_rationale_token: Corvid.adapter.store_text(
+        exception_rationale_token: Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :rationale,
           text: rationale
@@ -423,22 +423,48 @@ module Corvid
       )
     end
 
+    # Both vault tokens are resolved before any database write, so a
+    # StoreError cannot roll a savepoint back after this instance's
+    # attributes were applied. The update and the denied determination
+    # then share a savepoint; the determination is recorded with the
+    # token stored for a denied outcome that has no reasons.
+    # mark_denied stays outside that savepoint so its own transition
+    # transaction is unchanged. A raise inside the savepoint leaves the
+    # in-memory record stale, so reload it and re-raise the original.
     def deny_exception_review!(rationale:, denied_by:)
-      update!(
-        exception_approved: false,
-        exception_rationale_token: Corvid.adapter.store_text(
-          case_token: self.case&.id&.to_s || "unknown",
-          kind: :rationale,
-          text: rationale
-        ),
-        exception_reviewed_at: Time.current,
-        exception_reviewed_by_identifier: denied_by
+      rationale_token = Corvid.vault_text_gateway.store(
+        case_token: self.case&.id&.to_s || "unknown",
+        kind: :rationale,
+        text: rationale
       )
-      record_determination!(
-        outcome: "denied",
-        decision_method: "staff_review",
-        determined_by_identifier: denied_by
+      denial_token = Corvid.vault_text_gateway.store(
+        case_token: id.to_s,
+        kind: :reason,
+        text: "Denied"
       )
+      begin
+        transaction(requires_new: true) do
+          update!(
+            exception_approved: false,
+            exception_rationale_token: rationale_token,
+            exception_reviewed_at: Time.current,
+            exception_reviewed_by_identifier: denied_by
+          )
+          record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: denied_by,
+            reasons_token: denial_token
+          )
+        end
+      rescue StandardError => error
+        begin
+          reload
+        rescue ActiveRecord::ActiveRecordError
+          # Ignore a reload failure; the database is already rolled back.
+        end
+        raise error
+      end
       if may_mark_denied?
         Corvid::ReferralWorkflow.new(self).fire!(:mark_denied)
       end
@@ -721,13 +747,17 @@ module Corvid
       )
     end
 
+    # The reject_management! bang event runs this after-callback inside
+    # AASM's requires_new transaction, so a StoreError raised here rolls
+    # back the already-saved status. Storing before update! keeps the
+    # store failure from writing the rejection fields.
     def record_management_rejection
       attrs = {
         management_rejected_at: Time.current,
         management_rejected_by_identifier: rejecting_by
       }
       if rejection_reason.present?
-        attrs[:management_rejection_reason_token] = Corvid.adapter.store_text(
+        attrs[:management_rejection_reason_token] = Corvid.vault_text_gateway.store(
           case_token: self.case&.id&.to_s || "unknown",
           kind: :reason,
           text: rejection_reason
