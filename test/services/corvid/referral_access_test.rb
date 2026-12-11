@@ -133,9 +133,40 @@ class Corvid::ReferralAccessTest < ActiveSupport::TestCase
         assert_denied check(grantee: malformed, referral: referral), :could_not_determine
       end
 
+      utf16_grantee = GRANTEE.encode("UTF-16LE")
+      assert_denied check(grantee: utf16_grantee, referral: referral), :could_not_determine
+
+      binary_grantee = "\xff".b
+      assert_denied check(grantee: binary_grantee, referral: referral), :could_not_determine
+
       unsaved = Corvid::PrcReferral.new(referral_identifier: "rf_86_unsaved", facility_identifier: FACILITY)
       assert_denied check(grantee: GRANTEE, referral: nil), :could_not_determine
       assert_denied check(grantee: GRANTEE, referral: unsaved), :could_not_determine
+    end
+  end
+
+  test "US-ASCII grantee string still matches a grant stored under the same bytes" do
+    with_tenant(TENANT) do
+      referral = build_referral("ascii_grantee")
+      ascii_grantee = GRANTEE.encode("US-ASCII")
+      travel_to(T0) { grant(referral, grantee: GRANTEE) }
+
+      decision = check(grantee: ascii_grantee, referral: referral)
+      assert decision.permitted?
+      assert_equal :granted, decision.reason
+    end
+  end
+
+  test "check raises MissingTenantContextError without tenant context (ADR 0002 fail-loud)" do
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral("no_tenant_ctx")
+      travel_to(T0) { grant(referral) }
+    end
+
+    Corvid::TenantContext.reset!
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::ReferralAccess.check(grantee_identifier: GRANTEE, prc_referral: referral)
     end
   end
 
@@ -155,10 +186,15 @@ class Corvid::ReferralAccessTest < ActiveSupport::TestCase
       referral = build_referral
       travel_to(T0) { grant(referral) }
 
-      before = Corvid::ReferralAccessGrant.count
+      before_count = Corvid::ReferralAccessGrant.count
+      before_attributes = Corvid::ReferralAccessGrant.order(:id).map(&:attributes)
+
       check(grantee: GRANTEE, referral: referral)
       check(grantee: "unknown", referral: referral)
-      assert_equal before, Corvid::ReferralAccessGrant.count
+
+      assert_equal before_count, Corvid::ReferralAccessGrant.count
+      after_attributes = Corvid::ReferralAccessGrant.order(:id).map(&:attributes)
+      assert_equal before_attributes, after_attributes
     end
   end
 

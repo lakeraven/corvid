@@ -32,6 +32,17 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
     true
   end
 
+  def access_check(referral, grantee: GRANTEE, at: Time.current)
+    travel_to(at) { Corvid::ReferralAccess.check(grantee_identifier: grantee, prc_referral: referral) }
+  end
+
+  def assert_access_denied(referral, reason, grantee: GRANTEE, at: Time.current)
+    decision = access_check(referral, grantee: grantee, at: at)
+    refute decision.permitted?, "expected denied (#{reason}), got permitted"
+    assert_equal reason, decision.reason
+    assert_nil decision.summary
+  end
+
   def assert_revoke_refused(row, by:)
     before = row.reload.attributes.slice("revoked_at", "revoked_by_identifier")
     begin
@@ -193,6 +204,120 @@ class Corvid::ReferralAccessGrantTest < ActiveSupport::TestCase
         end
 
         assert Corvid::ReferralAccessGrant.exists?(other.id)
+      end
+    end
+  end
+
+  test "touch on expires_at cannot bypass immutability on an expired grant" do
+    with_tenant(TENANT) do
+      referral = build_referral("bypass_exp")
+      travel_to(T0) { grant(referral, expires_at: T0 + 30.days) }
+      expired_at = T0 + 31.days
+
+      row = nil
+      snapshot = nil
+      travel_to(expired_at) do
+        row = Corvid::ReferralAccessGrant.find_by!(prc_referral_id: referral.id)
+        snapshot = row.reload.attributes
+      end
+
+      assert_access_denied(referral, :expired, at: expired_at)
+
+      travel_to(expired_at) do
+        assert_raises(ActiveRecord::ActiveRecordError) do
+          row.touch(:expires_at, time: T0 + 10.years)
+        end
+      end
+
+      assert_equal snapshot, row.reload.attributes
+      assert_access_denied(referral, :expired, at: expired_at)
+    end
+  end
+
+  test "touch and touch on revoked_at cannot bypass grant immutability" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        referral = build_referral("bypass_touch")
+        row = grant(referral)
+        snapshot = row.reload.attributes
+
+        assert_raises(ActiveRecord::ActiveRecordError) { row.touch }
+        assert_equal snapshot, row.reload.attributes
+
+        assert_raises(ActiveRecord::ActiveRecordError) { row.touch(:revoked_at, time: T0 + 1.hour) }
+        assert_equal snapshot, row.reload.attributes
+      end
+    end
+  end
+
+  test "update_column on expires_at cannot bypass grant immutability" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral("bypass_col"))
+        snapshot = row.reload.attributes
+
+        assert_raises(ActiveRecord::ActiveRecordError) do
+          row.update_column(:expires_at, T0 + 10.years)
+        end
+        assert_equal snapshot, row.reload.attributes
+      end
+    end
+  end
+
+  test "update_columns cannot clear revoke fields on a revoked grant" do
+    with_tenant(TENANT) do
+      referral = build_referral("bypass_unrevoke")
+      row_id = nil
+      snapshot = nil
+      travel_to(T0) do
+        row = grant(referral)
+        row.revoke!(by: "staff_86_revoker")
+        row_id = row.id
+        snapshot = row.reload.attributes
+      end
+
+      assert_access_denied(referral, :revoked, at: T0 + 1.day)
+
+      travel_to(T0) do
+        row = Corvid::ReferralAccessGrant.find(row_id)
+        assert_raises(ActiveRecord::ActiveRecordError) do
+          row.update_columns(revoked_at: nil, revoked_by_identifier: nil)
+        end
+      end
+
+      row = Corvid::ReferralAccessGrant.find(row_id)
+      assert_equal snapshot, row.reload.attributes
+      assert_access_denied(referral, :revoked, at: T0 + 1.day)
+    end
+  end
+
+  test "a no-op save on an unchanged loaded grant succeeds" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral("noop_save"))
+        loaded = Corvid::ReferralAccessGrant.find(row.id)
+        snapshot = loaded.reload.attributes
+
+        assert loaded.save, "save should succeed with no changes"
+        assert_nothing_raised { loaded.save! }
+        assert_equal snapshot, loaded.reload.attributes
+      end
+    end
+  end
+
+  test "revoke! refuses when current tenant does not match the grant tenant_identifier" do
+    with_tenant(TENANT) do
+      travel_to(T0) do
+        row = grant(build_referral("cross_tenant_revoke"))
+        loaded = Corvid::ReferralAccessGrant.find(row.id)
+
+        with_tenant(OTHER_TENANT) do
+          assert_raises(ArgumentError) { loaded.revoke!(by: "staff_86_x") }
+        end
+
+        fresh = Corvid::ReferralAccessGrant.find(row.id)
+        assert_nil fresh.revoked_at
+        assert_nil fresh.revoked_by_identifier
       end
     end
   end
