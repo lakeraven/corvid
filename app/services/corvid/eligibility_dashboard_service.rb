@@ -6,7 +6,10 @@ module Corvid
   # is nil. A present adapter without check_eligibility_detailed is
   # configured: false there and outcome "not_configured" on the demo check;
   # neither method calls it. A responding adapter's status is "unknown",
-  # never "ok".
+  # never "ok". One that only inherits Base's stub still responds, so
+  # adapter_status reports configured: true and status "unknown" (it cannot
+  # be confirmed without a call). The demo calls that stub and reports
+  # outcome "error".
   class EligibilityDashboardService
     DEMO_PATIENT_IDENTIFIER = "pt-seed-001"
     DEMO_PAYER_IDENTIFIER = "MOCK_PAYER"
@@ -89,10 +92,24 @@ module Corvid
         adapter_class = adapter_class_name(adapter)
         return unconfigured_demo(tenant, adapter_class) unless adapter_configured?(adapter)
 
-        result = adapter.check_eligibility_detailed(DEMO_PATIENT_IDENTIFIER, DEMO_PAYER_IDENTIFIER)
+        result, error = invoke_detailed_eligibility(adapter, tenant)
+        return errored_demo(tenant, adapter_class, error) if error
+
         confirmed_demo(tenant, adapter_class, result)
-      rescue StandardError => e
-        errored_demo(tenant, adapter_class, e)
+      end
+
+      # Lookup and respond_to?/class-name checks stay in the caller, outside
+      # this rescue, so a broken configuration propagates. NotImplementedError
+      # is a ScriptError, not a StandardError; Base's stub raises it.
+      def invoke_detailed_eligibility(adapter, tenant)
+        error = nil
+        result = TenantContext.with_tenant(tenant) do
+          adapter.check_eligibility_detailed(DEMO_PATIENT_IDENTIFIER, DEMO_PAYER_IDENTIFIER)
+        rescue NotImplementedError, StandardError => e
+          error = e
+          nil
+        end
+        [ result, error ]
       end
 
       def unconfigured_demo(tenant, adapter_class)
@@ -133,16 +150,17 @@ module Corvid
         }
       end
 
+      # Class#name is the full name, and nil for an anonymous class.
       def reported_error_class(error)
-        name = error.class.name
-        return if name.nil?
-
-        name.split("::").last
+        error.class.name
       end
 
       def sanitized_error_message(error)
-        Corvid.sanitize_phi(error.message)
-      rescue StandardError
+        sanitized = Corvid.sanitize_phi(error.message)
+        return sanitized if sanitized.is_a?(String)
+
+        "[REDACTED]"
+      rescue NotImplementedError, StandardError
         "[REDACTED]"
       end
     end
