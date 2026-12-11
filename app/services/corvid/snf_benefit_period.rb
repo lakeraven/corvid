@@ -28,6 +28,18 @@ module Corvid
   # a utilization day. Unknown prior SNF days, and an unknown count of
   # non-utilization days, are never treated as zero.
   #
+  # 42 CFR 409.60(b): a benefit period ends after 60 consecutive days
+  # without inpatient hospital or skilled care. benefit_day is undetermined
+  # ("benefit_period_may_have_ended") when non_utilization_days is
+  # BENEFIT_PERIOD_ENDING_GAP_DAYS or more, because the service cannot tell
+  # whether those days were consecutive.
+  #
+  # prior_snf_days_used is the SNF days already used in the current benefit
+  # period, as reported by the payer. Apart from the 60-day guard above,
+  # the service does not evaluate whether a benefit period has ended or a
+  # new one begun. "benefit_exhausted" means past day 100 of that benefit
+  # period.
+  #
   # The service does not decide coverage on its own and computes no amounts.
   # Missing or inconsistent inputs are undetermined, with a reason.
   class SnfBenefitPeriod
@@ -35,6 +47,10 @@ module Corvid
     SNF_ADMISSION_WINDOW_DAYS = 30
     DAYS_1_TO_20_LIMIT = 20
     BENEFIT_PERIOD_DAYS = 100
+    # 42 CFR 409.60(b): a benefit period ends after 60 consecutive days
+    # without inpatient hospital or skilled care. The service cannot tell
+    # whether the non-utilization days were consecutive.
+    BENEFIT_PERIOD_ENDING_GAP_DAYS = 60
 
     class << self
       # One continuous inpatient stay, measured only by the three-day and
@@ -69,6 +85,18 @@ module Corvid
       # so it is not included in non_utilization_days. That count is the
       # non-utilization days from snf_admission_date through the day before
       # date_of_service. nil is unknown and is undetermined, never zero.
+      #
+      # 42 CFR 409.60(b): a benefit period ends after 60 consecutive days
+      # without inpatient hospital or skilled care. non_utilization_days of
+      # BENEFIT_PERIOD_ENDING_GAP_DAYS or more is undetermined
+      # ("benefit_period_may_have_ended"), because the service cannot tell
+      # whether those days were consecutive.
+      #
+      # prior_snf_days_used is the SNF days already used in the current
+      # benefit period, as reported by the payer. Apart from the 60-day
+      # guard above, the service does not evaluate whether a benefit period
+      # has ended or a new one begun. "benefit_exhausted" means past day 100
+      # of that benefit period.
       def benefit_day(prior_snf_days_used:, non_utilization_days:, snf_admission_date:, date_of_service:)
         prior_snf_days_used = require_non_negative_integer(prior_snf_days_used, "prior_snf_days_used")
         non_utilization_days = require_non_negative_integer(non_utilization_days, "non_utilization_days")
@@ -113,20 +141,23 @@ module Corvid
 
       # day_number = prior + (date of service - admission) - non_utilization_days + 1.
       # Undetermined, in order, with no day number or phase: prior use greater
-      # than 100, a date of service before admission, then non_utilization_days
-      # greater than (date of service - admission).
+      # than 100, a date of service before admission, non_utilization_days
+      # greater than (date of service - admission), then non_utilization_days
+      # of BENEFIT_PERIOD_ENDING_GAP_DAYS or more.
       def evaluate_benefit_day(prior_snf_days_used, non_utilization_days, admission, date_of_service)
         return prior_use_exceeds_benefit_period if prior_snf_days_used > BENEFIT_PERIOD_DAYS
         return date_of_service_before_admission if date_of_service < admission
 
         elapsed = whole_days(date_of_service, admission)
         return non_utilization_exceeds_stay if non_utilization_days > elapsed
+        return benefit_period_may_have_ended if non_utilization_days >= BENEFIT_PERIOD_ENDING_GAP_DAYS
 
         determined_benefit_day(prior_snf_days_used + elapsed - non_utilization_days + 1)
       end
 
       # Day 20 is still days 1-20. Day 100 is still days 21-100. The next day
-      # is benefit_exhausted (42 CFR 409.61(b)).
+      # is benefit_exhausted: past day 100 of the current benefit period
+      # (42 CFR 409.61(b)).
       def phase_for(day_number)
         return "days_1_to_20" if day_number <= DAYS_1_TO_20_LIMIT
         return "days_21_to_100" if day_number <= BENEFIT_PERIOD_DAYS
@@ -214,6 +245,10 @@ module Corvid
 
       def non_utilization_exceeds_stay
         undetermined_day([ "non_utilization_days_exceed_stay" ])
+      end
+
+      def benefit_period_may_have_ended
+        undetermined_day([ "benefit_period_may_have_ended" ])
       end
 
       def determined_benefit_day(day_number)
