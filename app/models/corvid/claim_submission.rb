@@ -285,8 +285,10 @@ module Corvid
       result
     end
 
-    # One save for a clearinghouse status poll. Keys are normalised to
-    # symbols first. Only status, last_checked_at, paid_amount_cents,
+    # One save for a clearinghouse status poll. The receiver must have no
+    # unsaved changes; otherwise this raises ArgumentError and writes
+    # nothing, before any poll attribute is applied. Keys are normalised
+    # to symbols first. Only status, last_checked_at, paid_amount_cents,
     # adjustment_amount_cents, and paid_date are accepted. Status, when
     # present, must be accepted, rejected, denied, or paid. Amounts must
     # be integer cents, zero or greater, or nil. paid_date must be a Date
@@ -297,6 +299,8 @@ module Corvid
     # record status only when the claim was already sent, and a plain
     # save stays on the gate.
     def record_status_poll!(attributes)
+      raise ArgumentError, "claim has unsaved changes" if changed?
+
       save_status_poll!(permitted_status_poll_attributes(attributes))
     end
 
