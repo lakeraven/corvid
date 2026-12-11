@@ -87,9 +87,93 @@ class Corvid::Rcm::AaaRetryPolicyTest < Minitest::Test
   def test_new_rejects_invalid_delays
     assert_raises(ArgumentError) { Corvid::Rcm::AaaRetryPolicy.new(base_delay: -1.0) }
     assert_raises(ArgumentError) { Corvid::Rcm::AaaRetryPolicy.new(max_delay: -1.0) }
+    assert_raises(ArgumentError) { Corvid::Rcm::AaaRetryPolicy.new(base_delay: 0) }
+    assert_raises(ArgumentError) { Corvid::Rcm::AaaRetryPolicy.new(base_delay: 0.0) }
     assert_raises(ArgumentError) do
       Corvid::Rcm::AaaRetryPolicy.new(base_delay: 10.0, max_delay: 5.0)
     end
+  end
+
+  def test_new_rejects_oversized_integers_not_finite_as_float
+    assert_raises(ArgumentError) do
+      Corvid::Rcm::AaaRetryPolicy.new(base_delay: 10**400, max_delay: 10**400)
+    end
+    assert_raises(ArgumentError) do
+      Corvid::Rcm::AaaRetryPolicy.new(max_delay: 10**400)
+    end
+  end
+
+  def test_decide_rejects_invalid_rng_samples
+    invalid_samples = [ -0.1, 1.5, Float::NAN, Float::INFINITY, nil ]
+    invalid_samples.each do |sample|
+      rng = Object.new
+      rng.define_singleton_method(:rand) { |_max = 1.0| sample }
+      p = policy(rng: rng)
+      assert_raises(ArgumentError) { p.decide("42", attempt: 1) }
+    end
+  end
+
+  def test_decide_accepts_rng_sample_zero
+    rng = fixed_rng(0.0)
+    d = policy(rng: rng).decide("42", attempt: 1)
+    assert d.retry?
+    assert_in_delta 0.0, d.delay, 0.001
+  end
+
+  class RecordingRng
+    attr_reader :rand_calls
+
+    def initialize(fraction)
+      @fraction = fraction
+      @rand_calls = []
+    end
+
+    def rand(max = 1.0)
+      @rand_calls << max
+      @fraction
+    end
+  end
+
+  def test_rng_consulted_with_one_point_zero_per_retrying_decide
+    rng = RecordingRng.new(0.25)
+    p = policy(rng: rng, base_delay: 2.0, max_delay: 60.0)
+    d = p.decide("42", attempt: 1)
+
+    assert d.retry?
+    assert_equal [ 1.0 ], rng.rand_calls
+    assert_in_delta 0.25 * 2.0, d.delay, 0.001
+
+    rng.rand_calls.clear
+    p.decide("42", attempt: 2)
+    assert_equal [ 1.0 ], rng.rand_calls
+  end
+
+  def test_decide_delays_stay_within_backoff_span_for_seeded_rng
+    p = Corvid::Rcm::AaaRetryPolicy.new(max_attempts: 10, rng: Random.new(1234))
+    (1..6).each do |attempt|
+      span = [ 1.0 * (2**(attempt - 1)), 60.0 ].min
+      d = p.decide("42", attempt: attempt)
+      assert d.retry?, "attempt #{attempt}"
+      assert_operator d.delay, :>=, 0.0
+      assert_operator d.delay, :<, span, "attempt #{attempt} span #{span}"
+    end
+  end
+
+  def test_classify_strips_only_ascii_whitespace
+    assert_equal :unmapped, policy.classify("42\0").retry_class
+    nbsp = "\u00a042"
+    assert_equal :unmapped, policy.classify(nbsp).retry_class
+    assert_equal :retryable, policy.classify("\t42\n").retry_class
+  end
+
+  def test_classification_nil_retry_class_is_not_mapped
+    begin
+      c = Corvid::Rcm::AaaClassification.new(code: "1", retry_class: nil)
+    rescue ArgumentError
+      return
+    end
+    refute c.mapped?
+    assert c.unmapped?
   end
 
   def test_decide_retryable_with_exponential_full_jitter
