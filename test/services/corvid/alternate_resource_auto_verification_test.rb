@@ -2,6 +2,19 @@
 
 require "test_helper"
 
+CORVID_ARC_SABOTAGE_SAVE = Module.new do
+  define_method(:save!) do |*args, **kwargs, &blk|
+    sabotage_type = Thread.current[:corvid_arc_sabotage_type]
+    if sabotage_type && resource_type == sabotage_type && status_changed?
+      raise ActiveRecord::StatementInvalid, "simulated write failure"
+    end
+
+    super(*args, **kwargs, &blk)
+  end
+end
+
+Corvid::AlternateResourceCheck.prepend(CORVID_ARC_SABOTAGE_SAVE)
+
 class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
   TENANT = "tnt_autoverify"
   FACILITY = "fac_autoverify"
@@ -148,6 +161,69 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
 
       medicare_b = referral.alternate_resource_checks.find_by!(resource_type: "medicare_b")
       assert_equal "not_enrolled", medicare_b.status
+    end
+  end
+
+  test "adapter NotImplementedError for one payer does not stop the others and records not_verified" do
+    with_tenant(TENANT) do
+      referral = create_referral!
+      adapter = recording_adapter(
+        responses: {
+          "medicare_a" => -> { raise NotImplementedError, "not wired" }
+        },
+        default: { eligible: false }
+      )
+      service = Corvid::AlternateResourceAutoVerification.new(adapter: adapter)
+
+      assert_nothing_raised { service.run(referral) }
+
+      assert_equal Corvid::AlternateResourceCheck::AUTO_VERIFY_TYPES.sort,
+        adapter.calls.map(&:last).sort
+
+      medicare_a = referral.alternate_resource_checks.find_by!(resource_type: "medicare_a")
+      assert_equal "not_checked", medicare_a.status
+      assert_equal "not_verified", medicare_a.auto_verification_result
+      assert_nil medicare_a.checked_at
+      assert_not_nil medicare_a.auto_verified_at
+
+      %w[medicare_b medicaid private_insurance].each do |type|
+        check = referral.alternate_resource_checks.find_by!(resource_type: type)
+        assert_equal "not_enrolled", check.status
+        assert_equal "not_enrolled", check.auto_verification_result
+      end
+    end
+  end
+
+  test "a failed answer write still records not_verified and leaves status not_checked" do
+    with_tenant(TENANT) do
+      referral = create_referral!
+      adapter = recording_adapter(
+        responses: {
+          "medicare_a" => { eligible: true, policy_token: "AUTO-W" }
+        },
+        default: { eligible: false }
+      )
+      service = Corvid::AlternateResourceAutoVerification.new(adapter: adapter)
+
+      Thread.current[:corvid_arc_sabotage_type] = "medicare_a"
+      begin
+        assert_nothing_raised { service.run(referral) }
+
+        medicare_a = referral.alternate_resource_checks.find_by!(resource_type: "medicare_a")
+        assert_equal "not_checked", medicare_a.status
+        assert_nil medicare_a.checked_at
+        refute_equal "AUTO-W", medicare_a.policy_token
+        assert_equal "not_verified", medicare_a.auto_verification_result
+        assert_not_nil medicare_a.auto_verified_at
+
+        %w[medicare_b medicaid private_insurance].each do |type|
+          check = referral.alternate_resource_checks.find_by!(resource_type: type)
+          assert_equal "not_enrolled", check.status
+          assert_equal "not_enrolled", check.auto_verification_result
+        end
+      ensure
+        Thread.current[:corvid_arc_sabotage_type] = nil
+      end
     end
   end
 
