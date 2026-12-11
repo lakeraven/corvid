@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "pathname"
 require "test_helper"
 
 class Corvid::PiksTest < ActiveSupport::TestCase
@@ -41,7 +42,7 @@ class Corvid::PiksTest < ActiveSupport::TestCase
 
   test "CLASSIFICATION_PATH points at the shipped YAML file" do
     assert_equal EXPECTED_CLASSIFICATION_PATH, Corvid::Piks::CLASSIFICATION_PATH
-    assert_predicate Corvid::Piks::CLASSIFICATION_PATH, :absolute?
+    assert Pathname.new(Corvid::Piks::CLASSIFICATION_PATH).absolute?
   end
 
   test "UnclassifiedFileError is a StandardError subclass" do
@@ -133,8 +134,8 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   test "verify_access returns empty array when every declared file is classified" do
     piks = synthetic_piks
     map = {
-      "synthetic_find" => [1001, 2001],
-      synthetic_search: [3001]
+      "synthetic_find" => [ 1001, 2001 ],
+      synthetic_search: [ 3001 ]
     }
     assert_equal [], piks.verify_access(map)
   end
@@ -142,8 +143,8 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   test "verify_access returns one error per unclassified file access" do
     piks = synthetic_piks
     errors = piks.verify_access(
-      "synthetic_lookup" => [1001, UNCLASSIFIED_FILE],
-      synthetic_other: [UNCLASSIFIED_FILE]
+      "synthetic_lookup" => [ 1001, UNCLASSIFIED_FILE ],
+      synthetic_other: [ UNCLASSIFIED_FILE ]
     )
     assert_equal 2, errors.size
     errors.each { |msg| assert_match(/could not be determined/i, msg) }
@@ -185,7 +186,7 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     piks = synthetic_piks
     assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.verify_access!(nil) }
 
-    dirty = { synthetic_bad: [UNCLASSIFIED_FILE] }
+    dirty = { synthetic_bad: [ UNCLASSIFIED_FILE ] }
     err = assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.verify_access!(dirty) }
     assert_match(/could not be determined/i, err.message)
     assert_includes err.message, UNCLASSIFIED_FILE.to_s
@@ -194,7 +195,7 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   test "verify_access! returns without raising on a clean map" do
     piks = synthetic_piks
     assert_nothing_raised do
-      piks.verify_access!("synthetic_clean" => [1001, 2001])
+      piks.verify_access!("synthetic_clean" => [ 1001, 2001 ])
     end
   end
 
@@ -269,9 +270,12 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   test "every in-repo adapter with declared fileman_file_access passes PIKS verification" do
     load_in_repo_adapters!
 
+    visited = []
     Corvid::Adapters.constants.sort.each do |name|
       const = Corvid::Adapters.const_get(name)
       next unless const.is_a?(Class) && const < Corvid::Adapters::Base
+
+      visited << const
 
       access = const.fileman_file_access
       next if access.nil?
@@ -280,12 +284,15 @@ class Corvid::PiksTest < ActiveSupport::TestCase
       assert_equal [], errors,
                    "#{const} declares FileMan access but PIKS verification failed: #{errors.inspect}"
     end
+
+    assert_includes visited, Corvid::Adapters::MockAdapter
+    assert_includes visited, Corvid::Adapters::FhirAdapter
   end
 
   test "synthetic adapter subclass with an unclassified file fails PIKS verification" do
     stub = Class.new(Corvid::Adapters::Base) do
       def self.fileman_file_access
-        { synthetic_operation: [UNCLASSIFIED_FILE] }
+        { synthetic_operation: [ UNCLASSIFIED_FILE ] }
       end
     end
 
