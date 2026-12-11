@@ -6,6 +6,8 @@ require "test_helper"
 # or record provenance after bypass writes, aborted saves, or dup copies.
 module Corvid
   class PrcReferralPublicationMarkHygieneTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     self.use_transactional_tests = false
 
     TENANT = "tnt_pub_hygiene_668"
@@ -34,7 +36,7 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -48,7 +50,7 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -71,7 +73,7 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -90,7 +92,7 @@ module Corvid
           referral.instance_variable_set(:@probe_abort, false)
 
           assert_equal "committee_review", PrcReferral.find(referral.id).status
-          assert_no_publication!
+          assert_no_publication!(referral)
         ensure
           PrcReferral.skip_callback(:save, :before, :host_abort)
         end
@@ -108,7 +110,7 @@ module Corvid
         copy.save!
         @created_referral_ids << copy.id
 
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -123,7 +125,7 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -138,7 +140,7 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
-        assert_no_publication!
+        assert_no_publication!(referral)
       end
     end
 
@@ -165,11 +167,14 @@ module Corvid
       @ehr_updates.select { |(_, params)| params[:chs_approval_status] == "A" }
     end
 
-    def assert_no_publication!
+    def assert_no_publication!(referral)
+      perform_enqueued_jobs
       assert_empty authorized_ehr_syncs,
         "expected no authorized EHR sync, got #{@ehr_updates.inspect}"
       assert_empty @provenance_target_ids,
         "expected no provenance, got #{@provenance_target_ids.inspect}"
+      assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id),
+        "expected no ReferralStatusSync row for referral #{referral.id}"
     end
 
     def delete_created_fixture_rows!

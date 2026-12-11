@@ -7,6 +7,8 @@ require "test_helper"
 # write into syncing to the EHR.
 module Corvid
   class PrcReferralStalePublicationMarkTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     TENANT = "tnt_stale_mark"
     FACILITY = "fac_stale_mark"
     PATIENT = "pt_test_668"
@@ -28,6 +30,8 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
+        perform_enqueued_jobs
+        assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
         assert_empty authorized_ehr_syncs(ehr_updates),
           "direct status write after discarded event must not sync, got #{ehr_updates.inspect}"
         assert_empty provenance_activities,
@@ -48,6 +52,8 @@ module Corvid
         referral.update!(status: "authorized")
 
         assert_equal "authorized", referral.reload.status
+        perform_enqueued_jobs
+        assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
         assert_empty authorized_ehr_syncs(ehr_updates),
           "direct status write after restore_attributes must not sync, got #{ehr_updates.inspect}"
         assert_empty provenance_activities,

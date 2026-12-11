@@ -267,6 +267,134 @@ module Corvid
       assert_empty @adapter_calls
     end
 
+    [ 1, "true", { ok: true }, :ok, nil ].each do |unconfirmed_result|
+      test "adapter result #{unconfirmed_result.inspect} leaves row pending with UnconfirmedResult and one retry" do
+        referral = with_tenant(TENANT) { build_authorized_referral! }
+        sync = with_tenant(TENANT) do
+          create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+        end
+        adapter_calls = @adapter_calls
+        result_value = unconfirmed_result
+
+        Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+          adapter_calls << { identifier: identifier, params: params.dup }
+          result_value
+        end
+
+        assert_enqueued_jobs(1, only: ReferralStatusSyncJob) do
+          perform_sync_job!(sync)
+        end
+
+        with_tenant(TENANT) do
+          sync.reload
+          assert_equal "pending", sync.state
+          assert_equal 1, sync.attempts
+          assert_equal "Corvid::ReferralStatusSyncJob::UnconfirmedResult", sync.last_error_class
+        end
+      end
+    end
+
+    test "retry_wait schedules 30s 2m 8m 32m for attempts one through four" do
+      assert_equal 30.seconds, ReferralStatusSyncJob.retry_wait(1)
+      assert_equal 2.minutes, ReferralStatusSyncJob.retry_wait(2)
+      assert_equal 8.minutes, ReferralStatusSyncJob.retry_wait(3)
+      assert_equal 32.minutes, ReferralStatusSyncJob.retry_wait(4)
+    end
+
+    test "after transient failure retry is scheduled at current time plus retry_wait for attempts one" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        raise AdapterError::Transient, "transient once"
+      end
+
+      freeze_time do
+        perform_sync_job!(sync)
+
+        retry_job = enqueued_jobs.find { |job| job[:job] == ReferralStatusSyncJob }
+        assert retry_job, "expected one ReferralStatusSyncJob retry enqueued"
+        assert_equal (Time.current + 30.seconds).to_i, retry_job[:at].to_i
+      end
+    end
+
+    test "wrong tenant argument performs no adapter call and leaves row unchanged" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+
+      ReferralStatusSyncJob.perform_now(sync.id, OTHER_TENANT)
+
+      assert_empty @adapter_calls
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "pending", sync.state
+        assert_equal 0, sync.attempts
+      end
+    end
+
+    test "referral not visible under sync tenant dead-letters with ReferralNotFound and no adapter call" do
+      referral = with_tenant(OTHER_TENANT) { build_terminal_referral_under!(OTHER_TENANT) }
+      sync = with_tenant(TENANT) do
+        row = ReferralStatusSync.new(
+          tenant_identifier: TENANT,
+          facility_identifier: FACILITY,
+          prc_referral_id: referral.id,
+          referral_identifier: referral.referral_identifier,
+          target_status: "authorized",
+          chs_approval_status: "A",
+          idempotency_key: "prc_referral:#{referral.id}:chs_status:authorized",
+          state: "pending"
+        )
+        row.save!(validate: false)
+        row
+      end
+
+      assert_nothing_raised do
+        perform_sync_job!(sync)
+      end
+
+      assert_empty @adapter_calls
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_equal "Corvid::ReferralStatusSyncJob::ReferralNotFound", sync.last_error_class
+      end
+    end
+
+    test "retry_job failure leaves row pending records error class and logs retry_enqueue_failed without message" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+      secret = "sensitive enqueue failure detail"
+      logged = []
+      job = ReferralStatusSyncJob.new(sync.id, TENANT)
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        raise AdapterError::Transient, secret
+      end
+
+      Rails.logger.stub(:warn, ->(msg) { logged << msg }) do
+        assert_nothing_raised do
+          job.stub(:retry_job, ->(*) { raise NotImplementedError, secret }) { job.perform_now }
+        end
+      end
+
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "pending", sync.state
+        assert_equal 1, sync.attempts
+        assert_equal "Corvid::AdapterError::Transient", sync.last_error_class
+      end
+      warn_line = logged.find { |msg| msg.to_s.include?("retry_enqueue_failed") }
+      assert warn_line, "expected warn log with retry_enqueue_failed, got #{logged.inspect}"
+      refute_includes warn_line.to_s, secret
+    end
+
     test "logs on transient failure do not include exception message" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
       sync = with_tenant(TENANT) do
@@ -328,22 +456,28 @@ module Corvid
       build_terminal_referral!("authorized")
     end
 
-    def build_terminal_referral!(status)
-      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+    def build_terminal_referral_under!(tenant_identifier, status = "authorized")
+      patient = "pt_sync_job_#{SecureRandom.hex(2)}"
+      kase = Case.create!(patient_identifier: patient, facility_identifier: FACILITY)
       referral = PrcReferral.create!(
         case: kase,
         referral_identifier: "rf_sync_job_#{SecureRandom.hex(4)}",
         facility_identifier: FACILITY,
-        tenant_identifier: TENANT,
+        tenant_identifier: tenant_identifier,
         status: status
       )
       Corvid.adapter.add_referral(
         referral.referral_identifier,
-        patient_identifier: PATIENT,
+        patient_identifier: patient,
         status: "pending",
         chs_approval_status: "P",
         estimated_cost: 1_000
       )
+      referral
+    end
+
+    def build_terminal_referral!(status)
+      referral = build_terminal_referral_under!(TENANT, status)
       referral
     end
   end

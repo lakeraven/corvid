@@ -146,6 +146,39 @@ module Corvid
       end
     end
 
+    test "duplicate enqueue_referral_status_sync after authorize leaves one row drains to one adapter call" do
+      referral = with_tenant(TENANT) { referral_ready_to_authorize! }
+
+      with_tenant(TENANT) { assert referral.authorize! }
+
+      key = with_tenant(TENANT) do
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal 1, ReferralStatusSync.where(idempotency_key: sync.idempotency_key).count
+        sync.idempotency_key
+      end
+
+      assert_enqueued_jobs 1, only: ReferralStatusSyncJob do
+        with_tenant(TENANT) { referral.send(:enqueue_referral_status_sync, "authorized") }
+      end
+
+      with_tenant(TENANT) do
+        assert_equal 1, ReferralStatusSync.where(idempotency_key: key).count
+      end
+
+      assert_equal 2, enqueued_jobs.count { |job| job[:job] == ReferralStatusSyncJob }
+
+      perform_enqueued_jobs only: ReferralStatusSyncJob
+      while enqueued_jobs.any? { |job| job[:job] == ReferralStatusSyncJob }
+        perform_enqueued_jobs only: ReferralStatusSyncJob
+      end
+
+      assert_equal 1, @adapter_calls.size
+      with_tenant(TENANT) do
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "synced", sync.state
+      end
+    end
+
     test "enqueue failure still commits transition and leaves pending row" do
       referral = with_tenant(TENANT) { referral_in_eligibility_review! }
 
