@@ -95,4 +95,37 @@ class Corvid::ClaimSubmissionRecordStatusPollLockTest < ActiveSupport::TestCase
       refute_empty locked, "expected FOR UPDATE on corvid_claim_submissions, got: #{sql.join('; ')}"
     end
   end
+
+  test "record_status_poll! locks and updates corvid_claim_submissions inside one database transaction" do
+    with_tenant(TENANT) do
+      claim = Corvid::ClaimSubmission.create!(
+        tenant_identifier: TENANT,
+        facility_identifier: FACILITY,
+        patient_identifier: "pt_lock_txn",
+        claim_type: "professional",
+        status: "accepted",
+        claim_identifier: "CLM-POLL-LOCK-TXN",
+        billed_amount_cents: 50_000,
+        submitted_at: 2.days.ago
+      )
+
+      sql = []
+      ActiveSupport::Notifications.subscribed(->(*, payload) { sql << payload[:sql] }, "sql.active_record") do
+        claim.record_status_poll!(status: "accepted", last_checked_at: Time.zone.parse("2025-08-02 16:00:00 UTC"))
+      end
+
+      begin_idx = sql.index { |statement| statement.match?(/\ABEGIN\b/i) }
+      for_update_idx = sql.index { |statement| statement.match?(/FOR\s+UPDATE/i) && statement.match?(/corvid_claim_submissions/i) }
+      update_idx = sql.index { |statement| statement.match?(/\AUPDATE\b/i) && statement.match?(/corvid_claim_submissions/i) }
+      commit_idx = sql.rindex { |statement| statement.match?(/\ACOMMIT\b/i) }
+
+      refute_nil begin_idx, "expected BEGIN in SQL trace: #{sql.join('; ')}"
+      refute_nil for_update_idx, "expected FOR UPDATE on corvid_claim_submissions"
+      refute_nil update_idx, "expected UPDATE on corvid_claim_submissions"
+      refute_nil commit_idx, "expected COMMIT in SQL trace"
+      assert_operator begin_idx, :<, for_update_idx
+      assert_operator for_update_idx, :<, update_idx
+      assert_operator update_idx, :<, commit_idx
+    end
+  end
 end

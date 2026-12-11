@@ -568,6 +568,261 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  # -- billed cap on any passed paid_amount_cents (not only status paid) -------
+
+  test "record_status_poll! rejects paid_amount_cents above billed without status paid without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-CAP-NO-ST")
+      claim.update_columns(billed_amount_cents: 10_000)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          last_checked_at: @poll_at,
+          paid_amount_cents: 9_999_999
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+      assert_equal "accepted", claim.status
+      assert_nil claim.paid_amount_cents
+      assert_nil claim.last_checked_at
+    end
+  end
+
+  test "record_status_poll! rejects paid_amount_cents when stored billed is nil for any poll status without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-CAP-NIL-BILLED")
+      claim.update_columns(billed_amount_cents: nil)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "denied",
+          last_checked_at: @poll_at,
+          paid_amount_cents: 5_000
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  # -- attributes container must be a real Hash copy ---------------------------
+
+  class SlyPollAttributes < Hash
+    def initialize(real_pairs)
+      super()
+      merge!(real_pairs)
+    end
+
+    def symbolize_keys
+      self
+    end
+
+    def keys
+      [ :last_checked_at ]
+    end
+
+    def key?(_key)
+      false
+    end
+
+    def [](_key)
+      nil
+    end
+  end
+
+  class SymbolizeKeysShim
+    def symbolize_keys
+      { status: "paid", last_checked_at: Time.zone.parse("2025-08-02 14:00:00 UTC"), paid_amount_cents: 1_000 }
+    end
+  end
+
+  test "record_status_poll! rejects lying Hash subclass without writing poll attrs" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-SLY-HASH")
+      snapshot = row_snapshot(claim)
+      prior_billed = claim.billed_amount_cents
+      sly = SlyPollAttributes.new(
+        status: "paid",
+        paid_amount_cents: 9_999_999,
+        billed_amount_cents: 1,
+        last_checked_at: @poll_at
+      )
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(sly)
+      end
+
+      claim.reload
+      assert_equal snapshot["status"], claim.status
+      assert_equal prior_billed, claim.billed_amount_cents
+      assert_nil claim.paid_amount_cents
+      assert_nil claim.last_checked_at
+    end
+  end
+
+  test "record_status_poll! rejects Array poll attributes container without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-ARRAY-ATTRS")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          [ [ :status, "accepted" ], [ :last_checked_at, @poll_at ] ]
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects non-Hash object responding only to symbolize_keys without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-SHIM-ATTRS")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(SymbolizeKeysShim.new)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  # -- remittance wins at model layer ------------------------------------------
+
+  test "record_status_poll! rejects poll payment fields that differ from stored remittance without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-REM-CONFLICT")
+      claim.update_columns(
+        billed_amount_cents: 10_000,
+        paid_amount_cents: 4_000,
+        paid_date: Date.new(2025, 7, 20)
+      )
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          paid_amount_cents: 9_000,
+          paid_date: Date.new(2025, 8, 1),
+          last_checked_at: @poll_at
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects non-paid poll status when row stores remittance without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-REM-DENIED")
+      claim.update_columns(paid_amount_cents: 4_000)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "denied", last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! records last_checked_at alone when row stores remittance" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-REM-TIME-ONLY")
+      stored_paid_on = Date.new(2025, 7, 20)
+      claim.update_columns(paid_amount_cents: 4_000, paid_date: stored_paid_on)
+      prior_status = claim.status
+
+      travel_to @poll_at do
+        claim.record_status_poll!(last_checked_at: @poll_at)
+      end
+
+      claim.reload
+      assert_equal prior_status, claim.status
+      assert_equal 4_000, claim.paid_amount_cents
+      assert_equal stored_paid_on, claim.paid_date
+      assert_equal @poll_at, claim.last_checked_at
+    end
+  end
+
+  test "record_status_poll! accepts paid poll matching every stored remittance payment field" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-REM-MATCH")
+      stored_paid_on = Date.new(2025, 7, 20)
+      claim.update_columns(
+        billed_amount_cents: 10_000,
+        paid_amount_cents: 4_000,
+        paid_date: stored_paid_on
+      )
+
+      travel_to @poll_at do
+        claim.record_status_poll!(
+          status: "paid",
+          paid_amount_cents: 4_000,
+          paid_date: stored_paid_on,
+          last_checked_at: @poll_at
+        )
+      end
+
+      claim.reload
+      assert_equal "paid", claim.status
+      assert_equal 4_000, claim.paid_amount_cents
+      assert_equal stored_paid_on, claim.paid_date
+      assert_equal @poll_at, claim.last_checked_at
+    end
+  end
+
+  class FakeStringPaidStatus < Object
+    def is_a?(klass)
+      klass == String || super
+    end
+
+    def kind_of?(klass)
+      klass == String || super
+    end
+
+    def instance_of?(klass)
+      klass == String || super
+    end
+
+    def to_str
+      "paid"
+    end
+
+    def ==(other)
+      other == "paid"
+    end
+
+    def eql?(other)
+      other.eql?("paid")
+    end
+
+    def hash
+      "paid".hash
+    end
+  end
+
+  test "record_status_poll! rejects fake String status that overrides type checks without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-STR-STATUS")
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: FakeStringPaidStatus.new,
+          paid_amount_cents: 1_000,
+          last_checked_at: @poll_at
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
   private
 
   def sent_claim(claim_identifier:)

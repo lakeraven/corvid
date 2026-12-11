@@ -626,6 +626,161 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "check returns needs_review when record_status_poll! raises after valid paid amount passes billed gate" do
+    @adapter.register_claim("CLM-WRT-DB-ONE", status: "paid", paid_amount_cents: 12_000)
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-DB-ONE", status: "accepted"
+      )
+      prior_status = claim.status
+      prior_paid = claim.paid_amount_cents
+      prior_checked = claim.last_checked_at
+      service = service_for(TENANT_A)
+
+      outcome = with_failing_record_status_poll! do
+        service.check(claim)
+      end
+
+      assert_equal :needs_review, outcome.kind
+      claim.reload
+      assert_equal prior_status, claim.status
+      assert_same_value prior_paid, claim.paid_amount_cents
+      assert_same_value prior_checked, claim.last_checked_at
+      refute_nil billing_txn_for(claim, status: "failed")
+      assert_nil billing_txn_for(claim, status: "completed")
+    end
+  end
+
+  test "check_all returns all outcomes when second claim record_status_poll! raises with valid paid amount" do
+    @adapter.register_claim("CLM-WRT-DB-B1", status: "accepted")
+    @adapter.register_claim("CLM-WRT-DB-B2", status: "paid", paid_amount_cents: 12_000)
+    @adapter.register_claim("CLM-WRT-DB-B3", status: "accepted")
+    with_tenant(TENANT_A) do
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-DB-B1", status: "submitted",
+        last_checked_at: nil
+      )
+      failing = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-DB-B2", status: "accepted",
+        last_checked_at: nil
+      )
+      build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-WRT-DB-B3", status: "submitted",
+        last_checked_at: nil
+      )
+      prior_status = failing.status
+      prior_paid = failing.paid_amount_cents
+      service = service_for(TENANT_A)
+
+      outcomes = with_failing_record_status_poll!(fail_reference: "CLM-WRT-DB-B2") do
+        service.check_all(max_age: 1.hour)
+      end
+
+      assert_equal 3, outcomes.size
+      by_id = outcomes.index_by { |o| o.claim.claim_identifier }
+      assert_equal :updated, by_id["CLM-WRT-DB-B1"].kind
+      assert_equal :needs_review, by_id["CLM-WRT-DB-B2"].kind
+      assert_equal :updated, by_id["CLM-WRT-DB-B3"].kind
+      failing.reload
+      assert_equal prior_status, failing.status
+      assert_same_value prior_paid, failing.paid_amount_cents
+      refute_nil billing_txn_for(failing, status: "failed")
+    end
+  end
+
+  test "check issues service and model row locks on paid report" do
+    @adapter.register_claim(
+      "CLM-PIN-LOCK-PAID",
+      status: "paid",
+      paid_amount_cents: 12_000,
+      paid_date: Date.new(2025, 7, 11)
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PIN-LOCK-PAID", status: "accepted"
+      )
+      service = service_for(TENANT_A)
+
+      sql = capture_sql { service.check(claim) }
+
+      for_update_on_claims = sql.select do |statement|
+        statement.match?(/FOR\s+UPDATE/i) && statement.match?(/corvid_claim_submissions/i)
+      end
+      assert_operator for_update_on_claims.size, :>=, 2,
+        "expected at least two FOR UPDATE selects on corvid_claim_submissions, got: #{for_update_on_claims.join('; ')}"
+    end
+  end
+
+  test "paid poll filling omitted remittance fields on partial paid remittance is remittance_kept" do
+    stored_paid_on = Date.new(2025, 7, 20)
+    @adapter.register_claim(
+      "CLM-PART-REM-1",
+      status: "paid",
+      paid_amount_cents: 3_000,
+      adjustment_amount_cents: 700,
+      paid_date: stored_paid_on
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PART-REM-1", status: "accepted",
+        billed_amount_cents: 10_000
+      )
+      claim.update_columns(paid_amount_cents: 3_000)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :remittance_kept, outcome.kind
+        assert_equal REMITTANCE_KEPT_MESSAGE, outcome.error
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_equal 3_000, claim.paid_amount_cents
+        assert_nil claim.adjustment_amount_cents
+        assert_nil claim.paid_date
+        assert_equal POLL_AT, claim.last_checked_at
+        txn = billing_txn_for(claim, status: "completed")
+        assert_equal REMITTANCE_KEPT_MESSAGE, txn.error_message
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
+    end
+  end
+
+  test "paid poll reporting paid cents when only adjustment remittance is stored is remittance_kept" do
+    @adapter.register_claim(
+      "CLM-PART-REM-2",
+      status: "paid",
+      paid_amount_cents: 3_000,
+      adjustment_amount_cents: 500
+    )
+    with_tenant(TENANT_A) do
+      claim = build_claim(
+        tenant: TENANT_A, facility: FACILITY_A,
+        claim_identifier: "CLM-PART-REM-2", status: "accepted"
+      )
+      claim.update_columns(adjustment_amount_cents: 500)
+      service = service_for(TENANT_A)
+
+      travel_to POLL_AT do
+        outcome = service.check(claim)
+
+        assert_equal :remittance_kept, outcome.kind
+        claim.reload
+        assert_equal "accepted", claim.status
+        assert_nil claim.paid_amount_cents
+        assert_equal 500, claim.adjustment_amount_cents
+        assert_equal POLL_AT, claim.last_checked_at
+        assert_nil billing_txn_for(claim, status: "failed")
+      end
+    end
+  end
+
   test "check_all returns all outcomes when second claim write raises" do
     @adapter.register_claim("CLM-WRT-B1", status: "accepted")
     @adapter.register_claim("CLM-WRT-B2", status: "paid", paid_amount_cents: 2**63)
@@ -1751,6 +1906,22 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
     yield
   ensure
     Thread.current[:corvid_claim_reload_fail_id] = nil
+  end
+
+  def with_failing_record_status_poll!(fail_reference: nil)
+    klass = Corvid::ClaimSubmission
+    original = klass.instance_method(:record_status_poll!)
+    klass.define_method(:record_status_poll!) do |attributes|
+      ref = claim_identifier
+      if fail_reference.nil? || ref == fail_reference
+        raise ActiveRecord::StatementInvalid, "PG::SyntheticFailure: synthetic record_status_poll!"
+      end
+
+      original.bind_call(self, attributes)
+    end
+    yield
+  ensure
+    klass.define_method(:record_status_poll!, original)
   end
 
   def with_failing_completed_audit_log(claim_identifier:)
