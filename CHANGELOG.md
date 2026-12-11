@@ -27,15 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
-- PRC policy parameters (#93, first slice). `Corvid.configuration.prc_policy_parameters`
-  makes the emergency notification window (default 72 hours) configurable.
-  The assigned hash must include every parameter. Unknown keys are rejected,
-  and `notification_window_hours` must be an Integer from 24 to 720 and a
-  whole number of days. An invalid value is not replaced with the default:
-  the reader raises `Corvid::Configuration::InvalidPolicyParameters` until a
-  later valid assignment or `Corvid.reset_configuration!`, and prior
-  authorization `check` raises that error for every request. See
-  `docs/prc_policy_parameters.md`.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
