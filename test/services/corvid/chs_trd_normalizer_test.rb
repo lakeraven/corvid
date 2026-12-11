@@ -259,9 +259,9 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     csv = <<~CSV
       document_number,vendor_name,procedure_code,service_date,paid_amount
       1234567,ACME,99213,2024-06-15,100.00
-      GRAND TOTAL,,,,,1234.56
-      subtotal,,,,,99.00
-      TOTAL,,,,,50.00
+      GRAND TOTAL,,,,1234.56
+      subtotal,,,,99.00
+      TOTAL,,,,50.00
     CSV
     result = Corvid::ChsTrdNormalizer.normalize(csv)
     assert_equal 1, result[:rows].size
@@ -336,7 +336,7 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     cases.each do |amount, expected_cents|
       csv = <<~CSV
         document_number,vendor_name,procedure_code,service_date,paid_amount
-        1234567,ACME,99213,2024-06-15,#{amount}
+        1234567,ACME,99213,2024-06-15,"#{amount}"
       CSV
       result = Corvid::ChsTrdNormalizer.normalize(csv)
       assert_empty result[:rejects], "expected no reject for paid_amount #{amount.inspect}"
@@ -352,7 +352,7 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     invalid.each do |amount|
       csv = <<~CSV
         document_number,vendor_name,procedure_code,service_date,paid_amount
-        1234567,ACME,99213,2024-06-15,#{amount}
+        1234567,ACME,99213,2024-06-15,"#{amount}"
       CSV
       result = Corvid::ChsTrdNormalizer.normalize(csv)
       assert_empty result[:rows], "expected reject for #{amount.inspect}"
@@ -428,7 +428,7 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
       \fCHS DOCUMENT TRANSACTION REPORT   PAGE 2
       Press RETURN to continue
       document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
-      9001003,10003,ZEPHYR TEST HOSPITAL,J1885,2024-06-17,$1,234.56
+      9001003,10003,ZEPHYR TEST HOSPITAL,J1885,2024-06-17,"$1,234.56"
       9001004,,BETA SYNTHETIC LAB,g0008,2024-06-18,99.00
       SUBTOTAL,,,,,1764.06
 
