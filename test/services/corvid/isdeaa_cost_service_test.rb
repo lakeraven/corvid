@@ -140,6 +140,54 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
     assert_rejects_non_string_tenant(:record_entry!, **entry_kwargs, tenant: [ TENANT ])
   end
 
+  test "record_entry! raises ArgumentError for a tenant string with surrounding whitespace" do
+    assert_raises(ArgumentError) do
+      record_entry!(**record_entry_kwargs, tenant: "#{TENANT} ")
+    end
+  end
+
+  test "record_entry! with padded tenant runs no isdeaa cost query" do
+    sql = capture_sql do
+      assert_raises(ArgumentError) do
+        record_entry!(**record_entry_kwargs, tenant: " #{TENANT} ")
+      end
+    end
+    refute sql.any? { |statement| statement.include?("corvid_isdeaa_cost_entries") }
+  end
+
+  # -- record_entry! keyword contract ---------------------------------------
+
+  test "record_entry! rejects unknown keywords and writes no row" do
+    start_count = Corvid::IsdeaaCostEntry.unscoped.count
+    {
+      id: 1,
+      created_at: Time.current,
+      updated_at: Time.current,
+      tenant_identifier: OTHER_TENANT
+    }.each do |forbidden, value|
+      assert_raises(ArgumentError) do
+        record_entry!(tenant: TENANT, **record_entry_kwargs, forbidden => value)
+      end
+      assert_equal start_count, Corvid::IsdeaaCostEntry.unscoped.count
+    end
+  end
+
+  test "record_entry! requires amount_cents as an explicit keyword" do
+    start_count = Corvid::IsdeaaCostEntry.unscoped.count
+    assert_raises(ArgumentError) do
+      record_entry!(
+        tenant: TENANT,
+        cost_type: "csc",
+        program_identifier: PRG_A,
+        period_start: JAN_START,
+        period_end: JAN_END,
+        source_note: "n",
+        recorded_by_identifier: STAFF
+      )
+    end
+    assert_equal start_count, Corvid::IsdeaaCostEntry.unscoped.count
+  end
+
   # -- tenant guards (period_summary) -----------------------------------------
 
   test "period_summary raises MissingTenantContextError for nil tenant" do
@@ -179,6 +227,21 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
     assert_rejects_non_string_tenant(:period_summary, **period_kwargs, tenant: [ TENANT ])
   end
 
+  test "period_summary raises ArgumentError for a tenant string with surrounding whitespace" do
+    assert_raises(ArgumentError) do
+      period_summary(tenant: "#{TENANT} ", period_start: SUMMARY_START, period_end: SUMMARY_END)
+    end
+  end
+
+  test "period_summary with padded tenant runs no isdeaa cost query" do
+    sql = capture_sql do
+      assert_raises(ArgumentError) do
+        period_summary(tenant: " #{TENANT} ", period_start: SUMMARY_START, period_end: SUMMARY_END)
+      end
+    end
+    refute sql.any? { |statement| statement.include?("corvid_isdeaa_cost_entries") }
+  end
+
   test "period_summary allows matching ambient tenant" do
     Corvid::TenantContext.current_tenant_identifier = TENANT
     assert_nothing_raised do
@@ -200,6 +263,7 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
       assert_includes %w[missing complete incomplete], section[:status]
       assert_kind_of Integer, section[:entry_count]
       assert_kind_of Integer, section[:missing_amount_count]
+      assert_kind_of Integer, section[:excluded_straddling_count]
       assert section.key?(:total_cents)
       assert section[:groups].is_a?(Array)
     end
@@ -217,6 +281,9 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
       assert_equal [], section[:groups]
     end
     assert_equal 0, result[:excluded_straddling_count]
+    %i[csc lease_105l].each do |type|
+      assert_equal 0, result.fetch(type)[:excluded_straddling_count]
+    end
   end
 
   # -- scoping and period inclusion -------------------------------------------
@@ -276,6 +343,38 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
     result = period_summary(tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
     assert_equal 1, result[:excluded_straddling_count]
     assert_equal "missing", result.fetch(:lease_105l)[:status]
+  end
+
+  test "a csc straddler increments only the csc section excluded_straddling_count" do
+    record_entry!(
+      tenant: TENANT, cost_type: "csc", program_identifier: PRG_B,
+      period_start: Date.new(2025, 12, 15), period_end: Date.new(2026, 1, 15),
+      amount_cents: 40, source_note: "csc straddle", recorded_by_identifier: STAFF
+    )
+
+    result = period_summary(tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
+    assert_equal 1, result[:excluded_straddling_count]
+    assert_equal 1, result.fetch(:csc)[:excluded_straddling_count]
+    assert_equal 0, result.fetch(:lease_105l)[:excluded_straddling_count]
+    assert_equal result.fetch(:csc)[:excluded_straddling_count] +
+      result.fetch(:lease_105l)[:excluded_straddling_count],
+      result[:excluded_straddling_count]
+  end
+
+  test "a lease straddler increments only the lease section excluded_straddling_count" do
+    record_entry!(
+      tenant: TENANT, cost_type: "lease_105l", facility_identifier: FAC_B,
+      period_start: Date.new(2026, 3, 20), period_end: Date.new(2026, 4, 10),
+      amount_cents: 60, source_note: "lease straddle", recorded_by_identifier: STAFF
+    )
+
+    result = period_summary(tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
+    assert_equal 1, result[:excluded_straddling_count]
+    assert_equal 0, result.fetch(:csc)[:excluded_straddling_count]
+    assert_equal 1, result.fetch(:lease_105l)[:excluded_straddling_count]
+    assert_equal result.fetch(:csc)[:excluded_straddling_count] +
+      result.fetch(:lease_105l)[:excluded_straddling_count],
+      result[:excluded_straddling_count]
   end
 
   # -- superseded entries -----------------------------------------------------
@@ -384,6 +483,47 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
     assert groups.any? { |g| g[:facility_identifier] == FAC_A && g[:program_identifier] == PRG_A }
   end
 
+  test "csc groups strip-surrounding-whitespace program identifiers into one bucket" do
+    record_entry!(
+      tenant: TENANT, cost_type: "csc", program_identifier: PRG_A,
+      period_start: JAN_START, period_end: JAN_END, amount_cents: 11,
+      source_note: "trim a", recorded_by_identifier: STAFF
+    )
+    record_entry!(
+      tenant: TENANT, cost_type: "csc", program_identifier: " #{PRG_A} ",
+      period_start: Date.new(2026, 2, 1), period_end: Date.new(2026, 2, 28), amount_cents: 12,
+      source_note: "trim b", recorded_by_identifier: STAFF
+    )
+
+    groups = period_summary(tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
+                 .fetch(:csc)[:groups]
+    prg_groups = groups.select { |g| g[:program_identifier] == PRG_A }
+    assert_equal 1, prg_groups.size
+    assert_equal 23, prg_groups.first[:total_cents]
+    assert_equal 2, prg_groups.first[:entry_count]
+  end
+
+  test "csc groups nil and blank facility identifiers into one bucket" do
+    record_entry!(
+      tenant: TENANT, cost_type: "csc", program_identifier: PRG_B, facility_identifier: nil,
+      period_start: JAN_START, period_end: JAN_END, amount_cents: 15,
+      source_note: "nil facility", recorded_by_identifier: STAFF
+    )
+    record_entry!(
+      tenant: TENANT, cost_type: "csc", program_identifier: PRG_B, facility_identifier: "",
+      period_start: Date.new(2026, 2, 1), period_end: Date.new(2026, 2, 28), amount_cents: 16,
+      source_note: "blank facility", recorded_by_identifier: STAFF
+    )
+
+    groups = period_summary(tenant: TENANT, period_start: SUMMARY_START, period_end: SUMMARY_END)
+                 .fetch(:csc)[:groups]
+    fac_groups = groups.select { |g| g[:program_identifier] == PRG_B }
+    assert_equal 1, fac_groups.size
+    assert_nil fac_groups.first[:facility_identifier]
+    assert_equal 31, fac_groups.first[:total_cents]
+    assert_equal 2, fac_groups.first[:entry_count]
+  end
+
   # -- invalid summary periods ------------------------------------------------
 
   test "period_summary raises ArgumentError for invalid period dates" do
@@ -432,6 +572,18 @@ class Corvid::IsdeaaCostServiceTest < ActiveSupport::TestCase
   end
 
   private
+
+  def record_entry_kwargs
+    {
+      cost_type: "csc",
+      program_identifier: PRG_A,
+      period_start: JAN_START,
+      period_end: JAN_END,
+      amount_cents: 1,
+      source_note: "n",
+      recorded_by_identifier: STAFF
+    }
+  end
 
   def record_entry!(**kwargs)
     Corvid::IsdeaaCostService.record_entry!(**kwargs)

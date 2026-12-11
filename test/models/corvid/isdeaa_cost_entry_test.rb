@@ -427,6 +427,90 @@ class Corvid::IsdeaaCostEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects a correction row naming an entry in another tenant" do
+    original = nil
+    with_tenant(TENANT) { original = record(program_identifier: PRG_A) }
+
+    with_tenant(OTHER_TENANT) do
+      assert_db_rejects do
+        Corvid::IsdeaaCostEntry.insert_all(
+          [ raw_row(
+            tenant_identifier: OTHER_TENANT,
+            corrects_entry_id: original.id,
+            source_note: "cross-tenant fix"
+          ) ]
+        )
+      end
+      assert_equal 0, Corvid::IsdeaaCostEntry.count
+    end
+  end
+
+  test "the database rejects a correction row whose cost_type differs from the target" do
+    with_tenant(TENANT) do
+      csc_original = record(cost_type: "csc", program_identifier: PRG_A)
+      assert_db_rejects do
+        Corvid::IsdeaaCostEntry.insert_all(
+          [ raw_row(
+            cost_type: "lease_105l",
+            facility_identifier: FAC_A,
+            program_identifier: nil,
+            corrects_entry_id: csc_original.id,
+            source_note: "cross-type fix"
+          ) ]
+        )
+      end
+      assert_equal 1, Corvid::IsdeaaCostEntry.count
+    end
+  end
+
+  test "the database accepts a same-tenant same-type raw correction" do
+    with_tenant(TENANT) do
+      original = record(amount_cents: 80, source_note: "original row")
+      Corvid::IsdeaaCostEntry.insert_all(
+        [ raw_row(corrects_entry_id: original.id, source_note: "raw correction", amount_cents: 90) ]
+      )
+      assert_equal 2, Corvid::IsdeaaCostEntry.count
+    end
+  end
+
+  # -- identifier normalization ---------------------------------------------
+
+  test "csc stores a blank facility_identifier as nil" do
+    with_tenant(TENANT) do
+      [ "", "   " ].each do |blank|
+        entry = record(cost_type: "csc", program_identifier: PRG_A, facility_identifier: blank)
+        entry.reload
+        assert_nil entry.facility_identifier, "facility #{blank.inspect} should be stored as nil"
+      end
+    end
+  end
+
+  test "lease_105l stores a blank program_identifier as nil" do
+    with_tenant(TENANT) do
+      [ "", "   " ].each do |blank|
+        entry = record(
+          cost_type: "lease_105l", facility_identifier: FAC_A, program_identifier: blank
+        )
+        entry.reload
+        assert_nil entry.program_identifier, "program #{blank.inspect} should be stored as nil"
+      end
+    end
+  end
+
+  test "program facility and recorded_by identifiers are stripped before save" do
+    with_tenant(TENANT) do
+      entry = record(
+        cost_type: "csc",
+        program_identifier: " prg_122_a ",
+        facility_identifier: " fac_122_a ",
+        recorded_by_identifier: " staff_122_1 "
+      )
+      assert_equal PRG_A, entry.program_identifier
+      assert_equal FAC_A, entry.facility_identifier
+      assert_equal STAFF, entry.recorded_by_identifier
+    end
+  end
+
   # -- tenant isolation -----------------------------------------------------
 
   test "another tenant's entries are invisible" do
