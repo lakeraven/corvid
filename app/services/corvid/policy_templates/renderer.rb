@@ -2,10 +2,11 @@
 
 module Corvid
   module PolicyTemplates
-    # Fail closed, in order: tenant, template key (a bad override shape or an
-    # invalid override raises InvalidTemplateError), citation placeholder,
-    # fields, then rendered_at. TenantContext is never read. Substitution is
-    # a single gsub pass.
+    # Fail closed, in order: tenant (String or Symbol, then not blank),
+    # template key (unknown key first; then override shape, unshipped
+    # template keys, and an invalid override), citation placeholder, fields
+    # (a string line break, then blank, then String or Date), then
+    # rendered_at. TenantContext is never read. Substitution is one gsub pass.
     class Renderer
       OVERRIDE_BUCKETS = %w[templates citation_blocks].freeze
       RENDERED_AT_CLASSES = [ Time, DateTime, ActiveSupport::TimeWithZone ].freeze
@@ -30,7 +31,14 @@ module Corvid
       private
 
       def require_tenant!(tenant)
-        raise MissingTenantContextError, "tenant is required" if PolicyTemplates.blank_text?(tenant.to_s)
+        return if tenant_present?(tenant)
+
+        raise MissingTenantContextError, "tenant is required"
+      end
+
+      # Type first, so a non-String/Symbol never reaches to_s or later checks.
+      def tenant_present?(tenant)
+        (tenant.is_a?(String) || tenant.is_a?(Symbol)) && !PolicyTemplates.blank_text?(tenant.to_s)
       end
 
       def require_rendered_at!(rendered_at)
@@ -45,10 +53,32 @@ module Corvid
           raise UnknownTemplateError, "unknown template #{name}"
         end
 
+        reject_unshipped_template_overrides!(tenant)
         found, override = fetch_override(tenant, "templates", name)
         return Template.from_override(name, override) if found
 
         @library.template(name)
+      end
+
+      # Any templates-bucket key outside the library fails the render. The
+      # shipped body is not used. Names keys only.
+      def reject_unshipped_template_overrides!(tenant)
+        templates = template_overrides_for(tenant)
+        return if templates.nil?
+
+        shipped = @library.template_keys
+        unknown = templates.keys.map(&:to_s).reject { |key| shipped.include?(key) }.sort
+        return if unknown.empty?
+
+        raise InvalidTemplateError,
+          "template override key #{unknown.join(", ")} is not a shipped template"
+      end
+
+      def template_overrides_for(tenant)
+        entry = tenant_overrides(tenant)
+        return nil if entry.nil? || !entry.key?("templates")
+
+        entry["templates"]
       end
 
       def resolve_citation(tenant, key)
@@ -114,10 +144,24 @@ module Corvid
         unknown = keyed.keys - required
         raise ArgumentError, "unknown fields: #{unknown.sort.join(', ')}" if unknown.any?
 
+        reject_multiline_fields!(required, keyed)
         missing = required.select { |name| blank_field?(keyed[name]) }
         raise MissingFieldError, "missing required fields: #{missing.join(', ')}" if missing.any?
 
         required.to_h { |name| [ name, format_field(name, keyed[name]) ] }
+      end
+
+      # A string field with any line break (\R) names the field, never the value.
+      # strip_text validates encoding. It also drops a break at either end, so
+      # the match is against the original string.
+      def reject_multiline_fields!(required, keyed)
+        required.each do |name|
+          value = keyed[name]
+          next unless value.is_a?(String)
+
+          PolicyTemplates.strip_text(value)
+          raise ArgumentError, "field #{name} must be a single line" if value.match?(/\R/)
+        end
       end
 
       def stringify_fields(fields)
@@ -138,7 +182,8 @@ module Corvid
       end
 
       # One pass. A substituted value is not scanned again, so a value that
-      # contains {{citation_block}} is copied literally.
+      # contains {{citation_block}} is copied literally. Field values are
+      # inserted verbatim, with no HTML escaping.
       def substitute(body, citation, values)
         citation_text = render_citation(citation)
         body.gsub(TOKEN_RE) {

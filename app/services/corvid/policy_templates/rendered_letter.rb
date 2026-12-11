@@ -36,6 +36,11 @@ module Corvid
       def to_json(*)
         as_json(*).to_json(*)
       end
+
+      # Audit only, as a plain Hash. `to_yaml` does not include the letter text.
+      def encode_with(coder)
+        coder["audit"] = audit
+      end
     end
   end
 end

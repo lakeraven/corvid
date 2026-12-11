@@ -9,11 +9,16 @@ module Corvid
   # error messages and the audit record name keys only.
   module PolicyTemplates
     TOKEN_RE = /\{\{(\w+)\}\}/
-    # No visible character. Onigmo here accepts \p{Default_Ignorable_Code_Point}
-    # (Unicode 17); \p{Di} is the same property. The five fillers are not all in
-    # that set: U+2800 braille blank, U+3164, U+115F, U+1160, U+FFA0.
-    INVISIBLE_TEXT = /[\p{Z}\p{C}[:space:]\p{Default_Ignorable_Code_Point}\u2800\u3164\u115F\u1160\uFFA0]/
-    BLANK_TEXT_RE = /\A#{INVISIBLE_TEXT}*\z/
+    # Characters strip_text removes from both ends. Onigmo here accepts
+    # \p{Default_Ignorable_Code_Point} (Unicode 17); \p{Di} is the same
+    # property. These fillers are not all in that set: U+2800 braille blank,
+    # U+3164, U+115F, U+1160, U+FFA0, U+16FE4, U+13441, and U+13442.
+    INVISIBLE_FILLERS = "\u2800\u3164\u115F\u1160\uFFA0\u{16FE4}\u{13441}\u{13442}"
+    INVISIBLE_TEXT = /[\p{Z}\p{C}[:space:]\p{Default_Ignorable_Code_Point}#{INVISIBLE_FILLERS}]/
+    # A letter or digit. Fillers that Unicode classes as letters do not count:
+    # U+3164, U+115F, U+1160, U+FFA0, U+16FE4, U+13441, and U+13442.
+    LETTER_FILLERS = "\u3164\u115F\u1160\uFFA0\u{16FE4}\u{13441}\u{13442}"
+    VISIBLE_TEXT = /[\p{L}\p{N}&&[^#{LETTER_FILLERS}]]/
     STRIP_TEXT_RE = /\A#{INVISIBLE_TEXT}+|#{INVISIBLE_TEXT}+\z/
     VERSION_RE = /\A[1-9]\d*\z/
 
@@ -37,15 +42,17 @@ module Corvid
       number
     end
 
-    # Nil, or a String with no visible character (empty string included).
+    # Nil, or a String that, after strip_text, contains no VISIBLE_TEXT character.
+    # Empty strings and punctuation-only strings are blank. The same predicate
+    # is used for citation text, each CFR section, field values, and the tenant.
     def self.blank_text?(value)
       return true if value.nil?
       return false unless value.is_a?(String)
 
-      BLANK_TEXT_RE.match?(utf8_text!(value))
+      !VISIBLE_TEXT.match?(strip_text(value))
     end
 
-    # Drops leading and trailing characters from the same class as blank_text?.
+    # Drops leading and trailing INVISIBLE_TEXT characters.
     def self.strip_text(value)
       utf8_text!(value).gsub(STRIP_TEXT_RE, "")
     end
