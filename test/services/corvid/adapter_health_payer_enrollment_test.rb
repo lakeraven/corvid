@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/recording_payer_enrollment_reader"
 
 class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
   TENANT = "tenant-a"
@@ -9,6 +10,8 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
 
   PAYER_NORTH = "Synthetic Payer North"
   PAYER_EXAMPLE = "Example Health Plan"
+
+  RecordingPayerEnrollmentReader = PayerEnrollmentTestSupport::RecordingPayerEnrollmentReader
 
   FROZEN_NOW = Time.zone.parse("2025-06-15 12:00:00 UTC")
   SYNTH_ENROLL_SECRET = "SYNTH-ENROLL-SECRET"
@@ -397,37 +400,7 @@ class Corvid::AdapterHealthPayerEnrollmentTest < ActiveSupport::TestCase
     )
   end
 
-  class RecordingPayerEnrollmentReader
-    attr_reader :payers_calls, :status_calls
-
-    def initialize(payers_list: nil, payers_proc: nil, status_proc: nil)
-      @payers_list = payers_list
-      @payers_proc = payers_proc
-      @status_proc = status_proc
-      @payers_calls = []
-      @status_calls = []
-    end
-
-    def payers(tenant:)
-      @payers_calls << { tenant: tenant }
-      if @payers_proc
-        @payers_proc.call(tenant: tenant)
-      else
-        @payers_list
-      end
-    end
-
-    def status(tenant:, payer:, transaction_type:)
-      @status_calls << { tenant: tenant, payer: payer, transaction_type: transaction_type }
-      if @status_proc
-        @status_proc.call(tenant: tenant, payer: payer, transaction_type: transaction_type)
-      else
-        "UNKNOWN"
-      end
-    end
-  end
-
-  class TenantMutatingPayerEnrollmentReader < RecordingPayerEnrollmentReader
+  class TenantMutatingPayerEnrollmentReader < PayerEnrollmentTestSupport::RecordingPayerEnrollmentReader
     attr_reader :received_tenant
 
     def payers(tenant:)
