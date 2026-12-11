@@ -12,7 +12,12 @@ module Corvid
   # Each refuses when the row has unsaved changes, takes a row lock, and
   # checks its precondition on that locked row. A direct save may change
   # those columns only when the change is exactly one of those transitions
-  # and the stored row already meets that precondition. A closed referral
+  # and the values this record loaded already meet that precondition. Any
+  # persisted save that changes a lifecycle column reads the current row
+  # under a lock inside the save transaction and compares it with the values
+  # this record loaded, including part2_restricted. A missing row, or any
+  # difference, adds an error and writes nothing. Transitions use that same
+  # check; they already hold the lock, so it passes. A closed referral
   # cannot be changed. part2_restricted stays derived from the need category.
   #
   # part2_restricted fails closed. It is true unless the need category is
@@ -56,7 +61,9 @@ module Corvid
     ).freeze
 
     # update_columns / update_column cannot write these. part2_restricted is
-    # derived, so it is guarded here even though a save overwrites it.
+    # derived, so it is guarded here even though a save overwrites it. A
+    # persisted save that changes a lifecycle column also compares this set
+    # with the locked row.
     GUARDED_UPDATE_COLUMNS = (IMMUTABLE_COLUMNS + %w[part2_restricted]).freeze
 
     TRANSITION_COLUMNS = {
@@ -76,6 +83,8 @@ module Corvid
       "routing a Part 2 possible referral to an outside organisation " \
       "needs a consent decision not available in this slice"
 
+    STALE_ROW_ERROR = "referral changed since it was loaded; reload and try again"
+
     validates :patient_identifier, presence: true
     validates :status, inclusion: { in: STATUSES }
     validates :need_category, inclusion: { in: NEED_CATEGORIES }, allow_nil: true
@@ -91,6 +100,7 @@ module Corvid
     before_validation :fill_screened_status, on: :create
     before_validation :clear_blank_community_resource
     before_validation :derive_part2_restricted
+    before_update :refuse_stale_lifecycle_write
 
     def identify_need!(category)
       errors.clear
@@ -261,11 +271,41 @@ module Corvid
       IMMUTABLE_COLUMNS.select { |column| will_save_change_to_attribute?(column) }
     end
 
+    # Inside the save transaction, so the row lock is held until commit.
+    # Transitions already hold that lock; this is the same comparison, not
+    # a second path. A missing row or any loaded value that is no longer
+    # stored refuses the save and writes nothing.
+    def refuse_stale_lifecycle_write
+      return if changed_immutable_columns.empty?
+      return if loaded_lifecycle_row_current?
+
+      errors.add(:base, STALE_ROW_ERROR)
+      throw(:abort)
+    end
+
+    def loaded_lifecycle_row_current?
+      current = locked_lifecycle_values
+      current && lifecycle_values_match?(current)
+    end
+
+    def locked_lifecycle_values
+      self.class.unscoped
+        .where(id: id, tenant_identifier: tenant_identifier)
+        .lock
+        .pick(*GUARDED_UPDATE_COLUMNS)
+    end
+
+    def lifecycle_values_match?(current)
+      GUARDED_UPDATE_COLUMNS.zip(current).all? do |column, value|
+        attribute_in_database(column) == value
+      end
+    end
+
     # The marker is set only inside a transition, after the row lock.
     # A direct save has no marker. It is accepted only when the changed
-    # columns are exactly one transition and the stored row meets the
-    # same precondition, so the write cannot invent a state that
-    # transition would refuse.
+    # columns are exactly one transition and the values this record
+    # loaded meet the same precondition. refuse_stale_lifecycle_write
+    # then refuses the write when the current row is no longer that one.
     def columns_allowed?(changed)
       allowed = @allowed_transition_columns
       return changed.all? { |column| allowed.include?(column) } if allowed
