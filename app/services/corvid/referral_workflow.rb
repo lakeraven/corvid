@@ -4,6 +4,9 @@ module Corvid
   # The single entry point for PrcReferral state transitions. Guards stay
   # on the AASM machine for this slice (issue #225 later slices move audit
   # and side effects here).
+  #
+  # fire! raises AASM::InvalidTransition when the event is refused.
+  # can_fire? never raises; it only reports whether the event is allowed.
   class ReferralWorkflow
     EVENTS = Corvid::PrcReferral.aasm.events.map(&:name).freeze
 

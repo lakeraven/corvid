@@ -47,7 +47,8 @@ Feature: PRC management approval gate
     Given the referral was submitted by "spec_iselda"
     And the referral is in "management_approval" status
     And an eligibility checklist with all non-approval items complete
-    When manager "spec_iselda" approves the referral
+    When manager "spec_iselda" attempts to approve the referral
+    Then the transition should be refused
     Then the referral should remain in "management_approval" status
     And the eligibility checklist should not have management approval
 
