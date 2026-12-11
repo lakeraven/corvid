@@ -36,7 +36,9 @@ module Corvid
 
     test "transient error then success performs two adapter calls and marks synced" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       transient_raised = false
       adapter_calls = @adapter_calls
 
@@ -53,15 +55,19 @@ module Corvid
       perform_enqueued_jobs
 
       assert_equal 2, @adapter_calls.size
-      sync.reload
-      assert_equal "synced", sync.state
-      assert_not_nil sync.synced_at
-      assert_equal 2, sync.attempts
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "synced", sync.state
+        assert_not_nil sync.synced_at
+        assert_equal 2, sync.attempts
+      end
     end
 
     test "transient errors through five attempts dead-letter with attempts five and no queued jobs" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -75,17 +81,21 @@ module Corvid
       perform_enqueued_jobs
 
       assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, @adapter_calls.size
-      sync.reload
-      assert_equal "dead_lettered", sync.state
-      assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, sync.attempts
-      assert_not_nil sync.dead_lettered_at
-      assert_equal "Corvid::AdapterError::Transient", sync.last_error_class
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, sync.attempts
+        assert_not_nil sync.dead_lettered_at
+        assert_equal "Corvid::AdapterError::Transient", sync.last_error_class
+      end
       assert_enqueued_jobs 0
     end
 
     test "non-adapter StandardError retries until dead-lettered" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -96,15 +106,19 @@ module Corvid
       ReferralStatusSyncJob.perform_later(sync.id, TENANT)
       perform_enqueued_jobs
 
-      sync.reload
-      assert_equal "dead_lettered", sync.state
-      assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, adapter_calls.size
-      assert_equal "StandardError", sync.last_error_class
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, adapter_calls.size
+        assert_equal "StandardError", sync.last_error_class
+      end
     end
 
     test "permanent adapter error dead-letters after one call without re-enqueue" do
       referral = with_tenant(TENANT) { build_terminal_referral!("denied") }
-      sync = create_pending_sync!(referral, target_status: "denied", chs_approval_status: "D")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "denied", chs_approval_status: "D")
+      end
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -115,15 +129,19 @@ module Corvid
       perform_sync_job!(sync)
 
       assert_equal 1, @adapter_calls.size
-      sync.reload
-      assert_equal "dead_lettered", sync.state
-      assert_equal "Corvid::AdapterError::Permanent", sync.last_error_class
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_equal "Corvid::AdapterError::Permanent", sync.last_error_class
+      end
       assert_enqueued_jobs 0
     end
 
     test "NotImplementedError dead-letters after one call like permanent errors" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -134,15 +152,19 @@ module Corvid
       perform_sync_job!(sync)
 
       assert_equal 1, @adapter_calls.size
-      sync.reload
-      assert_equal "dead_lettered", sync.state
-      assert_equal "NotImplementedError", sync.last_error_class
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "dead_lettered", sync.state
+        assert_equal "NotImplementedError", sync.last_error_class
+      end
       assert_enqueued_jobs 0
     end
 
     test "false adapter result never marks synced and dead-letters after max attempts" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -153,23 +175,27 @@ module Corvid
       ReferralStatusSyncJob.perform_later(sync.id, TENANT)
       perform_enqueued_jobs
 
-      sync.reload
-      assert_not_equal "synced", sync.state
-      assert_equal "dead_lettered", sync.state
-      assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, @adapter_calls.size
-      assert_equal "Corvid::ReferralStatusSyncJob::UnconfirmedResult", sync.last_error_class
+      with_tenant(TENANT) do
+        sync.reload
+        assert_not_equal "synced", sync.state
+        assert_equal "dead_lettered", sync.state
+        assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, @adapter_calls.size
+        assert_equal "Corvid::ReferralStatusSyncJob::UnconfirmedResult", sync.last_error_class
+      end
     end
 
     test "already synced row performed again makes zero adapter calls" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(
-        referral,
-        target_status: "authorized",
-        chs_approval_status: "A",
-        state: "synced",
-        synced_at: Time.current,
-        attempts: 1
-      )
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(
+          referral,
+          target_status: "authorized",
+          chs_approval_status: "A",
+          state: "synced",
+          synced_at: Time.current,
+          attempts: 1
+        )
+      end
 
       perform_sync_job!(sync)
 
@@ -178,18 +204,24 @@ module Corvid
 
     test "referral status drift supersedes row without adapter call" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
-      referral.update_column(:status, "denied")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+      with_tenant(TENANT) { referral.update_column(:status, "denied") }
 
       perform_sync_job!(sync)
 
       assert_empty @adapter_calls
-      assert_equal "superseded", sync.reload.state
+      with_tenant(TENANT) do
+        assert_equal "superseded", sync.reload.state
+      end
     end
 
     test "adapter call runs under sync tenant when ambient tenant differs" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       observed_tenants = []
       adapter_calls = @adapter_calls
 
@@ -204,11 +236,14 @@ module Corvid
       perform_sync_job!(sync)
 
       assert_equal [ TENANT ], observed_tenants
+      with_tenant(TENANT) { sync.reload }
     end
 
     test "adapter call runs under sync tenant when ambient tenant is unset" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       observed_tenants = []
       adapter_calls = @adapter_calls
 
@@ -222,6 +257,7 @@ module Corvid
       perform_sync_job!(sync)
 
       assert_equal [ TENANT ], observed_tenants
+      with_tenant(TENANT) { sync.reload }
     end
 
     test "missing sync row performs nothing and does not raise" do
@@ -233,7 +269,9 @@ module Corvid
 
     test "logs on transient failure do not include exception message" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
-      sync = create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
       secret = "pt_secret_phi_token"
       logged = []
 

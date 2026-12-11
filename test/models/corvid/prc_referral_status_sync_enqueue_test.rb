@@ -34,56 +34,66 @@ module Corvid
       referral = with_tenant(TENANT) { referral_ready_to_authorize! }
 
       assert_enqueued_jobs 1, only: ReferralStatusSyncJob do
-        assert referral.authorize!
+        with_tenant(TENANT) { assert referral.authorize! }
       end
       assert_empty @adapter_calls
 
-      sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
-      assert_equal "pending", sync.state
-      assert_equal "authorized", sync.target_status
-      assert_equal "A", sync.chs_approval_status
-      assert_equal ReferralStatusSync.idempotency_key_for(referral, "authorized"), sync.idempotency_key
-      assert_equal 1, ReferralStatusSync.where(idempotency_key: sync.idempotency_key).count
+      with_tenant(TENANT) do
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "pending", sync.state
+        assert_equal "authorized", sync.target_status
+        assert_equal "A", sync.chs_approval_status
+        assert_equal ReferralStatusSync.idempotency_key_for(referral, "authorized"), sync.idempotency_key
+        assert_equal 1, ReferralStatusSync.where(idempotency_key: sync.idempotency_key).count
+      end
     end
 
     test "mark_denied! commit enqueues one job with denied CHS status" do
       referral = with_tenant(TENANT) { referral_in_eligibility_review! }
 
       assert_enqueued_jobs 1, only: ReferralStatusSyncJob do
-        referral.mark_denied!
+        with_tenant(TENANT) { referral.mark_denied! }
       end
       assert_empty @adapter_calls
 
-      sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
-      assert_equal "denied", sync.target_status
-      assert_equal "D", sync.chs_approval_status
+      with_tenant(TENANT) do
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "denied", sync.target_status
+        assert_equal "D", sync.chs_approval_status
+      end
     end
 
     test "mark_deferred! commit enqueues one job with deferred CHS status P" do
       referral = with_tenant(TENANT) { referral_in_priority_assignment_for_deferral! }
 
       assert_enqueued_jobs 1, only: ReferralStatusSyncJob do
-        referral.mark_deferred!
+        with_tenant(TENANT) { referral.mark_deferred! }
       end
       assert_empty @adapter_calls
 
-      sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
-      assert_equal "deferred", sync.target_status
-      assert_equal "P", sync.chs_approval_status
+      with_tenant(TENANT) do
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "deferred", sync.target_status
+        assert_equal "P", sync.chs_approval_status
+      end
     end
 
     test "outer transaction rollback creates no sync row and enqueues no job" do
       referral = with_tenant(TENANT) { referral_ready_to_authorize! }
 
       assert_no_enqueued_jobs only: ReferralStatusSyncJob do
-        ActiveRecord::Base.transaction do
-          assert referral.authorize!
-          raise ActiveRecord::Rollback
+        with_tenant(TENANT) do
+          ActiveRecord::Base.transaction do
+            assert referral.authorize!
+            raise ActiveRecord::Rollback
+          end
         end
       end
       perform_enqueued_jobs
 
-      assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+      with_tenant(TENANT) do
+        assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+      end
       assert_empty @adapter_calls
     end
 
@@ -91,53 +101,63 @@ module Corvid
       referral = with_tenant(TENANT) { draft_referral! }
 
       assert_no_enqueued_jobs only: ReferralStatusSyncJob do
-        referral.cancel!
+        with_tenant(TENANT) { referral.cancel! }
       end
       perform_enqueued_jobs
 
-      assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+      with_tenant(TENANT) do
+        assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+      end
       assert_empty @adapter_calls
     end
 
     test "second find_or_create_by for the same idempotency key leaves one row" do
       referral = with_tenant(TENANT) { referral_ready_to_authorize! }
-      referral.authorize!
-      key = ReferralStatusSync.idempotency_key_for(referral, "authorized")
 
-      ReferralStatusSync.find_or_create_by!(idempotency_key: key) do |sync|
-        sync.tenant_identifier = TENANT
-        sync.facility_identifier = FACILITY
-        sync.prc_referral = referral
-        sync.referral_identifier = referral.referral_identifier
-        sync.target_status = "authorized"
-        sync.chs_approval_status = "A"
-        sync.state = "pending"
+      with_tenant(TENANT) do
+        referral.authorize!
+        key = ReferralStatusSync.idempotency_key_for(referral, "authorized")
+
+        ReferralStatusSync.find_or_create_by!(idempotency_key: key) do |sync|
+          sync.tenant_identifier = TENANT
+          sync.facility_identifier = FACILITY
+          sync.prc_referral = referral
+          sync.referral_identifier = referral.referral_identifier
+          sync.target_status = "authorized"
+          sync.chs_approval_status = "A"
+          sync.state = "pending"
+        end
+
+        assert_equal 1, ReferralStatusSync.where(idempotency_key: key).count
       end
-
-      assert_equal 1, ReferralStatusSync.where(idempotency_key: key).count
     end
 
     test "raw duplicate insert for idempotency key raises RecordNotUnique" do
       referral = with_tenant(TENANT) { referral_ready_to_authorize! }
-      referral.authorize!
-      sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
-      attrs = sync.attributes.except("id", "created_at", "updated_at")
 
-      assert_raises(ActiveRecord::RecordNotUnique) do
-        ReferralStatusSync.insert!(attrs)
+      with_tenant(TENANT) do
+        referral.authorize!
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        attrs = sync.attributes.except("id", "created_at", "updated_at")
+
+        assert_raises(ActiveRecord::RecordNotUnique) do
+          ReferralStatusSync.insert!(attrs)
+        end
       end
     end
 
     test "enqueue failure still commits transition and leaves pending row" do
       referral = with_tenant(TENANT) { referral_in_eligibility_review! }
 
-      ReferralStatusSyncJob.stub(:perform_later, ->(*) { raise StandardError, "enqueue blew up" }) do
-        assert_nothing_raised { referral.mark_denied! }
-      end
+      with_tenant(TENANT) do
+        ReferralStatusSyncJob.stub(:perform_later, ->(*) { raise StandardError, "enqueue blew up" }) do
+          assert_nothing_raised { referral.mark_denied! }
+        end
 
-      assert_equal "denied", referral.reload.status
-      sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
-      assert_equal "pending", sync.state
+        assert_equal "denied", referral.reload.status
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "pending", sync.state
+      end
       assert_empty @adapter_calls
     end
 
