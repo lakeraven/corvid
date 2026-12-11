@@ -30,14 +30,15 @@ module Corvid
   # banner or a blank, and it cannot become the header. A file separated
   # only by carriage returns is one such line, so it has no header and
   # raises the fixed no-header ArgumentError. A line containing a character
-  # in "\x00"-"\x08", "\x0B", "\x0E"-"\x1F", or DEL ("\x7F") is rejected
-  # with reason "control character in line". Tab and LF are not those
-  # controls; CR uses the carriage-return reason. A leading run of form
-  # feeds is not a control character and is removed for blank and banner
-  # classification only (a form feed left on the first field is removed
-  # when that cell is stripped). A form feed anywhere else in the line is
-  # rejected with the same control-character reason. These checks run
-  # before banner or blank classification and before header detection.
+  # in "\x00"-"\x08", "\x0B", "\x0E"-"\x1F", DEL ("\x7F"), or a C1 control
+  # (U+0080 through U+009F) is rejected with reason "control character in
+  # line". C1 controls are matched on the decoded UTF-8 line. Tab and LF
+  # are not those controls; CR uses the carriage-return reason. A leading
+  # run of form feeds is not a control character and is removed for blank
+  # and banner classification only (a form feed left on the first field is
+  # removed when that cell is stripped). A form feed anywhere else in the
+  # line is rejected with the same control-character reason. These checks
+  # run before banner or blank classification and before header detection.
   #
   # Each remaining line is parsed on its own with CSV.parse_line, so one
   # malformed line is rejected with its physical line number and later
@@ -51,20 +52,24 @@ module Corvid
   #   rejects: [{ line:, reason: }]
   #
   # Classification, after a leading run of form feeds is removed for
-  # classification only: blank; banner (a line with no comma that matches
-  # "press return/enter to continue", or a line with no comma that matches
-  # PAGE n); the first remaining line as the header; a repeated header; a
-  # line with no comma; a field-count mismatch; a totals line; otherwise a
-  # data row. A line that contains a comma is never a banner. It falls
-  # through to CSV parsing and normal validation, even when a field
-  # contains the press-return text.
+  # classification only: blank; banner; the first remaining line as the
+  # header; a repeated header; a line with no comma; a field-count
+  # mismatch; a totals line; otherwise a data row. A comma-free line is a
+  # banner when it matches "press return/enter to continue" and contains
+  # no digit, or when it ends with a PAGE n token and contains no digit
+  # once that trailing token is removed. A line that contains a comma is
+  # never a banner. It falls through to CSV parsing and normal validation,
+  # even when a field contains the press-return text. Any other comma-free
+  # line is an unrecognized line after the header, or a header candidate
+  # before it.
   #
   # Every cell is read after stripping leading and trailing Unicode
-  # whitespace and Unicode format characters
-  # (`/\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/`). A value empty after
-  # that strip is missing. The strip applies to required fields, optional
-  # fields, totals blank checks, repeated-header comparison, and header
-  # names.
+  # whitespace, Unicode format characters, and default ignorable code
+  # points
+  # (`/\A[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+|[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+\z/`).
+  # A value empty after that strip is missing. The strip applies to
+  # required fields, optional fields, totals blank checks, repeated-header
+  # comparison, and header names.
   #
   # Data rows fail closed. A reason names the field, never the value.
   # document_number and vendor_name are required strings. procedure_code
@@ -121,17 +126,19 @@ module Corvid
     DUPLICATE_HEADER_MESSAGE = "duplicate header column"
 
     PRESS_CONTINUE_PATTERN = /press (return|enter) to continue/i
-    PAGE_BANNER_PATTERN = /\bPAGE\s+\d+\b/i
+    PAGE_BANNER_PATTERN = /\bPAGE\s+\d+\s*\z/i
+    DIGIT_PATTERN = /\d/
     TOTALS_PATTERN = /\A(GRAND\s+TOTAL|SUBTOTAL|TOTAL)\b/i
     PROCEDURE_CODE_PATTERN = /\A[0-9A-Za-z]{5}\z/
     SERVICE_DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
     PATIENT_DFN_PATTERN = /\A\d+\z/
     PAID_AMOUNT_PATTERN = /\A\$?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
     BLANK_LINE_PATTERN = /\A\s*\z/
-    CELL_EDGE_PATTERN = /\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/
+    CELL_EDGE_PATTERN = /\A[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+|[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+\z/
     # Used after the leading form-feed run is removed, so a remaining form
-    # feed matches. Tab, LF, and CR do not.
-    CONTROL_CHARACTER_PATTERN = /[\x00-\x08\x0B\f\x0E-\x1F\x7F]/
+    # feed matches. Tab, LF, and CR do not. C1 uses \u escapes so this
+    # pattern's encoding matches a decoded UTF-8 line.
+    CONTROL_CHARACTER_PATTERN = /[\x00-\x08\x0B\f\x0E-\x1F\x7F\u0080-\u009F]/
 
     def self.normalize(input)
       state = fresh_state
@@ -211,9 +218,21 @@ module Corvid
     def self.banner?(text)
       return false if text.include?(",")
 
-      text.match?(PRESS_CONTINUE_PATTERN) || text.match?(PAGE_BANNER_PATTERN)
+      press_continue_banner?(text) || trailing_page_banner?(text)
     end
     private_class_method :banner?
+
+    def self.press_continue_banner?(text)
+      text.match?(PRESS_CONTINUE_PATTERN) && !text.match?(DIGIT_PATTERN)
+    end
+    private_class_method :press_continue_banner?
+
+    def self.trailing_page_banner?(text)
+      return false unless text.match?(PAGE_BANNER_PATTERN)
+
+      !text.sub(PAGE_BANNER_PATTERN, "").match?(DIGIT_PATTERN)
+    end
+    private_class_method :trailing_page_banner?
 
     def self.parse_cells(text)
       CSV.parse_line(text)
