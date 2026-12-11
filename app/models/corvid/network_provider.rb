@@ -10,10 +10,15 @@ module Corvid
 
     # POSIX [[:space:]], including tab and Unicode spaces. String#strip in
     # this Ruby is limited to ASCII whitespace, so a value of only those
-    # characters would otherwise be stored as a known code.
+    # characters would otherwise be stored as a known code. A String that
+    # is not already UTF-8 is reinterpreted as UTF-8, not transcoded, so
+    # [[:space:]] sees those characters. Invalid UTF-8 returns nil.
     SURROUNDING_WHITESPACE = /\A[[:space:]]+|[[:space:]]+\z/
 
     def self.normalize_code(value)
+      value = value.dup.force_encoding(Encoding::UTF_8) unless value.encoding == Encoding::UTF_8
+      return nil unless value.valid_encoding?
+
       value.gsub(SURROUNDING_WHITESPACE, "")
     end
 
@@ -38,14 +43,23 @@ module Corvid
     end
 
     # Nil stays nil. Only Strings are stripped. A whitespace-only value is
-    # blank and fails presence.
+    # blank and fails presence. Invalid UTF-8 is left unchanged and recorded
+    # here; later validators are skipped because they raise on those bytes.
     def strip_codes
-      if specialty_code.is_a?(String)
-        self.specialty_code = self.class.normalize_code(specialty_code)
+      invalid_utf8 = false
+      %i[specialty_code practitioner_identifier].each do |attribute|
+        value = public_send(attribute)
+        next unless value.is_a?(String)
+
+        normalized = self.class.normalize_code(value)
+        if normalized.nil?
+          errors.add(attribute, "is not valid UTF-8")
+          invalid_utf8 = true
+        else
+          public_send(:"#{attribute}=", normalized)
+        end
       end
-      if practitioner_identifier.is_a?(String)
-        self.practitioner_identifier = self.class.normalize_code(practitioner_identifier)
-      end
+      throw :abort if invalid_utf8
     end
   end
 end

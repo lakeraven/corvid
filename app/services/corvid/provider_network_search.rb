@@ -48,6 +48,7 @@ module Corvid
       raise ArgumentError, "specialty_code must be a String" unless value.is_a?(String)
 
       stripped = NetworkProvider.normalize_code(value)
+      raise ArgumentError, "specialty_code is not valid UTF-8" if stripped.nil?
       raise ArgumentError, "specialty_code is blank" if stripped.empty?
 
       stripped
