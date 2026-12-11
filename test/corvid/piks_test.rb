@@ -418,6 +418,198 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
   end
 
+  test "load fails closed on a YAML merge key inside an entry for file 1001" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+          <<: { category: S }
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on a YAML merge key at the files level after a P entry for 1001" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+        <<: { "1001": { name: SYNTH_S, category: S, basis: Synthetic override. } }
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on a top-level YAML merge key alongside a files block for 1001" do
+    yaml = <<~YAML
+      <<: { files: { "1001": { name: SYNTH_S, category: S, basis: Synthetic. } } }
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on a tagged YAML key after a P entry for 1001" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+        !binary "MTAwMQ==":
+          name: SYNTH_S
+          category: S
+          basis: Synthetic tagged-key entry.
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on a tagged inner YAML key inside the entry for 1001" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: A
+          category: P
+          basis: b
+          !binary "Y2F0ZWdvcnk=": S
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on duplicate category keys inside one YAML entry for 1001" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+          category: S
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed on a YAML anchor reused for file 1001" do
+    yaml = <<~YAML
+      files:
+        entry: &a
+          name: SYNTH
+          category: P
+          basis: Synthetic.
+        "1001": *a
+    YAML
+    assert_load_fails_closed_on_yaml(yaml)
+  end
+
+  test "load fails closed when the YAML root is a scalar" do
+    assert_load_fails_closed_on_yaml("hello\n")
+  end
+
+  test "load fails closed when the YAML root is a list" do
+    assert_load_fails_closed_on_yaml("- 1\n")
+  end
+
+  test "load fails closed when the YAML root is a mapping without files" do
+    assert_load_fails_closed_on_yaml("version: 1\n")
+  end
+
+  test "load fails closed when the YAML file contains more than one document" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH
+          category: P
+          basis: Synthetic first document.
+      ---
+      files:
+        "1002":
+          name: SYNTH_OTHER
+          category: I
+          basis: Synthetic second document.
+    YAML
+    path = write_piks_yaml(yaml)
+    piks = assert_nothing_raised { Corvid::Piks.load(path) }
+    refute_empty piks.errors
+    assert(
+      piks.errors.any? { |msg| msg.match?(/more than one document/i) },
+      "expected an error about multiple documents: #{piks.errors.inspect}"
+    )
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
+
+  test "load does not raise when the path is a directory" do
+    piks = assert_nothing_raised { Corvid::Piks.load(Dir.tmpdir) }
+    refute_empty piks.errors
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
+
+  test "verify_access fails closed when operation names are not strings or symbols" do
+    piks = synthetic_piks
+    [ 0, false, [] ].each do |operation|
+      errors = piks.verify_access(operation => [ 1001 ])
+      refute_empty errors, "expected errors for operation #{operation.inspect}"
+      assert(
+        errors.all? { |msg| msg.match?(/could not be determined/i) },
+        "expected could-not-be-determined messages for operation #{operation.inspect}"
+      )
+    end
+  end
+
+  test "verify_access does not raise for a UTF-16LE-encoded Symbol operation name" do
+    piks = synthetic_piks
+    operation = "op".encode("UTF-16LE").to_sym
+    errors = assert_nothing_raised { piks.verify_access(operation => [ 1001 ]) }
+    refute_empty errors
+  end
+
+  test "errors name the file key for an entry with an invalid UTF-8 name" do
+    invalid_name = "\xff".dup.force_encoding("UTF-8")
+    piks = assert_nothing_raised do
+      Corvid::Piks.new(
+        "7001" => { "name" => invalid_name, "category" => "P", "basis" => "Synthetic basis." }
+      )
+    end
+    refute_empty piks.errors
+    assert(
+      piks.errors.any? { |msg| msg.include?("7001") },
+      "expected an error naming file key 7001: #{piks.errors.inspect}"
+    )
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category("7001") }
+  end
+
+  test "errors report nbsp-only name or basis as blank" do
+    nbsp = "\u00A0"
+    basis = "Synthetic unit-test basis."
+    blank_name = Corvid::Piks.new("7002" => { "name" => nbsp, "category" => "P", "basis" => basis })
+    assert(
+      blank_name.errors.any? { |msg| msg.match?(/blank name/i) },
+      "expected blank name error: #{blank_name.errors.inspect}"
+    )
+
+    blank_basis = Corvid::Piks.new("7003" => { "name" => "SYNTH", "category" => "P", "basis" => nbsp })
+    assert(
+      blank_basis.errors.any? { |msg| msg.match?(/blank basis/i) },
+      "expected blank basis error: #{blank_basis.errors.inspect}"
+    )
+  end
+
+  test "errors report a Hash entry with a default proc and do not classify it" do
+    entry = Hash.new("P")
+    piks = Corvid::Piks.new("7004" => entry)
+    refute_empty piks.errors
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category("7004") }
+  end
+
+  test "shipped classification table file keys are exactly the pinned set" do
+    files = YAML.load_file(Corvid::Piks::CLASSIFICATION_PATH).fetch("files")
+    expected = %w[2 4 19 80 81 200 8994 9000001]
+    assert_equal expected.sort, files.keys.sort
+  end
+
   # -- shipped default table ----------------------------------------------------
 
   test "default classification table has no structural errors" do
@@ -506,6 +698,13 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   end
 
   private
+
+  def assert_load_fails_closed_on_yaml(yaml)
+    path = write_piks_yaml(yaml)
+    piks = assert_nothing_raised { Corvid::Piks.load(path) }
+    refute_empty piks.errors
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
 
   def write_piks_yaml(body)
     file = Tempfile.new([ "corvid-piks", ".yml" ])
