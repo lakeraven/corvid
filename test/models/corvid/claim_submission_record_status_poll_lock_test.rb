@@ -65,7 +65,7 @@ class Corvid::ClaimSubmissionRecordStatusPollLockTest < ActiveSupport::TestCase
 
       with_tenant(TENANT) do
         row = Corvid::ClaimSubmission.unscoped.where(id: claim_id).pick(:status, :paid_amount_cents)
-        assert_equal ["paid", 41_000], row
+        assert_equal [ "paid", 41_000 ], row
       end
     ensure
       thread_a&.join(10)
