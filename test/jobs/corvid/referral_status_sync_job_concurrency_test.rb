@@ -51,6 +51,8 @@ module Corvid
       referral = with_tenant(TENANT) { build_terminal_referral! }
       sync = with_tenant(TENANT) { create_pending_sync!(referral) }
       attempts_during_call = nil
+      thread_finished = nil
+      thread_error = nil
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -58,20 +60,29 @@ module Corvid
           ActiveRecord::Base.connection_pool.with_connection do
             ActiveRecord::Base.connection.execute("SET lock_timeout = '3s'")
             begin
-              with_tenant(TENANT) { ReferralStatusSync.find(sync.id).attempts }
+              Corvid::TenantContext.with_tenant(TENANT) { ReferralStatusSync.find(sync.id).attempts }
             ensure
               ActiveRecord::Base.connection.execute("RESET lock_timeout")
             end
           end
         end
-        reader_thread.join(15) || flunk("other-connection thread did not finish")
-        attempts_during_call = reader_thread.value
+        thread_finished = reader_thread.join(15)
+        if thread_finished
+          begin
+            attempts_during_call = reader_thread.value
+          rescue => e
+            thread_error = e
+          end
+        end
         adapter_calls << { identifier: identifier, params: params.dup }
         true
       end
 
       ReferralStatusSyncJob.perform_now(sync.id, TENANT)
 
+      assert thread_finished, "other-connection thread did not finish"
+      assert_nil thread_error,
+                 "other-connection thread raised #{thread_error.class}: #{thread_error}"
       assert_equal 1, attempts_during_call
     end
 
@@ -79,6 +90,8 @@ module Corvid
       referral = with_tenant(TENANT) { build_terminal_referral! }
       sync = with_tenant(TENANT) { create_pending_sync!(referral) }
       first_call = true
+      thread_finished = nil
+      thread_error = nil
       adapter_calls = @adapter_calls
 
       Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
@@ -94,8 +107,14 @@ module Corvid
               end
             end
           end
-          concurrent_thread.join(15) || flunk("other-connection thread did not finish")
-          concurrent_thread.value
+          thread_finished = concurrent_thread.join(15)
+          if thread_finished
+            begin
+              concurrent_thread.value
+            rescue => e
+              thread_error = e
+            end
+          end
         end
         adapter_calls << { identifier: identifier, params: params.dup }
         true
@@ -103,6 +122,9 @@ module Corvid
 
       ReferralStatusSyncJob.perform_now(sync.id, TENANT)
 
+      assert thread_finished, "other-connection thread did not finish"
+      assert_nil thread_error,
+                 "other-connection thread raised #{thread_error.class}: #{thread_error}"
       assert_equal 1, adapter_calls.size
       with_tenant(TENANT) do
         sync.reload
