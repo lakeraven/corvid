@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "tempfile"
 require "test_helper"
 
 class Corvid::PiksTest < ActiveSupport::TestCase
@@ -103,6 +104,25 @@ class Corvid::PiksTest < ActiveSupport::TestCase
       end
     end
     assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001.0) }
+  end
+
+  test "category rejects lookup strings that are not canonical FileMan file numbers" do
+    piks = synthetic_piks
+    %w[01001 5001.070].each do |label|
+      assert_raises(Corvid::Piks::UnclassifiedFileError, "expected UnclassifiedFileError for #{label.inspect}") do
+        piks.category(label)
+      end
+    end
+  end
+
+  test "category and verify_access fail closed on unusable encoded strings without Encoding errors" do
+    piks = synthetic_piks
+    invalid_utf8_file = "10\xff01".dup.force_encoding("UTF-8")
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(invalid_utf8_file) }
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category("1001".encode("UTF-16LE")) }
+
+    errors = piks.verify_access("synthetic_op" => [ "\xff".dup.force_encoding("UTF-8") ])
+    refute_empty errors
   end
 
   test "category returns a frozen string that cannot mutate the classification table" do
@@ -219,6 +239,33 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     end
   end
 
+  test "verify_access fails closed for Unicode whitespace and blank Symbols as operation names" do
+    piks = synthetic_piks
+    [
+      [ "\u00A0", [ 1001 ] ],
+      [ :"", [ 1001 ] ],
+      [ :" ", [ 1001 ] ]
+    ].each do |operation, files|
+      errors = piks.verify_access(operation => files)
+      refute_empty errors, "expected errors for operation #{operation.inspect}"
+      assert(
+        errors.all? { |msg| msg.match?(/could not be determined/i) },
+        "expected could-not-be-determined messages for operation #{operation.inspect}"
+      )
+    end
+  end
+
+  test "verify_access messages never end with an empty subject" do
+    piks = synthetic_piks
+    [ { nil => nil }, { nil => [] } ].each do |access_map|
+      errors = piks.verify_access(access_map)
+      refute_empty errors
+      errors.each do |msg|
+        refute_match(/for\s*\z/, msg, "message must not end with an empty subject: #{msg.inspect}")
+      end
+    end
+  end
+
   test "verify_access fails closed when an operation value is nil not an Array or empty" do
     piks = synthetic_piks
     %w[synthetic_nil synthetic_scalar synthetic_empty].zip([ nil, "not-an-array", [] ]).each do |op, value|
@@ -311,6 +358,66 @@ class Corvid::PiksTest < ActiveSupport::TestCase
     end
   end
 
+  test "table keys must be canonical FileMan numbers not alternate spellings" do
+    basis = "Synthetic unit-test basis."
+    entry = ->(name) { { "name" => name, "category" => "P", "basis" => basis } }
+    noncanonical = Corvid::Piks.new(
+      "02" => entry.call("LEADING_ZERO"),
+      "2.0" => entry.call("TRAILING_DECIMAL_ZERO"),
+      "5001.10" => entry.call("TRAILING_FRACTION_ZERO"),
+      "007" => entry.call("LEADING_ZEROS"),
+      "2" => entry.call("CANONICAL_TWO")
+    )
+    noncanonical_keys = %w[02 2.0 5001.10 007]
+    noncanonical_keys.each do |key|
+      assert(
+        noncanonical.errors.any? { |msg| msg.include?(key) },
+        "expected an error naming non-canonical key #{key.inspect}"
+      )
+      assert_raises(Corvid::Piks::UnclassifiedFileError) { noncanonical.category(key) }
+    end
+    assert_equal "P", noncanonical.category(2)
+    assert_equal "P", noncanonical.category("2")
+  end
+
+  # -- load ---------------------------------------------------------------------
+
+  test "load reports duplicate YAML keys and leaves every lookup unclassified" do
+    yaml = <<~YAML
+      files:
+        "1001":
+          name: SYNTH_PATIENT
+          category: P
+          basis: Synthetic duplicate-key patient entry.
+        "1001":
+          name: SYNTH_SYSTEM
+          category: S
+          basis: Synthetic duplicate-key system entry.
+    YAML
+    path = write_piks_yaml(yaml)
+    piks = assert_nothing_raised { Corvid::Piks.load(path) }
+    refute_empty piks.errors
+    assert(
+      piks.errors.any? { |msg| msg.include?("1001") && msg.match?(/duplicate/i) },
+      "expected an error mentioning 1001 and duplicate: #{piks.errors.inspect}"
+    )
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
+
+  test "load fails closed on a missing file without raising" do
+    missing = File.join(Dir.tmpdir, "corvid-piks-missing-#{Process.pid}.yml")
+    piks = assert_nothing_raised { Corvid::Piks.load(missing) }
+    refute_empty piks.errors
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
+
+  test "load fails closed on unparseable YAML without raising" do
+    path = write_piks_yaml("files: [")
+    piks = assert_nothing_raised { Corvid::Piks.load(path) }
+    refute_empty piks.errors
+    assert_raises(Corvid::Piks::UnclassifiedFileError) { piks.category(1001) }
+  end
+
   # -- shipped default table ----------------------------------------------------
 
   test "default classification table has no structural errors" do
@@ -399,6 +506,15 @@ class Corvid::PiksTest < ActiveSupport::TestCase
   end
 
   private
+
+  def write_piks_yaml(body)
+    file = Tempfile.new([ "corvid-piks", ".yml" ])
+    file.write(body)
+    file.flush
+    path = file.path
+    file.close
+    path
+  end
 
   def load_in_repo_adapters!
     Dir[ADAPTER_GLOB].sort.each { |path| require path }
