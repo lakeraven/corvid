@@ -5,8 +5,10 @@ module Corvid
   #
   # Corvid::ReferralAccess.check does not issue grants. It does not cross
   # tenants: matching grants are read through the tenant default scope and
-  # never unscoped. Who may be granted access, and under which consent, is
-  # an undecided policy question (corvid#86).
+  # never unscoped. Without a tenant context the check raises
+  # Corvid::MissingTenantContextError (ADR 0002), which is a refusal, never
+  # a permit. Who may be granted access, and under which consent, is an
+  # undecided policy question (corvid#86).
   #
   # The moment is always the server clock, captured once at the start of
   # the call, never a caller's, so an expired grant cannot be replayed and
@@ -46,11 +48,16 @@ module Corvid
       end
 
       # Blank after strip is not an identifier. The stored value is matched
-      # exactly: this strip is only the blank check, never a rewrite. A
-      # string that is not valid in its encoding, or that contains a NUL
-      # byte, is not an identifier either.
+      # exactly: this strip is only the blank check, never a rewrite. Only
+      # UTF-8 and US-ASCII are identifiers. A string that is not valid in
+      # its encoding, or that contains a NUL byte, is not an identifier
+      # either. Encoding is checked before any comparison or strip, so a
+      # foreign encoding cannot raise.
       def grantee_string?(value)
-        value.is_a?(String) && value.valid_encoding? && !value.include?("\0") &&
+        value.is_a?(String) &&
+          [ Encoding::UTF_8, Encoding::US_ASCII ].include?(value.encoding) &&
+          value.valid_encoding? &&
+          !value.include?("\0") &&
           !value.strip.empty?
       end
 

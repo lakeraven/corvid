@@ -4,9 +4,10 @@ module Corvid
   # corvid#86: one time-limited grant of access to a single PRC referral
   # for one external grantee. A person creates the row. After insert the
   # row is immutable except for a one-way revoke, and it cannot be destroyed.
-  # Immutability is enforced by callback and validation. delete, delete_all,
-  # and update_column bypass model callbacks, consistent with the other
-  # append-only models such as ReferralContactAttempt.
+  # Immutability is enforced by callback and validation. touch, update_column,
+  # and update_columns are refused: they skip validations and before_update.
+  # delete, delete_all, and update_all still bypass the model; database-level
+  # enforcement is left for later.
   #
   # Who may be granted access, and under which consent, is an undecided
   # policy question (corvid#86). This model does not decide it.
@@ -41,6 +42,9 @@ module Corvid
     # an outer transaction.
     def revoke!(by:)
       raise ArgumentError, "by is blank" if by.blank?
+      unless tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+        raise ArgumentError, "grant is not in the current tenant"
+      end
 
       transaction(requires_new: true) do
         lock!
@@ -48,6 +52,20 @@ module Corvid
 
         update!(revoked_at: Time.current, revoked_by_identifier: by)
       end
+    end
+
+    # These skip validations and before_update, so a grant cannot use them.
+    # revoke! and an ordinary save go through update! / save, which do not.
+    def touch(*, **)
+      refuse_bypass_write
+    end
+
+    def update_column(*)
+      refuse_bypass_write
+    end
+
+    def update_columns(*)
+      refuse_bypass_write
     end
 
     private
@@ -89,7 +107,13 @@ module Corvid
     end
 
     def abort_unless_one_way_revoke
+      return if changed_attribute_names_to_save.empty?
+
       throw(:abort) unless one_way_revoke_update?
+    end
+
+    def refuse_bypass_write
+      raise ActiveRecord::ActiveRecordError, "grants change only through revoke!"
     end
 
     # updated_at alone is not a revoke. When the revoke columns change, the
