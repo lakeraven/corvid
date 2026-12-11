@@ -7,14 +7,21 @@ module Corvid
   # files shared by VistA and RPMS. S->P and K->P are review boundaries:
   # a system file or a knowledge file crossing into a patient file.
   #
-  # Fails closed. category never returns nil or a default. A value that is
-  # not a FileMan file number (digits with an optional decimal part,
-  # non-negative), is absent from the table, or sits on an invalid entry
-  # raises UnclassifiedFileError and says the classification could not be
-  # determined. verify_access does the same for each unclassified file, and
-  # for an access map that is nil, not a Hash, empty, or that names an
-  # operation with no file list. .new does not raise on a bad table;
-  # #errors names every bad entry. Absence is not a classification.
+  # Fails closed. category never returns nil or a default. It returns the
+  # frozen key from CATEGORIES, never the caller's or YAML's string. A
+  # lookup value that is not a FileMan file number (digits with an optional
+  # decimal part, non-negative), is absent from the table, or sits on an
+  # invalid entry raises UnclassifiedFileError and says the classification
+  # could not be determined. Integer, Float, and String lookups are
+  # accepted with no extra coercion, so a whole-number Float
+  # stays unclassified. A table key must be a String in that file-number
+  # pattern; any other key is named in #errors and is not indexed.
+  # verify_access reports the same undetermined result for each
+  # unclassified file, for one message naming an access map that is nil,
+  # not a Hash, or empty, for an operation name that is nil or a String or
+  # Symbol blank after strip, and for an operation with no file list. .new
+  # does not raise on a bad table; #errors names every bad entry. Absence
+  # is not a classification.
   class Piks
     CATEGORIES = {
       "P" => "Patient",
@@ -69,7 +76,7 @@ module Corvid
 
     def verify_access(access_map)
       unless access_map.is_a?(Hash) && !access_map.empty?
-        return [ "classification could not be determined" ]
+        return [ undetermined(access_map_subject(access_map)) ]
       end
 
       access_map.flat_map { |operation, files| access_errors(operation, files) }
@@ -99,15 +106,20 @@ module Corvid
     def compile_entry(key, entry)
       problems = entry_problems(key, entry)
       if problems.empty?
-        @index[normalize(key)] = entry["category"]
+        @index[normalize(key)] = canonical_category(entry["category"])
       else
         @errors.concat(problems)
       end
     end
 
+    # Frozen CATEGORIES key. Never the String object from the caller or YAML.
+    def canonical_category(category)
+      CATEGORIES.assoc(category).first.freeze
+    end
+
     def entry_problems(key, entry)
       label = key.inspect
-      return [ undetermined("#{label} (not a FileMan file number)") ] unless file_number?(key)
+      return [ undetermined("#{label} (not a FileMan file number)") ] unless table_key?(key)
       return [ undetermined("#{label} (entry is not a record)") ] unless entry.is_a?(Hash)
 
       problems = []
@@ -148,8 +160,9 @@ module Corvid
       text if FILE_NUMBER.match?(text)
     end
 
-    def file_number?(value)
-      !normalize(value).nil?
+    # Table keys are strings. Lookup still accepts Integer and Float.
+    def table_key?(key)
+      key.is_a?(String) && FILE_NUMBER.match?(key)
     end
 
     def blank?(value)
@@ -160,7 +173,32 @@ module Corvid
       "classification could not be determined for #{subject}"
     end
 
+    def access_map_subject(access_map)
+      return "an access map that is nil" if access_map.nil?
+      return "an empty access map" if access_map.is_a?(Hash)
+
+      "an access map that is #{access_map.class}"
+    end
+
     def access_errors(operation, files)
+      problems = []
+      problems << undetermined("#{operation.inspect} (blank operation name)") if blank_operation?(operation)
+      problems.concat(listed_file_errors(operation, files))
+    end
+
+    # nil, or a String/Symbol that is empty after strip. Other names stay.
+    def blank_operation?(operation)
+      case operation
+      when nil
+        true
+      when String, Symbol
+        operation.to_s.strip.empty?
+      else
+        false
+      end
+    end
+
+    def listed_file_errors(operation, files)
       return [ undetermined(operation) ] unless files.is_a?(Array) && !files.empty?
 
       files.filter_map do |file|
