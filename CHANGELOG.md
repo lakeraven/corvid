@@ -28,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `Corvid::ReferralAccessGrant` and `Corvid::ReferralAccess.check` (#86).
-  A time-limited grant lets one grantee see one PRC referral; the check
-  permits that only while a matching grant is unrevoked and unexpired, and
-  fails closed otherwise. No external read path exists yet.
+  A time-limited grant lets one grantee see one PRC referral.
+  `check(grantee_identifier:, prc_referral:)` judges at the server clock,
+  permits access only while a matching grant is unrevoked and unexpired,
+  and fails closed otherwise. No external read path exists yet.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

@@ -4,6 +4,9 @@ module Corvid
   # corvid#86: one time-limited grant of access to a single PRC referral
   # for one external grantee. A person creates the row. After insert the
   # row is immutable except for a one-way revoke, and it cannot be destroyed.
+  # Immutability is enforced by callback and validation. delete, delete_all,
+  # and update_column bypass model callbacks, consistent with the other
+  # append-only models such as ReferralContactAttempt.
   #
   # Who may be granted access, and under which consent, is an undecided
   # policy question (corvid#86). This model does not decide it.
@@ -18,6 +21,7 @@ module Corvid
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     validates :grantee_identifier, :granted_by_identifier, :expires_at, presence: true
+    validate :tenant_identifier_is_current, on: :create
     validate :prc_referral_in_same_tenant
     validate :expires_at_strictly_in_the_future, on: :create
     validate :only_one_way_revoke, on: :update
@@ -26,6 +30,10 @@ module Corvid
     scope :open_at, ->(moment) { where(revoked_at: nil).where("expires_at > ?", moment) }
     scope :revoked, -> { where.not(revoked_at: nil) }
 
+    # Validations do not run for update_attribute or save(validate: false),
+    # and a loaded copy's revoked_at is not the database's. Allow only a
+    # first revoke of the revoke columns, re-read under a row lock.
+    before_update :abort_unless_one_way_revoke
     before_destroy { throw(:abort) }
 
     # Lock, then re-check, so two staff revoking the same row at once cannot
@@ -43,6 +51,12 @@ module Corvid
     end
 
     private
+
+    def tenant_identifier_is_current
+      return if tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+
+      errors.add(:tenant_identifier, "must be the current tenant")
+    end
 
     def prc_referral_in_same_tenant
       return unless prc_referral && tenant_identifier
@@ -72,6 +86,32 @@ module Corvid
       return if disallowed.any? || !revoke_attributes_changing?
 
       errors.add(:base, "can only be revoked once") unless one_way_revoke?
+    end
+
+    def abort_unless_one_way_revoke
+      throw(:abort) unless one_way_revoke_update?
+    end
+
+    # updated_at alone is not a revoke. When the revoke columns change, the
+    # stored pair has to still be unset and both new values have to be set.
+    def one_way_revoke_update?
+      return false unless changed_only_revoke_columns?
+      return false unless revoke_attributes_changing?
+
+      stored = locked_revoke_columns
+      return false unless stored
+
+      stored_revoked_at, stored_revoked_by = stored
+      stored_revoked_at.nil? && stored_revoked_by.nil? &&
+        revoked_at.present? && revoked_by_identifier.present?
+    end
+
+    def changed_only_revoke_columns?
+      (changed_attribute_names_to_save - ALLOWED_UPDATE_ATTRIBUTES).empty?
+    end
+
+    def locked_revoke_columns
+      self.class.unscoped.where(id: id).lock.pick(:revoked_at, :revoked_by_identifier)
     end
 
     def revoke_attributes_changing?
