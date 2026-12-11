@@ -56,12 +56,14 @@ module Corvid
   # header; a repeated header; a line with no comma; a field-count
   # mismatch; a totals line; otherwise a data row. A comma-free line is a
   # banner when it matches "press return/enter to continue" and contains
-  # no digit, or when it ends with a PAGE n token and contains no digit
-  # once that trailing token is removed. A line that contains a comma is
-  # never a banner. It falls through to CSV parsing and normal validation,
-  # even when a field contains the press-return text. Any other comma-free
-  # line is an unrecognized line after the header, or a header candidate
-  # before it.
+  # no Unicode number (`/\p{N}/`), or when it ends with a PAGE n token and
+  # contains no Unicode number once that trailing token is removed. The
+  # PAGE token itself still matches ASCII digits (`\d`) only, so a
+  # fullwidth or Arabic-Indic digit elsewhere on the line keeps it from
+  # being a banner. A line that contains a comma is never a banner. It
+  # falls through to CSV parsing and normal validation, even when a field
+  # contains the press-return text. Any other comma-free line is an
+  # unrecognized line after the header, or a header candidate before it.
   #
   # Every cell is read after stripping leading and trailing Unicode
   # whitespace, Unicode format characters, and default ignorable code
@@ -69,13 +71,18 @@ module Corvid
   # (`/\A[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+|[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+\z/`).
   # A value empty after that strip is missing. The strip applies to
   # required fields, optional fields, totals blank checks, repeated-header
-  # comparison, and header names.
+  # comparison, and header names. Optional pass-through columns and the
+  # totals blank checks keep that empty-after-strip rule.
   #
   # Data rows fail closed. A reason names the field, never the value.
-  # document_number and vendor_name are required strings. procedure_code
-  # is stripped, must match `/\A[0-9A-Za-z]{5}\z/`, and only then is
-  # upcased with `upcase(:ascii)`. service_date must be a real calendar
-  # date in the literal YYYY-MM-DD shape. paid_amount is required and
+  # document_number and vendor_name are required text fields. Each is
+  # present only when the edge-stripped value contains at least one
+  # Unicode letter or number (`/[\p{L}\p{N}]/`); otherwise the reason is
+  # "missing required field: <field>". The other required fields keep
+  # their strict shapes. procedure_code is stripped, must match
+  # `/\A[0-9A-Za-z]{5}\z/`, and only then is upcased with `upcase(:ascii)`.
+  # service_date must be a real calendar date in the literal YYYY-MM-DD
+  # shape. paid_amount is required and
   # becomes an integer number of cents computed without Float and without
   # BigDecimal rounding; the row carries paid_amount_cents and
   # paid_amount = BigDecimal(cents) / 100. The accepted shape is
@@ -127,7 +134,9 @@ module Corvid
 
     PRESS_CONTINUE_PATTERN = /press (return|enter) to continue/i
     PAGE_BANNER_PATTERN = /\bPAGE\s+\d+\s*\z/i
-    DIGIT_PATTERN = /\d/
+    # Unicode number. Fullwidth and Arabic-Indic digits count here.
+    # PAGE_BANNER_PATTERN above keeps ASCII \d for the PAGE n token.
+    DIGIT_PATTERN = /\p{N}/
     TOTALS_PATTERN = /\A(GRAND\s+TOTAL|SUBTOTAL|TOTAL)\b/i
     PROCEDURE_CODE_PATTERN = /\A[0-9A-Za-z]{5}\z/
     SERVICE_DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
@@ -135,6 +144,7 @@ module Corvid
     PAID_AMOUNT_PATTERN = /\A\$?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
     BLANK_LINE_PATTERN = /\A\s*\z/
     CELL_EDGE_PATTERN = /\A[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+|[[:space:]\p{Cf}\p{Default_Ignorable_Code_Point}]+\z/
+    TEXT_PRESENCE_PATTERN = /[\p{L}\p{N}]/
     # Used after the leading form-feed run is removed, so a remaining form
     # feed matches. Tab, LF, and CR do not. C1 uses \u escapes so this
     # pattern's encoding matches a decoded UTF-8 line.
@@ -344,8 +354,8 @@ module Corvid
     private_class_method :store_row
 
     def self.row_rejection_reason(columns, cells)
-      return "missing required field: document_number" if present_string(columns, cells, "document_number").nil?
-      return "missing required field: vendor_name" if present_string(columns, cells, "vendor_name").nil?
+      return "missing required field: document_number" if present_required_text(columns, cells, "document_number").nil?
+      return "missing required field: vendor_name" if present_required_text(columns, cells, "vendor_name").nil?
       return "malformed procedure_code" if procedure_code(columns, cells).nil?
       return "malformed service_date" if service_date(columns, cells).nil?
       return "malformed paid_amount" if paid_amount_cents(columns, cells).nil?
@@ -368,6 +378,16 @@ module Corvid
       value.empty? ? nil : value
     end
     private_class_method :present_string
+
+    # document_number and vendor_name only. Empty-after-strip still applies
+    # first; a remaining value with no letter or number is missing too.
+    def self.present_required_text(columns, cells, name)
+      value = present_string(columns, cells, name)
+      return nil if value.nil? || !value.match?(TEXT_PRESENCE_PATTERN)
+
+      value
+    end
+    private_class_method :present_required_text
 
     def self.procedure_code(columns, cells)
       code = present_string(columns, cells, "procedure_code")
@@ -413,9 +433,9 @@ module Corvid
 
     def self.core_fields(columns, cells)
       {
-        document_number: present_string(columns, cells, "document_number"),
+        document_number: present_required_text(columns, cells, "document_number"),
         patient_dfn: present_string(columns, cells, "patient_dfn"),
-        vendor_name: present_string(columns, cells, "vendor_name"),
+        vendor_name: present_required_text(columns, cells, "vendor_name"),
         procedure_code: procedure_code(columns, cells),
         service_date: service_date(columns, cells)
       }
