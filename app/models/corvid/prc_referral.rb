@@ -41,6 +41,9 @@ module Corvid
     # restrict, not destroy: contact attempts are an append-only record of
     # follow-up, so a referral with attempts cannot be deleted from under them.
     has_many :contact_attempts, dependent: :restrict_with_error, class_name: "Corvid::ReferralContactAttempt"
+    # restrict, not destroy: the outbox is the record of what was sent.
+    has_many :referral_status_syncs, dependent: :restrict_with_error,
+      class_name: "Corvid::ReferralStatusSync"
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"
@@ -622,7 +625,7 @@ module Corvid
     def publish_committed_referral_status(new_status, provenance_entities, tenant)
       if ehr_synced_status?(new_status)
         Corvid::TenantContext.with_tenant(tenant) do
-          sync_status_to_ehr(new_status)
+          enqueue_referral_status_sync(new_status)
         end
       end
       return if provenance_entities.nil?
@@ -632,6 +635,40 @@ module Corvid
         activity: "UPDATE",
         entities: provenance_entities,
         tenant: tenant
+      )
+    end
+
+    # Find-or-create the outbox row, then enqueue. A failure here is logged
+    # by class name only and swallowed: the committed transition must not
+    # raise, and a pending row (if the insert landed) stays for a later sweep.
+    def enqueue_referral_status_sync(target_status)
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      sync = find_or_create_status_sync(target_status, tenant)
+      ReferralStatusSyncJob.perform_later(sync.id, tenant)
+    rescue StandardError, NotImplementedError => error
+      log_status_sync_enqueue_failure(error)
+    end
+
+    def find_or_create_status_sync(target_status, tenant)
+      status = target_status.to_s
+      key = ReferralStatusSync.idempotency_key_for(self, status)
+      ReferralStatusSync.create_or_find_by!(idempotency_key: key) do |sync|
+        assign_status_sync(sync, status, tenant)
+      end
+    end
+
+    def assign_status_sync(sync, status, tenant)
+      sync.tenant_identifier = tenant
+      sync.facility_identifier = facility_identifier
+      sync.prc_referral = self
+      sync.referral_identifier = referral_identifier
+      sync.target_status = status
+      sync.chs_approval_status = CHS_STATUS_MAP[status] || CHS_STATUS_DEFAULT
+    end
+
+    def log_status_sync_enqueue_failure(error)
+      Rails.logger.warn(
+        "PrcReferral: referral status sync enqueue failed error_class=#{error.class.name}"
       )
     end
 
@@ -771,20 +808,6 @@ module Corvid
 
     def record_deferred_determination
       record_determination!(outcome: "deferred", decision_method: "automated")
-    end
-
-    def sync_status_to_ehr(status_value = status)
-      return unless referral_identifier.present?
-
-      chs_status = CHS_STATUS_MAP[status_value.to_s] || CHS_STATUS_DEFAULT
-      Corvid.adapter.update_referral(referral_identifier, chs_approval_status: chs_status)
-    rescue NotImplementedError, StandardError => e
-      # NotImplementedError descends from ScriptError, not StandardError, so a
-      # bare `rescue` misses it. Adapters that legitimately don't own referrals
-      # (e.g. tribal-enrollment backends) raise NotImplementedError from
-      # update_referral; the AASM transition must remain best-effort across them.
-      Rails.logger.warn("PrcReferral: Failed to sync status to EHR: #{Corvid.sanitize_phi(e.message)}")
-      false
     end
   end
 end

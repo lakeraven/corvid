@@ -741,6 +741,31 @@ corvid_referral_fulfilment_reports:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_referral_status_syncs:
+  description: Durable outbox of EHR referral-status syncs; one row per referral and terminal status, written when the transition commits and sent by a job.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the sync belongs to.
+    facility_identifier: Facility copied from the referral, when set.
+    prc_referral_id: The PRC referral this sync belongs to.
+    referral_identifier: Opaque EHR referral token the job updates.
+    target_status:
+      description: Referral status to publish (authorized, denied, deferred).
+      code: true
+    chs_approval_status:
+      description: CHS approval code sent to the EHR (A, D, or P).
+      code: true
+    idempotency_key: Deterministic key prc_referral:<id>:chs_status:<target_status>. The unique index is the only guard.
+    state:
+      description: Outbox state (pending, synced, superseded, dead_lettered).
+      code: true
+    attempts: Remote calls made for this row. This count is the job's retry budget.
+    last_error_class: Ruby class name of the last failed attempt. Exception messages are not stored.
+    synced_at: When the adapter returned exactly true.
+    dead_lettered_at: When the row stopped retrying.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_tasks:
   description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
   columns:
