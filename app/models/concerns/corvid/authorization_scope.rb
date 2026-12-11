@@ -168,9 +168,11 @@ module Corvid
 
       # money-rails parses "12abc" into a guessed cent amount and keeps the
       # raw setter input on *_money_before_type_cast. Only an exact amount
-      # is handed to that writer. Anything else stays off the cents column,
-      # so a guessed parse never becomes the cap. The cents writer, reload,
-      # and money-rails' after_save hook clear the raw input.
+      # in the currency at assignment time is handed to that writer. A Money
+      # in any other currency stays on the raw input, so the writer cannot
+      # rewrite currency_iso or the cents. Anything else stays off the cents
+      # column, so a guessed parse never becomes the cap. The cents writer,
+      # reload, and money-rails' after_save hook clear the raw input.
       define_method(:authorized_amount=) do |value|
         write_strict_amount(:authorized_amount, value) { super(value) }
       end
@@ -338,10 +340,17 @@ module Corvid
 
     # nil and a blank string are accepted (authorized_amount becomes nil;
     # a nil used amount still fails the cents check). A Money contributes
-    # its integer cents. An Integer is whole major units. A BigDecimal or
-    # Rational must be an exact number of subunits. A string must match
-    # AMOUNT_DIGITS with no more fraction digits than the currency allows.
-    # Floats, negatives, and anything else are not an amount.
+    # its integer cents only when its currency equals currency_iso. An
+    # Integer is whole major units. A BigDecimal or Rational must be an
+    # exact number of subunits. A string must match AMOUNT_DIGITS with no
+    # more fraction digits than the currency allows. Floats, negatives,
+    # and anything else are not an amount.
+    #
+    # Strictness is fixed at assignment. Validation then reads that raw
+    # value in the currency_iso current now, and the subunits must equal
+    # the stored cents. A string parsed while the row still defaulted to
+    # USD cannot stand after currency_iso becomes JPY, and a Money in
+    # another currency cannot stand at all.
     def authorization_amounts_strict
       reject_inexact_amount(:authorized_amount)
       reject_inexact_amount(:used_amount)
@@ -349,17 +358,78 @@ module Corvid
 
     def reject_inexact_amount(name)
       raw = public_send(:"#{name}_money_before_type_cast")
-      return if raw.nil? || strict_money_input?(raw)
+      return if raw.nil?
+      unless strict_amount_input?(name)
+        errors.add(name, "is not a valid amount")
+        return
+      end
+      return if amount_matches_stored_cents?(name, raw)
 
-      errors.add(name, "is not a valid amount")
+      errors.add(name, "does not match the referral currency")
+    end
+
+    def amount_matches_stored_cents?(name, raw)
+      stored = public_send(:"#{name}_cents")
+      return stored.nil? if blank_amount_string?(raw)
+
+      expected = cents_in_current_currency(raw)
+      return false if expected.nil?
+
+      expected == stored
+    end
+
+    def cents_in_current_currency(raw)
+      return money_cents_in_current_currency(raw) if raw.is_a?(Money)
+
+      number = amount_as_number(raw)
+      return if number.nil?
+
+      subunit_integer(number)
+    end
+
+    def money_cents_in_current_currency(raw)
+      return unless amount_currency_matches?(raw)
+
+      cents = raw.cents
+      cents if cents.is_a?(::Integer)
+    end
+
+    def amount_as_number(raw)
+      return raw if decimal_amount?(raw)
+      return unless raw.is_a?(::String)
+
+      strict_decimal(raw)
+    end
+
+    def subunit_integer(number)
+      subunit = amount_subunit_to_unit
+      return unless subunit.is_a?(::Integer)
+
+      exact_integer(number * subunit)
     end
 
     def write_strict_amount(name, value)
-      if strict_money_input?(value)
+      strict = strict_money_input?(value)
+      mark_strict_amount_input(name, strict)
+      if strict && !foreign_currency_money?(value)
         yield
       else
         store_amount_before_type_cast(name, value)
       end
+    end
+
+    # A later currency_iso must not reclassify a rejected value as exact,
+    # so the assignment-time result is what validation consults.
+    def mark_strict_amount_input(name, strict)
+      instance_variable_set(:"@#{name}_strict_money_input", strict)
+    end
+
+    def strict_amount_input?(name)
+      instance_variable_get(:"@#{name}_strict_money_input") == true
+    end
+
+    def foreign_currency_money?(value)
+      value.is_a?(Money) && !amount_currency_matches?(value)
     end
 
     def strict_money_input?(value)
@@ -425,15 +495,17 @@ module Corvid
     end
 
     def exact_subunit_count?(count)
+      !exact_integer(count).nil?
+    end
+
+    def exact_integer(count)
       case count
       when ::Integer
-        true
+        count
       when ::Rational
-        count.denominator == 1
+        count.numerator if count.denominator == 1
       when ::BigDecimal
-        count.finite? && count.frac.zero?
-      else
-        false
+        count.to_i if count.finite? && count.frac.zero?
       end
     end
 
@@ -454,8 +526,13 @@ module Corvid
     end
 
     def clear_amount_before_type_cast
-      store_amount_before_type_cast(:authorized_amount, nil)
-      store_amount_before_type_cast(:used_amount, nil)
+      clear_amount_input(:authorized_amount)
+      clear_amount_input(:used_amount)
+    end
+
+    def clear_amount_input(name)
+      store_amount_before_type_cast(name, nil)
+      mark_strict_amount_input(name, nil)
     end
 
     def authorization_dates_in_order
