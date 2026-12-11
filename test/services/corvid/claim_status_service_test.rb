@@ -376,10 +376,11 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
           claim_identifier: "CLM-ALL-3", status: "submitted",
           last_checked_at: nil
         )
+        recent_checked_at = POLL_AT - 10.minutes
         skipped_recent = build_claim(
           tenant: TENANT_A, facility: FACILITY_A,
           claim_identifier: "CLM-ALL-SKIP", status: "submitted",
-          last_checked_at: 10.minutes.ago
+          last_checked_at: recent_checked_at
         )
 
         service = service_for(TENANT_A)
@@ -390,7 +391,7 @@ class Corvid::ClaimStatusServiceTest < ActiveSupport::TestCase
         assert_equal :retry, by_id["CLM-ALL-2"].kind
         assert_equal :updated, by_id["CLM-ALL-3"].kind
         refute outcomes.map(&:claim).include?(skipped_recent)
-        assert skipped_recent.reload.last_checked_at < 30.minutes.ago
+        assert_equal recent_checked_at.to_i, skipped_recent.reload.last_checked_at.to_i
       end
     end
   end
