@@ -12,6 +12,7 @@ module Corvid
   #     # links are scoped to that base path.
   #     c.adapter = Corvid::Adapters::FhirAdapter.new(base_url: ENV["FHIR_BASE_URL"])
   #     c.secret_reader = MyVaultReader.new
+  #     # Non-negative Integer, Float, or ActiveSupport::Duration.
   #     c.adapter_router_ttl = 60
   #     # Optional. When unset, Corvid.vault_text_gateway builds a
   #     # VaultTextGateway that resolves Corvid.adapter on each call.

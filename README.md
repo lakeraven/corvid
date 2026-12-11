@@ -134,6 +134,12 @@ The module lives under `test/`, which the packaged gem does not ship. A vendor r
 
 `Corvid::AdapterRouter.resolve(tenant_identifier)` loads that tenant's `TenantConnectionConfig` and builds an adapter through `AdapterFactory`. The row stores a secret reference (`secret_ref`), never a secret value. `resolve` never falls back to `Corvid.adapter`.
 
+Every resolve reloads the row. A cached adapter is reused only when a fingerprint of that row still matches, the same `secret_reader` object is configured, and the entry is younger than `adapter_router_ttl`. The fingerprint is `id`, `tenant_identifier`, `adapter_type`, `endpoint`, `secret_ref`, `connector_id`, and `updated_at`. An edit through `update_all` or `update_columns` is noticed on the next resolve. The cache lock covers only that hash, so resolve does not hold it across the database lookup, the secret read, or the builder. A failed build is not stored. `adapter_router_ttl` must be a non-negative Integer, Float, or `ActiveSupport::Duration`.
+
+`endpoint`, when set, must be an absolute `https` URI with a host and without userinfo, a query, or a fragment. An `env:` secret reference must match `SecretReader::Env::ENV_REFERENCE` (`env:` plus an uppercase name that starts with a letter). Other schemes stay opaque references. A non-nil ambient tenant that is not the requested tenant is refused, including a whitespace-only ambient tenant.
+
+A `secret_reader` exception becomes `SecretUnavailableError` naming the tenant and adapter type only. Reader exceptions are converted without their message, and the original exception is not chained as `cause`. Exceptions from `FhirAdapter` or a registered builder become `AdapterConfigurationError` the same way. `mock` is built only when `Rails.env` is development or test.
+
 A host registers a `SecretReader` and the RPMS builders. `fhir` and `mock` are built in. `rpms_direct` and `rpms_connector` are registered by the host or a private repo:
 
 ```ruby

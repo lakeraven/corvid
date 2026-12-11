@@ -25,11 +25,16 @@ module Corvid
     end
 
     # Resolves an env:ENV_NAME reference from the process environment.
-    # ENV_NAME is ASCII uppercase, digits, and underscores. A missing, blank,
-    # or non-env reference raises SecretUnavailableError. The resolved value
-    # is returned to the caller and is not stored on the reader.
+    # ENV_NAME is ASCII uppercase, digits, and underscores, and starts with
+    # a letter. TenantConnectionConfig validates env: references against
+    # ENV_REFERENCE. A missing or blank value for a reference that matches
+    # raises SecretUnavailableError and names that reference. A malformed
+    # reference or another scheme raises SecretUnavailableError and does
+    # not include the reference text. The resolved value is returned to the
+    # caller and is not stored on the reader.
     class Env < SecretReader
-      ENV_REFERENCE = /\Aenv:([A-Z_][A-Z0-9_]*)\z/
+      ENV_REFERENCE = /\Aenv:([A-Z][A-Z0-9_]*)\z/
+      MALFORMED_REFERENCE = "secret unavailable (unsupported or malformed reference)"
 
       def read(ref)
         name = env_variable_name(ref)
@@ -57,9 +62,14 @@ module Corvid
       end
 
       def unavailable_message(ref)
-        return "secret unavailable for #{ref}" if ref.is_a?(String) && !ref.empty?
+        return "secret unavailable for #{ref}" if echo_reference?(ref)
+        return MALFORMED_REFERENCE if ref.is_a?(String) && !ref.empty?
 
         "secret unavailable"
+      end
+
+      def echo_reference?(ref)
+        ref.is_a?(String) && ENV_REFERENCE.match?(ref)
       end
     end
   end
