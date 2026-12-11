@@ -126,4 +126,121 @@ class Corvid::Billing::ClaimStatusReportTest < ActiveSupport::TestCase
     assert_nil with_nil.paid_date
     assert_equal paid_on, with_date.paid_date
   end
+
+  class FakeIntegerCents < Object
+    def is_a?(klass)
+      klass == Integer || super
+    end
+
+    def kind_of?(klass)
+      klass == Integer || super
+    end
+
+    def positive?
+      true
+    end
+
+    def negative?
+      false
+    end
+
+    def to_i
+      0
+    end
+
+    def >(_other)
+      false
+    end
+
+    def <(_other)
+      false
+    end
+  end
+
+  class FakeDate < Object
+    def instance_of?(klass)
+      klass == Date || super
+    end
+
+    def is_a?(klass)
+      klass == Date || super
+    end
+
+    def kind_of?(klass)
+      klass == Date || super
+    end
+
+    def ==(_other)
+      true
+    end
+
+    def to_date
+      Date.new(2031, 1, 1)
+    end
+  end
+
+  class FakeStringPaidStatus < Object
+    def is_a?(klass)
+      klass == String || super
+    end
+
+    def kind_of?(klass)
+      klass == String || super
+    end
+
+    def instance_of?(klass)
+      klass == String || super
+    end
+
+    def to_str
+      "paid"
+    end
+
+    def ==(other)
+      other == "paid"
+    end
+
+    def strip
+      "paid"
+    end
+
+    def empty?
+      false
+    end
+  end
+
+  test "found rejects fake Integer paid_amount_cents" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: FakeIntegerCents.new
+      )
+    end
+  end
+
+  test "found rejects fake Integer adjustment_amount_cents" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: 1,
+        adjustment_amount_cents: FakeIntegerCents.new
+      )
+    end
+  end
+
+  test "found rejects fake Date paid_date" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(
+        status: "paid",
+        paid_amount_cents: 1,
+        paid_date: FakeDate.new
+      )
+    end
+  end
+
+  test "found rejects fake String status that overrides type checks" do
+    assert_raises(ArgumentError) do
+      Corvid::Billing::ClaimStatusReport.found(status: FakeStringPaidStatus.new)
+    end
+  end
 end

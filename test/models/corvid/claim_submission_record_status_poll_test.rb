@@ -823,6 +823,70 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  class FakeDate < Object
+    def instance_of?(klass)
+      klass == Date || super
+    end
+
+    def is_a?(klass)
+      klass == Date || super
+    end
+
+    def kind_of?(klass)
+      klass == Date || super
+    end
+
+    def ==(_other)
+      true
+    end
+
+    def to_date
+      Date.new(2031, 1, 1)
+    end
+  end
+
+  test "record_status_poll! rejects fake Date paid_date matching remittance without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-DATE-REM")
+      claim.update_columns(
+        billed_amount_cents: 10_000,
+        paid_amount_cents: 4_000,
+        paid_date: Date.new(2025, 7, 20)
+      )
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          paid_amount_cents: 4_000,
+          paid_date: FakeDate.new,
+          last_checked_at: @poll_at
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
+  test "record_status_poll! rejects fake Date paid_date without remittance without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-FAKE-DATE-NO-REM")
+      claim.update_columns(billed_amount_cents: 10_000)
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(
+          status: "paid",
+          paid_amount_cents: 4_000,
+          paid_date: FakeDate.new,
+          last_checked_at: @poll_at
+        )
+      end
+
+      assert_row_unchanged(claim, snapshot)
+    end
+  end
+
   private
 
   def sent_claim(claim_identifier:)
