@@ -7,13 +7,14 @@ module Corvid
   # (ReferralStatusSync.idempotency_key_for). One outbox row per referral
   # and terminal status.
   #
-  # Exclusion is a session advisory lock on (ADVISORY_LOCK_NAMESPACE, row
-  # id), taken with pg_try_advisory_lock on one connection held for the
-  # whole perform. If that lock is not acquired, perform returns without
-  # a remote call and without changing the row. pg_advisory_unlock runs
-  # in ensure when the lock was acquired. If the process dies, Postgres
-  # drops the session lock with the connection. The row lock is not held
-  # across the remote call, and that call runs with no open transaction.
+  # Exclusion is a session advisory lock on hashtextextended of
+  # "corvid.referral_status_sync:<id>", taken with pg_try_advisory_lock
+  # on one connection held for the whole perform. If that lock is not
+  # acquired, perform returns without a remote call and without changing
+  # the row. pg_advisory_unlock runs in ensure when the lock was
+  # acquired. If the process dies, Postgres drops the session lock with
+  # the connection. The row lock is not held across the remote call, and
+  # that call runs with no open transaction.
   #
   # Claim is a short transaction: lock the row, return when it is not
   # pending, dead-letter ReferralNotFound when the referral is not
@@ -38,10 +39,10 @@ module Corvid
   class ReferralStatusSyncJob < ::ActiveJob::Base
     MAX_ATTEMPTS = 5
 
-    # First key of pg_try_advisory_lock(int, int) for this job. The row
-    # id, cast to PostgreSQL integer, is the second key. Fixed for the
-    # life of the job; do not reuse this namespace for another lock.
-    ADVISORY_LOCK_NAMESPACE = 391
+    # Prefix of the text key passed to hashtextextended for this job's
+    # session advisory lock. A hash collision with an unrelated advisory
+    # lock only makes this delivery skip; the row stays pending.
+    LOCK_KEY_PREFIX = "corvid.referral_status_sync"
 
     # A remote result other than exactly true. Named so last_error_class
     # can record it without treating the call as synced.
@@ -80,20 +81,19 @@ module Corvid
     end
 
     def acquire_session_lock(connection, sync_id)
-      sql = "SELECT pg_try_advisory_lock(?::integer, ?::integer)"
+      sql = "SELECT pg_try_advisory_lock(hashtextextended(?, 0))"
       cast_lock_result(session_lock_value(connection, sql, sync_id))
     end
 
     def release_session_lock(connection, sync_id)
-      sql = "SELECT pg_advisory_unlock(?::integer, ?::integer)"
+      sql = "SELECT pg_advisory_unlock(hashtextextended(?, 0))"
       session_lock_value(connection, sql, sync_id)
     end
 
     def session_lock_value(connection, sql, sync_id)
-      quoted = self.class.sanitize_sql_array([
+      quoted = ActiveRecord::Base.sanitize_sql_array([
         sql,
-        ADVISORY_LOCK_NAMESPACE,
-        Integer(sync_id)
+        "#{LOCK_KEY_PREFIX}:#{Integer(sync_id)}"
       ])
       connection.select_value(quoted)
     end
