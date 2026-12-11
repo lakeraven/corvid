@@ -456,4 +456,188 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     ]
     assert_equal expected_skips, result[:skipped].sort_by { |s| s[:line] }
   end
+
+  H = "document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount"
+
+  test "vendor name containing press return words on a comma-separated row is accepted not a banner" do
+    csv = "#{H}\n1234567,10001,PRESS ENTER TO CONTINUE CLINIC,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal "PRESS ENTER TO CONTINUE CLINIC", result[:rows].sole[:vendor_name]
+    assert_empty result[:rejects]
+    assert_empty result[:skipped]
+  end
+
+  test "press return banner text appended to a CSV field rejects the row as malformed paid_amount" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00 Press RETURN to continue\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_empty result[:skipped]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/paid_amount/, result[:rejects].sole[:reason])
+    refute_match(/Press RETURN/i, result[:rejects].sole[:reason])
+  end
+
+  test "CR-only line endings leave no usable header and raise ArgumentError without data leakage" do
+    csv = "#{H}\r1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\r1234568,10002,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,50.00\r"
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    refute_match(/ZEPHYR/i, error.message)
+    refute_match(/1234567/, error.message)
+  end
+
+  test "stray carriage return joining two data rows rejects merged line and keeps following row" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\r1234568,10002,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,50.00\n1234569,10003,BETA SYNTHETIC LAB,99215,2024-06-17,75.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_equal "1234569", result[:rows].sole[:document_number]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/carriage return/i, result[:rejects].sole[:reason])
+    refute_match(/ZEPHYR/i, result[:rejects].sole[:reason])
+    refute_match(/QUILLBY/i, result[:rejects].sole[:reason])
+  end
+
+  test "CRLF line endings are accepted" do
+    csv = "#{H}\r\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\r\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal "ZEPHYR TEST HOSPITAL", result[:rows].sole[:vendor_name]
+  end
+
+  test "duplicate header column names raise ArgumentError without row data in message" do
+    csv = "document_number,vendor_name,procedure_code,service_date,paid_amount,paid_amount\n1234567,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00,999.99\n"
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_match(/duplicate/i, error.message)
+    assert_match(/paid_amount/, error.message)
+    refute_match(/ZEPHYR/i, error.message)
+    refute_match(/999\.99/, error.message)
+  end
+
+  test "duplicate header column names after stripping raise ArgumentError" do
+    csv = "document_number, document_number ,vendor_name,procedure_code,service_date,paid_amount\n1234567,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_match(/duplicate/i, error.message)
+    assert_match(/document_number/, error.message)
+    refute_match(/ZEPHYR/i, error.message)
+    refute_match(/12345/, error.message)
+  end
+
+  test "document_number of only Unicode no-break space is rejected as missing" do
+    nbsp = "\u00A0"
+    csv = "#{H}\n#{nbsp},10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/document_number/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], nbsp
+  end
+
+  test "vendor_name of only zero-width space is rejected as missing" do
+    zws = "\u200B"
+    csv = "#{H}\n1234567,10001,#{zws},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/vendor_name/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], zws
+  end
+
+  test "Unicode no-break space around vendor_name is stripped on accept" do
+    nbsp = "\u00A0"
+    csv = "#{H}\n1234567,10001,#{nbsp}ZEPHYR TEST HOSPITAL#{nbsp},99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal "ZEPHYR TEST HOSPITAL", result[:rows].sole[:vendor_name]
+  end
+
+  test "null byte in data line is rejected for control character at line 2" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\0\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    assert_match(/control character/i, result[:rejects].sole[:reason])
+    refute_match(/ZEPHYR/i, result[:rejects].sole[:reason])
+  end
+
+  test "bell control character in vendor_name is rejected" do
+    csv = "#{H}\n1234567,10001,ZEPHYR\u0007 TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/control character/i, result[:rejects].sole[:reason])
+    refute_match(/ZEPHYR/i, result[:rejects].sole[:reason])
+  end
+
+  test "data row with leading form feed is accepted" do
+    csv = "#{H}\n\f1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 1, result[:rows].size
+    assert_empty result[:rejects]
+    assert_equal "1234567", result[:rows].sole[:document_number]
+  end
+
+  test "totals-shaped line with patient_dfn set is rejected not skipped" do
+    csv = "#{H}\nTOTAL-77,12345,,,,180.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_equal 2, result[:rejects].sole[:line]
+    refute result[:skipped].any? { |s| s[:kind] == :totals }
+    refute_match(/12345/, result[:rejects].sole[:reason])
+  end
+
+  test "grand total with only first and paid_amount cells is still skipped as totals" do
+    csv = "#{H}\nGRAND TOTAL,,,,,1764.06\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_empty result[:rejects]
+    totals = result[:skipped].select { |s| s[:kind] == :totals }
+    assert_equal 1, totals.size
+    assert_equal 2, totals.sole[:line]
+  end
+
+  test "procedure_code with eszett is rejected not normalised to SS" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,9921\u00DF,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/procedure_code/, result[:rejects].sole[:reason])
+    refute_match(/9921/i, result[:rejects].sole[:reason])
+  end
+
+  test "procedure_code with long s is rejected" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,9921\u017F,2024-06-15,100.00\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/procedure_code/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], "\u017F"
+  end
+
+  test "paid_amount with zero thousands group is rejected" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,\"0,123.00\"\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rows]
+    assert_equal 1, result[:rejects].size
+    assert_match(/paid_amount/, result[:rejects].sole[:reason])
+    refute_includes result[:rejects].sole[:reason], "0,123.00"
+  end
+
+  test "paid_amount thousands grouping without cents is accepted as whole dollars" do
+    csv = "#{H}\n1234567,10001,ZEPHYR TEST HOSPITAL,99213,2024-06-15,\"1,000\"\n"
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_empty result[:rejects]
+    assert_equal 100_000, result[:rows].sole[:paid_amount_cents]
+  end
 end
