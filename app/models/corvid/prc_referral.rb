@@ -638,13 +638,21 @@ module Corvid
       )
     end
 
-    # Find-or-create the outbox row, then enqueue. A failure here is logged
-    # by class name only and swallowed: the committed transition must not
-    # raise, and a pending row (if the insert landed) stays for a later sweep.
+    # Find-or-create the outbox row, then enqueue. A raised error, or a
+    # falsy perform_later, is logged by class name only and swallowed:
+    # the committed transition must not raise, and a pending row (if the
+    # insert landed) stays for a later sweep. ActiveJob rescues
+    # EnqueueError inside enqueue and returns false. perform_later still
+    # yields the job; the logged class is that job's enqueue_error class
+    # when the job is available, otherwise ActiveJob::EnqueueError.
     def enqueue_referral_status_sync(target_status)
       tenant = Corvid::TenantContext.current_tenant_identifier
       sync = find_or_create_status_sync(target_status, tenant)
-      ReferralStatusSyncJob.perform_later(sync.id, tenant)
+      enqueued_job = nil
+      enqueued = ReferralStatusSyncJob.perform_later(sync.id, tenant) do |job|
+        enqueued_job = job
+      end
+      log_status_sync_enqueue_failure(enqueued_job&.enqueue_error) unless enqueued
     rescue StandardError, NotImplementedError => error
       log_status_sync_enqueue_failure(error)
     end
@@ -667,8 +675,9 @@ module Corvid
     end
 
     def log_status_sync_enqueue_failure(error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
       Rails.logger.warn(
-        "PrcReferral: referral status sync enqueue failed error_class=#{error.class.name}"
+        "PrcReferral: referral status sync enqueue failed error_class=#{error_class}"
       )
     end
 

@@ -39,11 +39,14 @@ module Corvid
   # re-enqueues outside any transaction at retry_wait (30s, then 2m,
   # 8m, 32m). On that path the fifth failure dead-letters. A missing or
   # non-true result is never treated as synced. The job does not raise
-  # for those outcomes. If retry_job raises, the failure is logged by
-  # id, attempts, and class, and the row stays pending. A sync id that
-  # is not visible under the job's tenant returns without a call and
-  # without changing the row. Failure logs carry class names, ids, and
-  # attempt counts only, never exception messages.
+  # for those outcomes. If retry_job raises, or returns a falsy value,
+  # the failure is logged by id, attempts, and class, and the row stays
+  # pending. ActiveJob rescues EnqueueError inside enqueue and returns
+  # false; the logged class is the job's enqueue_error class, or
+  # ActiveJob::EnqueueError when that error was not recorded. A sync id
+  # that is not visible under the job's tenant returns without a call
+  # and without changing the row. Failure logs carry class names, ids,
+  # and attempt counts only, never exception messages.
   class ReferralStatusSyncJob < ::ActiveJob::Base
     MAX_ATTEMPTS = 5
 
@@ -133,7 +136,9 @@ module Corvid
       return dead_letter_missing_referral(sync) if referral.nil?
       return supersede(sync) if referral.status.to_s != sync.target_status.to_s
 
-      sync.update!(attempts: sync.attempts + 1)
+      # belongs_to presence would raise and roll the attempt back if the
+      # referral was deleted after the visibility check.
+      sync.update_columns(attempts: sync.attempts + 1, updated_at: Time.current)
       true
     end
 
@@ -173,8 +178,10 @@ module Corvid
       false
     end
 
+    # belongs_to presence would raise and roll the supersede back if the
+    # referral was deleted after the status check.
     def supersede(sync)
-      sync.update!(state: "superseded")
+      sync.update_columns(state: "superseded", updated_at: Time.current)
       false
     end
 
@@ -223,15 +230,23 @@ module Corvid
       result.is_a?(AdapterError::Permanent) || result.is_a?(NotImplementedError)
     end
 
+    # belongs_to presence would raise and roll the synced write back if
+    # the referral was deleted during the remote call.
     def mark_synced(sync)
-      sync.update!(state: "synced", synced_at: Time.current)
+      now = Time.current
+      sync.update_columns(state: "synced", synced_at: now, updated_at: now)
       false
     end
 
+    # save! runs belongs_to presence. A referral deleted during the
+    # remote call raises, and the outcome transaction drops
+    # last_error_class.
     def retry_or_dead_letter(sync, error)
-      sync.last_error_class = error_name(error)
       if sync.attempts < MAX_ATTEMPTS
-        sync.save!
+        sync.update_columns(
+          last_error_class: error_name(error),
+          updated_at: Time.current
+        )
         log_failure(sync, error)
         true
       else
@@ -239,18 +254,23 @@ module Corvid
       end
     end
 
+    # belongs_to presence would raise and roll last_error_class back if
+    # the referral was deleted during the remote call.
     def dead_letter(sync, error)
-      sync.update!(
+      now = Time.current
+      sync.update_columns(
         state: "dead_lettered",
-        dead_lettered_at: Time.current,
-        last_error_class: error_name(error)
+        dead_lettered_at: now,
+        last_error_class: error_name(error),
+        updated_at: now
       )
       log_failure(sync, error)
       false
     end
 
     def enqueue_retry(sync)
-      retry_job(wait: self.class.retry_wait(sync.attempts))
+      enqueued = retry_job(wait: self.class.retry_wait(sync.attempts))
+      log_retry_enqueue_failure(sync, enqueue_error) unless enqueued
     rescue StandardError, NotImplementedError => error
       log_retry_enqueue_failure(sync, error)
     end
@@ -261,9 +281,10 @@ module Corvid
     end
 
     def log_retry_enqueue_failure(sync, error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
       Rails.logger.warn(
         "ReferralStatusSyncJob retry_enqueue_failed id=#{sync.id} attempts=#{sync.attempts} " \
-        "error_class=#{error.class.name}"
+        "error_class=#{error_class}"
       )
     end
 
