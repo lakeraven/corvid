@@ -630,6 +630,44 @@ module Corvid
       end
     end
 
+    test "refused referral destroy keeps its governance row" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        Corvid::ReferralContactAttempt.create!(
+          prc_referral: referral,
+          attempted_at: Time.utc(2026, 3, 1, 12, 0, 0),
+          channel: "phone",
+          outcome: "not_reached",
+          confirmed_by_identifier: "st_dg_1"
+        )
+        row = DataGovernance.create!(governable: referral, sovereignty_framework: "ocap")
+        result = PrcReferral.transaction { referral.destroy }
+        assert_equal false, result
+        assert PrcReferral.exists?(referral.id)
+        assert_equal "ocap", DataGovernance.find(row.id).sovereignty_framework
+      end
+    end
+
+    test "refused referral destroy keeps its governance row without enclosing transaction" do
+      with_tenant(TENANT) do
+        kase = create_case!
+        referral = create_referral!(kase)
+        Corvid::ReferralContactAttempt.create!(
+          prc_referral: referral,
+          attempted_at: Time.utc(2026, 3, 1, 12, 0, 0),
+          channel: "phone",
+          outcome: "not_reached",
+          confirmed_by_identifier: "st_dg_1"
+        )
+        row = DataGovernance.create!(governable: referral, sovereignty_framework: "ocap")
+        result = referral.destroy
+        assert_equal false, result
+        assert PrcReferral.exists?(referral.id)
+        assert_equal "ocap", DataGovernance.find(row.id).sovereignty_framework
+      end
+    end
+
     test "recorded metadata names match engine filter parameters and ActiveRecord filter_attributes" do
       assert_equal DataGovernance::RECORDED_ATTRIBUTES.sort,
         Corvid::Engine::DATA_GOVERNANCE_FILTER_PARAMETERS.sort
