@@ -2,17 +2,34 @@
 
 module Corvid
   # Reports whether a hospital stay qualifies a Medicare Part A SNF stay and
-  # where a SNF day falls in the 100-day benefit.
+  # where a utilization day falls in the 100-day benefit.
   #
-  # 42 CFR 409.30(a)(1) (3 consecutive inpatient days, discharge day not
-  # counted). 42 CFR 409.30(b)(1) (SNF admission within 30 days; the
-  # 409.30(b)(2) exception is not evaluated, so later admissions are
-  # undetermined). 42 CFR 409.61(b) (100 SNF days per benefit period, days
-  # 1-20 / 21-100).
+  # 42 CFR 409.30(a)(1) (3 consecutive inpatient days in one or more
+  # hospitals, discharge day not counted). 42 CFR 409.30(b)(1) (SNF
+  # admission within 30 days; the 409.30(b)(2) exception is not evaluated,
+  # so later admissions are undetermined). 42 CFR 409.61(b) (100 SNF days
+  # per benefit period, days 1-20 / 21-100).
+  #
+  # hospital_admission_date and hospital_discharge_date describe one
+  # continuous inpatient stay: the formal inpatient admission date
+  # (observation and emergency-department time before the inpatient order
+  # do not count) through the final discharge. The caller merges a direct
+  # hospital-to-hospital transfer into that one stay, because 409.30(a)(1)
+  # counts consecutive days in one or more hospitals. A span containing a
+  # non-inpatient gap is not one stay.
+  #
+  # "qualified" and "not_qualified" describe only the three-day and 30-day
+  # date rules. A 3-day-stay waiver (for example under a Medicare Advantage
+  # plan or a CMS demonstration) and every other coverage condition are not
+  # evaluated.
+  #
+  # benefit_day reports the ordinal position of a utilization day only. It
+  # does not decide that the day is covered. date_of_service must itself be
+  # a utilization day. Unknown prior SNF days, and an unknown count of
+  # non-utilization days, are never treated as zero.
   #
   # The service does not decide coverage on its own and computes no amounts.
-  # Missing or inconsistent dates are undetermined, with a reason. Unknown
-  # prior SNF days are never treated as zero.
+  # Missing or inconsistent inputs are undetermined, with a reason.
   class SnfBenefitPeriod
     QUALIFYING_INPATIENT_DAYS = 3
     SNF_ADMISSION_WINDOW_DAYS = 30
@@ -20,6 +37,19 @@ module Corvid
     BENEFIT_PERIOD_DAYS = 100
 
     class << self
+      # One continuous inpatient stay, measured only by the three-day and
+      # 30-day date rules. hospital_admission_date and hospital_discharge_date
+      # are the formal inpatient admission date (observation and
+      # emergency-department time before the inpatient order do not count)
+      # through the final discharge. The caller merges a direct
+      # hospital-to-hospital transfer into that one stay: 42 CFR 409.30(a)(1)
+      # counts consecutive days in one or more hospitals. A span containing a
+      # non-inpatient gap is not one stay.
+      #
+      # "qualified" and "not_qualified" describe only those date rules. A
+      # 3-day-stay waiver (for example under a Medicare Advantage plan or a
+      # CMS demonstration) and every other coverage condition are not
+      # evaluated.
       def qualifying_stay(hospital_admission_date:, hospital_discharge_date:, snf_admission_date:)
         hospital_admission_date = optional_date(hospital_admission_date, "hospital_admission_date")
         hospital_discharge_date = optional_date(hospital_discharge_date, "hospital_discharge_date")
@@ -34,18 +64,25 @@ module Corvid
         evaluate_qualifying_stay(hospital_admission_date, hospital_discharge_date, snf_admission_date)
       end
 
-      def benefit_day(prior_snf_days_used:, snf_admission_date:, date_of_service:)
-        prior_snf_days_used = require_prior_snf_days_used(prior_snf_days_used)
+      # Ordinal position of a utilization day only. This does not decide that
+      # the day is covered. date_of_service must itself be a utilization day,
+      # so it is not included in non_utilization_days. That count is the
+      # non-utilization days from snf_admission_date through the day before
+      # date_of_service. nil is unknown and is undetermined, never zero.
+      def benefit_day(prior_snf_days_used:, non_utilization_days:, snf_admission_date:, date_of_service:)
+        prior_snf_days_used = require_non_negative_integer(prior_snf_days_used, "prior_snf_days_used")
+        non_utilization_days = require_non_negative_integer(non_utilization_days, "non_utilization_days")
         snf_admission_date = optional_date(snf_admission_date, "snf_admission_date")
         date_of_service = optional_date(date_of_service, "date_of_service")
         reasons = missing_benefit_reasons(
           prior_snf_days_used:,
+          non_utilization_days:,
           snf_admission_date:,
           date_of_service:
         )
         return undetermined_day(reasons) if reasons.any?
 
-        evaluate_benefit_day(prior_snf_days_used, snf_admission_date, date_of_service)
+        evaluate_benefit_day(prior_snf_days_used, non_utilization_days, snf_admission_date, date_of_service)
       end
 
       private
@@ -74,12 +111,18 @@ module Corvid
         qualified_stay(inpatient_days, days_since_discharge)
       end
 
-      def evaluate_benefit_day(prior_snf_days_used, admission, date_of_service)
+      # day_number = prior + (date of service - admission) - non_utilization_days + 1.
+      # Undetermined, in order, with no day number or phase: prior use greater
+      # than 100, a date of service before admission, then non_utilization_days
+      # greater than (date of service - admission).
+      def evaluate_benefit_day(prior_snf_days_used, non_utilization_days, admission, date_of_service)
+        return prior_use_exceeds_benefit_period if prior_snf_days_used > BENEFIT_PERIOD_DAYS
         return date_of_service_before_admission if date_of_service < admission
 
-        # The admission day is benefit day 1, plus days already used.
         elapsed = whole_days(date_of_service, admission)
-        determined_benefit_day(prior_snf_days_used + elapsed + 1)
+        return non_utilization_exceeds_stay if non_utilization_days > elapsed
+
+        determined_benefit_day(prior_snf_days_used + elapsed - non_utilization_days + 1)
       end
 
       # Day 20 is still days 1-20. Day 100 is still days 21-100. The next day
@@ -99,9 +142,10 @@ module Corvid
         reasons
       end
 
-      def missing_benefit_reasons(prior_snf_days_used:, snf_admission_date:, date_of_service:)
+      def missing_benefit_reasons(prior_snf_days_used:, non_utilization_days:, snf_admission_date:, date_of_service:)
         reasons = []
         reasons << "prior_snf_days_used_unknown" if prior_snf_days_used.nil?
+        reasons << "non_utilization_days_unknown" if non_utilization_days.nil?
         reasons << "snf_admission_date_missing" if snf_admission_date.nil?
         reasons << "date_of_service_missing" if date_of_service.nil?
         reasons
@@ -160,8 +204,16 @@ module Corvid
         SnfQualifyingStay.new(status:, inpatient_days:, days_since_discharge:, reasons:)
       end
 
+      def prior_use_exceeds_benefit_period
+        undetermined_day([ "prior_snf_days_used_exceeds_benefit_period" ])
+      end
+
       def date_of_service_before_admission
         undetermined_day([ "date_of_service_before_snf_admission" ])
+      end
+
+      def non_utilization_exceeds_stay
+        undetermined_day([ "non_utilization_days_exceed_stay" ])
       end
 
       def determined_benefit_day(day_number)
@@ -197,10 +249,11 @@ module Corvid
       end
 
       # nil is unknown, never zero. true and false are not Integers.
-      def require_prior_snf_days_used(value)
+      # The message names the argument and does not include the value.
+      def require_non_negative_integer(value, label)
         return value if value.nil? || non_negative_integer?(value)
 
-        raise ArgumentError, "prior_snf_days_used must be an Integer greater than or equal to 0"
+        raise ArgumentError, "#{label} must be an Integer greater than or equal to 0"
       end
 
       def non_negative_integer?(value)
