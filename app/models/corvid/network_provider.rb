@@ -10,8 +10,12 @@ module Corvid
 
     # POSIX [[:space:]], including tab and Unicode spaces. String#strip in
     # this Ruby is limited to ASCII whitespace, so a value of only those
-    # characters would otherwise be stored as a known specialty.
+    # characters would otherwise be stored as a known code.
     SURROUNDING_WHITESPACE = /\A[[:space:]]+|[[:space:]]+\z/
+
+    def self.normalize_code(value)
+      value.gsub(SURROUNDING_WHITESPACE, "")
+    end
 
     validates :practitioner_identifier, presence: true,
               uniqueness: { scope: :tenant_identifier }
@@ -19,7 +23,7 @@ module Corvid
     # A blank string is not unknown. Only nil means the specialty is unknown.
     validates :specialty_code, presence: { allow_nil: true }
 
-    before_validation :strip_specialty_code
+    before_validation :strip_codes
 
     private
 
@@ -33,13 +37,15 @@ module Corvid
       errors.add(:accepts_ihs_chs, "must be true, false, or nil")
     end
 
-    # Nil stays nil. Surrounding whitespace is removed; a whitespace-only
-    # value is blank and fails presence.
-    def strip_specialty_code
-      code = specialty_code
-      return unless code.is_a?(String)
-
-      self.specialty_code = code.gsub(SURROUNDING_WHITESPACE, "")
+    # Nil stays nil. Only Strings are stripped. A whitespace-only value is
+    # blank and fails presence.
+    def strip_codes
+      if specialty_code.is_a?(String)
+        self.specialty_code = self.class.normalize_code(specialty_code)
+      end
+      if practitioner_identifier.is_a?(String)
+        self.practitioner_identifier = self.class.normalize_code(practitioner_identifier)
+      end
     end
   end
 end

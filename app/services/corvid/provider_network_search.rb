@@ -3,11 +3,14 @@
 module Corvid
   # Reads one tenant's network providers by specialty and IHS/CHS acceptance.
   # Distance, availability, payer types, and PractitionerRole are not in
-  # scope yet. Candidate rows are loaded once and partitioned in memory, so
-  # a row cannot change between the two lists. A nil specialty or acceptance
-  # on a row is unknown and is never a match: it is returned in unknown only
-  # when no applied criterion is a known mismatch, and left out of both
-  # lists when one is.
+  # scope yet. With no criteria applied every tenant row is in `matches`
+  # (it lists the network; nothing about specialty or acceptance is
+  # verified). Callers who need a verified acceptance must pass
+  # `accepts_ihs_chs:`. Candidate rows are loaded once and partitioned in
+  # memory, so a row cannot change between the two lists. A nil specialty
+  # or acceptance on a row is unknown and is never a match: it is returned
+  # in unknown only when no applied criterion is a known mismatch, and left
+  # out of both lists when one is.
   class ProviderNetworkSearch
     include ExplicitTenantScope
 
@@ -20,6 +23,10 @@ module Corvid
     end
 
     def initialize(tenant:, specialty_code: nil, accepts_ihs_chs: nil)
+      # Non-strings are refused before any query. Nil and blank strings
+      # still raise MissingTenantContextError from the shared scope.
+      raise ArgumentError, "tenant must be a String" unless tenant.nil? || tenant.is_a?(String)
+
       assign_explicit_scope!(tenant: tenant, facility: nil)
       @specialty_code = specialty_code
       @accepts_ihs_chs = accepts_ihs_chs
@@ -40,7 +47,7 @@ module Corvid
       return if value.nil?
       raise ArgumentError, "specialty_code must be a String" unless value.is_a?(String)
 
-      stripped = value.strip
+      stripped = NetworkProvider.normalize_code(value)
       raise ArgumentError, "specialty_code is blank" if stripped.empty?
 
       stripped
