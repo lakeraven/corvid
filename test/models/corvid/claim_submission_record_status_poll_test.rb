@@ -197,6 +197,51 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
     end
   end
 
+  test "record_status_poll! raises when PRC-linked receiver has unsaved status and leaves stored accepted" do
+    with_tenant(TENANT) do
+      claim = prc_linked_sent_claim_accepted!("REF-POLL-UNSAVED-PRC", "CLM-POLL-UNSAVED-PRC")
+      claim.status = "submitted"
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+      assert_equal "accepted", claim.reload.status
+    end
+  end
+
+  test "record_status_poll! raises when receiver has unsaved billed_amount_cents without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-UNSAVED-BILLED")
+      claim.billed_amount_cents = 1
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "accepted", last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+      assert_equal 50_000, claim.reload.billed_amount_cents
+    end
+  end
+
+  test "record_status_poll! raises when receiver has unsaved claim_identifier without writing" do
+    with_tenant(TENANT) do
+      claim = sent_claim(claim_identifier: "CLM-POLL-UNSAVED-ID")
+      claim.claim_identifier = "CLM-POLL-UNSAVED-OTHER"
+      snapshot = row_snapshot(claim)
+
+      assert_raises(ArgumentError) do
+        claim.record_status_poll!(status: "accepted", last_checked_at: @poll_at)
+      end
+
+      assert_row_unchanged(claim, snapshot)
+      assert_equal "CLM-POLL-UNSAVED-ID", claim.reload.claim_identifier
+    end
+  end
+
   test "record_status_poll! allows only poll keys and allowed statuses" do
     with_tenant(TENANT) do
       claim = sent_claim(claim_identifier: "CLM-POLL-OK")
@@ -251,5 +296,64 @@ class Corvid::ClaimSubmissionRecordStatusPollTest < ActiveSupport::TestCase
 
   def assert_same_value(expected, actual, msg = nil)
     expected.nil? ? assert_nil(actual, msg) : assert_equal(expected, actual, msg)
+  end
+
+  def referral_at(identifier)
+    kase = Corvid::Case.create!(
+      patient_identifier: "pt_#{identifier}",
+      facility_identifier: FACILITY
+    )
+    Corvid::PrcReferral.create!(
+      case: kase,
+      referral_identifier: identifier,
+      facility_identifier: FACILITY,
+      tenant_identifier: TENANT
+    )
+  end
+
+  def authorize!(referral)
+    referral.submit!
+    referral.begin_eligibility_review!
+    checklist = referral.eligibility_checklist
+    Corvid::EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
+      fields = Corvid::EligibilityChecklist::ITEM_FIELDS.fetch(item)
+      kwargs = {}
+      kwargs[:source] = "test_fixture" if fields.key?(:source)
+      kwargs[:by] = "usr_submitter" if fields.key?(:by)
+      checklist.verify_item!(item, **kwargs)
+    end
+    referral.reload
+    referral.request_management_approval!
+    referral.pending_approval_by = "usr_other"
+    referral.approve_management!
+    exhaust_alternate_resources!(referral)
+    referral.verify_alternate_resources!
+    referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    referral.complete_priority_assignment!
+    referral.authorize! if referral.may_authorize?
+    referral.reload
+  end
+
+  def prc_linked_sent_claim_accepted!(referral_identifier, claim_identifier)
+    referral = referral_at(referral_identifier)
+    patient = referral.case.patient_identifier
+    authorize!(referral)
+    claim = Corvid::ClaimSubmission.new(
+      tenant_identifier: TENANT,
+      facility_identifier: FACILITY,
+      patient_identifier: patient,
+      referral_identifier: referral_identifier,
+      claim_type: "professional",
+      service_date: Date.new(2025, 6, 15),
+      billed_amount: 100.0,
+      status: "draft"
+    )
+    claim.save!
+    claim.update_columns(
+      status: "accepted",
+      claim_identifier: claim_identifier,
+      submitted_at: 2.days.ago
+    )
+    claim.reload
   end
 end
