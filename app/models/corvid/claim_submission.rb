@@ -291,13 +291,15 @@ module Corvid
     # to symbols first. Only status, last_checked_at, paid_amount_cents,
     # adjustment_amount_cents, and paid_date are accepted. Status, when
     # present, must be accepted, rejected, denied, or paid. Amounts must
-    # be integer cents, zero or greater, or nil. paid_date must be a Date
-    # or nil; a DateTime is refused. The status stored on the row, read
-    # from the database, must be submitted or accepted. Anything else
-    # raises ArgumentError before a write. Same private writer as
-    # #check_status!, so the PRC submission gate is unchanged: a poll may
-    # record status only when the claim was already sent, and a plain
-    # save stays on the gate.
+    # be integer cents, zero or greater, or nil. When status is paid,
+    # paid_amount_cents in the passed attributes must be an integer
+    # greater than zero; a stored paid amount does not satisfy the check.
+    # paid_date must be a Date or nil; a DateTime is refused. The status
+    # stored on the row, read from the database, must be submitted or
+    # accepted. Anything else raises ArgumentError before a write. Same
+    # private writer as #check_status!, so the PRC submission gate is
+    # unchanged: a poll may record status only when the claim was already
+    # sent, and a plain save stays on the gate.
     def record_status_poll!(attributes)
       raise ArgumentError, "claim has unsaved changes" if changed?
 
@@ -347,6 +349,7 @@ module Corvid
       reject_unknown_status_poll_keys!(attrs)
       reject_unpollable_status!(attrs)
       reject_invalid_poll_amounts!(attrs)
+      reject_paid_without_positive_amount!(attrs)
       reject_invalid_paid_date!(attrs)
       reject_unless_stored_pollable!
       attrs
@@ -371,6 +374,17 @@ module Corvid
 
         reject_poll_cents!(attrs[key])
       end
+    end
+
+    # Only the cents passed in this poll count. A paid amount already
+    # stored on the row does not make a paid status legal.
+    def reject_paid_without_positive_amount!(attrs)
+      return unless attrs[:status] == "paid"
+
+      cents = attrs[:paid_amount_cents]
+      return if cents.is_a?(Integer) && cents.positive?
+
+      raise ArgumentError, "paid status requires a positive paid amount"
     end
 
     def reject_poll_cents!(value)
