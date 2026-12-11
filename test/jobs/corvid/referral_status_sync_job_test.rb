@@ -52,7 +52,7 @@ module Corvid
       end
 
       ReferralStatusSyncJob.perform_later(sync.id, TENANT)
-      perform_enqueued_jobs
+      drain_sync_jobs!
 
       assert_equal 2, @adapter_calls.size
       with_tenant(TENANT) do
@@ -78,7 +78,7 @@ module Corvid
       assert_enqueued_jobs(1, only: ReferralStatusSyncJob) do
         ReferralStatusSyncJob.perform_later(sync.id, TENANT)
       end
-      perform_enqueued_jobs
+      drain_sync_jobs!
 
       assert_equal ReferralStatusSyncJob::MAX_ATTEMPTS, @adapter_calls.size
       with_tenant(TENANT) do
@@ -104,7 +104,7 @@ module Corvid
       end
 
       ReferralStatusSyncJob.perform_later(sync.id, TENANT)
-      perform_enqueued_jobs
+      drain_sync_jobs!
 
       with_tenant(TENANT) do
         sync.reload
@@ -173,7 +173,7 @@ module Corvid
       end
 
       ReferralStatusSyncJob.perform_later(sync.id, TENANT)
-      perform_enqueued_jobs
+      drain_sync_jobs!
 
       with_tenant(TENANT) do
         sync.reload
@@ -282,7 +282,7 @@ module Corvid
       Rails.logger.stub(:warn, ->(msg) { logged << msg }) do
         Rails.logger.stub(:error, ->(msg) { logged << msg }) do
           ReferralStatusSyncJob.perform_later(sync.id, TENANT)
-          perform_enqueued_jobs
+          drain_sync_jobs!
         end
       end
 
@@ -292,6 +292,18 @@ module Corvid
     end
 
     private
+
+    def drain_sync_jobs!
+      max_passes = ReferralStatusSyncJob::MAX_ATTEMPTS + 2
+      max_passes.times do
+        break unless enqueued_jobs.any? { |job| job[:job] == ReferralStatusSyncJob }
+
+        perform_enqueued_jobs(only: ReferralStatusSyncJob)
+      end
+      return unless enqueued_jobs.any? { |job| job[:job] == ReferralStatusSyncJob }
+
+      flunk "ReferralStatusSyncJob still enqueued after #{max_passes} drain passes"
+    end
 
     def perform_sync_job!(sync)
       ReferralStatusSyncJob.perform_now(sync.id, TENANT)

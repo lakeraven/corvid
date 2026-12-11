@@ -180,6 +180,7 @@ module Corvid
       AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
       EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
       case_ids = PrcReferral.unscoped.where(id: ids).pluck(:case_id)
+      ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
       PrcReferral.unscoped.where(id: ids).delete_all
       Case.unscoped.where(id: case_ids).delete_all
       @created_referral_ids = []
