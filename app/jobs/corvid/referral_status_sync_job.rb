@@ -10,18 +10,26 @@ module Corvid
   # Exclusion is a session advisory lock on hashtextextended of
   # "corvid.referral_status_sync:<id>", taken with pg_try_advisory_lock
   # on one connection held for the whole perform. If that lock is not
-  # acquired, perform returns without a remote call and without changing
-  # the row. pg_advisory_unlock runs in ensure when the lock was
+  # acquired, the job logs "ReferralStatusSyncJob skipped_locked id=<id>"
+  # at info (the id only) and returns without a remote call and without
+  # changing the row. pg_advisory_unlock runs in ensure when the lock was
   # acquired. If the process dies, Postgres drops the session lock with
   # the connection. The row lock is not held across the remote call, and
-  # that call runs with no open transaction.
+  # that call runs with no open transaction. Around that call only,
+  # current_facility_identifier is set to the row's facility_identifier
+  # and the previous value is restored in ensure, including when the
+  # adapter raises.
   #
   # Claim is a short transaction: lock the row, return when it is not
-  # pending, dead-letter ReferralNotFound when the referral is not
-  # visible under the row's tenant, supersede when its status differs
-  # from target_status, otherwise increment attempts and commit. The
-  # attempt is counted before the call. A crash during the call leaves
-  # a pending row whose attempts includes that interrupted call.
+  # pending, dead-letter AttemptsExhausted when attempts is already at
+  # least MAX_ATTEMPTS, dead-letter ReferralNotFound when the referral
+  # is not visible under the row's tenant, supersede when its status
+  # differs from target_status, otherwise increment attempts and commit.
+  # The attempt is counted before the call. A crash during the call
+  # leaves a pending row whose attempts includes that interrupted call.
+  # A later delivery that finds the pending row already at MAX_ATTEMPTS
+  # dead-letters it as AttemptsExhausted without a remote call, including
+  # when an exception escaped a previous perform and the host redelivered.
   #
   # A second short transaction records the outcome. Exactly true marks
   # the row synced. AdapterError::Permanent and NotImplementedError
@@ -34,8 +42,8 @@ module Corvid
   # for those outcomes. If retry_job raises, the failure is logged by
   # id, attempts, and class, and the row stays pending. A sync id that
   # is not visible under the job's tenant returns without a call and
-  # without changing the row. Logs carry class names, ids, and attempt
-  # counts only, never exception messages.
+  # without changing the row. Failure logs carry class names, ids, and
+  # attempt counts only, never exception messages.
   class ReferralStatusSyncJob < ::ActiveJob::Base
     MAX_ATTEMPTS = 5
 
@@ -50,6 +58,10 @@ module Corvid
 
     # The referral is not visible under the sync row's tenant.
     class ReferralNotFound < StandardError; end
+
+    # The pending row is already at MAX_ATTEMPTS, so this delivery
+    # dead-letters without a remote call.
+    class AttemptsExhausted < StandardError; end
 
     def self.retry_wait(attempts) = 30.seconds * 4**(attempts - 1)
 
@@ -67,7 +79,7 @@ module Corvid
       locked = false
       begin
         locked = acquire_session_lock(connection, sync_id)
-        return unless locked
+        return log_skipped_locked(sync_id) unless locked
 
         sync = ReferralStatusSync.find_by(id: sync_id)
         return if sync.nil?
@@ -115,6 +127,7 @@ module Corvid
     def claim_locked(sync)
       sync.lock!
       return false unless sync.state == "pending"
+      return dead_letter_attempts_exhausted(sync) if sync.attempts >= MAX_ATTEMPTS
 
       referral = referral_under_row_tenant(sync)
       return dead_letter_missing_referral(sync) if referral.nil?
@@ -128,6 +141,21 @@ module Corvid
       Corvid::TenantContext.with_tenant(sync.tenant_identifier) do
         PrcReferral.find_by(id: sync.prc_referral_id)
       end
+    end
+
+    # Checked before the referral is loaded. update! would roll this
+    # dead-letter back when the referral is not visible under the row's
+    # tenant, the same constraint as a missing referral.
+    def dead_letter_attempts_exhausted(sync)
+      now = Time.current
+      sync.update_columns(
+        state: "dead_lettered",
+        dead_lettered_at: now,
+        last_error_class: AttemptsExhausted.name,
+        updated_at: now
+      )
+      log_failure(sync, AttemptsExhausted)
+      false
     end
 
     # The referral is outside this tenant's scope, so belongs_to
@@ -157,10 +185,22 @@ module Corvid
     end
 
     def remote_update(sync)
-      Corvid.adapter.update_referral(
-        sync.referral_identifier,
-        chs_approval_status: sync.chs_approval_status
-      )
+      with_facility(sync.facility_identifier) do
+        Corvid.adapter.update_referral(
+          sync.referral_identifier,
+          chs_approval_status: sync.chs_approval_status
+        )
+      end
+    end
+
+    # Facility for the adapter call only. The previous identifier is
+    # restored in ensure, including when the adapter raises.
+    def with_facility(identifier)
+      previous = Corvid::TenantContext.current_facility_identifier
+      Corvid::TenantContext.current_facility_identifier = identifier
+      yield
+    ensure
+      Corvid::TenantContext.current_facility_identifier = previous
     end
 
     def record_outcome(sync, result)
@@ -213,6 +253,11 @@ module Corvid
       retry_job(wait: self.class.retry_wait(sync.attempts))
     rescue StandardError, NotImplementedError => error
       log_retry_enqueue_failure(sync, error)
+    end
+
+    def log_skipped_locked(sync_id)
+      Rails.logger.info("ReferralStatusSyncJob skipped_locked id=#{sync_id}")
+      nil
     end
 
     def log_retry_enqueue_failure(sync, error)
