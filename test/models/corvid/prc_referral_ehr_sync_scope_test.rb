@@ -7,6 +7,8 @@ require "test_helper"
 # update_referral.
 module Corvid
   class PrcReferralEhrSyncScopeTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     TENANT = "tnt_ehr_scope"
     FACILITY = "fac_ehr_scope"
     PATIENT = "pt_ehr_scope"
@@ -115,6 +117,7 @@ module Corvid
           true
         end
         yield
+        perform_enqueued_jobs
       end
       [ updates ]
     end

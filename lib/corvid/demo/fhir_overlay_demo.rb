@@ -105,6 +105,8 @@ module Corvid
         # done here explicitly rather than by weakening the guarantee.
         referral_ids = Corvid::PrcReferral.for_facility(facility).select(:id)
         Corvid::ReferralFulfilmentReport.where(prc_referral_id: referral_ids).delete_all
+        # Rebuilding a demo tenant is the one legitimate reason to discard them.
+        Corvid::ReferralStatusSync.where(prc_referral_id: referral_ids).delete_all
         # The narrated PRC demo shares this facility and seeds alternate-
         # resource checks (and could open a committee review); clear them so
         # the demos can run in any order.

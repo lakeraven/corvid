@@ -3,13 +3,12 @@
 require "test_helper"
 
 module Corvid
-  # Regression: PrcReferral#sync_status_to_ehr is fired as an AASM after-callback
-  # on authorize / mark_denied / mark_deferred. Adapters that legitimately
-  # don't own referrals (e.g. tribal-enrollment backends) raise
-  # NotImplementedError, which descends from ScriptError — not StandardError —
-  # so a bare `rescue` lets it bubble out and leaves the transition
-  # half-applied (state saved, callback unwound).
+  # Regression: authorize / deny / defer enqueue ReferralStatusSyncJob after commit.
+  # NotImplementedError from the adapter must dead-letter the sync row without
+  # aborting the committed transition.
   class PrcReferralSyncTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     TENANT = "tnt_sync"
     FACILITY = "fac_sync"
 
@@ -22,11 +21,17 @@ module Corvid
       Corvid.configure { |c| c.adapter = @original_adapter }
     end
 
-    test "sync_status_to_ehr swallows NotImplementedError from adapter" do
+    test "mark_denied! with NotImplementedError from adapter dead-letters sync after jobs run" do
       with_tenant(TENANT) do
-        referral = build_draft_referral
+        referral = referral_in(:eligibility_review)
         swap_adapter(update_referral: ->(*) { raise NotImplementedError, "not my table" })
-        assert_nothing_raised { assert_equal false, referral.send(:sync_status_to_ehr) }
+        assert_nothing_raised { referral.mark_denied! }
+        perform_enqueued_jobs
+
+        assert_equal "denied", referral.reload.status
+        sync = Corvid::ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "dead_lettered", sync.state
+        assert_equal "NotImplementedError", sync.last_error_class
       end
     end
 
@@ -43,6 +48,7 @@ module Corvid
           end
 
           assert referral.complete_priority_assignment!
+          perform_enqueued_jobs
           assert_equal "authorized", referral.reload.status
 
           authorized_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "A" }

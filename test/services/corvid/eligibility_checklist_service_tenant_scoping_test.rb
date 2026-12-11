@@ -222,6 +222,7 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
       referral = build_referral(facility: FACILITY_A)
     end
     Corvid::TenantContext.reset!
+    Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: referral.id).delete_all
     Corvid::PrcReferral.unscoped.where(id: referral.id).delete_all
 
     service = Corvid::EligibilityChecklistService.new(tenant: TENANT_A, adapter: @fake)
