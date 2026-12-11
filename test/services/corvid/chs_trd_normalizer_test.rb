@@ -854,4 +854,99 @@ class Corvid::ChsTrdNormalizerTest < ActiveSupport::TestCase
     refute_includes result[:rejects].sole[:reason], arabic_one
     refute_match(/PAGE 2/i, result[:rejects].sole[:reason])
   end
+
+  CONFLICTING_HEADER_REPRO_CSV = <<~CSV
+    document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+    1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+    document_number,paid_amount,vendor_name,procedure_code,service_date,patient_dfn
+    1000002,250,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,54321
+  CSV
+
+  test "conflicting second header reordered columns raises ArgumentError at physical line" do
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(CONFLICTING_HEADER_REPRO_CSV)
+    end
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting second header error message leaks no row or header cell content" do
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(CONFLICTING_HEADER_REPRO_CSV)
+    end
+    refute_match(/QUILLBY/i, error.message)
+    refute_match(/54321/, error.message)
+    refute_match(/\b250\b/, error.message)
+    refute_includes error.message, "paid_amount,vendor_name"
+  end
+
+  test "conflicting header with extra column count raises with line number" do
+    csv = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount,drg
+      1000002,54321,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,250.00,470
+    CSV
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "conflicting header in different letter case and column order raises" do
+    csv = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+      DOCUMENT_NUMBER,PAID_AMOUNT,VENDOR_NAME,PROCEDURE_CODE,SERVICE_DATE,PATIENT_DFN
+      1000002,250.00,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,54321
+    CSV
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "partial header line naming subset of required columns raises as conflicting header" do
+    csv = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+      document_number,vendor_name,x,y,z,w
+      1000002,54321,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,250.00
+    CSV
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_equal "CHS TRD CSV has a conflicting header row at line 3", error.message
+  end
+
+  test "identical repeated header with different case is still skipped and following rows kept" do
+    csv = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+      Document_Number , PATIENT_DFN , VENDOR_NAME , Procedure_Code , Service_Date , Paid_Amount
+      1000002,54321,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,250.00
+    CSV
+    result = Corvid::ChsTrdNormalizer.normalize(csv)
+    assert_equal 2, result[:rows].size
+    assert_empty result[:rejects]
+    header_skip = result[:skipped].find { |s| s[:kind] == :header }
+    assert_equal 3, header_skip[:line]
+    assert_equal "1000002", result[:rows][1][:document_number]
+    assert_equal 25_000, result[:rows][1][:paid_amount_cents]
+    assert_equal "54321", result[:rows][1][:patient_dfn]
+  end
+
+  test "conflicting header physical line counts blank lines and page banners before it" do
+    csv = <<~CSV
+      document_number,patient_dfn,vendor_name,procedure_code,service_date,paid_amount
+      1000001,12345,ZEPHYR TEST HOSPITAL,99213,2024-06-15,180.00
+
+      PAGE 2
+      document_number,paid_amount,vendor_name,procedure_code,service_date,patient_dfn
+      1000002,250,QUILLBY SYNTHETIC CLINIC,99214,2024-06-16,54321
+    CSV
+    error = assert_raises(ArgumentError) do
+      Corvid::ChsTrdNormalizer.normalize(csv)
+    end
+    assert_equal "CHS TRD CSV has a conflicting header row at line 5", error.message
+  end
 end
