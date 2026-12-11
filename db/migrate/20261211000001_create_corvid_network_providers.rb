@@ -19,14 +19,18 @@ class CreateCorvidNetworkProviders < ActiveRecord::Migration[8.1]
               unique: true,
               name: "idx_corvid_network_providers_tenant_practitioner"
 
+    # \S is any non-whitespace, so a tab or other non-space whitespace fails
+    # where btrim (spaces only) would pass. A specialty may be null; a
+    # present code has no surrounding whitespace. Backslashes are escaped
+    # once for the Ruby string.
     add_check_constraint :corvid_network_providers,
-      "btrim(practitioner_identifier) <> ''",
+      "practitioner_identifier ~ '\\S'",
       name: "corvid_network_providers_practitioner_present_check"
     add_check_constraint :corvid_network_providers,
-      "btrim(tenant_identifier) <> ''",
+      "tenant_identifier ~ '\\S'",
       name: "corvid_network_providers_tenant_present_check"
     add_check_constraint :corvid_network_providers,
-      "specialty_code IS NULL OR btrim(specialty_code) <> ''",
+      "specialty_code IS NULL OR specialty_code ~ '^\\S(.*\\S)?$'",
       name: "corvid_network_providers_specialty_code_check"
   end
 end

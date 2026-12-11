@@ -46,6 +46,9 @@ def clean_corvid_tables!
   Corvid::Case.unscoped.delete_all
   Corvid::CareTeamMember.unscoped.delete_all
   Corvid::CareTeam.unscoped.delete_all
+  # No foreign keys. Deleted with the other tenant tables so a row left by
+  # one example is not visible to the next.
+  Corvid::NetworkProvider.unscoped.delete_all
 end
 
 # Reset state between tests

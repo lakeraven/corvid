@@ -3,9 +3,11 @@
 module Corvid
   # Reads one tenant's network providers by specialty and IHS/CHS acceptance.
   # Distance, availability, payer types, and PractitionerRole are not in
-  # scope yet. A nil specialty or acceptance on a row is unknown and is
-  # never a match: it is returned in unknown only when no applied criterion
-  # is a known mismatch, and left out of both lists when one is.
+  # scope yet. Candidate rows are loaded once and partitioned in memory, so
+  # a row cannot change between the two lists. A nil specialty or acceptance
+  # on a row is unknown and is never a match: it is returned in unknown only
+  # when no applied criterion is a known mismatch, and left out of both
+  # lists when one is.
   class ProviderNetworkSearch
     include ExplicitTenantScope
 
@@ -51,27 +53,29 @@ module Corvid
     end
 
     def result(specialty, acceptance)
-      matched = equals(tenant_rows, specialty, acceptance)
-      unknown = known_or_nil(tenant_rows, specialty, acceptance).where.not(id: matched.select(:id))
-      Result.new(matches: load(matched), unknown: load(unknown))
+      matches, unknown = load(known_or_nil(tenant_rows, specialty, acceptance)).partition do |row|
+        match_on_applied_criteria?(row, specialty, acceptance)
+      end
+      Result.new(matches: matches, unknown: unknown)
     end
 
     def tenant_rows
       NetworkProvider.where(tenant_identifier: tenant)
     end
 
-    def equals(scope, specialty, acceptance)
-      scope = scope.where(specialty_code: specialty) unless specialty.nil?
-      scope = scope.where(accepts_ihs_chs: acceptance) unless acceptance.nil?
-      scope
-    end
-
     # where(col: [value, nil]) keeps a known equal and an unknown, and drops
-    # a known mismatch. Subtracting matches leaves only the unknowns.
+    # a known mismatch. The scope is loaded once and partitioned below.
     def known_or_nil(scope, specialty, acceptance)
       scope = scope.where(specialty_code: [ specialty, nil ]) unless specialty.nil?
       scope = scope.where(accepts_ihs_chs: [ acceptance, nil ]) unless acceptance.nil?
       scope
+    end
+
+    # A candidate already equals each requested value or is nil on that
+    # column. It is a match when every applied criterion is non-nil.
+    def match_on_applied_criteria?(row, specialty, acceptance)
+      (specialty.nil? || !row.specialty_code.nil?) &&
+        (acceptance.nil? || !row.accepts_ihs_chs.nil?)
     end
 
     def load(scope)
