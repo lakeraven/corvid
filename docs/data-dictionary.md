@@ -673,6 +673,24 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_referral_access_grants
+
+Time-limited grants of access to one PRC referral for one external grantee; immutable except for a one-way revoke. No external read path exists yet.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| expires_at | timestamp(6) without time zone | no |  | value | When the grant stops permitting access. A check at this instant is expired. |
+| facility_identifier | character varying | yes |  | identifier | Facility the grant belongs to, when set. |
+| granted_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who created the grant. |
+| grantee_identifier | character varying | no |  | identifier | Opaque identifier of the external provider granted access. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the grant covers. |
+| revoked_at | timestamp(6) without time zone | yes |  | value | When the grant was revoked. Null until revoked, and set together with revoked_by_identifier. |
+| revoked_by_identifier | character varying | yes |  | identifier | Opaque identifier of the staff member who revoked the grant. Null until revoked. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the grant belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_contact_attempts
 
 Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.

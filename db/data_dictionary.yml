@@ -703,6 +703,21 @@ corvid_prc_referrals:
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
 
+corvid_referral_access_grants:
+  description: Time-limited grants of access to one PRC referral for one external grantee; immutable except for a one-way revoke. No external read path exists yet.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the grant belongs to.
+    facility_identifier: Facility the grant belongs to, when set.
+    prc_referral_id: The PRC referral the grant covers.
+    grantee_identifier: Opaque identifier of the external provider granted access.
+    granted_by_identifier: Opaque identifier of the staff member who created the grant.
+    expires_at: When the grant stops permitting access. A check at this instant is expired.
+    revoked_at: When the grant was revoked. Null until revoked, and set together with revoked_by_identifier.
+    revoked_by_identifier: Opaque identifier of the staff member who revoked the grant. Null until revoked.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
   columns:
