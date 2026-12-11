@@ -98,15 +98,15 @@ module Corvid
       #   from the cms-fee-schedules-v1 release (via
       #   `rake cms:ipps:fetch_release[2026]`). Base rate $6,752.61
       #   independently confirmed against CMS's published FY2026 IPPS
-      #   final-rule payment brief. Wage index 1.0 (NATIONAL row) —
-      #   Billings, MT (CBSA 13740) real per-CBSA wage index (0.8961,
-      #   per PR #467) is not applied here: production doesn't yet
-      #   resolve a facility ZIP to a CBSA row (#372, tracked
-      #   separately), so this demo matches current production
-      #   behavior rather than hand-wiring a shortcut. Because
-      #   Billings' real wage index (0.8961) is BELOW 1.0, the true
-      #   Billings-adjusted MLR would be LOWER and the savings number
-      #   HIGHER — this demo is conservative, not inflated.
+      #   final-rule payment brief. Wage index 1.0 (NATIONAL row).
+      #   This demo does not load a ZIP-to-CBSA crosswalk, so the
+      #   analyzer's OPPS path still applies NATIONAL (#372 resolves a
+      #   CBSA only when a crosswalk row exists). IPPS stays on
+      #   NATIONAL even when a crosswalk is loaded. Billings, MT
+      #   (CBSA 13740) real wage index 0.8961 (PR #467) is not applied
+      #   here. Because that index is BELOW 1.0, a CBSA-adjusted OPPS
+      #   MLR would be LOWER and the savings number HIGHER — this demo
+      #   is conservative, not inflated.
       IPPS_FISCAL_YEAR = 2026
       IPPS_BASE_RATE = 6752.61
       IPPS_WAGE_INDEX = 1.0

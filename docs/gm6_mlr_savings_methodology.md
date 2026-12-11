@@ -51,14 +51,14 @@ none of it is stub/estimated.
 | IPPS (inpatient) | DRG relative weight × $6,752.61 national base rate × wage index 1.0 | CMS FY2026 IPPS Final Rule (CMS-1833-F), `ipps_drg_weights_FY2026.csv` / `ipps_hospital_rates_FY2026.csv` (pulled live via `rake cms:ipps:fetch_release[2026]` and independently cross-checked against CMS's published FY2026 payment brief) |
 | OPPS (hospital outpatient) | APC relative weight × $91.4150 national conversion factor × wage index 1.0 | CMS CY2026 OPPS Final Rule (CMS-1834-FC), `opps_apc_weights_CY2026.csv` / `opps_conversion_factors_CY2026.csv` (pulled live via `rake cms:opps:fetch_release[2026]`, cross-checked against CMS's CY2026 OPPS fact sheet) |
 
-Wage index is 1.0 (NATIONAL) for IPPS/OPPS rather than Billings, MT's real
-per-CBSA wage index (0.8961, CBSA 13740, validated in PR #467) — production
-doesn't yet resolve a facility ZIP to a CBSA row (tracked separately as
-#372), so this demo matches current production behavior instead of
-hand-wiring a shortcut around it. Because Billings' real wage index is
-**below** 1.0, the true CBSA-adjusted MLR would be **lower**, and the
-savings number **higher** — this demo undersells the number it could show
-once #372 lands, not the other way around.
+Wage index is 1.0 (NATIONAL) for the IPPS and OPPS figures in this demo
+rather than Billings, MT's real per-CBSA wage index (0.8961, CBSA 13740,
+validated in PR #467). This demo does not load a ZIP-to-CBSA crosswalk, so
+the analyzer's OPPS path still applies NATIONAL. IPPS production pricing
+stays on NATIONAL even when a crosswalk row is loaded (#372). Because
+Billings' real wage index is **below** 1.0, a CBSA-adjusted OPPS MLR would
+be **lower**, and the savings number **higher**, than the NATIONAL figure
+shown here.
 
 **Representative / synthetic** (clearly bounded to this one input):
 

@@ -9,8 +9,9 @@ module Corvid
   #
   # `.cbsa_for` resolves a facility ZIP to a CMS wage area from
   # ZipCbsaCrosswalk, one indexed query per call. With no row for that
-  # fiscal year it returns nil, and institutional pricing stays on the
-  # NATIONAL wage index.
+  # fiscal year it returns nil. OPPS and ASC then use the NATIONAL
+  # wage row; a resolved CBSA is their wage area. IPPS stays on
+  # NATIONAL either way (#372).
   module PrcFacilityDictionary
     Entry = Struct.new(:code, :name, :city, :state, :zip, :locality, keyword_init: true)
 

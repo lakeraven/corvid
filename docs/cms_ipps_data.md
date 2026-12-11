@@ -225,23 +225,21 @@ release still carries the NATIONAL-only `ipps_hospital_rates_FY*.csv`
 files. A maintainer with release-upload access should run the recipe
 above for each fiscal year and `gh release upload` the result.
 
-`OppsRateProvider` and `AscRateProvider` now source wage index from
-this table (#369). The table is keyed by CMS wage area (5-digit CBSA
-or 2-digit rural-state code), which overlaps the PFS locality codes
-in `PrcFacilityDictionary` (PFS "02" is Seattle; wage area "02" is
-rural Alaska). So `PrcOverpaymentAnalyzer` deliberately prices IPPS,
-OPPS and ASC claims at the NATIONAL wage row until a facility
-resolves to a real CBSA (#372's ZIP→CBSA resolution); passing the PFS
-locality would silently apply whichever wage area shares its digits.
+`OppsRateProvider` and `AscRateProvider` source wage index from this
+table (#369). The table is keyed by CMS wage area (5-digit CBSA or
+2-digit rural-state code), which overlaps the PFS locality codes in
+`PrcFacilityDictionary` (PFS "02" is Seattle; wage area "02" is rural
+Alaska), so the analyzer never passes the PFS locality through. IPPS
+stays on the NATIONAL wage row. OPPS and ASC pass the CBSA from
+`PrcFacilityDictionary.cbsa_for` for the facility ZIP and the service
+date's fiscal year (#372). When that call returns nil, the providers
+still apply the NATIONAL wage row.
 
 Remaining in this cluster:
 - **#370** — drop the now-unused `wage_index` column from
   `corvid_opps_conversion_factors` / `corvid_asc_conversion_factors`
   (kept in this PR to avoid a data-loss migration before #369 is
   proven in production).
-- **#372** — pass `PrcFacilityDictionary.cbsa_for` into institutional
-  pricing so a loaded crosswalk changes OPPS/ASC/IPPS wage indexes
-  on production obligations, not just in direct `cbsa_for` calls.
 
 ## ZIP to CBSA crosswalk (#371)
 
@@ -281,5 +279,7 @@ rake "cms:zip_cbsa:import[2026,/tmp/zip_cbsa_FY2026.csv,synthetic_example]"
 `#####-####` and returns the wage area for the federal fiscal year of
 `on` (October 1 starts the next FY). Any other ZIP shape returns nil.
 Each call is one indexed query; nothing is cached. With no row loaded
-for that year, `cbsa_for` returns nil and institutional pricing stays
-on the NATIONAL wage index.
+for that year, `cbsa_for` returns nil and OPPS and ASC stay on the
+NATIONAL wage index. A resolved CBSA is what those two price with.
+IPPS stays on the NATIONAL wage row whether or not a crosswalk row
+exists (#372).
