@@ -27,6 +27,7 @@ module Corvid
   #     }
   #     c.verification_snapshot_key_version = "2026-10"
   #     c.policy_template_overrides = { "tenant-a" => { "citation_blocks" => {} } }
+  #     c.prc_policy_parameters = { "notification_window_hours" => 72 }
   #   end
   #
   # Per ADR 0003, phi_sanitizer defaults to fail-safe redact-all so that
@@ -34,9 +35,32 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes. Policy template overrides are omitted from
-  # those forms as well.
+  # fields and omit key bytes. Policy template overrides and PRC policy
+  # parameters are omitted from those forms as well. An invalid
+  # prc_policy_parameters assignment is remembered: the reader raises
+  # InvalidPolicyParameters until a later valid assignment or
+  # Corvid.reset_configuration!.
   class Configuration
+    # Shipped PRC policy parameters. A host that assigns a hash must include
+    # every key; missing keys are not filled from this default. The reader
+    # returns this frozen hash only when nothing has been assigned.
+    DEFAULT_PRC_POLICY_PARAMETERS = { "notification_window_hours" => 72 }.freeze
+
+    class InvalidPolicyParameters < ArgumentError; end
+
+    # One entry per parameter. Later parameters are another entry here.
+    # type is compared with Class#== (see #exact_prc_policy_type?).
+    # range is inclusive. divisible_by, when set, requires value % n == 0.
+    PRC_POLICY_PARAMETER_SCHEMA = {
+      "notification_window_hours" => {
+        type: Integer,
+        range: 24..720,
+        divisible_by: 24,
+        unit: "number of hours",
+        divisible_reason: "a whole number of days"
+      }.freeze
+    }.freeze
+
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
     # test/models/corvid/alternate_resource_check_test.rb keeps this aligned with
@@ -64,6 +88,8 @@ module Corvid
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
       @policy_template_overrides = {}.freeze
+      @prc_policy_parameters = nil
+      @prc_policy_parameters_error = nil
     end
 
     def inspect
@@ -105,6 +131,26 @@ module Corvid
       raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
 
       @policy_template_overrides = deep_stringify_and_freeze(overrides)
+    end
+
+    # Frozen string-keyed hash. Unconfigured returns the shipped default.
+    # A rejected assignment stays rejected: the reader raises that same
+    # InvalidPolicyParameters until a later valid assignment.
+    def prc_policy_parameters
+      raise InvalidPolicyParameters, @prc_policy_parameters_error if @prc_policy_parameters_error
+
+      @prc_policy_parameters || DEFAULT_PRC_POLICY_PARAMETERS
+    end
+
+    def prc_policy_parameters=(value)
+      validated = validated_prc_policy_parameters(value)
+      @prc_policy_parameters = validated
+      @prc_policy_parameters_error = nil
+      validated
+    rescue InvalidPolicyParameters => error
+      @prc_policy_parameters_error = error.message
+      @prc_policy_parameters = nil
+      raise
     end
 
     def self.default_alternate_resource_check_max_age
@@ -167,6 +213,84 @@ module Corvid
       else
         value
       end
+    end
+
+    def validated_prc_policy_parameters(value)
+      raw = stringify_prc_policy_parameters(value)
+      reject_unknown_prc_policy_keys(raw)
+      reject_missing_prc_policy_keys(raw)
+
+      PRC_POLICY_PARAMETER_SCHEMA.each_with_object({}) { |(name, spec), built|
+        built[name] = validated_prc_policy_value(name, spec, raw.fetch(name))
+      }.freeze
+    end
+
+    def stringify_prc_policy_parameters(value)
+      unless value.is_a?(Hash)
+        raise InvalidPolicyParameters, "prc_policy_parameters must be a Hash, got #{value.class}"
+      end
+
+      value.each_with_object({}) do |(key, param_value), copy|
+        name = key.to_s
+        if copy.key?(name)
+          raise InvalidPolicyParameters, "prc_policy_parameters: duplicate key #{name}"
+        end
+
+        copy[name] = param_value
+      end
+    end
+
+    def reject_unknown_prc_policy_keys(raw)
+      unknown = raw.keys - PRC_POLICY_PARAMETER_SCHEMA.keys
+      return if unknown.empty?
+
+      noun = unknown.one? ? "unknown key" : "unknown keys"
+      raise InvalidPolicyParameters, "prc_policy_parameters: #{noun} #{unknown.sort.join(', ')}"
+    end
+
+    def reject_missing_prc_policy_keys(raw)
+      missing = PRC_POLICY_PARAMETER_SCHEMA.keys - raw.keys
+      return if missing.empty?
+
+      raise InvalidPolicyParameters, "prc_policy_parameters: #{missing.join(', ')} is required"
+    end
+
+    def validated_prc_policy_value(name, spec, value)
+      reject_wrong_prc_policy_type(name, spec, value)
+      reject_prc_policy_value_outside_range(name, spec, value)
+      reject_prc_policy_value_not_divisible(name, spec, value)
+      value
+    end
+
+    # ActiveSupport::Duration overrides instance_of? and is_a? and delegates
+    # them to the seconds count, so 3.days.instance_of?(Integer) is true.
+    # Compare the class object itself.
+    def exact_prc_policy_type?(value, type)
+      value.class == type
+    end
+
+    def reject_wrong_prc_policy_type(name, spec, value)
+      type = spec.fetch(:type)
+      return if exact_prc_policy_type?(value, type)
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be an #{type.name} #{spec.fetch(:unit)}, got #{value.class}"
+    end
+
+    def reject_prc_policy_value_outside_range(name, spec, value)
+      range = spec.fetch(:range)
+      return if range.cover?(value)
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be between #{range.begin} and #{range.end} inclusive"
+    end
+
+    def reject_prc_policy_value_not_divisible(name, spec, value)
+      divisor = spec[:divisible_by]
+      return if divisor.nil? || (value % divisor).zero?
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be #{spec.fetch(:divisible_reason)} (divisible by #{divisor})"
     end
   end
 
