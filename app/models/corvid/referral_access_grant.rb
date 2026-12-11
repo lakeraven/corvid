@@ -4,10 +4,12 @@ module Corvid
   # corvid#86: one time-limited grant of access to a single PRC referral
   # for one external grantee. A person creates the row. After insert the
   # row is immutable except for a one-way revoke, and it cannot be destroyed.
-  # Immutability is enforced by callback and validation. touch, update_column,
-  # and update_columns are refused: they skip validations and before_update.
-  # delete, delete_all, and update_all still bypass the model; database-level
-  # enforcement is left for later.
+  # Immutability is enforced by callback and validation. Instance writes that
+  # skip callbacks are refused: touch, update_column, update_columns,
+  # increment!, and decrement!. Create and update are tenant-guarded in
+  # callbacks too, not only validations. Class-level writes (delete,
+  # delete_all, update_all, update_counters) still bypass the model;
+  # database-level enforcement is left for later.
   #
   # Who may be granted access, and under which consent, is an undecided
   # policy question (corvid#86). This model does not decide it.
@@ -31,9 +33,16 @@ module Corvid
     scope :open_at, ->(moment) { where(revoked_at: nil).where("expires_at > ?", moment) }
     scope :revoked, -> { where.not(revoked_at: nil) }
 
+    # save(validate: false) skips validations and still runs callbacks.
+    # The grant's tenant has to be the current tenant, and the referral's
+    # stored tenant has to be that same value. A nil referral id or a
+    # missing referral picks nil and aborts.
+    before_create :abort_unless_tenant_matches_referral
+
     # Validations do not run for update_attribute or save(validate: false),
     # and a loaded copy's revoked_at is not the database's. Allow only a
-    # first revoke of the revoke columns, re-read under a row lock.
+    # first revoke of the revoke columns, re-read under a row lock. A no-op
+    # save writes nothing and returns before the tenant check.
     before_update :abort_unless_one_way_revoke
     before_destroy { throw(:abort) }
 
@@ -54,7 +63,7 @@ module Corvid
       end
     end
 
-    # These skip validations and before_update, so a grant cannot use them.
+    # These skip validations and callbacks, so a grant cannot use them.
     # revoke! and an ordinary save go through update! / save, which do not.
     def touch(*, **)
       refuse_bypass_write
@@ -65,6 +74,14 @@ module Corvid
     end
 
     def update_columns(*)
+      refuse_bypass_write
+    end
+
+    def increment!(*, **)
+      refuse_bypass_write
+    end
+
+    def decrement!(*, **)
       refuse_bypass_write
     end
 
@@ -106,9 +123,21 @@ module Corvid
       errors.add(:base, "can only be revoked once") unless one_way_revoke?
     end
 
+    def abort_unless_tenant_matches_referral
+      stored_tenant = Corvid::PrcReferral.unscoped.where(id: prc_referral_id)
+        .pick(:tenant_identifier)
+      unless tenant_identifier == Corvid::TenantContext.current_tenant_identifier &&
+        stored_tenant == tenant_identifier
+        throw(:abort)
+      end
+    end
+
     def abort_unless_one_way_revoke
       return if changed_attribute_names_to_save.empty?
 
+      unless tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+        throw(:abort)
+      end
       throw(:abort) unless one_way_revoke_update?
     end
 
