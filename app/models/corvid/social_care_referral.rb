@@ -170,10 +170,22 @@ module Corvid
       end
     end
 
-    # update_column calls update_columns. Bulk update_all and raw SQL are
-    # outside the model's reach and are backstopped by the check constraints
-    # on corvid_social_care_referrals.
+    # update_column calls update_columns, always passing a touch key (nil by
+    # default). Rails expands a truthy touch value, symbol or string key, into
+    # timestamp writes after this check, which would rewrite a lifecycle
+    # timestamp, so a truthy touch is refused; nil or false writes nothing.
+    # A call is also refused when the stored status is closed, the same way
+    # touch refuses a closed row. Guarded columns stay refused.
+    # Bulk update_all and raw SQL are outside the model's reach and are
+    # backstopped by the check constraints on corvid_social_care_referrals.
     def update_columns(attributes)
+      if attributes[:touch] || attributes["touch"]
+        raise ActiveRecord::ActiveRecordError, "cannot pass touch to update_columns"
+      end
+      if attribute_in_database("status") == "closed"
+        raise ActiveRecord::ActiveRecordError, "cannot update a closed referral directly"
+      end
+
       refused = attributes.keys.map(&:to_s) & GUARDED_UPDATE_COLUMNS
       if refused.any?
         raise ActiveRecord::ActiveRecordError, "cannot update #{refused.join(', ')} directly"
