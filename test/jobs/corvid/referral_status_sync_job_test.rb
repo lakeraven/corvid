@@ -504,6 +504,37 @@ module Corvid
       refute_includes warn_line.to_s, secret
     end
 
+    test "retry_job returning false logs retry_enqueue_failed with ActiveJob::EnqueueError" do
+      referral = with_tenant(TENANT) { build_authorized_referral! }
+      sync = with_tenant(TENANT) do
+        create_pending_sync!(referral, target_status: "authorized", chs_approval_status: "A")
+      end
+      secret = "sensitive enqueue failure detail"
+      logged = []
+      job = ReferralStatusSyncJob.new(sync.id, TENANT)
+
+      Corvid.adapter.define_singleton_method(:update_referral) do |identifier, **params|
+        raise AdapterError::Transient, secret
+      end
+
+      Rails.logger.stub(:warn, ->(msg) { logged << msg }) do
+        assert_nothing_raised do
+          job.stub(:retry_job, ->(*) { false }) { job.perform_now }
+        end
+      end
+
+      with_tenant(TENANT) do
+        sync.reload
+        assert_equal "pending", sync.state
+        assert_equal 1, sync.attempts
+        assert_equal "Corvid::AdapterError::Transient", sync.last_error_class
+      end
+      warn_line = logged.find { |msg| msg.to_s.include?("retry_enqueue_failed") }
+      assert warn_line, "expected warn log with retry_enqueue_failed, got #{logged.inspect}"
+      assert_includes warn_line.to_s, "ActiveJob::EnqueueError"
+      refute_includes warn_line.to_s, secret
+    end
+
     test "logs on transient failure do not include exception message" do
       referral = with_tenant(TENANT) { build_authorized_referral! }
       sync = with_tenant(TENANT) do

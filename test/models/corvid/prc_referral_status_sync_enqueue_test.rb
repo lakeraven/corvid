@@ -194,6 +194,29 @@ module Corvid
       assert_empty @adapter_calls
     end
 
+    test "perform_later returning false still commits transition leaves pending row and logs enqueue failure" do
+      referral = with_tenant(TENANT) { referral_in_eligibility_review! }
+      logged = []
+
+      with_tenant(TENANT) do
+        Rails.logger.stub(:warn, ->(msg) { logged << msg }) do
+          ReferralStatusSyncJob.stub(:perform_later, ->(*) { false }) do
+            assert_nothing_raised { referral.mark_denied! }
+          end
+        end
+
+        assert_equal "denied", referral.reload.status
+        sync = ReferralStatusSync.find_by!(prc_referral_id: referral.id)
+        assert_equal "pending", sync.state
+        assert_equal 0, sync.attempts
+      end
+      assert_empty @adapter_calls
+
+      warn_line = logged.find { |msg| msg.to_s.include?("enqueue failed") }
+      assert warn_line, "expected warn log with enqueue failed, got #{logged.inspect}"
+      assert_includes warn_line.to_s, "ActiveJob::EnqueueError"
+    end
+
     private
 
     def draft_referral!
