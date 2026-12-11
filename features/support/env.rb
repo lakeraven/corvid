@@ -10,6 +10,7 @@ require "active_job"
 require "active_job/test_helper"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
+require_relative "claim_status_billing"
 
 World(Minitest::Assertions)
 World(ActiveSupport::Testing::TimeHelpers)
