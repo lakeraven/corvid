@@ -76,10 +76,11 @@ before choosing a path; never route broker traffic across an untrusted network u
 `bin/corvid_check_rpms` checks, in order, that the broker host name resolves, that a TCP
 connection opens, and that the broker answers its connect handshake. It is read-only: it
 sends the connect frame and, only after the broker accepts it, the protocol's disconnect
-frame (CIA action `D`, XWB `#BYE#`), so the broker frees the connection at once instead of
+frame (CIA action `D`, the XWB `#BYE#` command), so the broker frees the connection at once instead of
 holding a dead session that delays the next one. The CIA disconnect names session 0, which
 the broker's logout skips, so it cannot end anyone else's session. The tool never signs on,
-never calls any other RPC and changes no data on the broker. It takes no credentials and
+never calls an RPC and changes no patient or session data; the broker logs the connection as
+it logs any other. It takes no credentials and
 reads no environment variables.
 
 ```sh
