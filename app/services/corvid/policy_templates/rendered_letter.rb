@@ -27,6 +27,15 @@ module Corvid
       def inspect
         to_s
       end
+
+      # Audit only. The host reads `text` explicitly when it sends the letter.
+      def as_json(*)
+        { "audit" => audit }
+      end
+
+      def to_json(*)
+        as_json(*).to_json(*)
+      end
     end
   end
 end

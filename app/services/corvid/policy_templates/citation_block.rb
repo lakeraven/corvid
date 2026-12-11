@@ -3,11 +3,12 @@
 module Corvid
   module PolicyTemplates
     # A quoted eCFR passage, or a placeholder a site still has to fill.
-    # `text` and each CFR section are stored with leading and trailing Unicode
-    # whitespace and zero-width characters removed. `digest` is the SHA-256 hex
-    # of that stored text, or nil when `text` is nil. Rendering uses the stored
-    # text with no second strip. `retrieved_on` is an ISO date string; a YAML
-    # Date is stored as `iso8601`.
+    # `text` and each CFR section are stored with leading and trailing
+    # invisible characters removed (the same class as `blank_text?`). `digest`
+    # is the SHA-256 hex of that stored text, or nil when `text` is nil.
+    # Rendering uses the stored text with no second strip. `retrieved_on` is
+    # an ISO date string; a YAML Date is stored as `iso8601`. A non-Hash entry
+    # raises InvalidTemplateError and names the block key, not the value.
     class CitationBlock
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
 

@@ -2,10 +2,14 @@
 
 module Corvid
   module PolicyTemplates
-    # Fail closed, in order: tenant, template key (an invalid override raises
-    # InvalidTemplateError), citation placeholder, fields, then rendered_at.
-    # TenantContext is never read. Substitution is a single gsub pass.
+    # Fail closed, in order: tenant, template key (a bad override shape or an
+    # invalid override raises InvalidTemplateError), citation placeholder,
+    # fields, then rendered_at. TenantContext is never read. Substitution is
+    # a single gsub pass.
     class Renderer
+      OVERRIDE_BUCKETS = %w[templates citation_blocks].freeze
+      RENDERED_AT_CLASSES = [ Time, DateTime, ActiveSupport::TimeWithZone ].freeze
+
       def initialize(library:)
         @library = library
       end
@@ -30,9 +34,9 @@ module Corvid
       end
 
       def require_rendered_at!(rendered_at)
-        return if rendered_at.respond_to?(:utc) && rendered_at.respond_to?(:iso8601)
+        return if RENDERED_AT_CLASSES.any? { |klass| rendered_at.is_a?(klass) }
 
-        raise ArgumentError, "rendered_at must respond to utc and iso8601"
+        raise ArgumentError, "rendered_at must be a Time, DateTime, or ActiveSupport::TimeWithZone"
       end
 
       def resolve_template(tenant, key)
@@ -41,29 +45,61 @@ module Corvid
           raise UnknownTemplateError, "unknown template #{name}"
         end
 
-        override = lookup_override(tenant, "templates", name)
-        return Template.from_override(name, override) if override
+        found, override = fetch_override(tenant, "templates", name)
+        return Template.from_override(name, override) if found
 
         @library.template(name)
       end
 
       def resolve_citation(tenant, key)
-        override = lookup_override(tenant, "citation_blocks", key)
-        if override
+        found, override = fetch_override(tenant, "citation_blocks", key)
+        if found
           return CitationBlock.from_data(key: key, data: override, source: "tenant_override")
         end
 
         @library.citation_block(key)
       end
 
-      def lookup_override(tenant, bucket, key)
+      # [present, value]. A missing tenant entry, bucket, or key is not present.
+      # A present citation value that is not a Hash is returned as-is;
+      # CitationBlock.from_data raises InvalidTemplateError.
+      def fetch_override(tenant, bucket, key)
+        entry = tenant_overrides(tenant)
+        return [ false, nil ] if entry.nil? || !entry.key?(bucket)
+        return [ false, nil ] unless entry[bucket].key?(key)
+
+        [ true, entry[bucket][key] ]
+      end
+
+      def tenant_overrides(tenant)
         entry = Corvid.configuration.policy_template_overrides[tenant.to_s]
-        return nil unless entry.is_a?(Hash)
+        return nil if entry.nil?
 
-        bucket_data = entry[bucket]
-        return nil unless bucket_data.is_a?(Hash)
+        validate_tenant_override!(entry)
+        entry
+      end
 
-        bucket_data[key]
+      def validate_tenant_override!(entry)
+        raise InvalidTemplateError, "tenant override must be a mapping" unless entry.is_a?(Hash)
+
+        reject_unknown_override_keys!(entry)
+        reject_non_hash_override_buckets!(entry)
+      end
+
+      def reject_unknown_override_keys!(entry)
+        unknown = (entry.keys - OVERRIDE_BUCKETS).sort
+        return if unknown.empty?
+
+        raise InvalidTemplateError, "tenant override key #{unknown.join(", ")} is not allowed"
+      end
+
+      def reject_non_hash_override_buckets!(entry)
+        OVERRIDE_BUCKETS.each do |bucket|
+          next unless entry.key?(bucket)
+          next if entry[bucket].is_a?(Hash)
+
+          raise InvalidTemplateError, "tenant override #{bucket} must be a mapping"
+        end
       end
 
       def refuse_placeholder!(template, citation)
@@ -129,12 +165,27 @@ module Corvid
           "citation_block_digest" => citation.digest.dup.freeze,
           "citation_block_retrieved_on" => citation.retrieved_on.dup.freeze,
           "cfr_sections" => frozen_strings(citation.cfr_sections),
-          "rendered_at" => rendered_at.utc.iso8601.dup.freeze
+          "rendered_at" => audit_timestamp(rendered_at)
         }.freeze
       end
 
       def frozen_strings(values)
         values.map { |value| value.dup.freeze }.freeze
+      end
+
+      # getutc and new_offset do not mutate the caller's object. Time#utc does.
+      def audit_timestamp(rendered_at)
+        iso8601_utc(rendered_at).dup.freeze
+      end
+
+      def iso8601_utc(rendered_at)
+        return datetime_utc_iso8601(rendered_at) if rendered_at.is_a?(DateTime)
+
+        rendered_at.getutc.iso8601
+      end
+
+      def datetime_utc_iso8601(rendered_at)
+        rendered_at.new_offset(0).iso8601.sub(/\+00:00\z/, "Z")
       end
     end
   end
