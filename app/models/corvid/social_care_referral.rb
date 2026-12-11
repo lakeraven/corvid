@@ -8,6 +8,13 @@ module Corvid
   # Separate from a PRC referral: no budget, no medical priority, and no
   # authorization.
   #
+  # identify_need!, route!, record_outcome!, and close! write lifecycle state.
+  # Each refuses when the row has unsaved changes, takes a row lock, and
+  # checks its precondition on that locked row. A direct save may change
+  # those columns only when the change is exactly one of those transitions
+  # and the stored row already meets that precondition. A closed referral
+  # cannot be changed. part2_restricted stays derived from the need category.
+  #
   # part2_restricted fails closed. It is true unless the need category is
   # present and is not a Part 2 possible category (behavioral health or
   # substance use treatment). An assigned flag is ignored, so a missing
@@ -38,6 +45,33 @@ module Corvid
       "loop_closed" => %w[outcome_recorded].freeze
     }.freeze
 
+    # Columns a brand-new row must leave unset. Status is screened, not nil.
+    BARE_COLUMNS = %w[
+      need_category community_resource_identifier connection_outcome need_outcome
+      closure_reason routed_at outcome_recorded_at closed_at
+    ].freeze
+
+    IMMUTABLE_COLUMNS = (
+      %w[status] + BARE_COLUMNS + %w[tenant_identifier facility_identifier patient_identifier]
+    ).freeze
+
+    # update_columns / update_column cannot write these. part2_restricted is
+    # derived, so it is guarded here even though a save overwrites it.
+    GUARDED_UPDATE_COLUMNS = (IMMUTABLE_COLUMNS + %w[part2_restricted]).freeze
+
+    TRANSITION_COLUMNS = {
+      identify_need: %w[status need_category].freeze,
+      route: %w[status community_resource_identifier routed_at].freeze,
+      record_outcome: %w[status connection_outcome need_outcome outcome_recorded_at].freeze,
+      close: %w[status closure_reason closed_at].freeze
+    }.freeze
+
+    # Sorted, so a direct save can be compared to exactly one transition.
+    IDENTIFY_WRITE = %w[need_category status].freeze
+    ROUTE_WRITE = %w[community_resource_identifier routed_at status].freeze
+    OUTCOME_WRITE = %w[connection_outcome need_outcome outcome_recorded_at status].freeze
+    CLOSE_WRITE = %w[closed_at closure_reason status].freeze
+
     PART2_ROUTE_ERROR =
       "routing a Part 2 possible referral to an outside organisation " \
       "needs a consent decision not available in this slice"
@@ -51,55 +85,71 @@ module Corvid
     validate :need_category_required_for_status
     validate :need_category_immutable
     validate :community_resource_absent_when_part2
+    validate :guard_direct_writes
 
+    before_validation :strip_patient_identifier
     before_validation :fill_screened_status, on: :create
     before_validation :clear_blank_community_resource
     before_validation :derive_part2_restricted
 
     def identify_need!(category)
       errors.clear
-      return refuse(:need_category, "can only be identified from screened") unless screened?
+      return false if block_unsaved_changes?
 
       value = code_in(category, NEED_CATEGORIES)
       return refuse(:need_category, code_message(category)) if value.nil?
 
-      apply_transition(status: "need_identified", need_category: value)
+      locked_transition(:identify_need, status: "need_identified", need_category: value) do
+        screened? || refuse(:base, "can only be identified from screened")
+      end
     end
 
     def route!(identifier)
       errors.clear
-      return refuse(:base, "can only route from need_identified") unless need_identified?
-      return refuse(:base, PART2_ROUTE_ERROR) if part2_restricted
+      return false if block_unsaved_changes?
 
       value = stripped(identifier)
       return refuse(:community_resource_identifier, "can't be blank") if value.nil?
 
-      apply_transition(status: "routed", community_resource_identifier: value, routed_at: Time.current)
+      attrs = { status: "routed", community_resource_identifier: value, routed_at: Time.current }
+      locked_transition(:route, attrs) { route_allowed? }
     end
 
     def record_outcome!(connection:, need:)
       errors.clear
-      return refuse(:base, "can only record an outcome from routed") unless routed?
+      return false if block_unsaved_changes?
 
       connection_value = code_in(connection, CONNECTION_OUTCOMES)
       need_value = code_in(need, NEED_OUTCOMES)
       return refuse_outcome(connection, connection_value, need, need_value) unless connection_value && need_value
 
-      apply_transition(
-        status: "outcome_recorded",
-        connection_outcome: connection_value,
-        need_outcome: need_value,
-        outcome_recorded_at: Time.current
-      )
+      locked_transition(:record_outcome, outcome_attributes(connection_value, need_value)) do
+        routed? || refuse(:base, "can only record an outcome from routed")
+      end
     end
 
     def close!(reason)
       errors.clear
+      return false if block_unsaved_changes?
+
       value = code_in(reason, CLOSURE_REASONS)
       return refuse(:closure_reason, code_message(reason)) if value.nil?
-      return refuse(:base, "cannot close from #{status}") unless CLOSE_FROM.fetch(value).include?(status)
 
-      apply_transition(status: "closed", closure_reason: value, closed_at: Time.current)
+      locked_transition(:close, status: "closed", closure_reason: value, closed_at: Time.current) do
+        CLOSE_FROM.fetch(value).include?(status) || refuse(:base, "cannot close from #{status}")
+      end
+    end
+
+    # update_column calls update_columns. Bulk update_all and raw SQL are
+    # outside the model's reach and are backstopped by the check constraints
+    # on corvid_social_care_referrals.
+    def update_columns(attributes)
+      refused = attributes.keys.map(&:to_s) & GUARDED_UPDATE_COLUMNS
+      if refused.any?
+        raise ActiveRecord::ActiveRecordError, "cannot update #{refused.join(', ')} directly"
+      end
+
+      super
     end
 
     private
@@ -122,6 +172,12 @@ module Corvid
 
     def fill_screened_status
       self.status = "screened" if status.blank?
+    end
+
+    def strip_patient_identifier
+      return unless patient_identifier.is_a?(String)
+
+      self.patient_identifier = patient_identifier.strip
     end
 
     def clear_blank_community_resource
@@ -161,12 +217,158 @@ module Corvid
       errors.add(:community_resource_identifier, "cannot be set on a Part 2 referral")
     end
 
-    def apply_transition(attrs)
-      assign_attributes(attrs)
-      return true if save
+    def guard_direct_writes
+      guard_tenant_context
+      return guard_bare_create if new_record?
+      return guard_closed_immutable if closed_in_database?
 
-      restore_attributes
-      false
+      guard_open_lifecycle
+    end
+
+    def guard_tenant_context
+      context = Corvid::TenantContext.current_tenant_identifier
+      return if tenant_identifier == context
+
+      errors.add(:tenant_identifier, "must match the current tenant")
+    end
+
+    def guard_bare_create
+      errors.add(:status, "must be screened") unless status == "screened"
+      BARE_COLUMNS.each do |column|
+        errors.add(column, "must be blank") unless self[column].nil?
+      end
+    end
+
+    def guard_closed_immutable
+      return unless has_changes_to_save?
+
+      errors.add(:base, "closed referral cannot be changed")
+    end
+
+    def closed_in_database?
+      persisted? && attribute_in_database("status") == "closed"
+    end
+
+    def guard_open_lifecycle
+      changed = changed_immutable_columns
+      return if changed.empty?
+      return if columns_allowed?(changed)
+
+      changed.each { |column| errors.add(column, "cannot change except through a transition") }
+    end
+
+    def changed_immutable_columns
+      IMMUTABLE_COLUMNS.select { |column| will_save_change_to_attribute?(column) }
+    end
+
+    # The marker is set only inside a transition, after the row lock.
+    # A direct save has no marker. It is accepted only when the changed
+    # columns are exactly one transition and the stored row meets the
+    # same precondition, so the write cannot invent a state that
+    # transition would refuse.
+    def columns_allowed?(changed)
+      allowed = @allowed_transition_columns
+      return changed.all? { |column| allowed.include?(column) } if allowed
+
+      direct_transition?(changed)
+    end
+
+    def direct_transition?(changed)
+      case changed.sort
+      when IDENTIFY_WRITE then direct_identify?
+      when ROUTE_WRITE then direct_route?
+      when OUTCOME_WRITE then direct_outcome?
+      when CLOSE_WRITE then direct_close?
+      else false
+      end
+    end
+
+    def direct_identify?
+      attribute_in_database("status") == "screened" &&
+        status == "need_identified" &&
+        NEED_CATEGORIES.include?(need_category)
+    end
+
+    def direct_route?
+      return false if part2_restricted
+
+      attribute_in_database("status") == "need_identified" &&
+        status == "routed" &&
+        community_resource_identifier.present? &&
+        routed_at.present?
+    end
+
+    def direct_outcome?
+      attribute_in_database("status") == "routed" &&
+        status == "outcome_recorded" &&
+        CONNECTION_OUTCOMES.include?(connection_outcome) &&
+        NEED_OUTCOMES.include?(need_outcome) &&
+        outcome_recorded_at.present?
+    end
+
+    def direct_close?
+      reason = closure_reason
+      return false unless status == "closed" && closed_at.present? && CLOSE_FROM.key?(reason)
+
+      CLOSE_FROM.fetch(reason).include?(attribute_in_database("status"))
+    end
+
+    def block_unsaved_changes?
+      return false unless persisted? && changed?
+
+      errors.add(:base, "cannot transition with unsaved changes")
+      reload_keeping_errors
+      true
+    end
+
+    def locked_transition(name, attributes)
+      return refuse(:base, "cannot transition a new record") unless persisted?
+
+      saved = false
+      assigned = false
+      transaction do
+        lock!
+        next unless yield
+
+        assigned = true
+        saved = write_transition(name, attributes)
+      end
+      reload_keeping_errors if assigned && !saved
+      saved
+    end
+
+    def write_transition(name, attributes)
+      @allowed_transition_columns = TRANSITION_COLUMNS.fetch(name)
+      assign_attributes(attributes)
+      save
+    ensure
+      @allowed_transition_columns = nil
+    end
+
+    def outcome_attributes(connection_value, need_value)
+      {
+        status: "outcome_recorded",
+        connection_outcome: connection_value,
+        need_outcome: need_value,
+        outcome_recorded_at: Time.current
+      }
+    end
+
+    def route_allowed?
+      return refuse(:base, "can only route from need_identified") unless need_identified?
+      return refuse(:base, PART2_ROUTE_ERROR) if part2_restricted
+
+      true
+    end
+
+    def reload_keeping_errors
+      snapshot = errors.to_hash(false)
+      reload
+      return if errors.any?
+
+      snapshot.each do |attribute, messages|
+        messages.each { |message| errors.add(attribute, message) }
+      end
     end
 
     def refuse(attribute, message)

@@ -22,6 +22,7 @@ module Corvid
     }
 
     validate :determinable_in_same_tenant
+    validate :determinable_includes_determinable
     validates :determined_by_identifier, presence: true, unless: :decision_method_automated?
     validates :reasons_token, presence: true, if: :denied?
 
@@ -50,6 +51,15 @@ module Corvid
       return if determinable.tenant_identifier == tenant_identifier
 
       errors.add(:determinable, "must belong to the same tenant")
+    end
+
+    # A determination is a PRC/eligibility decision. Records outside that
+    # path (social care referrals) cannot carry one.
+    def determinable_includes_determinable
+      return if determinable.nil?
+      return if determinable.class.include?(Corvid::Determinable)
+
+      errors.add(:determinable, "must include Corvid::Determinable")
     end
 
     def set_determined_at
