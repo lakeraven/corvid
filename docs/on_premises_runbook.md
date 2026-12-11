@@ -1,0 +1,138 @@
+# On-premises and connector runbook
+
+For: the engineer onboarding a site whose RPMS broker corvid must reach.
+Status: first slice of #392. It covers network prerequisites, the broker reachability
+check (`bin/corvid_check_rpms`) and the first sign-on test. The sections listed under
+[Not yet written](#not-yet-written) follow in later slices.
+
+Placeholders look like `<SITE: ...>`. Fill them in per site; never commit a filled-in
+copy of this runbook, a site's addresses or its credentials to this repository.
+
+## Which mode the site is on
+
+[ADR 0006](adr/0006-rpms-deployment-topology.md) decides the topology:
+
+| Mode | Shape | Status |
+|---|---|---|
+| 1, single-tenant direct | one corvid host reaches one broker over a private network or a port forward | supported, for pilots and development |
+| 2, multi-tenant inbound | hosted corvid reaches into each customer network over VPN | **not built**; do not set it up |
+| 3, customer-side connector | a connector inside the customer network dials **out** to corvid over mTLS and talks to the broker on the customer LAN | the production target |
+
+The connector itself (its install, enrollment certificate and configuration) lives in the
+private integrations repository (ADR 0006, decision 7), and so does its install guide.
+From the broker's side the connector is an ordinary Mode 1 client
+([rpms-rpc `docs/tls.md`](https://github.com/lakeraven/rpms-rpc/blob/main/docs/tls.md#mode-3-a-customer-side-connector)),
+so the broker checks below apply to both modes. In Mode 1 run them from the corvid host;
+in Mode 3 run them from the connector host.
+
+## Who controls the firewall
+
+At sites supported by IHS Office of Information Technology (OIT), the network perimeter is
+usually managed centrally through Group Policy, not by the site. The authoritative security
+specification for the site's network is held by the site's IHS Area Office, not by the
+site's own staff. A site contact may agree to a firewall change that they cannot make.
+
+So, before any network change:
+
+1. Ask the site who owns its firewall policy, and record the answer: `<SITE: firewall
+   policy owner>`.
+2. If it is the Area Office, route every request through the site to that office, in its
+   own format and timeline: `<SITE: request process and expected lead time>`.
+3. Prefer the asks that office approves most readily. An outbound-only allowance (Mode 3:
+   the connector reaching corvid on 443) is a much smaller ask than any inbound opening
+   (ADR 0006, Context).
+
+Do not assume what any one Area Office requires; ask each time.
+
+## Network prerequisites
+
+The broker protocols (CIA, XWB, BMX) are **plaintext**, including the access and verify
+codes at sign-on, and replies carry PHI. Corvid and rpms-rpc ship no TLS for the broker
+hop. Read [rpms-rpc `docs/tls.md`](https://github.com/lakeraven/rpms-rpc/blob/main/docs/tls.md)
+before choosing a path; never route broker traffic across an untrusted network unwrapped.
+
+### Mode 1
+
+- [ ] The corvid host and the broker share a private network, or the corvid host reaches
+      the broker through a port forward (SSM or SSH, per `docs/tls.md`, "Mode 1").
+- [ ] Broker address: `<SITE: broker host or private IP>`.
+- [ ] Broker ports and protocols: `<SITE: port>` for `<SITE: cia | xwb | bmx>`.
+      Do not infer the protocol from the port: sites remap them.
+- [ ] The broker ports are open only to the corvid host (or the forward's far end):
+      `<SITE: firewall rule reference>`.
+- [ ] VPN or tunnel details, where the site requires one: `<SITE: VPN or tunnel details>`.
+
+### Mode 3
+
+- [ ] The connector host is on a LAN segment shared only with the broker.
+- [ ] Outbound 443 from the connector host to corvid is allowed: `<SITE: egress rule
+      reference>`. No inbound rule is needed.
+- [ ] Broker address and port as in Mode 1, as seen from the connector host.
+- The connector's enrollment and mTLS certificate steps are in the connector's own guide.
+
+## Check that the broker is reachable
+
+`bin/corvid_check_rpms` checks, in order, that the broker host name resolves, that a TCP
+connection opens, and that the broker answers its connect handshake. It is read-only: it
+sends only the connect frame, never signs on, never calls an RPC and never writes. It takes
+no credentials and reads no environment variables.
+
+```sh
+bin/corvid_check_rpms --host <SITE: broker host> --port <SITE: port> --protocol cia
+bin/corvid_check_rpms --host 127.0.0.1 --port 9100 --protocol xwb --timeout 10
+bin/corvid_check_rpms --help
+```
+
+`--protocol` is `cia` (the IHS CIA broker) or `xwb` (the VistA RPC broker). `--timeout` is
+the limit for each stage in seconds (default 5, at most 60). It prints one line per stage
+with its time, then a last line that starts `OK` or `FAIL`:
+
+```
+dns ok 1ms
+tcp ok 3ms
+handshake ok 12ms
+OK 127.0.0.1:9100 accepted the cia connect handshake
+```
+
+| Exit | Meaning | What to check |
+|---|---|---|
+| 0 | the broker accepted the handshake | go on to the sign-on test |
+| 1 | the broker answered and refused the handshake | the broker's own log; the namespace the listener runs in |
+| 2 | the reply was not one the protocol defines, or the connection closed without one | the protocol: a broker sent the wrong protocol usually just hangs up |
+| 3 | a stage timed out | a firewall dropping packets, a forward that is not up, or a broker that is not running |
+| 4 | the TCP connection was refused or the host unreachable | the port, the firewall rule, the listener |
+| 5 | the host name did not resolve | DNS on the host running the check |
+| 64 | bad options | `--help` |
+
+Only exit 0 means the broker is reachable. A timeout or an unknown reply is never reported
+as reachable.
+
+## First sign-on test
+
+Reachability is not sign-on. Sign on once, by hand, before pointing corvid at the broker.
+
+1. Get the service account for this (tenant, facility) from the site (ADR 0006, decision 6:
+   one service account per tenant and facility, not a person's own codes).
+2. Keep its access and verify codes in the secret manager, never in a file in a repository,
+   a ticket or a chat: `<SITE: secret reference>`. In Mode 3 they stay in the connector's
+   local configuration inside the customer network (ADR 0006, decision 3).
+3. From the host that passed the reachability check, sign on with the rpms-rpc console
+   (`bin/console` in rpms-rpc; it reads `BROKER`, `BROKER_HOST`, `BROKER_PORT`,
+   `RPMS_ACCESS` and `RPMS_VERIFY` from the environment). Load the codes from the secret
+   manager into the environment of that one command, so they never reach shell history.
+4. A successful sign-on returns a user; call `rpc "ORWU USERINFO"` and check it names the
+   service account and the expected division. Do not call RPCs that read patient data
+   during this test.
+5. If sign-on is refused, the console says why (bad codes, a disabled account, a division
+   to choose). Fix it with the site; do not retry in a loop, which can lock the account.
+6. Record the date, who ran it and the result (not the codes): `<SITE: onboarding record>`.
+
+## Not yet written
+
+These parts of #392 follow in later slices:
+
+- credential rotation for the service account;
+- a log-review checklist for PHI patterns;
+- private CA installation;
+- a Mode 3 check run from the corvid side (`bin/corvid_check_connector`), which waits on
+  the connector's envelope protocol.
