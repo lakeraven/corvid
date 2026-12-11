@@ -207,18 +207,21 @@ The `wage_index` column on `corvid_opps_conversion_factors` is now
 dead weight (unread by the rate provider) but still present in the
 schema; dropping it is #370, sequenced after #369 proves out.
 
-`PrcOverpaymentAnalyzer` passes the facility ZIP's CBSA
-(`PrcFacilityDictionary.cbsa_for`) as `locality:` into
-`OppsRateProvider` and `AscRateProvider` (#372). It does not pass the
-PFS locality, because PFS and wage-area codes overlap ("02" is
-Seattle in PFS and rural Alaska as a wage area). When no CBSA
-resolves, the provider still applies the NATIONAL wage row. IPPS is
-unchanged and stays on NATIONAL.
+`PrcOverpaymentAnalyzer` resolves the facility ZIP's CBSA
+(`PrcFacilityDictionary.cbsa_for`) and records it on OPPS and ASC
+results (#372). It does not pass that CBSA into `OppsRateProvider` or
+`AscRateProvider`, and it does not pass the PFS locality, because PFS
+and wage-area codes overlap ("02" is Seattle in PFS and rural Alaska
+as a wage area). Pricing stays at the NATIONAL wage row. Applying a
+CBSA wage index waits on a decision about the labor-related share.
+The providers currently multiply the whole payment by the wage index.
+IPPS is unchanged and stays on NATIONAL.
 
-For tribal PRC recovery in rural/non-metro areas, the wage adjustment
-can be material — e.g. Billings, MT's real FY2026 wage index (0.8961)
-moves an OPPS APC screening rate ~10% below the flat-NATIONAL figure
-when that CBSA's wage row is loaded for the service date's fiscal year.
+For tribal PRC recovery in rural/non-metro areas, that decision can
+be material — e.g. Billings, MT's real FY2026 wage index (0.8961)
+would move an OPPS APC screening rate ~10% below the NATIONAL figure
+if the providers applied it to the whole payment. The analyzer does
+not ask them to. OPPS and ASC price at NATIONAL.
 
 ## ASC parity
 

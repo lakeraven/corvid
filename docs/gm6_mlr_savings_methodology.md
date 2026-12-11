@@ -53,12 +53,13 @@ none of it is stub/estimated.
 
 Wage index is 1.0 (NATIONAL) for the IPPS and OPPS figures in this demo
 rather than Billings, MT's real per-CBSA wage index (0.8961, CBSA 13740,
-validated in PR #467). This demo does not load a ZIP-to-CBSA crosswalk, so
-the analyzer's OPPS path still applies NATIONAL. IPPS production pricing
-stays on NATIONAL even when a crosswalk row is loaded (#372). Because
-Billings' real wage index is **below** 1.0, a CBSA-adjusted OPPS MLR would
-be **lower**, and the savings number **higher**, than the NATIONAL figure
-shown here.
+validated in PR #467). OPPS and ASC resolve and record the facility CBSA
+and still price at NATIONAL (#372). Applying a CBSA wage index waits on
+a decision about the labor-related share; the providers currently
+multiply the whole payment by the wage index. This demo does not load a
+ZIP-to-CBSA crosswalk. Because Billings' real wage index is **below**
+1.0, applying it to the whole OPPS payment would make the MLR **lower**,
+and the savings number **higher**, than the NATIONAL figure shown here.
 
 **Representative / synthetic** (clearly bounded to this one input):
 

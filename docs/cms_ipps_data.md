@@ -215,9 +215,11 @@ specific hospital's actual payable wage index.
 
 Validated end-to-end against the real FY2026 CMS file (465 CBSA/
 rural-state rows): Billings, MT (CBSA 13740) carries a 0.8961 wage
-index — an OPPS APC 5071 screening rate of $2,083.79 vs. $2,325.40 at
-the flat NATIONAL default, a ~10% difference that matters for tribal
-PRC recovery-triage accuracy in low-wage-index rural areas.
+index. If that index were applied to the whole OPPS APC 5071 payment
+(what the providers do when given a CBSA), the figure would be
+$2,083.79 versus $2,325.40 at NATIONAL. The analyzer does not pass the
+CBSA: it records the facility CBSA and prices OPPS and ASC at NATIONAL
+until the labor-related share is decided (#372).
 
 **Data loaded in the shared `cms-fee-schedules-v1` GitHub Release:**
 none yet. The per-CBSA FY 2026 file was validated locally only; the
@@ -229,11 +231,12 @@ above for each fiscal year and `gh release upload` the result.
 table (#369). The table is keyed by CMS wage area (5-digit CBSA or
 2-digit rural-state code), which overlaps the PFS locality codes in
 `PrcFacilityDictionary` (PFS "02" is Seattle; wage area "02" is rural
-Alaska), so the analyzer never passes the PFS locality through. IPPS
-stays on the NATIONAL wage row. OPPS and ASC pass the CBSA from
-`PrcFacilityDictionary.cbsa_for` for the facility ZIP and the service
-date's fiscal year (#372). When that call returns nil, the providers
-still apply the NATIONAL wage row.
+Alaska), so the analyzer never passes the PFS locality through. IPPS,
+OPPS, and ASC price at the NATIONAL wage row. OPPS and ASC resolve the
+facility CBSA (`PrcFacilityDictionary.cbsa_for`) and record it on the
+result; they do not pass it to the providers (#372). Applying a CBSA
+wage index waits on a decision about the labor-related share. The
+providers currently multiply the whole payment by the wage index.
 
 Remaining in this cluster:
 - **#370** — drop the now-unused `wage_index` column from
@@ -279,7 +282,8 @@ rake "cms:zip_cbsa:import[2026,/tmp/zip_cbsa_FY2026.csv,synthetic_example]"
 `#####-####` and returns the wage area for the federal fiscal year of
 `on` (October 1 starts the next FY). Any other ZIP shape returns nil.
 Each call is one indexed query; nothing is cached. With no row loaded
-for that year, `cbsa_for` returns nil and OPPS and ASC stay on the
-NATIONAL wage index. A resolved CBSA is what those two price with.
-IPPS stays on the NATIONAL wage row whether or not a crosswalk row
-exists (#372).
+for that year, `cbsa_for` returns nil. OPPS and ASC record the resolved
+CBSA (or that nil) and price at the NATIONAL wage index. Applying a
+CBSA wage index waits on the labor-related share: the providers
+multiply the whole payment by the wage index. IPPS stays on the
+NATIONAL wage row whether or not a crosswalk row exists (#372).
