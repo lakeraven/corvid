@@ -301,7 +301,7 @@ module Corvid
     end
 
     def positive_cents?(value)
-      value.is_a?(Integer) && value.positive?
+      Integer === value && value.positive?
     end
 
     def paid_attributes(report)

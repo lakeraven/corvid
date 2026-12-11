@@ -63,7 +63,8 @@ module Corvid
         private
 
         def validated_status(status)
-          raise ArgumentError, "status is blank" unless status.is_a?(String) && !status.strip.empty?
+          raise ArgumentError, "status is blank" unless String === status
+          raise ArgumentError, "status is blank" if status.strip.empty?
           raise ArgumentError, "status is not allowed" unless STATUSES.include?(status)
 
           status.dup.freeze
@@ -71,7 +72,7 @@ module Corvid
 
         def validated_cents(amount)
           return if amount.nil?
-          raise ArgumentError, "amount must be integer cents" unless amount.is_a?(Integer)
+          raise ArgumentError, "amount must be integer cents" unless Integer === amount
           raise ArgumentError, "amount must be zero or greater" if amount.negative?
 
           amount
@@ -79,8 +80,8 @@ module Corvid
 
         def validated_date(value)
           return if value.nil?
-          # DateTime subclasses Date. Only an exact Date is a paid date.
-          raise ArgumentError, "paid_date must be a Date" unless value.instance_of?(Date)
+          # DateTime subclasses Date. Module#=== ignores an override of is_a?.
+          raise ArgumentError, "paid_date must be a Date" unless Date === value && !(DateTime === value)
 
           value
         end
