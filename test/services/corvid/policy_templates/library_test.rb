@@ -146,6 +146,39 @@ class Corvid::PolicyTemplates::LibraryTest < ActiveSupport::TestCase
     FileUtils.remove_entry(root) if root
   end
 
+  test "CitationBlock placeholder? is true when retrieved_on is not an ISO calendar date" do
+    [ "soon", "2026-13-45" ].each do |bad_date|
+      root = build_library_root(filled_citation: true)
+      path = File.join(root, "citation_blocks.yml")
+      data = YAML.safe_load_file(path, permitted_classes: [ Date ])
+      data[CITATION_KEY]["retrieved_on"] = bad_date
+      File.write(path, data.to_yaml(line_width: -1))
+      block = Corvid::PolicyTemplates::Library.new(root: root).citation_block(CITATION_KEY)
+      assert block.placeholder?, "expected placeholder for retrieved_on #{bad_date.inspect}"
+      FileUtils.remove_entry(root)
+    end
+  end
+
+  test "unquoted retrieved_on date in citation_blocks.yml loads as filled with string date" do
+    root = build_library_root(filled_citation: false)
+    raw_yaml = <<~YAML
+      #{CITATION_KEY}:
+        version: 1
+        status: filled
+        cfr_sections:
+        - 42 CFR 136.TEST
+        retrieved_on: 2026-12-01
+        text: SYNTHETIC CITATION TEXT FOR TESTS
+        note: Test-only unquoted date.
+    YAML
+    File.write(File.join(root, "citation_blocks.yml"), raw_yaml)
+    block = Corvid::PolicyTemplates::Library.new(root: root).citation_block(CITATION_KEY)
+    refute block.placeholder?
+    assert_equal "2026-12-01", block.retrieved_on
+  ensure
+    FileUtils.remove_entry(root) if root
+  end
+
   test "historical template versions remain loadable from custom library" do
     body_v1 = default_template_body.gsub("expired", "expired (v1)")
     body_v2 = default_template_body.gsub("expired", "expired (v2)")
@@ -178,7 +211,8 @@ class Corvid::PolicyTemplates::LibraryTest < ActiveSupport::TestCase
   # -- load validation -------------------------------------------------------
 
   test "InvalidTemplateError when body omits citation_block token" do
-    body = default_template_body.gsub("\n\n      {{citation_block}}", "")
+    body = default_template_body.sub("{{citation_block}}", "").rstrip
+    refute_includes body, "{{citation_block}}"
     root = build_library_root(template_body: body)
     assert_raises(Corvid::PolicyTemplates::InvalidTemplateError) do
       Corvid::PolicyTemplates::Library.new(root: root)

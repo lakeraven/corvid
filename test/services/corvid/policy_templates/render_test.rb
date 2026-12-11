@@ -247,8 +247,17 @@ class Corvid::PolicyTemplates::RenderTest < ActiveSupport::TestCase
       citation_block_key citation_block_version citation_block_source citation_block_digest
       cfr_sections rendered_at
     ].each { |key| assert audit.key?(key), "expected audit key #{key}" }
+    template = library.template(TEMPLATE_KEY)
+    citation = library.citation_block(CITATION_KEY)
     assert_equal TENANT, audit["tenant"]
     assert_equal TEMPLATE_KEY, audit["template_key"]
+    assert_equal 1, audit["template_version"]
+    assert_equal "default", audit["template_source"]
+    assert_equal template.digest, audit["template_digest"]
+    assert_equal CITATION_KEY, audit["citation_block_key"]
+    assert_equal 1, audit["citation_block_version"]
+    assert_equal citation.digest, audit["citation_block_digest"]
+    assert_equal [ "42 CFR 136.TEST" ], audit["cfr_sections"]
     assert_equal rendered_at.iso8601, audit["rendered_at"]
     refute_includes audit.values.compact.join(" "), "Test Patient Alpha"
     refute_includes audit.values.compact.join(" "), "AUTH-0001"

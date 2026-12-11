@@ -121,6 +121,36 @@ class Corvid::PolicyTemplates::TenantOverrideTest < ActiveSupport::TestCase
     end
   end
 
+  test "citation override with retrieved_on nil refuses render" do
+    Corvid.configure do |c|
+      c.policy_template_overrides = {
+        TENANT_A => {
+          "citation_blocks" => {
+            CITATION_KEY => filled_citation_override.merge("retrieved_on" => nil)
+          }
+        }
+      }
+    end
+    assert_raises(Corvid::PolicyTemplates::UnfilledPlaceholderError) do
+      Corvid::PolicyTemplates.render(TEMPLATE_KEY, tenant: TENANT_A, fields: valid_fields)
+    end
+  end
+
+  test "citation override with whitespace-only text refuses render" do
+    Corvid.configure do |c|
+      c.policy_template_overrides = {
+        TENANT_A => {
+          "citation_blocks" => {
+            CITATION_KEY => filled_citation_override.merge("text" => "   \t\n")
+          }
+        }
+      }
+    end
+    assert_raises(Corvid::PolicyTemplates::UnfilledPlaceholderError) do
+      Corvid::PolicyTemplates.render(TEMPLATE_KEY, tenant: TENANT_A, fields: valid_fields)
+    end
+  end
+
   test "citation override with status other than filled refuses render" do
     Corvid.configure do |c|
       c.policy_template_overrides = {
@@ -189,6 +219,33 @@ class Corvid::PolicyTemplates::TenantOverrideTest < ActiveSupport::TestCase
         tenant: TENANT_A,
         fields: { recipient_name: "Test Patient Alpha" }
       )
+    end
+  end
+
+  test "template override naming unknown citation block raises UnknownCitationBlockError at render" do
+    body = <<~BODY.strip
+      For {{recipient_name}} on {{notice_date}} auth {{authorization_number}} exp {{expiration_date}}.
+      {{program_contact}}.
+      {{citation_block}}
+    BODY
+    Corvid.configure do |c|
+      c.policy_template_overrides = {
+        TENANT_A => {
+          "templates" => {
+            TEMPLATE_KEY => {
+              "version" => 1,
+              "body" => body,
+              "citation_block" => "no_such_citation_block",
+              "required_fields" => %w[
+                notice_date recipient_name authorization_number expiration_date program_contact
+              ]
+            }
+          }
+        }
+      }
+    end
+    assert_raises(Corvid::PolicyTemplates::UnknownCitationBlockError) do
+      Corvid::PolicyTemplates.render(TEMPLATE_KEY, tenant: TENANT_A, fields: valid_fields)
     end
   end
 
