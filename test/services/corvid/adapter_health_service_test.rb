@@ -71,6 +71,16 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "connection_health with conflicting ambient tenant runs no corvid_billing_transactions query" do
+    Corvid::TenantContext.current_tenant_identifier = OTHER_TENANT
+    sql = capture_sql do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        connection_health(tenant: TENANT)
+      end
+    end
+    refute sql.any? { |statement| statement.include?("corvid_billing_transactions") }
+  end
+
   [ "tenant-a ", :"tenant-a" ].each do |near_miss_tenant|
     test "connection_health raises CrossTenantAccessError for near-miss ambient tenant vs #{near_miss_tenant.inspect}" do
       Corvid::TenantContext.current_tenant_identifier = TENANT
@@ -130,6 +140,15 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     result = connection_health(tenant: TENANT)
     assert_equal expected, result[:edi_adapter]
     assert_equal "not_configured", result[:edi_adapter][:status]
+  end
+
+  test "connection_health edi_adapter matches EligibilityDashboardService when configured" do
+    Corvid.configuration.edi_adapter = Corvid::Adapters::MockAdapter.new
+    expected = Corvid::EligibilityDashboardService.adapter_status(tenant: TENANT)
+    result = connection_health(tenant: TENANT)
+    assert_equal expected, result[:edi_adapter]
+    assert_equal "unknown", result[:edi_adapter][:status]
+    assert_equal true, result[:edi_adapter][:configured]
   end
 
   test "connection_health connections include every BillingTransaction transaction type" do
@@ -277,13 +296,99 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test "connection_health excludes rows with created_at after now" do
+  test "counts a future-stamped failed row (errs toward worse)" do
     travel_to(FROZEN_NOW) do
       record_tx(tenant: TENANT, type: "claim", status: "failed", at: FROZEN_NOW + 1.hour)
       conn = connection_health(tenant: TENANT)[:connections]["claim"]
-      assert_equal 0, conn[:failed_24h]
-      assert_equal "unknown", conn[:status]
-      assert_nil conn[:error_rate_24h]
+      assert_equal 1, conn[:failed_24h]
+      assert_equal "down", conn[:status]
+      assert_equal 1.0, conn[:error_rate_24h]
+    end
+  end
+
+  test "connection_health status degraded when failed row finishes after now" do
+    travel_to(FROZEN_NOW) do
+      record_tx(tenant: TENANT, type: "claim", status: "completed", at: FROZEN_NOW - 1.hour)
+      record_tx(
+        tenant: TENANT,
+        type: "claim",
+        status: "failed",
+        at: FROZEN_NOW - 1.hour,
+        updated_at: FROZEN_NOW + 2.seconds
+      )
+      conn = connection_health(tenant: TENANT)[:connections]["claim"]
+      assert_equal 1, conn[:failed_24h]
+      assert_equal 1, conn[:completed_24h]
+      assert_equal "degraded", conn[:status]
+    end
+  end
+
+  test "connection_health issues one corvid_billing_transactions aggregate query" do
+    travel_to(FROZEN_NOW) do
+      sql = capture_sql { connection_health(tenant: TENANT) }
+      billing_sql = sql.select { |statement| statement.include?("corvid_billing_transactions") }
+      assert_equal 1, billing_sql.size
+    end
+  end
+
+  test "connection_health aggregate counts ignore caller BillingTransaction scoping" do
+    travel_to(FROZEN_NOW) do
+      record_tx(tenant: TENANT, type: "payment", status: "completed", at: FROZEN_NOW - 1.hour)
+      record_tx(tenant: TENANT, type: "payment", status: "failed", at: FROZEN_NOW - 1.hour)
+      conn = nil
+      Corvid::TenantContext.with_tenant(TENANT) do
+        Corvid::BillingTransaction.successful.scoping do
+          conn = connection_health(tenant: TENANT)[:connections]["payment"]
+        end
+      end
+      assert_equal 1, conn[:failed_24h]
+      assert_equal 1, conn[:completed_24h]
+      assert_equal "degraded", conn[:status]
+    end
+  end
+
+  test "connection_health excludes completed row with future updated_at from window and last_success_at" do
+    travel_to(FROZEN_NOW) do
+      record_tx(
+        tenant: TENANT,
+        type: "eligibility",
+        status: "completed",
+        at: FROZEN_NOW - 1.hour,
+        updated_at: FROZEN_NOW + 1.hour
+      )
+      conn = connection_health(tenant: TENANT)[:connections]["eligibility"]
+      assert_equal 0, conn[:completed_24h]
+      assert_nil conn[:last_success_at]
+    end
+  end
+
+  test "connection_health excludes completed row with future created_at from window and last_success_at" do
+    travel_to(FROZEN_NOW) do
+      record_tx(
+        tenant: TENANT,
+        type: "eligibility",
+        status: "completed",
+        at: FROZEN_NOW + 1.hour,
+        updated_at: FROZEN_NOW - 1.hour
+      )
+      conn = connection_health(tenant: TENANT)[:connections]["eligibility"]
+      assert_equal 0, conn[:completed_24h]
+      assert_nil conn[:last_success_at]
+    end
+  end
+
+  test "connection_health pending_outstanding without pending_24h when created before window" do
+    travel_to(FROZEN_NOW) do
+      record_tx(
+        tenant: TENANT,
+        type: "claim_status",
+        status: "pending",
+        at: FROZEN_NOW - 30.hours,
+        updated_at: FROZEN_NOW - 1.hour
+      )
+      conn = connection_health(tenant: TENANT)[:connections]["claim_status"]
+      assert_equal 0, conn[:pending_24h]
+      assert_equal 1, conn[:pending_outstanding]
     end
   end
 
