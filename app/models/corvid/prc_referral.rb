@@ -169,6 +169,12 @@ module Corvid
     before_save :capture_referral_publication
     after_save :register_referral_publication
 
+    # Saved change into alternate_resource_review. Registered here, on
+    # the transaction that saved the status, so a later save in that
+    # transaction cannot hide saved_change_to_status?. Rollback enqueues
+    # nothing. A raised or false perform_later is logged and swallowed.
+    after_save :register_alternate_resource_auto_verify
+
     # Both read the database rather than a loaded association, so attempts
     # recorded after this referral was loaded are counted.
     def contact_attempt_count
@@ -194,12 +200,15 @@ module Corvid
       AlternateResourceCheck.all_exhausted?(self, date_of_service: Date.current, as_of: Time.current)
     end
 
-    # Refresh checks that are not current for the authorization date when
-    # authorize can leave this state (priority_assignment or
-    # committee_review). Cancelled, denied, draft, and any other state are
-    # refused without a payer call. Event callbacks use reverify_for_event
-    # for the same from-state rule. Returns true so an AASM before-callback
-    # does not abort; the guard decides.
+    # Refresh answered checks that are not current for the authorization
+    # date when authorize can leave this state (priority_assignment or
+    # committee_review). not_checked and checking are left unchanged, so
+    # the guard still refuses. An adapter no does not change an automatic
+    # enrolled answer, so that row stays not current and the guard still
+    # refuses. Cancelled, denied, draft, and any other
+    # state are refused without a payer call. Event callbacks use
+    # reverify_for_event for the same from-state rule. Returns true so an
+    # AASM before-callback does not abort; the guard decides.
     #
     # Per ADR 0005, services inject adapter:. This model method still
     # defaults to Corvid.adapter (#264). CommitteeReviewSyncService passes
@@ -557,6 +566,45 @@ module Corvid
       transaction.after_commit do
         publish_committed_referral_status(pending, provenance_entities, tenant)
       end
+    end
+
+    # Captured at after_save. The commit callback does not read
+    # saved_change_to_status? again. The job receives this row's
+    # persisted tenant_identifier, not the ambient TenantContext value.
+    def register_alternate_resource_auto_verify
+      return unless entered_alternate_resource_review?
+
+      referral_id = id
+      tenant = tenant_identifier
+      self.class.current_transaction.after_commit do
+        enqueue_alternate_resource_auto_verify(referral_id, tenant)
+      end
+    end
+
+    def entered_alternate_resource_review?
+      saved_change_to_status? && status.to_s == "alternate_resource_review"
+    end
+
+    # A raised error, or a falsy perform_later, is logged by class name
+    # and referral id only and swallowed. The committed transition must
+    # not raise. ActiveJob rescues EnqueueError inside enqueue and
+    # returns false; the logged class is that job's enqueue_error, or
+    # ActiveJob::EnqueueError when the error was not recorded.
+    def enqueue_alternate_resource_auto_verify(referral_id, tenant)
+      enqueued_job = nil
+      enqueued = AlternateResourceAutoVerifyJob.perform_later(referral_id, tenant) do |job|
+        enqueued_job = job
+      end
+      log_auto_verify_enqueue_failure(referral_id, enqueued_job&.enqueue_error) unless enqueued
+    rescue StandardError, NotImplementedError => error
+      log_auto_verify_enqueue_failure(referral_id, error)
+    end
+
+    def log_auto_verify_enqueue_failure(referral_id, error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
+      Rails.logger.warn(
+        "PrcReferral auto verify enqueue failed id=#{referral_id} error_class=#{error_class}"
+      )
     end
 
     def restore_pending_referral_publication(pending)

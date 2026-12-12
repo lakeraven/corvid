@@ -27,6 +27,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Automatic alternate-resource verification when a referral commits into
+  `alternate_resource_review` (#136). `AlternateResourceAutoVerifyJob`
+  runs after that commit, under the tenant captured with the transition.
+  `AlternateResourceAutoVerification` creates the twelve check rows and
+  asks `medicare_a`, `medicare_b`, `medicaid`, and `private_insurance`
+  while they are still `not_checked` and `auto_verification_result` is
+  nil or `not_verified`. An automatic eligible answer writes status
+  `enrolled` with coverage, `checked_at`, and result `enrolled`. An
+  automatic ineligible answer records `not_enrolled`. A `not_enrolled`
+  result is a suggestion that leaves status `not_checked` until a
+  technician confirms it. An absent, unreadable, or failed payer answer
+  stays `not_checked` and is recorded as `not_verified`, and that row is
+  asked again. A technician status change is left in place and does not
+  clear the automatic result.
+- Event-time re-verification refreshes only alternate-resource rows that
+  already hold an answer (#136). `not_checked` and `checking` rows are
+  not passed to `verify!`, so an automatic `not_enrolled` suggestion stays
+  a suggestion until a technician confirms it. `reverify_stale!` is false
+  while any not-current row remains unanswered, and a claim that relies
+  on that result is refused.
+- Event-time re-verification does not apply an adapter no to an automatic
+  enrolled answer (#136). A row with status `enrolled` and
+  `auto_verification_result` `enrolled` is left unchanged, stays not
+  current, and `reverify_stale!` is false. An eligible answer still
+  refreshes that row. A technician answer keeps today's behaviour.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
