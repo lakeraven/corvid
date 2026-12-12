@@ -89,7 +89,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
     end
   end
 
-  test "run records not_enrolled from eligible false" do
+  test "run records an automatic not_enrolled suggestion without deciding status" do
     with_tenant(TENANT) do
       referral = create_referral!
       adapter = recording_adapter(default: { eligible: false })
@@ -97,10 +97,11 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceAutoVerification.new(adapter: adapter).run(referral)
 
       check = referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
-      assert_equal "not_enrolled", check.status
+      assert_equal "not_checked", check.status
       assert_equal "not_enrolled", check.auto_verification_result
-      assert_not_nil check.checked_at
+      assert_nil check.checked_at
       assert_not_nil check.auto_verified_at
+      refute Corvid::AlternateResourceCheck.all_exhausted?(referral)
     end
   end
 
@@ -160,7 +161,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
       assert_equal "not_verified", medicare_a.auto_verification_result
 
       medicare_b = referral.alternate_resource_checks.find_by!(resource_type: "medicare_b")
-      assert_equal "not_enrolled", medicare_b.status
+      assert_equal "not_checked", medicare_b.status
     end
   end
 
@@ -188,7 +189,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
 
       %w[medicare_b medicaid private_insurance].each do |type|
         check = referral.alternate_resource_checks.find_by!(resource_type: type)
-        assert_equal "not_enrolled", check.status
+        assert_equal "not_checked", check.status
         assert_equal "not_enrolled", check.auto_verification_result
       end
     end
@@ -218,7 +219,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
 
         %w[medicare_b medicaid private_insurance].each do |type|
           check = referral.alternate_resource_checks.find_by!(resource_type: type)
-          assert_equal "not_enrolled", check.status
+          assert_equal "not_checked", check.status
           assert_equal "not_enrolled", check.auto_verification_result
         end
       ensure
@@ -283,6 +284,35 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
     end
   end
 
+  test "second run retries not_verified rows but skips rows with automatic not_enrolled result" do
+    with_tenant(TENANT) do
+      referral = create_referral!
+      adapter = recording_adapter(
+        responses: {
+          "medicare_a" => -> { raise StandardError, "clearinghouse down" }
+        },
+        default: { eligible: false }
+      )
+      service = Corvid::AlternateResourceAutoVerification.new(adapter: adapter)
+
+      service.run(referral)
+      calls_by_type_after_first = adapter.calls.group_by(&:last).transform_values(&:count)
+
+      service.run(referral)
+      calls_by_type_after_second = adapter.calls.group_by(&:last).transform_values(&:count)
+
+      assert_equal 1, calls_by_type_after_first["medicare_a"]
+      assert_equal 2, calls_by_type_after_second["medicare_a"],
+        "not_verified row should be asked again on second run"
+
+      %w[medicare_b medicaid private_insurance].each do |type|
+        assert_equal 1, calls_by_type_after_first[type]
+        assert_equal 1, calls_by_type_after_second[type],
+          "#{type} with automatic not_enrolled should not be re-asked"
+      end
+    end
+  end
+
   test "technician entry made while the payer call is in flight is not overwritten" do
     with_tenant(TENANT) do
       referral = create_referral!
@@ -308,7 +338,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
 
       %w[medicare_b medicaid private_insurance].each do |type|
         check = referral.alternate_resource_checks.find_by!(resource_type: type)
-        assert_equal "not_enrolled", check.status
+        assert_equal "not_checked", check.status
         assert_equal "not_enrolled", check.auto_verification_result
         assert_not_nil check.auto_verified_at
       end
@@ -346,6 +376,7 @@ class Corvid::AlternateResourceAutoVerificationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceAutoVerification.new(adapter: adapter).run(referral)
 
       check = referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+      assert_equal "not_checked", check.status
       assert_equal "not_enrolled", check.auto_verification_result
 
       check.update!(status: "enrolled", policy_token: "OVERRIDE-POL")
