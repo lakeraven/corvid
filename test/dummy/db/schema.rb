@@ -549,7 +549,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "btrim(basis_citation::text) <> ''::text", name: "corvid_prcda_versions_basis_citation_check"
     t.check_constraint "btrim(program_identifier::text) <> ''::text", name: "corvid_prcda_versions_program_identifier_check"
     t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prcda_versions_recorded_by_check"
-    t.check_constraint "cardinality(county_fips_codes) > 0 AND array_position(county_fips_codes, NULL::character varying) IS NULL AND array_to_string(county_fips_codes, ','::text) ~ '^[0-9]{5}(,[0-9]{5})*$'::text", name: "corvid_prcda_versions_county_fips_check"
+    t.check_constraint "cardinality(county_fips_codes) > 0 AND array_position(county_fips_codes, NULL::character varying) IS NULL AND array_to_string(county_fips_codes, ','::text) ~ '^[0-9]{5}(,[0-9]{5})*$'::text AND array_to_string(county_fips_codes, ''::text) ~ '^[0-9]*$'::text", name: "corvid_prcda_versions_county_fips_check"
     t.check_constraint "expires_on IS NULL OR expires_on >= effective_on", name: "corvid_prcda_versions_expires_on_check"
   end
 

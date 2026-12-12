@@ -8,10 +8,16 @@ class CreateCorvidPrcDeliveryAreaVersions < ActiveRecord::Migration[8.1]
 
   # array_to_string drops NULL elements, so the position check is required
   # or a NULL county would hide inside an otherwise well-formed list.
+  # The comma join checks five-digit groups, but a comma inside an element
+  # joins to the same text as two real codes ("99001,99002" as one element).
+  # The empty join allows only digits, so a comma or any other non-digit
+  # inside an element fails it. That pattern does not check length; the
+  # comma join does. Both are required.
   COUNTY_FIPS_CHECK = <<~SQL.squish
     cardinality(county_fips_codes) > 0
     AND array_position(county_fips_codes, NULL) IS NULL
     AND array_to_string(county_fips_codes, ',') ~ '^[0-9]{5}(,[0-9]{5})*$'
+    AND array_to_string(county_fips_codes, '') ~ '^[0-9]*$'
   SQL
   EXPIRES_CHECK = "expires_on IS NULL OR expires_on >= effective_on"
   CITATION_CHECK = "btrim(basis_citation) <> ''"
