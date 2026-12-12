@@ -106,8 +106,10 @@ module Corvid
 
     def facility_identifier_accepted?
       return true if @facility_identifier.nil?
+      return false unless @facility_identifier.instance_of?(::String)
 
-      @facility_identifier.instance_of?(::String) && !@facility_identifier.strip.empty?
+      stripped = @facility_identifier.strip
+      @facility_identifier == stripped && !stripped.empty?
     end
 
     def window_end

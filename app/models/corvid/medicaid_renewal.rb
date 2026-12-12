@@ -13,17 +13,21 @@ module Corvid
   # is the row with the latest as_of_on, and the highest id when two rows
   # share that day. The original row is never edited or deleted.
   #
-  # Dates fail closed. as_of_on and renewal_due_on accept a Date or an
-  # ISO-8601 calendar date (YYYY-MM-DD) that Date.valid_civil? accepts.
-  # A Time, a DateTime, a locale date, an impossible day, or any other
-  # value is a validation error rather than stored as a blank or a guess.
+  # Dates fail closed. as_of_on and renewal_due_on accept a Date on the
+  # default reform (Date::ITALY) or an ISO-8601 calendar date (YYYY-MM-DD)
+  # that Date.valid_civil? accepts. A Julian or proleptic-Gregorian Date
+  # is refused, so validations never run on a different day than the one
+  # stored. A Time, a DateTime, a locale date, an impossible day, or any
+  # other value is a validation error rather than stored as a blank or a
+  # guess.
   # as_of_on must fall on 2000-01-01 or later and not after today. A
   # renewal_due_on, when present, has the same floor and may not be more
   # than two years after as_of_on. The two-year rule applies to every
   # as_of_on, including the earliest day.
   #
   # facility_identifier may be nil when the member is not assigned to a
-  # facility. A blank or whitespace-only value is refused, not stored.
+  # facility. Otherwise it must be a non-blank String equal to its own
+  # strip. A blank, padded, or non-String value is refused, not stored.
   # patient_identifier must be a String. A number, a symbol, or an array
   # is a validation error rather than coerced into an identifier.
   class MedicaidRenewal < ::ActiveRecord::Base
@@ -67,10 +71,11 @@ module Corvid
       where(patient_identifier: patient_identifier).order(as_of_on: :desc, id: :desc).first
     end
 
-    # A Date, or a real ISO calendar date. Anything else, including
-    # DateTime, is nil so callers refuse it instead of guessing.
+    # A Date on the default reform (Date::ITALY), or a real ISO calendar
+    # date. A Julian or proleptic-Gregorian Date, a DateTime, or anything
+    # else is nil so callers refuse it instead of guessing.
     def self.calendar_date(value)
-      return value if value.instance_of?(::Date)
+      return value if value.instance_of?(::Date) && value.start == ::Date::ITALY
       return iso_calendar_date(value) if value.is_a?(::String)
 
       nil
@@ -110,11 +115,12 @@ module Corvid
       errors.add(:patient_identifier, "must be a String")
     end
 
-    # Nil means unassigned. A blank or whitespace-only token is not stored.
+    # Nil means unassigned. Anything else must be a non-blank String equal
+    # to its own strip, read before the string column casts other types.
     def facility_identifier_not_blank
       raw = facility_identifier_before_type_cast
       return if raw.nil?
-      return unless raw.instance_of?(::String) && raw.strip.empty?
+      return if raw.instance_of?(::String) && !raw.strip.empty? && raw == raw.strip
 
       errors.add(:facility_identifier, "can't be blank")
     end
