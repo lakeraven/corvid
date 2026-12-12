@@ -325,7 +325,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
   end
 
   test "lookup ignores responses with responded_at after as_of" do
-    travel_to(AS_OF) do
+    travel_to(AS_OF + 2.hours) do
       store!(responded_at: AS_OF + 1.hour)
       store!(responded_at: AS_OF - 1.hour)
 
@@ -333,6 +333,19 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
 
       assert_equal :hit, result.status
       assert_equal AS_OF - 1.hour, result.as_of
+    end
+  end
+
+  test "lookup returns miss when the only cached row has responded_at after as_of" do
+    travel_to(AS_OF + 2.hours) do
+      store!(responded_at: AS_OF + 1.hour)
+
+      result = lookup(as_of: AS_OF)
+
+      assert_equal :miss, result.status
+
+      degraded_result = degraded(retry_queued: true, as_of: AS_OF)
+      assert_nil degraded_result.latest_cached
     end
   end
 
@@ -423,6 +436,20 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
             member_identifier: MEMBER,
             payer_identifier: PAYER,
             retry_queued: nil
+          )
+        end
+      end
+    end
+  end
+
+  test "degraded raises ArgumentError when retry_queued is the string true" do
+    travel_to(AS_OF) do
+      with_tenant(TENANT_A) do
+        assert_raises(ArgumentError) do
+          Corvid::EligibilityResponseCache.degraded(
+            member_identifier: MEMBER,
+            payer_identifier: PAYER,
+            retry_queued: "true"
           )
         end
       end
