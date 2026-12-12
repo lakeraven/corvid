@@ -4,7 +4,9 @@ module Corvid
   # Stores and labels vault tokens for parsed 271 responses. The 271 body
   # itself is never stored. lookup returns hit, expired, or miss and carries
   # response_token. degraded always reports could_not_determine. Neither
-  # returns an eligibility yes or no: a missing row is a miss.
+  # returns an eligibility yes or no: a missing row is a miss. Identifiers
+  # are strict strings, checked before any query, and as_of cannot be after
+  # the current time.
   class EligibilityResponseCache
     class Lookup
       attr_reader :status, :response_token, :as_of, :payer_identifier, :age
@@ -91,9 +93,10 @@ module Corvid
       def store(member_identifier:, payer_identifier:, response_token:, responded_at:, facility_identifier: nil)
         require_identifier!(member_identifier, "member_identifier")
         require_identifier!(payer_identifier, "payer_identifier")
+        require_facility_identifier!(facility_identifier)
         token = require_response_token!(response_token)
         moment = require_time!(responded_at, "responded_at")
-        require_not_future!(moment)
+        require_not_future!(moment, "responded_at")
 
         EligibilityResponse.create!(
           member_identifier: member_identifier,
@@ -107,14 +110,17 @@ module Corvid
       def lookup(member_identifier:, payer_identifier:, as_of: Time.current)
         require_identifier!(member_identifier, "member_identifier")
         require_identifier!(payer_identifier, "payer_identifier")
-        moment = require_time!(as_of, "as_of")
+        moment = require_observed_time!(as_of, "as_of")
         record = latest_response(member_identifier, payer_identifier, moment)
         Lookup.build(record, query_as_of: moment, payer_identifier: payer_identifier)
       end
 
       def degraded(member_identifier:, payer_identifier:, retry_queued:, as_of: Time.current)
+        require_identifier!(member_identifier, "member_identifier")
+        require_identifier!(payer_identifier, "payer_identifier")
         require_strict_boolean!(retry_queued)
-        found = lookup(member_identifier: member_identifier, payer_identifier: payer_identifier, as_of: as_of)
+        moment = require_observed_time!(as_of, "as_of")
+        found = lookup(member_identifier: member_identifier, payer_identifier: payer_identifier, as_of: moment)
         DegradedResult.new(
           retry_queued: retry_queued,
           payer_identifier: payer_identifier,
@@ -124,16 +130,27 @@ module Corvid
 
       private
 
+      # A String with no leading or trailing whitespace. An Array, Range, or
+      # other non-string must not reach the query or the column cast.
       def require_identifier!(value, label)
-        raise ArgumentError, "#{label} is blank" if value.blank?
+        return if value.is_a?(String) && !value.empty? && value == value.strip
+
+        raise ArgumentError, "#{label} must be a non-blank String with no leading or trailing whitespace"
+      end
+
+      def require_facility_identifier!(value)
+        return if value.nil?
+
+        require_identifier!(value, "facility_identifier")
       end
 
       # Checked before any database access. The engine stores a token the
       # vault issued; it does not accept or copy the 271 body.
       def require_response_token!(value)
-        return value if value.is_a?(String) && value.present?
+        return value if EligibilityResponse.acceptable_response_token?(value)
 
-        raise ArgumentError, "response_token must be a non-blank String"
+        maximum = EligibilityResponse::RESPONSE_TOKEN_MAXIMUM
+        raise ArgumentError, "response_token must be a 1..#{maximum} character vault token"
       end
 
       def require_time!(value, label)
@@ -142,8 +159,14 @@ module Corvid
         raise ArgumentError, "#{label} must be a Time"
       end
 
-      def require_not_future!(time)
-        raise ArgumentError, "responded_at is in the future" if time > Time.current
+      def require_observed_time!(value, label)
+        moment = require_time!(value, label)
+        require_not_future!(moment, label)
+        moment
+      end
+
+      def require_not_future!(time, label)
+        raise ArgumentError, "#{label} is in the future" if time > Time.current
       end
 
       def require_strict_boolean!(value)
