@@ -130,10 +130,11 @@ module Corvid
 
       private
 
-      # A String with no leading or trailing whitespace. An Array, Range, or
-      # other non-string must not reach the query or the column cast.
+      # EligibilityResponse.acceptable_identifier? is the rule, so a direct
+      # save cannot persist a value this cache would refuse. An Array, a
+      # Range, or any other non-string must not reach the query or the cast.
       def require_identifier!(value, label)
-        return if value.is_a?(String) && !value.empty? && value == value.strip
+        return if EligibilityResponse.acceptable_identifier?(value)
 
         raise ArgumentError, "#{label} must be a non-blank String with no leading or trailing whitespace"
       end

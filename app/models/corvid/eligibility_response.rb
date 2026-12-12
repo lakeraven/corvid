@@ -25,6 +25,7 @@ module Corvid
 
     validates :member_identifier, :payer_identifier, :response_token, :responded_at, presence: true
     validate :response_token_is_strict
+    validate :identifiers_are_strict
     # The stored tenant must be the tenant on the context. Compared the same
     # way FmapDetermination refuses a correction outside its own tenant.
     validate :tenant_identifier_matches_current_context, on: :create
@@ -36,6 +37,18 @@ module Corvid
         return false unless value.length.between?(1, RESPONSE_TOKEN_MAXIMUM)
 
         RESPONSE_TOKEN_FORMAT.match?(value)
+      end
+
+      # Shared with EligibilityResponseCache. A non-blank String with no
+      # leading or trailing whitespace. String#strip leaves Unicode
+      # whitespace in place, so a POSIX space at either end is rejected too.
+      def acceptable_identifier?(value)
+        return false unless value.is_a?(String)
+        return false if value.empty?
+        return false unless value == value.strip
+        return false if value.match?(/\A[[:space:]]|[[:space:]]\z/)
+
+        true
       end
 
       # There is no legitimate caller. Relation#delete_all stays available
@@ -81,9 +94,16 @@ module Corvid
       errors.add(:tenant_identifier, "must equal the current tenant")
     end
 
+    # The cast value must be a Time or ActiveSupport::TimeWithZone, and not
+    # after Time.current. PostgreSQL turns the timestamp "infinity" into a
+    # Float, which presence treats as present and which cannot be compared
+    # with Time.current.
     def responded_at_not_after_current_time
       moment = responded_at
-      return unless moment.is_a?(Time) || moment.is_a?(ActiveSupport::TimeWithZone)
+      unless moment.is_a?(Time) || moment.is_a?(ActiveSupport::TimeWithZone)
+        errors.add(:responded_at, "must be a time")
+        return
+      end
       return if moment <= Time.current
 
       errors.add(:responded_at, "must not be after the current time")
@@ -97,6 +117,28 @@ module Corvid
       return if self.class.acceptable_response_token?(raw)
 
       errors.add(:response_token, "must be a 1..#{RESPONSE_TOKEN_MAXIMUM} character vault token")
+    end
+
+    # Before cast, so an Array, a number, or a padded String cannot be stored
+    # as its coerced text. facility_identifier may be absent; a blank string
+    # may not.
+    def identifiers_are_strict
+      strict_identifier(:member_identifier)
+      strict_identifier(:payer_identifier)
+      strict_facility_identifier
+    end
+
+    def strict_facility_identifier
+      return if read_attribute_before_type_cast(:facility_identifier).nil?
+
+      strict_identifier(:facility_identifier)
+    end
+
+    def strict_identifier(attribute)
+      raw = read_attribute_before_type_cast(attribute)
+      return if self.class.acceptable_identifier?(raw)
+
+      errors.add(attribute, "must be a non-blank String with no leading or trailing whitespace")
     end
   end
 end

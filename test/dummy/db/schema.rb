@@ -330,6 +330,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "member_identifier", "payer_identifier", "responded_at"], name: "idx_corvid_elig_responses_latest"
+    t.check_constraint "isfinite(responded_at)", name: "corvid_elig_responses_responded_at_finite_check"
   end
 
   create_table "corvid_facility_authorities", force: :cascade do |t|

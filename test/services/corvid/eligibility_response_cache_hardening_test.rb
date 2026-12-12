@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "minitest/mock"
 
 # corvid#408 (slice 1): cache regressions for identifier typing, future as_of,
-# and vault-token shape. Checked before any query.
+# infinite responded_at, and vault-token shape. Checked before any query.
 class Corvid::EligibilityResponseCacheHardeningTest < ActiveSupport::TestCase
   TENANT_A = "tnt_408"
   MEMBER = "mbr_408_a"
@@ -260,6 +261,93 @@ class Corvid::EligibilityResponseCacheHardeningTest < ActiveSupport::TestCase
     travel_to(AS_OF) do
       record = store!(responded_at: AS_OF)
       assert_equal AS_OF, record.responded_at
+    end
+  end
+
+  # A -infinity responded_at used to save as a Float. degraded then raised
+  # ArgumentError (Float compared with TimeWithZone) instead of reporting
+  # could_not_determine.
+  test "an infinite responded_at is not stored and degraded reports could_not_determine" do
+    travel_to(AS_OF) do
+      with_tenant(TENANT_A) do
+        [ "infinity", -Float::INFINITY ].each do |moment|
+          entry = Corvid::EligibilityResponse.new(
+            member_identifier: MEMBER,
+            payer_identifier: PAYER,
+            response_token: RESPONSE_TOKEN,
+            responded_at: moment
+          )
+
+          refute entry.save, moment.inspect
+          assert_includes entry.errors[:responded_at], "must be a time"
+          refute entry.persisted?
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+
+      result = degraded(retry_queued: true)
+      assert_equal :could_not_determine, result.determination
+      assert_nil result.latest_cached
+      assert result.retry_queued?
+    end
+  end
+
+  test "unicode whitespace around an identifier is rejected before querying" do
+    travel_to(AS_OF) do
+      assert_no_queries do
+        assert_raises(ArgumentError) { store!(member: "\u00A0#{MEMBER}") }
+      end
+      assert_no_queries do
+        assert_raises(ArgumentError) { store!(payer: "#{PAYER}\u00A0") }
+      end
+      assert_no_queries do
+        assert_raises(ArgumentError) { store!(facility: "\u3000#{FACILITY}") }
+      end
+      assert_equal 0, with_tenant(TENANT_A) { Corvid::EligibilityResponse.count }
+
+      store!(responded_at: AS_OF - 1.hour)
+
+      [ "\u00A0#{MEMBER}", "#{MEMBER}\u00A0", "\u2003#{MEMBER}" ].each do |member|
+        assert_no_queries do
+          assert_raises(ArgumentError, member.inspect) { lookup(member: member) }
+        end
+      end
+      [ "\u00A0#{PAYER}", "#{PAYER}\u3000" ].each do |payer|
+        assert_no_queries do
+          assert_raises(ArgumentError, payer.inspect) { lookup(payer: payer) }
+        end
+      end
+      assert_no_queries do
+        assert_raises(ArgumentError) { degraded(retry_queued: true, member: "#{MEMBER}\u00A0") }
+      end
+      assert_no_queries do
+        assert_raises(ArgumentError) { degraded(retry_queued: false, payer: "\u2003#{PAYER}") }
+      end
+    end
+  end
+
+  test "store and lookup accept an identifier with an internal unicode space" do
+    travel_to(AS_OF) do
+      responded_at = AS_OF - 1.hour
+      member = "mbr\u00A0408"
+      payer = "pyr\u00A0408"
+      store!(member: member, payer: payer, responded_at: responded_at)
+
+      result = lookup(member: member, payer: payer)
+      assert_equal :hit, result.status
+      assert result.decision_grade?
+      assert_equal responded_at, result.as_of
+    end
+  end
+
+  test "store consults EligibilityResponse.acceptable_identifier?" do
+    travel_to(AS_OF) do
+      assert_no_queries do
+        Corvid::EligibilityResponse.stub(:acceptable_identifier?, false) do
+          assert_raises(ArgumentError) { store! }
+        end
+      end
+      assert_equal 0, with_tenant(TENANT_A) { Corvid::EligibilityResponse.count }
     end
   end
 

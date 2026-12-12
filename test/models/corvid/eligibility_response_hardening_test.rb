@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "minitest/mock"
 
-# corvid#408 (slice 1): model regressions for cross-tenant creates, future
-# responded_at, vault-token shape, and append-only bypasses.
+# corvid#408 (slice 1): model regressions for cross-tenant creates, future and
+# non-time responded_at, identifier shape, vault-token shape, and
+# append-only bypasses.
 class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
   TENANT_A = "tnt_408"
   TENANT_B = "tnt_408_b"
@@ -249,6 +251,153 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
     assert_equal 0, Corvid::EligibilityResponse.unscoped.count
   end
 
+  test "an infinite responded_at is not a time and is not saved" do
+    moments = [ "infinity", "-infinity", Float::INFINITY, -Float::INFINITY ]
+
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        moments.each do |moment|
+          entry = build_record(responded_at: moment)
+
+          assert entry.responded_at.present?, "#{moment.inspect} cast to #{entry.responded_at.inspect}"
+          refute entry.save, moment.inspect
+          assert_includes entry.errors[:responded_at], "must be a time"
+          refute_includes entry.errors[:responded_at], "must not be after the current time"
+          refute entry.persisted?
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
+  test "the database rejects an infinite responded_at" do
+    with_tenant(TENANT_A) do
+      [ "infinity", "-infinity", Float::INFINITY, -Float::INFINITY ].each do |moment|
+        error = assert_raises(ActiveRecord::StatementInvalid, moment.inspect) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            Corvid::EligibilityResponse.insert_all([ raw_response(responded_at: moment) ])
+          end
+        end
+        assert_match("corvid_elig_responses_responded_at_finite_check", error.message)
+      end
+
+      assert_equal 0, Corvid::EligibilityResponse.count
+
+      Corvid::EligibilityResponse.insert_all([ raw_response(responded_at: RESPONDED_AT) ])
+      stored = Corvid::EligibilityResponse.order(:id).last
+      assert_equal RESPONDED_AT, stored.responded_at
+      assert_equal 1, Corvid::EligibilityResponse.count
+    end
+  end
+
+  test "acceptable_identifier? is a non-blank string with no edge whitespace" do
+    assert Corvid::EligibilityResponse.acceptable_identifier?(MEMBER)
+    assert Corvid::EligibilityResponse.acceptable_identifier?("mbr 408 a")
+    assert Corvid::EligibilityResponse.acceptable_identifier?("mbr\u00A0408")
+
+    rejected = [
+      nil,
+      "",
+      "   ",
+      " #{MEMBER}",
+      "#{MEMBER} ",
+      "\t#{MEMBER}",
+      "#{MEMBER}\n",
+      "\0#{MEMBER}",
+      "\u00A0#{MEMBER}",
+      "#{MEMBER}\u00A0",
+      "\u2003#{MEMBER}",
+      "#{MEMBER}\u3000",
+      "\u00A0",
+      [ " a", "b" ],
+      123,
+      :mbr_408_a,
+      MEMBER..OTHER_MEMBER
+    ]
+    rejected.each do |value|
+      refute Corvid::EligibilityResponse.acceptable_identifier?(value), value.inspect
+    end
+  end
+
+  test "member payer and facility identifiers are checked before cast" do
+    message = "must be a non-blank String with no leading or trailing whitespace"
+    rejected = {
+      member_identifier: [
+        [ " a", "b" ],
+        " #{MEMBER}",
+        "#{MEMBER} ",
+        "\t#{MEMBER}",
+        "\u00A0#{MEMBER}",
+        "#{MEMBER}\u00A0",
+        123,
+        :mbr_408_a,
+        MEMBER..OTHER_MEMBER
+      ],
+      payer_identifier: [
+        [ " a", "b" ],
+        " #{PAYER}",
+        "#{PAYER}\u00A0",
+        456
+      ],
+      facility_identifier: [
+        [ " a", "b" ],
+        " #{FACILITY}",
+        "#{FACILITY} ",
+        "\u3000#{FACILITY}",
+        "",
+        "   ",
+        "\u00A0"
+      ]
+    }
+
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        rejected.each do |attribute, values|
+          values.each do |value|
+            entry = build_record(attribute => value)
+
+            refute entry.save, "#{attribute} #{value.inspect}"
+            assert_includes entry.errors[attribute], message
+            refute entry.persisted?
+          end
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+
+        absent_facility = build_record(facility_identifier: nil)
+        assert absent_facility.save, absent_facility.errors.full_messages.inspect
+        assert_nil absent_facility.facility_identifier
+
+        internal = build_record(
+          member_identifier: "mbr\u00A0408",
+          payer_identifier: "pyr\u00A0408",
+          facility_identifier: "fac 408"
+        )
+        assert internal.save, internal.errors.full_messages.inspect
+        assert_equal "mbr\u00A0408", internal.member_identifier
+        assert_equal "pyr\u00A0408", internal.payer_identifier
+        assert_equal "fac 408", internal.facility_identifier
+      end
+    end
+  end
+
+  test "identifier validation consults acceptable_identifier?" do
+    message = "must be a non-blank String with no leading or trailing whitespace"
+
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        Corvid::EligibilityResponse.stub(:acceptable_identifier?, false) do
+          entry = build_record
+
+          refute entry.save
+          assert_includes entry.errors[:member_identifier], message
+          assert_includes entry.errors[:payer_identifier], message
+          assert_includes entry.errors[:facility_identifier], message
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
   private
 
   def build_record(**attrs)
@@ -267,5 +416,18 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
     travel_to(RESPONDED_AT) do
       with_tenant(TENANT_A) { build_record(**attrs).tap(&:save!) }
     end
+  end
+
+  def raw_response(responded_at:)
+    {
+      tenant_identifier: TENANT_A,
+      facility_identifier: FACILITY,
+      member_identifier: MEMBER,
+      payer_identifier: PAYER,
+      response_token: RESPONSE_TOKEN,
+      responded_at: responded_at,
+      created_at: RESPONDED_AT,
+      updated_at: RESPONDED_AT
+    }
   end
 end
