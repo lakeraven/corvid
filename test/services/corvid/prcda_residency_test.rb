@@ -153,7 +153,19 @@ class Corvid::PrcdaResidencyTest < ActiveSupport::TestCase
   test "missing county yields missing_county" do
     with_tenant(TENANT) do
       record_version
-      result = evaluate(county_fips: nil)
+      [ nil, "", "   " ].each do |missing|
+        result = evaluate(county_fips: missing)
+        assert result.could_not_determine?
+        assert_equal :missing_county, result.reason, "county #{missing.inspect} should be missing_county"
+        assert_nil result.version_id
+      end
+    end
+  end
+
+  test "with program present missing county outranks missing date" do
+    with_tenant(TENANT) do
+      record_version
+      result = evaluate(county_fips: nil, date_of_service: nil)
       assert_equal :missing_county, result.reason
       assert_nil result.version_id
     end
@@ -162,7 +174,7 @@ class Corvid::PrcdaResidencyTest < ActiveSupport::TestCase
   test "malformed county fips yields unmapped_county without coercion" do
     with_tenant(TENANT) do
       record_version
-      [ "9901", "99001x", 99_001, " 99001 ", "" ].each do |bad|
+      [ "9901", "99001x", 99_001, " 99001 " ].each do |bad|
         result = evaluate(county_fips: bad)
         assert_equal :unmapped_county, result.reason, "county #{bad.inspect} should be unmapped"
         assert result.could_not_determine?
@@ -184,6 +196,32 @@ class Corvid::PrcdaResidencyTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       result = evaluate(program_identifier: nil, county_fips: nil, date_of_service: nil)
       assert_equal :missing_program, result.reason
+    end
+  end
+
+  test "could_not_determine results are never in or out" do
+    with_tenant(TENANT) do
+      record_version
+      [
+        evaluate(county_fips: nil),
+        evaluate(county_fips: "9901"),
+        evaluate(date_of_service: nil),
+        evaluate(date_of_service: Date.new(2024, 12, 31))
+      ].each do |result|
+        assert result.could_not_determine?, "expected undetermined, got #{result.status} (#{result.reason})"
+        refute result.in?
+        refute result.out?
+      end
+
+      out_result = evaluate(county_fips: "99003", date_of_service: Date.new(2025, 6, 30))
+      assert out_result.out?
+      refute out_result.in?
+
+      Corvid::PrcDeliveryAreaVersion.unscoped.delete_all if defined?(Corvid::PrcDeliveryAreaVersion)
+      bare = evaluate
+      assert_equal :no_effective_version, bare.reason
+      refute bare.in?
+      refute bare.out?
     end
   end
 
