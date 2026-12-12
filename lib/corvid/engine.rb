@@ -31,5 +31,17 @@ module Corvid
         config.locale_backend = :i18n
       end
     end
+
+    # SQL bind logging reads ActiveRecord::Base.filter_attributes, not the
+    # model's own filter. Register the Medicaid renewal names at boot so
+    # they are filtered before MedicaidRenewal is autoloaded. Union so a
+    # second boot or a repeated hook does not append duplicates. Narrow
+    # on purpose: the member token and the renewal due date only, the
+    # same pair as MedicaidRenewal::FILTERED_ATTRIBUTES.
+    initializer "corvid.medicaid_renewal_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[patient_identifier renewal_due_on]
+      end
+    end
   end
 end
