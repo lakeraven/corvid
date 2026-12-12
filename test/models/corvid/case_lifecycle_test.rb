@@ -329,6 +329,131 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Round 2: plain update! validates against the persisted state (M1) -------
+
+  test "update! on a stale instance cannot reopen a case another instance closed" do
+    with_tenant(TENANT) do
+      kase = create_case
+      stale = Corvid::Case.find(kase.id)
+      travel_to(EARLIER) { kase.close! }
+
+      assert_equal "intake", stale.lifecycle_status
+      travel_to FROZEN_NOW do
+        assert_raises(ActiveRecord::RecordInvalid) { stale.update!(lifecycle_status: "active_followup") }
+      end
+      persisted = Corvid::Case.find(kase.id)
+      assert_equal "closed", persisted.lifecycle_status
+      assert_equal EARLIER, persisted.closed_at
+    end
+  end
+
+  test "update! to closed on a stale instance succeeds when the persisted row is in closure" do
+    with_tenant(TENANT) do
+      kase = create_case
+      stale = Corvid::Case.find(kase.id)
+      kase.activate!
+      kase.begin_closure!
+
+      assert_equal "intake", stale.lifecycle_status
+      stale.update!(lifecycle_status: "closed")
+      assert_equal "closed", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  test "update! on a stale instance cannot move a persisted closure row back to active_followup" do
+    with_tenant(TENANT) do
+      kase = create_case
+      stale = Corvid::Case.find(kase.id)
+      kase.activate!
+      kase.begin_closure!
+
+      assert_equal "intake", stale.lifecycle_status
+      assert_raises(ActiveRecord::RecordInvalid) { stale.update!(lifecycle_status: "active_followup") }
+      assert_equal "closure", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  # -- Round 2: a rejected bang transition leaves the instance clean (M2) ------
+
+  test "a rejected activate! on a closed case leaves the same instance in the persisted state" do
+    with_tenant(TENANT) do
+      kase = case_in("closed")
+      assert_raises(ActiveRecord::RecordInvalid) { kase.activate! }
+
+      assert_equal "closed", kase.lifecycle_status
+      assert kase.lifecycle_closed?
+      assert_not kase.changed?, "unsaved changes left behind: #{kase.changed.inspect}"
+      assert_equal false, kase.can_transition_lifecycle_to?("closure")
+
+      kase.update!(notes_token: "tok_lc_after")
+      persisted = Corvid::Case.find(kase.id)
+      assert_equal "tok_lc_after", persisted.notes_token
+      assert_equal "closed", persisted.lifecycle_status
+    end
+  end
+
+  test "a rejected close! on a closed case keeps the original closed_at in memory" do
+    with_tenant(TENANT) do
+      kase = create_case
+      travel_to(EARLIER) { kase.close! }
+
+      travel_to FROZEN_NOW do
+        assert_raises(ActiveRecord::RecordInvalid) { kase.close! }
+      end
+      assert_equal EARLIER, kase.closed_at
+    end
+  end
+
+  test "after a rejected activate! a closure case can still close! on the same instance" do
+    with_tenant(TENANT) do
+      kase = case_in("closure")
+      assert_raises(ActiveRecord::RecordInvalid) { kase.activate! }
+
+      assert_equal true, kase.close!
+      assert_equal "closed", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  test "a rejected bang transition raises with lifecycle_status errors on the record" do
+    with_tenant(TENANT) do
+      kase = case_in("closed")
+      err = assert_raises(ActiveRecord::RecordInvalid) { kase.activate! }
+      assert err.record.errors[:lifecycle_status].any?
+    end
+  end
+
+  # -- Round 2: closing via plain update! stamps closed_at (L4) ----------------
+
+  test "update! to closed stamps closed_at with the current time when blank" do
+    with_tenant(TENANT) do
+      kase = create_case
+      travel_to FROZEN_NOW do
+        kase.update!(lifecycle_status: "closed")
+      end
+      assert_equal FROZEN_NOW, Corvid::Case.find(kase.id).closed_at
+    end
+  end
+
+  test "update! to closed keeps an explicitly given closed_at" do
+    with_tenant(TENANT) do
+      kase = create_case
+      travel_to FROZEN_NOW do
+        kase.update!(lifecycle_status: "closed", closed_at: EARLIER)
+      end
+      assert_equal EARLIER, Corvid::Case.find(kase.id).closed_at
+    end
+  end
+
+  # -- Round 2: can_transition_lifecycle_to? normalizes symbols (L7) -----------
+
+  test "can_transition_lifecycle_to? accepts symbols" do
+    with_tenant(TENANT) do
+      kase = create_case
+      assert_equal true, kase.can_transition_lifecycle_to?(:closed)
+      assert_equal false, kase.can_transition_lifecycle_to?(:archived)
+    end
+  end
+
   private
 
   def create_case
