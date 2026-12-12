@@ -304,11 +304,11 @@ corvid_cost_sharing_exemptions:
     status:
       description: Recorded finding (exempt, not_exempt). Unknown is never stored.
       code: true
-    effective_on: First day the finding is effective, inclusive.
-    effective_through: Last day the finding is effective, inclusive. Null means open-ended.
+    effective_on: First day the finding is effective, inclusive. Between 2000-01-01 and 9999-12-31.
+    effective_through: Last day the finding is effective, inclusive, at most 9999-12-31. Null means open-ended.
     evidence_reference: Opaque reference to the evidence the finding was recorded from.
     recorded_by_identifier: Opaque identifier of the staff member who recorded the finding.
-    recorded_at: Time the finding was recorded; the latest effective one wins.
+    recorded_at: Time staff say the finding was made. Informational; among effective rows the one entered last (highest id) wins.
     created_at: Row creation time.
     updated_at: Row last-update time.
 

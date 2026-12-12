@@ -294,12 +294,12 @@ Append-only AI/AN cost-sharing exemption finding per person for an effective per
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| effective_on | date | no |  | value | First day the finding is effective, inclusive. |
-| effective_through | date | yes |  | value | Last day the finding is effective, inclusive. Null means open-ended. |
+| effective_on | date | no |  | value | First day the finding is effective, inclusive. Between 2000-01-01 and 9999-12-31. |
+| effective_through | date | yes |  | value | Last day the finding is effective, inclusive, at most 9999-12-31. Null means open-ended. |
 | evidence_reference | character varying | no |  | value | Opaque reference to the evidence the finding was recorded from. |
 | facility_identifier | character varying | yes |  | identifier | Facility the finding was recorded at. Null when not recorded against a facility. |
 | person_identifier | character varying | no |  | identifier | Opaque identifier of the person the finding is about. |
-| recorded_at | timestamp(6) without time zone | no |  | value | Time the finding was recorded; the latest effective one wins. |
+| recorded_at | timestamp(6) without time zone | no |  | value | Time staff say the finding was made. Informational; among effective rows the one entered last (highest id) wins. |
 | recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the finding. |
 | status | character varying | no |  | code | Recorded finding (exempt, not_exempt). Unknown is never stored. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the finding belongs to. |

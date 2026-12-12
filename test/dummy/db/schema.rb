@@ -284,7 +284,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.check_constraint "btrim(person_identifier::text) <> ''::text", name: "corvid_cost_sharing_exemptions_person_identifier_check"
     t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_cost_sharing_exemptions_recorded_by_identifier_check"
     t.check_constraint "effective_through IS NULL OR effective_through >= effective_on", name: "corvid_cost_sharing_exemptions_effective_period_check"
+    t.check_constraint "effective_through IS NULL OR isfinite(effective_through)", name: "corvid_cost_sharing_exemptions_effective_through_finite_check"
     t.check_constraint "evidence_reference::text ~ '[A-Za-z0-9]'::text", name: "corvid_cost_sharing_exemptions_evidence_reference_check"
+    t.check_constraint "isfinite(effective_on)", name: "corvid_cost_sharing_exemptions_effective_on_finite_check"
     t.check_constraint "isfinite(recorded_at) AND recorded_at >= '2000-01-01 00:00:00'::timestamp without time zone", name: "corvid_cost_sharing_exemptions_recorded_at_check"
     t.check_constraint "status::text = ANY (ARRAY['exempt'::character varying, 'not_exempt'::character varying]::text[])", name: "corvid_cost_sharing_exemptions_status_check"
   end

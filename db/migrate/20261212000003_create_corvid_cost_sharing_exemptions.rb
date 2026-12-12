@@ -9,8 +9,8 @@
 #
 # "unknown" is never stored. It is the absence of a row effective on the day
 # asked about, never a not_exempt finding. Rows are append-only; a later
-# finding is a new row. Among the rows effective on a day, the latest
-# recorded_at wins, and the highest id when two share that time.
+# finding is a new row. Among the rows effective on a day, the one entered
+# last (highest id) wins; recorded_at is informational.
 class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
   STATUSES = %w[exempt not_exempt].freeze
 
@@ -48,6 +48,13 @@ class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_cost_sharing_exemptions,
       "btrim(recorded_by_identifier) <> ''",
       name: "corvid_cost_sharing_exemptions_recorded_by_identifier_check"
+    # Effective dates are real days, never +/-infinity.
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "isfinite(effective_on)",
+      name: "corvid_cost_sharing_exemptions_effective_on_finite_check"
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "effective_through IS NULL OR isfinite(effective_through)",
+      name: "corvid_cost_sharing_exemptions_effective_through_finite_check"
     # Not infinity, and not before the system could have recorded anything.
     add_check_constraint :corvid_cost_sharing_exemptions,
       "isfinite(recorded_at) AND recorded_at >= '2000-01-01'",

@@ -14,36 +14,31 @@ module Corvid
   # Append-only. A later finding is a new row. A persisted row is read-only:
   # save, update, update_column(s), touch, destroy, delete, increment! and
   # decrement! raise ActiveRecord::ReadOnlyRecord, so a row can never be
-  # edited or moved to another tenant through the instance. Relation-level
-  # update_all and delete_all bypass instances and are outside this guard,
-  # as for the repo's other append-only models. Bulk insert through this
-  # model (insert, insert_all, upsert_all) is refused rather than unguarded:
-  # the create_with(tenant_identifier: nil) default scope below makes it
-  # write a null tenant, which the NOT NULL on tenant_identifier rejects.
+  # edited or moved to another tenant through the instance. Relation- and
+  # class-level SQL (insert, insert_all, upsert, upsert_all, update_all,
+  # delete_all, class-level delete(id), update_counters) does not
+  # instantiate records, so it bypasses these instance guards and the
+  # tenant check below, as for the repo's other append-only models; the
+  # database constraints still apply to what it writes.
   #
-  # Supersession. Among the rows effective on a day, the latest recorded_at
-  # wins. An open-ended exempt row (nil effective_through) is therefore
+  # Supersession. Among the rows effective on a day, the one entered last
+  # (highest id) wins: a correction is a new row, and it wins over the rows
+  # before it whatever its recorded_at. recorded_at is informational (when
+  # staff say the finding was made); it does not order findings. An
+  # open-ended exempt row (nil effective_through) is therefore
   # ended only by a later not_exempt row effective on the day in question;
   # a later bounded exempt row does not end it, and once that bounded row's
   # period is over the open-ended row reads as exempt again.
   #
-  # Tenant-scoped. A new row takes its tenant from the current tenant
-  # context and is refused unless its tenant_identifier equals that
-  # context, including under save(validate: false).
+  # Tenant-scoped. TenantScoped prefills tenant_identifier from the tenant
+  # context when the row is built. At save time the row is refused unless
+  # its tenant_identifier equals the context then in force, including under
+  # save(validate: false): a row built under one tenant and saved under
+  # another is refused, not stored under either.
   class CostSharingExemption < ::ActiveRecord::Base
     self.table_name = "corvid_cost_sharing_exemptions"
 
     include TenantScoped
-
-    # TenantScoped's default scope would pre-fill tenant_identifier on new.
-    # Here a new row starts with none: the tenant is taken from the context
-    # at validation, and before_create refuses a row whose tenant is unset
-    # or not the context's, so save(validate: false) on a row that never
-    # had a tenant fails closed instead of being stored under a guess. The
-    # same create_with also makes insert / insert_all / upsert_all through
-    # this model write a null tenant_identifier, which the NOT NULL refuses:
-    # bulk insert is refused, not merely unguarded.
-    default_scope { create_with(tenant_identifier: nil) }
 
     # Same set as corvid_cost_sharing_exemptions_status_check. "unknown" is
     # deliberately absent: it is never a stored finding.
@@ -56,6 +51,14 @@ module Corvid
     RECORDED_AT_FLOOR = ::Time.utc(2000, 1, 1).freeze
     # How far ahead of now recorded_at may be, for clock skew.
     RECORDED_AT_SKEW = 5.minutes
+
+    # The supported effective period. The database refuses +/-infinity
+    # (corvid_cost_sharing_exemptions_effective_on_finite_check and
+    # corvid_cost_sharing_exemptions_effective_through_finite_check).
+    EFFECTIVE_DATE_RANGE = (::Date.new(2000, 1, 1)..::Date.new(9999, 12, 31)).freeze
+
+    # The days status_on and PointOfCareBadge accept as on:.
+    LOOKUP_DATE_RANGE = (::Date.new(1, 1, 1)..::Date.new(9999, 12, 31)).freeze
 
     # Identifiers whose raw assigned value must be an exact String. Same
     # non-blank rule as the *_identifier_check constraints.
@@ -83,6 +86,7 @@ module Corvid
     validates :recorded_at, presence: true
     validate :identifiers_are_exact_strings
     validate :recorded_at_within_bounds
+    validate :effective_dates_within_range
     validate :effective_through_not_before_effective_on
     validate :tenant_matches_context, if: :new_record?
 
@@ -91,8 +95,8 @@ module Corvid
 
     # The status for person_identifier on the Date on. Fails closed: no row
     # for the person, or no row effective that day, is "unknown", never
-    # "not_exempt". Among the rows effective that day, the latest
-    # recorded_at wins, and the highest id when two share that time.
+    # "not_exempt". Among the rows effective that day, the one entered last
+    # (highest id) wins; recorded_at does not order them.
     # Arguments are checked before any query; a bad one raises
     # ArgumentError with a fixed message that does not echo the value.
     def self.status_on(person_identifier, on:)
@@ -104,7 +108,7 @@ module Corvid
       row = rows
         .where("effective_on <= ?", on)
         .where("effective_through IS NULL OR effective_through >= ?", on)
-        .order(recorded_at: :desc, id: :desc)
+        .order(id: :desc)
         .first
       return Status.new(value: "unknown", reason: :none_effective) if row.nil?
 
@@ -117,6 +121,7 @@ module Corvid
         raise ArgumentError, "person_identifier must be a non-blank String"
       end
       raise ArgumentError, "on must be a whole Gregorian-reform Date" unless calendar_day?(on)
+      raise ArgumentError, "on must be within 0001-01-01..9999-12-31" unless LOOKUP_DATE_RANGE.cover?(on)
     end
 
     # A plain calendar day: exactly a Date (not a DateTime or Time), on the
@@ -179,6 +184,15 @@ module Corvid
       end
       errors.add(:recorded_at, "cannot be before 2000-01-01 UTC") if value < RECORDED_AT_FLOOR
       errors.add(:recorded_at, "cannot be in the future") if value > ::Time.current + RECORDED_AT_SKEW
+    end
+
+    def effective_dates_within_range
+      %i[effective_on effective_through].each do |field|
+        value = public_send(field)
+        next if value.nil? || EFFECTIVE_DATE_RANGE.cover?(value)
+
+        errors.add(field, "must be within 2000-01-01..9999-12-31")
+      end
     end
 
     def effective_through_not_before_effective_on

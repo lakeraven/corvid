@@ -44,11 +44,31 @@ class Corvid::CostSharingExemptionGuardTest < ActiveSupport::TestCase
     end
   end
 
-  test "save without validation and no tenant set fails closed" do
+  test "the tenant is prefilled at build, not at save" do
     with_tenant(TENANT) do
-      assert_equal false, build_exemption.save(validate: false)
+      assert_equal TENANT, build_exemption.tenant_identifier
+    end
+  end
+
+  test "save without validation and the tenant cleared fails closed in before_create" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      row.tenant_identifier = nil
+
+      assert_equal false, row.save(validate: false)
       assert_equal 0, Corvid::CostSharingExemption.unscoped.count
     end
+  end
+
+  test "a row built under one tenant fails validation on tenant_identifier when saved under another" do
+    row = with_tenant(TENANT) { build_exemption }
+
+    with_tenant(OTHER_TENANT) do
+      refute row.valid?
+      assert row.errors[:tenant_identifier].any?
+      assert_equal false, row.save(validate: false)
+    end
+    assert_equal 0, Corvid::CostSharingExemption.unscoped.count
   end
 
   test "persisted writes raise ReadOnlyRecord" do
@@ -119,14 +139,33 @@ class Corvid::CostSharingExemptionGuardTest < ActiveSupport::TestCase
     end
   end
 
-  test "bulk insert through the model is refused by the NOT NULL tenant" do
+  test "effective dates outside 2000-01-01..9999-12-31 are refused by the range validation" do
     with_tenant(TENANT) do
-      row = build_exemption.attributes.except("id", "tenant_identifier", "created_at", "updated_at")
+      row = build_exemption(effective_on: Date.new(1999, 12, 31))
+      refute row.valid?
+      assert_includes row.errors[:effective_on], "must be within 2000-01-01..9999-12-31"
 
-      assert_raises(ActiveRecord::NotNullViolation) do
-        ActiveRecord::Base.transaction(requires_new: true) { Corvid::CostSharingExemption.insert_all([ row ]) }
+      row = build_exemption(effective_through: Date.new(10_000, 1, 1))
+      refute row.valid?
+      assert_includes row.errors[:effective_through], "must be within 2000-01-01..9999-12-31"
+    end
+  end
+
+  test "an on outside the lookup range is refused with a fixed message" do
+    with_tenant(TENANT) do
+      error = assert_raises(ArgumentError) do
+        Corvid::CostSharingExemption.status_on("pt_439_guard", on: Date.new(10_000, 1, 1))
       end
-      assert_equal 0, Corvid::CostSharingExemption.unscoped.count
+      assert_equal "on must be within 0001-01-01..9999-12-31", error.message
+    end
+  end
+
+  test "supersession is by entry order, not recorded_at" do
+    with_tenant(TENANT) do
+      build_exemption(status: "not_exempt", recorded_at: Time.utc(2026, 6, 1, 12, 0, 0)).save!
+      build_exemption(status: "exempt", recorded_at: Time.utc(2026, 1, 2, 12, 0, 0)).save!
+
+      assert_equal "exempt", Corvid::CostSharingExemption.status_on("pt_439_guard", on: Date.new(2026, 6, 15)).value
     end
   end
 
