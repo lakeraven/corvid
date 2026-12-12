@@ -5,8 +5,9 @@ module Corvid
   # in the scheduled batch. The purpose is why the check was asked. The
   # route is :interactive or :scheduled.
   #
-  # A string purpose is read as its symbol. Nil, blank, and unknown
-  # purposes are refused.
+  # A String or Symbol purpose is read as its symbol. Any other type,
+  # and a blank or unknown purpose, is refused. An unknown purpose is
+  # refused without repeating the caller's value.
   #
   # :referral_created also requires gates_active_decision, and that value
   # must be exactly true or false. Nil and every other value are refused:
@@ -64,11 +65,15 @@ module Corvid
       private
 
       def known_purpose(purpose)
+        unless purpose.is_a?(String) || purpose.is_a?(Symbol)
+          raise ArgumentError, "purpose must be a String or Symbol"
+        end
+
         token = purpose.to_s.strip
         raise ArgumentError, "purpose is blank" if token.empty?
 
         symbol = token.to_sym
-        raise ArgumentError, "unknown purpose: #{symbol}" unless PURPOSES.include?(symbol)
+        raise ArgumentError, "unknown purpose" unless PURPOSES.include?(symbol)
 
         symbol
       end

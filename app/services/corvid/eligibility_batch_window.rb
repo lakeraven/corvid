@@ -13,9 +13,13 @@ module Corvid
   # the off-peak stagger. Any other instant is returned unchanged, in
   # the configured zone.
   #
-  # Offsets are absolute minutes added to the zoned instant, so a DST
-  # transition cannot push a result outside the window. This is the
-  # schedule only. The batch endpoint is a follow-up on #407.
+  # The monthly span ends by local day 4 00:00, and the off-peak stagger
+  # is at most 24 hours. Each window is the local wall-clock interval
+  # from day 2 at the start hour through the local time that many hours
+  # later. Slots divide the minutes that actually elapse between those
+  # two instants, so a DST change inside the window cannot place a
+  # result outside it. This is the schedule only. The batch endpoint is
+  # a follow-up on #407.
   class EligibilityBatchWindow
     def initialize(
       time_zone:,
@@ -29,11 +33,12 @@ module Corvid
       @monthly_window_hours = require_positive_integer(monthly_window_hours, "monthly_window_hours")
       @slot_minutes = require_positive_integer(slot_minutes, "slot_minutes")
       @off_peak_stagger_hours = require_positive_integer(off_peak_stagger_hours, "off_peak_stagger_hours")
+      require_span_bounds
       require_slot_divides_spans
     end
 
     def peak_day?(at)
-      at.in_time_zone(@time_zone).day == 1
+      require_requested_at(at).in_time_zone(@time_zone).day == 1
     end
 
     def monthly_reverification_at(month:, payer_id:)
@@ -57,28 +62,33 @@ module Corvid
 
     private
 
-    def slot_time(year, month, hour, payer_id, span_hours)
-      offset_by_slot(day_two(year, month, hour), slot_index(payer_id, span_hours))
+    def slot_time(year, month, start_hour, payer_id, span_hours)
+      window_start, window_end = wall_clock_bounds(year, month, start_hour, span_hours)
+      slot = Zlib.crc32(payer_id) % slot_count(window_start, window_end)
+      scheduled = window_start + (slot * @slot_minutes).minutes
+      refuse_local_day_one(scheduled)
     end
 
-    # Local day 1 is skipped. Coverage churns that day, and every
-    # clearinghouse checks at once.
-    def day_two(year, month, hour)
-      @time_zone.local(year, month, 2, hour)
+    # Local wall-clock bounds. end_hours is the start hour plus the span,
+    # so the end is day 2 advanced by whole days, at the remaining hour.
+    def wall_clock_bounds(year, month, start_hour, span_hours)
+      window_start = @time_zone.local(year, month, 2, start_hour)
+      end_hours = start_hour + span_hours
+      window_end = @time_zone.local(year, month, 2 + (end_hours / 24), end_hours % 24)
+      [ window_start, window_end ]
     end
 
-    # Absolute minutes on the zoned instant, not a calendar advance, so a
-    # DST transition cannot move the slot outside the window.
-    def offset_by_slot(anchor, slot)
-      anchor + (slot * @slot_minutes).minutes
+    # A correct window starts on day 2. Refuse a day-1 result rather than
+    # return it.
+    def refuse_local_day_one(at)
+      raise ArgumentError, "scheduled time landed on local day 1" if at.day == 1
+
+      at
     end
 
-    def slot_index(payer_id, span_hours)
-      Zlib.crc32(payer_id) % slot_count(span_hours)
-    end
-
-    def slot_count(span_hours)
-      (span_hours * 60) / @slot_minutes
+    def slot_count(window_start, window_end)
+      elapsed_minutes = ((window_end - window_start) / 60).floor
+      [ elapsed_minutes / @slot_minutes, 1 ].max
     end
 
     def resolve_time_zone(time_zone)
@@ -102,6 +112,18 @@ module Corvid
       return value if value.is_a?(Integer) && value.positive?
 
       raise ArgumentError, "#{name} must be a positive integer"
+    end
+
+    # Day 2 00:00 plus 48 hours is local day 4 00:00. The off-peak stagger
+    # stays on local day 2.
+    def require_span_bounds
+      if @monthly_window_start_hour + @monthly_window_hours > 48
+        raise ArgumentError, "monthly window must end by local day 4 00:00"
+      end
+
+      return if @off_peak_stagger_hours <= 24
+
+      raise ArgumentError, "off_peak_stagger_hours must be at most 24"
     end
 
     def require_slot_divides_spans
@@ -128,7 +150,9 @@ module Corvid
     end
 
     def require_payer_id(payer_id)
-      stripped = payer_id.to_s.strip
+      raise ArgumentError, "payer_id must be a String" unless payer_id.is_a?(String)
+
+      stripped = payer_id.strip
       raise ArgumentError, "payer_id is blank" if stripped.empty?
 
       stripped
