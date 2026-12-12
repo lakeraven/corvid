@@ -4,7 +4,8 @@ require "test_helper"
 require "minitest/mock"
 
 # corvid#408 (slice 1): cache regressions for identifier typing, future as_of,
-# infinite responded_at, and vault-token shape. Checked before any query.
+# infinite responded_at, vault-token shape, and frozen lookup strings.
+# Checked before any query.
 class Corvid::EligibilityResponseCacheHardeningTest < ActiveSupport::TestCase
   TENANT_A = "tnt_408"
   MEMBER = "mbr_408_a"
@@ -337,6 +338,44 @@ class Corvid::EligibilityResponseCacheHardeningTest < ActiveSupport::TestCase
       assert_equal :hit, result.status
       assert result.decision_grade?
       assert_equal responded_at, result.as_of
+    end
+  end
+
+  test "lookup and degraded keep frozen copies of the caller's strings" do
+    travel_to(AS_OF) do
+      store!(responded_at: AS_OF - 1.hour)
+
+      payer = PAYER.dup
+      found = lookup(payer: payer)
+      payer << "_changed"
+
+      assert_equal "#{PAYER}_changed", payer
+      assert_equal :hit, found.status
+      assert_equal PAYER, found.payer_identifier
+      assert found.payer_identifier.frozen?
+      assert_equal RESPONSE_TOKEN, found.response_token
+      assert found.response_token.frozen?
+
+      payer = PAYER.dup
+      missed = lookup(payer: payer, member: OTHER_MEMBER)
+      payer << "_changed"
+
+      assert missed.miss?
+      assert_nil missed.response_token
+      assert_equal PAYER, missed.payer_identifier
+      assert missed.payer_identifier.frozen?
+
+      payer = PAYER.dup
+      degraded_result = degraded(retry_queued: true, payer: payer)
+      payer << "_changed"
+      cached = degraded_result.latest_cached
+
+      assert_equal PAYER, degraded_result.payer_identifier
+      assert degraded_result.payer_identifier.frozen?
+      assert_equal PAYER, cached.payer_identifier
+      assert cached.payer_identifier.frozen?
+      assert cached.response_token.frozen?
+      refute_same degraded_result.payer_identifier, cached.payer_identifier
     end
   end
 

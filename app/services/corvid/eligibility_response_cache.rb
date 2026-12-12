@@ -26,9 +26,11 @@ module Corvid
 
       def initialize(status:, response_token:, as_of:, payer_identifier:, age:)
         @status = status
-        @response_token = response_token
+        # freeze does not freeze these strings. Copy them so the caller
+        # cannot change this result.
+        @response_token = freeze_string(response_token)
         @as_of = as_of
-        @payer_identifier = payer_identifier
+        @payer_identifier = freeze_string(payer_identifier)
         @age = age
         freeze
       end
@@ -57,6 +59,12 @@ module Corvid
           responded_at >= query_as_of - ttl ? :hit : :expired
         end
       end
+
+      private
+
+      def freeze_string(value)
+        value.is_a?(String) ? value.dup.freeze : value
+      end
     end
 
     class DegradedResult
@@ -68,7 +76,9 @@ module Corvid
 
       def initialize(retry_queued:, payer_identifier:, latest_cached:)
         @retry_queued = retry_queued
-        @payer_identifier = payer_identifier
+        # freeze does not freeze this string. Copy it so the caller cannot
+        # change this result.
+        @payer_identifier = freeze_string(payer_identifier)
         @latest_cached = latest_cached
         freeze
       end
@@ -87,6 +97,12 @@ module Corvid
           "payer_identifier=#{payer_identifier.inspect}>"
       end
       alias to_s inspect
+
+      private
+
+      def freeze_string(value)
+        value.is_a?(String) ? value.dup.freeze : value
+      end
     end
 
     class << self

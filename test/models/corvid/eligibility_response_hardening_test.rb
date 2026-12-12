@@ -94,6 +94,40 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
     end
   end
 
+  # "2026-03-14 15:00:00" is the +09:00 wall clock of a moment 30 hours
+  # earlier. Casting that zone-less string as UTC would store a response
+  # only 21 hours old.
+  test "responded_at on create must already be a Time or TimeWithZone" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        thirty_hours_earlier = RESPONDED_AT - 30.hours
+        zone_less = thirty_hours_earlier.in_time_zone("Tokyo").strftime("%Y-%m-%d %H:%M:%S")
+        assert_equal "2026-03-14 15:00:00", zone_less
+
+        [
+          zone_less,
+          Date.new(2026, 3, 14),
+          DateTime.new(2026, 3, 14, 15, 0, 0, "+09:00"),
+          thirty_hours_earlier.to_i,
+          { 1 => 2026, 2 => 3, 3 => 14, 4 => 15, 5 => 0, 6 => 0 }
+        ].each do |moment|
+          entry = build_record(responded_at: moment)
+
+          refute entry.save, moment.inspect
+          assert_includes entry.errors[:responded_at], "must be a time", moment.inspect
+          refute_includes entry.errors[:responded_at], "must not be after the current time"
+          refute entry.persisted?
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+
+        zoned = thirty_hours_earlier.in_time_zone("Tokyo")
+        saved = build_record(responded_at: zoned)
+        assert saved.save, saved.errors.full_messages.inspect
+        assert_equal thirty_hours_earlier, saved.responded_at
+      end
+    end
+  end
+
   test "response_token must be a 1..255 character vault token" do
     rejected = [
       " rsp_408_a",
@@ -233,6 +267,35 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
       assert_equal token, entry.response_token
       assert_equal token, Corvid::EligibilityResponse.find(entry.id).response_token
     end
+  end
+
+  test "class update_counters raises and leaves the persisted row" do
+    entry = persist!
+    original = with_tenant(TENANT_A) { Corvid::EligibilityResponse.find(entry.id).attributes }
+
+    with_tenant(TENANT_A) do
+      assert_no_queries do
+        assert_raises(ActiveRecord::ReadOnlyRecord) do
+          Corvid::EligibilityResponse.update_counters(entry.id, id: 1)
+        end
+        assert_raises(ActiveRecord::ReadOnlyRecord) do
+          Corvid::EligibilityResponse.update_counters([ entry.id ], touch: true)
+        end
+      end
+
+      assert_equal original, Corvid::EligibilityResponse.find(entry.id).attributes
+    end
+  end
+
+  test "class update_counters raises without a tenant context" do
+    entry = persist!
+
+    assert_no_queries do
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        Corvid::EligibilityResponse.update_counters(entry.id, id: 1)
+      end
+    end
+    assert_equal 1, Corvid::EligibilityResponse.unscoped.where(id: entry.id).count
   end
 
   test "bulk relation SQL is not guarded" do

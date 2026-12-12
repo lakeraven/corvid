@@ -4,10 +4,10 @@ module Corvid
   # One parsed 271 eligibility response, stored as a vault token for the
   # response body. Append-only on the model API. For a persisted row, save,
   # update, destroy, delete, increment!, decrement!, and toggle! raise
-  # ActiveRecord::ReadOnlyRecord. Class-level delete always raises
-  # ActiveRecord::ReadOnlyRecord. Bulk relation SQL (delete_all,
-  # update_all, insert_all, upsert_all) is not guarded. A later response is
-  # a new row.
+  # ActiveRecord::ReadOnlyRecord. Class-level delete and update_counters
+  # always raise ActiveRecord::ReadOnlyRecord. Bulk relation SQL
+  # (delete_all, update_all, insert_all, upsert_all) is not guarded. A
+  # later response is a new row.
   #
   # The engine does not store the 271 body. member_identifier is filtered
   # from inspect.
@@ -29,6 +29,7 @@ module Corvid
     # The stored tenant must be the tenant on the context. Compared the same
     # way FmapDetermination refuses a correction outside its own tenant.
     validate :tenant_identifier_matches_current_context, on: :create
+    validate :responded_at_is_a_time, on: :create
     validate :responded_at_not_after_current_time
 
     class << self
@@ -54,6 +55,12 @@ module Corvid
       # There is no legitimate caller. Relation#delete_all stays available
       # for test cleanup and is not guarded.
       def delete(_id_or_ids)
+        raise ActiveRecord::ReadOnlyRecord, "#{name} is marked as readonly"
+      end
+
+      # There is no legitimate caller. Relation#update_counters calls
+      # update_all and stays unguarded, like delete_all.
+      def update_counters(_id, _counters)
         raise ActiveRecord::ReadOnlyRecord, "#{name} is marked as readonly"
       end
     end
@@ -94,19 +101,34 @@ module Corvid
       errors.add(:tenant_identifier, "must equal the current tenant")
     end
 
-    # The cast value must be a Time or ActiveSupport::TimeWithZone, and not
-    # after Time.current. PostgreSQL turns the timestamp "infinity" into a
-    # Float, which presence treats as present and which cannot be compared
-    # with Time.current.
+    # Create only. The value before cast must already be a Time or
+    # ActiveSupport::TimeWithZone. A loaded row's before-cast value is the
+    # database string, and a persisted row is readonly, so this is not
+    # applied on update.
+    def responded_at_is_a_time
+      return if time_input?(responded_at_before_type_cast)
+
+      errors.add(:responded_at, "must be a time")
+    end
+
+    # The cast value must be a finite time not after Time.current.
+    # PostgreSQL turns the timestamp "infinity" into a Float, which presence
+    # treats as present and which cannot be compared with Time.current.
     def responded_at_not_after_current_time
+      return if errors.added?(:responded_at, "must be a time")
+
       moment = responded_at
-      unless moment.is_a?(Time) || moment.is_a?(ActiveSupport::TimeWithZone)
+      unless time_input?(moment)
         errors.add(:responded_at, "must be a time")
         return
       end
       return if moment <= Time.current
 
       errors.add(:responded_at, "must not be after the current time")
+    end
+
+    def time_input?(value)
+      value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
     end
 
     # Checked on the value before cast so an Integer or other non-string
