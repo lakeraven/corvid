@@ -22,6 +22,68 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
     end
   end
 
+  test "validate false cannot save a row for a different tenant with save bang" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        foreign = build_record(tenant_identifier: TENANT_B)
+
+        assert_raises(ActiveRecord::RecordNotSaved) do
+          foreign.save!(validate: false)
+        end
+        refute foreign.persisted?
+      end
+    end
+
+    assert_equal 0, Corvid::EligibilityResponse.unscoped.count
+    assert_equal 0, with_tenant(TENANT_B) { Corvid::EligibilityResponse.count }
+
+    cache = with_tenant(TENANT_B) do
+      Corvid::EligibilityResponseCache.lookup(
+        member_identifier: MEMBER,
+        payer_identifier: PAYER
+      )
+    end
+    assert_equal :miss, cache.status
+  end
+
+  test "validate false cannot save a row for a different tenant with save" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        foreign = build_record(tenant_identifier: TENANT_B)
+
+        refute foreign.save(validate: false)
+        refute foreign.persisted?
+      end
+    end
+
+    assert_equal 0, Corvid::EligibilityResponse.unscoped.count
+    assert_equal 0, with_tenant(TENANT_B) { Corvid::EligibilityResponse.count }
+  end
+
+  test "validate false cannot save a zone-less responded_at string" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        entry = build_record(responded_at: "2026-03-15 12:00:00")
+
+        refute entry.save(validate: false)
+        refute entry.persisted?
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
+  test "validate false still persists a valid row in the current tenant" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        saved = build_record(tenant_identifier: TENANT_A).tap { |entry| entry.save!(validate: false) }
+
+        assert saved.persisted?
+        assert_equal TENANT_A, saved.tenant_identifier
+        assert_equal 1, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
   test "create cannot write a row for a different tenant" do
     travel_to(RESPONDED_AT) do
       foreign = nil
