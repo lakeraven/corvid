@@ -338,7 +338,9 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
   end
 
   test "submission_at never defers onto a later month for Denver February peak requests" do
-    window = batch_window(time_zone: DENVER, off_peak_stagger_hours: 720)
+    assert_raises(ArgumentError) { batch_window(time_zone: DENVER, off_peak_stagger_hours: 720) }
+
+    window = batch_window(time_zone: DENVER, off_peak_stagger_hours: 24)
     zone = ActiveSupport::TimeZone[DENVER]
     requested = zone.local(2027, 2, 1, 12, 0)
 
