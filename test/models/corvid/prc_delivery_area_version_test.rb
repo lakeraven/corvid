@@ -71,6 +71,34 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
     Corvid::PrcDeliveryAreaVersion.unscoped.where(id: version_id).pick(:expires_on)
   end
 
+  def county_fips_codes_in_database(version_id)
+    Corvid::PrcDeliveryAreaVersion.unscoped.where(id: version_id).pick(:county_fips_codes)
+  end
+
+  def updated_at_in_database(version_id)
+    Corvid::PrcDeliveryAreaVersion.unscoped.where(id: version_id).pick(:updated_at)
+  end
+
+  def prc_delivery_area_subclass
+    Class.new(Corvid::PrcDeliveryAreaVersion) do
+      def self.name = "Corvid::PrcDeliveryAreaVersionSubclass414"
+    end
+  end
+
+  def assert_without_tenant_context
+    Corvid::TenantContext.reset!
+    yield
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
+  def refused_or_missing_tenant_context?
+    result = yield
+    result == false
+  rescue Corvid::MissingTenantContextError, ActiveRecord::ActiveRecordError
+    true
+  end
+
   def assert_bypass_write_refused(version, expected_expires_on:, &block)
     id = version.id
     assert_stored_expires_on(expected_expires_on, id)
@@ -828,6 +856,184 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
       )
       assert day_after.save, day_after.errors.full_messages.inspect
       assert_equal 2, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  # -- round 2 spec seat (issue #414) ---------------------------------------
+
+  test "cross-tenant unscoped update cannot close another tenant open version" do
+    version_id = nil
+    with_tenant(TENANT) do
+      version_id = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil).id
+    end
+
+    with_tenant(OTHER_TENANT) do
+      foreign = Corvid::PrcDeliveryAreaVersion.unscoped.find(version_id)
+      refute foreign.update(expires_on: Date.new(2025, 12, 31))
+    end
+
+    assert_nil expires_on_in_database(version_id)
+
+    with_tenant(TENANT) do
+      assert_nil Corvid::PrcDeliveryAreaVersion.find(version_id).expires_on
+    end
+  end
+
+  test "cross-tenant unscoped update! cannot close another tenant open version" do
+    version_id = nil
+    with_tenant(TENANT) do
+      version_id = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil).id
+    end
+
+    with_tenant(OTHER_TENANT) do
+      foreign = Corvid::PrcDeliveryAreaVersion.unscoped.find(version_id)
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        foreign.update!(expires_on: Date.new(2025, 12, 31))
+      end
+    end
+
+    assert_nil expires_on_in_database(version_id)
+  end
+
+  test "update without tenant context is refused and leaves the row unchanged" do
+    loaded = nil
+    version_id = nil
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      version_id = version.id
+      loaded = Corvid::PrcDeliveryAreaVersion.find(version_id)
+    end
+
+    assert_without_tenant_context do
+      assert(refused_or_missing_tenant_context? do
+        loaded.update(expires_on: Date.new(2025, 12, 31))
+      end)
+      assert_nil expires_on_in_database(version_id)
+    end
+  end
+
+  test "save without tenant context on a loaded version is refused and leaves the row unchanged" do
+    loaded = nil
+    version_id = nil
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      version_id = version.id
+      loaded = Corvid::PrcDeliveryAreaVersion.find(version_id)
+    end
+
+    assert_without_tenant_context do
+      assert refused_or_missing_tenant_context? { loaded.save }
+      assert_nil expires_on_in_database(version_id)
+    end
+  end
+
+  test "subclass scoped relation update_all cannot change county_fips_codes" do
+    with_tenant(TENANT) do
+      version = record_version(county_fips_codes: %w[99001 99002])
+      klass = prc_delivery_area_subclass
+      expected = %w[99001 99002]
+      id = version.id
+
+      assert_equal expected, county_fips_codes_in_database(id)
+
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        klass.where(id: id).update_all(county_fips_codes: %w[99009])
+      end
+
+      assert_equal expected, county_fips_codes_in_database(id)
+    end
+  end
+
+  test "subclass unscoped relation update_all cannot change county_fips_codes" do
+    with_tenant(TENANT) do
+      version = record_version(county_fips_codes: %w[99001 99002])
+      klass = prc_delivery_area_subclass
+      expected = %w[99001 99002]
+      id = version.id
+
+      assert_equal expected, county_fips_codes_in_database(id)
+
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        klass.unscoped.where(id: id).update_all(county_fips_codes: %w[99009])
+      end
+
+      assert_equal expected, county_fips_codes_in_database(id)
+    end
+  end
+
+  test "subclass instance touch and update_column cannot change county_fips_codes" do
+    with_tenant(TENANT) do
+      version = record_version(county_fips_codes: %w[99001 99002])
+      klass = prc_delivery_area_subclass
+      instance = klass.find(version.id)
+      expected = %w[99001 99002]
+      id = version.id
+
+      assert_raises(ActiveRecord::ActiveRecordError) { instance.touch }
+      assert_equal expected, county_fips_codes_in_database(id)
+
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        instance.update_column(:county_fips_codes, %w[99009])
+      end
+
+      assert_equal expected, county_fips_codes_in_database(id)
+    end
+  end
+
+  test "instance delete is refused and leaves the row" do
+    with_tenant(TENANT) do
+      version = record_version
+      id = version.id
+
+      assert_raises(ActiveRecord::ActiveRecordError) { version.delete }
+
+      assert Corvid::PrcDeliveryAreaVersion.exists?(id)
+    end
+  end
+
+  test "save on an unchanged open version returns true without errors or row changes" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      version.reload
+      id = version.id
+      updated_at_before = updated_at_in_database(id)
+
+      assert version.save, version.errors.full_messages.inspect
+      assert_empty version.errors
+      assert_nil expires_on_in_database(id)
+      assert_equal updated_at_before, updated_at_in_database(id)
+    end
+  end
+
+  test "save on an unchanged closed version returns true without errors or row changes" do
+    with_tenant(TENANT) do
+      version = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+      version.reload
+      id = version.id
+      updated_at_before = updated_at_in_database(id)
+
+      assert version.save, version.errors.full_messages.inspect
+      assert_empty version.errors
+      assert_equal Date.new(2025, 12, 31), expires_on_in_database(id)
+      assert_equal updated_at_before, updated_at_in_database(id)
+    end
+  end
+
+  test "insert_all under tenant scope stores the current tenant not the row hash tenant_identifier" do
+    with_tenant(TENANT) do
+      Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(tenant_identifier: OTHER_TENANT) ])
+    end
+
+    with_tenant(TENANT) do
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
+      assert_equal TENANT, Corvid::PrcDeliveryAreaVersion.first.tenant_identifier
+    end
+
+    with_tenant(OTHER_TENANT) do
+      assert_equal 0, Corvid::PrcDeliveryAreaVersion.count
     end
   end
 end
