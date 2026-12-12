@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "pp"
 
 # corvid#410 (slice 1): renewal-risk worklist from each member's current Medicaid renewal
 # row. Nil renewal_due_on is undetermined (could not determine), never silently excluded
@@ -54,6 +55,20 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
     bad_window = 9_999
     err = assert_raises(ArgumentError) { worklist(window_days: bad_window) }
     refute_includes err.message, bad_window.to_s
+  end
+
+  test "facility_identifier must be nil or a non-blank String at construction" do
+    [ "", "  ", [], [ FACILITY ], 0, false, :fac_410 ].each do |bad|
+      assert_raises(ArgumentError) { worklist(facility_identifier: bad) }
+    end
+  end
+
+  test "ArgumentError for facility_identifier does not echo the caller's value" do
+    blank_facility = "   "
+    err = assert_raises(ArgumentError) { worklist(facility_identifier: blank_facility) }
+    refute_includes err.message, blank_facility
+    err = assert_raises(ArgumentError) { worklist(facility_identifier: :fac_410) }
+    refute_includes err.message, "fac_410"
   end
 
   # -- tenant context ---------------------------------------------------------
@@ -111,6 +126,17 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
       assert_equal(-3, late.days_until_due)
       assert_equal :due_soon, soon.status
       assert_equal 10, soon.days_until_due
+    end
+  end
+
+  test "due exactly on as_of is due_soon with zero days until due" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_on_as_of", renewal_due_on: AS_OF)
+
+      entry = worklist.entries.find { |e| e.patient_identifier == "pt_410_on_as_of" }
+      refute_nil entry
+      assert_equal :due_soon, entry.status
+      assert_equal 0, entry.days_until_due
     end
   end
 
@@ -265,6 +291,37 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
     end
   end
 
+  test "facility filter still lists unassigned current rows not only members at that facility" do
+    with_tenant(TENANT) do
+      in_window = AS_OF + 5.days
+      record(patient: "pt_410_unasgn_dated", facility: nil, renewal_due_on: in_window)
+      record(patient: "pt_410_unasgn_unk", facility: nil, renewal_due_on: nil)
+      record(patient: "pt_410_at_b_only", facility: FACILITY_B, renewal_due_on: in_window)
+
+      superseded = "pt_410_was_fac_now_nil"
+      record(
+        patient: superseded,
+        as_of_on: Date.new(2026, 5, 1),
+        facility: FACILITY,
+        renewal_due_on: in_window
+      )
+      record(
+        patient: superseded,
+        as_of_on: Date.new(2026, 6, 1),
+        facility: nil,
+        renewal_due_on: in_window
+      )
+
+      scoped = worklist(facility_identifier: FACILITY)
+      entry_ids = scoped.entries.map(&:patient_identifier)
+      assert_includes entry_ids, "pt_410_unasgn_dated"
+      assert_includes entry_ids, superseded
+      assert_equal [ "pt_410_unasgn_unk" ], scoped.undetermined
+      refute_includes entry_ids, "pt_410_at_b_only"
+      refute_includes scoped.undetermined, "pt_410_at_b_only"
+    end
+  end
+
   # -- PHI filtered from inspect ----------------------------------------------
 
   test "entry and worklist inspect and to_s omit patient identifiers and renewal due dates" do
@@ -291,6 +348,30 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
       refute_includes inspected, "pt_410_phi"
       refute_includes inspected, "2026-07-04"
       refute_includes inspected, "pt_410_phi_u"
+    end
+  end
+
+  test "entry and worklist pretty_inspect and PP.pp omit patient identifiers and renewal due dates" do
+    with_tenant(TENANT) do
+      due = Date.new(2026, 7, 11)
+      record(patient: "pt_410_pp", renewal_due_on: due)
+      record(patient: "pt_410_pp_u", renewal_due_on: nil)
+
+      list = worklist
+      list.entries
+      list.undetermined
+
+      entry = list.entries.find { |e| e.patient_identifier == "pt_410_pp" }
+      refute_nil entry
+
+      pp_out = +""
+      PP.pp(entry, pp_out)
+      [ pp_out, entry.pretty_inspect, list.pretty_inspect ].each do |text|
+        refute_includes text, "pt_410_pp"
+        refute_includes text, "pt_410_pp_u"
+        refute_includes text, due.iso8601
+        refute_includes text, "2026-07-11"
+      end
     end
   end
 

@@ -210,6 +210,72 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects as_of_on renewal_due_on and facility_identifier outside pinned rules" do
+    with_tenant(TENANT) do
+      assert_db_rejects { Corvid::MedicaidRenewal.insert_all([ raw_row(as_of_on: Date.new(1999, 12, 31)) ]) }
+      assert_db_rejects { Corvid::MedicaidRenewal.insert_all([ raw_row(renewal_due_on: Date.new(1999, 12, 31)) ]) }
+      assert_db_rejects do
+        Corvid::MedicaidRenewal.insert_all([
+          raw_row(
+            as_of_on: Date.new(2026, 6, 1),
+            renewal_due_on: Date.new(2028, 6, 2)
+          )
+        ])
+      end
+      assert_db_rejects { Corvid::MedicaidRenewal.insert_all([ raw_row(facility_identifier: "   ") ]) }
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "the database accepts renewal due exactly two years after as_of_on and a nil renewal_due_on" do
+    with_tenant(TENANT) do
+      as_of = Date.new(2026, 6, 1)
+      Corvid::MedicaidRenewal.insert_all([
+        raw_row(
+          patient_identifier: "pt_410_db_span_edge",
+          as_of_on: as_of,
+          renewal_due_on: as_of + 2.years
+        )
+      ])
+      Corvid::MedicaidRenewal.insert_all([
+        raw_row(patient_identifier: "pt_410_db_nil_due", renewal_due_on: nil)
+      ])
+      assert_equal 2, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "a blank or whitespace-only facility_identifier is refused and nil stays allowed" do
+    with_tenant(TENANT) do
+      [ "", "  " ].each do |blank|
+        renewal = build_renewal(patient_identifier: "pt_410_fac_blank_#{blank.length}", facility_identifier: blank)
+        refute renewal.save, "facility #{blank.inspect} should be refused"
+        assert renewal.errors[:facility_identifier].any?
+      end
+      assert record(patient_identifier: "pt_410_fac_nil_ok", facility_identifier: nil).persisted?
+      assert_equal 1, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "patient_identifier must be a String not an integer symbol or array" do
+    with_tenant(TENANT) do
+      [
+        [ 123, "123" ],
+        [ :pt_410_sym, "pt_410_sym" ],
+        [ [ "pt_410_x" ], "[\"pt_410_x\"]" ]
+      ].each do |bad, string_form|
+        renewal = build_renewal(patient_identifier: bad)
+        refute renewal.save, "#{bad.inspect} should be refused"
+        assert renewal.errors[:patient_identifier].any?
+        refute Corvid::MedicaidRenewal.exists?(patient_identifier: string_form)
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "latest_per_patient is not part of the public model API" do
+    refute Corvid::MedicaidRenewal.respond_to?(:latest_per_patient)
+  end
+
   # -- date inputs fail closed ----------------------------------------------
 
   test "as_of_on and renewal_due_on accept Date and ISO YYYY-MM-DD strings" do
