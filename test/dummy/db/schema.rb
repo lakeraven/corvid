@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -266,6 +266,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["prc_referral_id"], name: "index_corvid_committee_reviews_on_prc_referral_id"
     t.index ["tenant_identifier", "decision"], name: "idx_on_tenant_identifier_decision_51d5d49df2"
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
+  end
+
+  create_table "corvid_cost_sharing_exemptions", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "person_identifier", null: false
+    t.string "status", null: false
+    t.date "effective_on", null: false
+    t.date "effective_through"
+    t.string "evidence_reference", null: false
+    t.string "recorded_by_identifier", null: false
+    t.datetime "recorded_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "person_identifier", "effective_on"], name: "idx_corvid_cost_sharing_exemptions_tenant_person_effective"
+    t.check_constraint "effective_through IS NULL OR effective_through >= effective_on", name: "corvid_cost_sharing_exemptions_effective_period_check"
+    t.check_constraint "evidence_reference::text ~ '[A-Za-z0-9]'::text", name: "corvid_cost_sharing_exemptions_evidence_reference_check"
+    t.check_constraint "status::text = ANY (ARRAY['exempt'::character varying, 'not_exempt'::character varying]::text[])", name: "corvid_cost_sharing_exemptions_status_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|

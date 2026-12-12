@@ -294,6 +294,24 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_cost_sharing_exemptions:
+  description: Append-only AI/AN cost-sharing exemption finding per person for an effective period, recorded by staff from evidence. Unknown is never stored; it is the absence of a row effective on the day.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the finding belongs to.
+    facility_identifier: Facility the finding was recorded at. Null when not recorded against a facility.
+    person_identifier: Opaque identifier of the person the finding is about.
+    status:
+      description: Recorded finding (exempt, not_exempt). Unknown is never stored.
+      code: true
+    effective_on: First day the finding is effective, inclusive.
+    effective_through: Last day the finding is effective, inclusive. Null means open-ended.
+    evidence_reference: Opaque reference to the evidence the finding was recorded from.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the finding.
+    recorded_at: Time the finding was recorded; the latest effective one wins.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:
