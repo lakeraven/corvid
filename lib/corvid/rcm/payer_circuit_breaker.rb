@@ -7,26 +7,28 @@ module Corvid
     # there is no failure history — it is not an eligibility determination.
     #
     # Each payer's state is a consecutive retryable-failure count and two
-    # monotonic timestamps, keyed by a frozen copy of the payer id with
+    # monotonic deadlines, keyed by a frozen copy of the payer id with
     # leading and trailing ASCII whitespace removed. Case is preserved.
     # Nothing else is stored. One mutex covers that hash. The clock is read
     # inside the mutex, before any state change, and `allow?` checks and
     # claims the single half-open probe in the same critical section.
     #
-    # A probe that is admitted and then never recorded is replaced only after
-    # another full cooldown measured from its admission. A retryable failure
-    # that arrives while the circuit is already open — a late in-flight
-    # answer — does not move the open deadline. A success that arrives in
-    # the open window is ignored. Data-error and unmapped AAA answers are
-    # "the payer answered" and are recorded with `record_success`.
+    # A reading whose deadline would not be finite or would not advance is
+    # refused and leaves state unchanged. A probe that is admitted and then
+    # never recorded is replaced only after another full cooldown measured
+    # from its admission. A retryable failure that arrives while the circuit
+    # is already open — a late in-flight answer — does not move the open
+    # deadline. A success that arrives in the open window is ignored.
+    # Data-error and unmapped AAA answers are "the payer answered" and are
+    # recorded with `record_success`.
     class PayerCircuitBreaker
       # Shortest open window that still separates a trip from the next probe.
       MIN_COOLDOWN = 0.001
 
       # failures: consecutive retryable failures since the last success.
       # open_until: monotonic time the open window ends; nil while closed.
-      # probe_at: monotonic time the half-open probe was admitted; nil if none.
-      PayerState = Struct.new(:failures, :open_until, :probe_at, keyword_init: true)
+      # probe_until: monotonic time the half-open probe expires; nil if none.
+      PayerState = Struct.new(:failures, :open_until, :probe_until, keyword_init: true)
       private_constant :PayerState
 
       def initialize(failure_threshold: 5, cooldown: 300.0,
@@ -102,13 +104,17 @@ module Corvid
         return false if still_open?(entry, now)
         return false if probe_in_flight?(entry, now)
 
-        entry.probe_at = now
+        # Validate before the claim is stored. A refused deadline leaves the
+        # previous probe, if any, in place.
+        entry.probe_until = deadline_from(now)
         true
       end
 
       def note_failure(key)
-        # Invalid clock readings raise before the count changes.
+        # Invalid readings, and deadlines that would not be finite or would
+        # not advance, raise before the count or the payer entry changes.
         now = monotonic_now
+        deadline = deadline_from(now)
         entry = (@payers[key] ||= new_payer_state)
         entry.failures += 1
         # Already open: leave the deadline where it is. Refreshing it from
@@ -116,7 +122,7 @@ module Corvid
         return if still_open?(entry, now)
         return if entry.failures < @failure_threshold && entry.open_until.nil?
 
-        trip(entry, now)
+        trip(entry, deadline)
       end
 
       def note_success(key)
@@ -143,16 +149,16 @@ module Corvid
       end
 
       def probe_in_flight?(entry, now)
-        !entry.probe_at.nil? && now < entry.probe_at + @cooldown
+        !entry.probe_until.nil? && now < entry.probe_until
       end
 
-      def trip(entry, now)
-        entry.open_until = now + @cooldown
-        entry.probe_at = nil
+      def trip(entry, deadline)
+        entry.open_until = deadline
+        entry.probe_until = nil
       end
 
       def new_payer_state
-        PayerState.new(failures: 0, open_until: nil, probe_at: nil)
+        PayerState.new(failures: 0, open_until: nil, probe_until: nil)
       end
 
       def monotonic_now
@@ -160,6 +166,14 @@ module Corvid
         return now if finite_time?(now)
 
         raise ArgumentError, "clock must return a finite Integer or Float, got #{now.class}"
+      end
+
+      # Infinity compares greater than every integer, so finiteness is first.
+      def deadline_from(now)
+        deadline = now + @cooldown
+        return deadline if finite_time?(deadline) && deadline > now
+
+        raise ArgumentError, "deadline is not finite or does not advance past the clock reading, got #{now.class}"
       end
 
       def finite_time?(now)

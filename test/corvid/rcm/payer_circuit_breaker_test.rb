@@ -481,6 +481,30 @@ class Corvid::Rcm::PayerCircuitBreakerTest < Minitest::Test
     assert_nil b.open_until(payer)
   end
 
+  def test_rejected_deadline_does_not_count_toward_threshold
+    clock = SwitchableClock.new(0.0)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 3,
+      cooldown: 300.0,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    b.record_retryable_failure(payer)
+
+    clock.use_bad_time!(10**400)
+    error = assert_raises(ArgumentError) { b.record_retryable_failure(payer) }
+    assert_match(/not finite|does not advance/, error.message)
+    assert_operator error.message.bytesize, :<, 200
+    clock.use_good_time!
+
+    b.record_retryable_failure(payer)
+    assert_equal :closed, b.state(payer)
+
+    b.record_retryable_failure(payer)
+    assert_equal :open, b.state(payer)
+  end
+
   def test_allow_rejects_non_finite_probe_deadline_and_preserves_claim
     clock = SwitchableClock.new(0.0)
     b = Corvid::Rcm::PayerCircuitBreaker.new(
