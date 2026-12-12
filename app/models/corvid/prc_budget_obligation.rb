@@ -8,8 +8,13 @@ module Corvid
   # Append-only. The allowance must resolve in the current tenant and share
   # this row's currency; the database enforces the same through a composite
   # foreign key on (tenant_identifier, prc_budget_allowance_id, currency_iso).
-  # Checking the remainder is the ledger's job, under a row lock; this model
-  # does not, because a check without that lock can race.
+  #
+  # The allowance ceiling holds on every create path, not only through
+  # Corvid::PrcBudgetLedger: a before_create (inside save's transaction, and
+  # under save(validate: false) too) locks the allowance row FOR UPDATE,
+  # requires READ COMMITTED, sums uncached and refuses an amount past the
+  # remainder by raising ActiveRecord::RecordInvalid. The lock is what makes
+  # the check safe; without it two creates could each see the same remainder.
   class PrcBudgetObligation < ::ActiveRecord::Base
     self.table_name = "corvid_prc_budget_obligations"
 
@@ -29,6 +34,10 @@ module Corvid
     validates :referral_identifier, presence: true
     validate :allowance_resolves_in_tenant
 
+    # Declared after PrcBudgetLedgerEntry, so the tenant, amount and currency
+    # guards have already run.
+    before_create :guard_allowance_ceiling!
+
     private
 
     # Read through the allowance's tenant default scope, never from an
@@ -37,12 +46,26 @@ module Corvid
     def allowance_resolves_in_tenant
       return if prc_budget_allowance_id.nil?
 
-      allowance_currency = PrcBudgetAllowance.where(id: prc_budget_allowance_id).pick(:currency_iso)
+      allowance_currency = PrcBudgetLedgerEntry.uncached do
+        PrcBudgetAllowance.where(id: prc_budget_allowance_id).pick(:currency_iso)
+      end
       if allowance_currency.nil?
         errors.add(:prc_budget_allowance, "must be an allowance in the current tenant")
       elsif currency_iso.present? && allowance_currency != currency_iso
         errors.add(:currency_iso, "must match the allowance's currency")
       end
+    end
+
+    def guard_allowance_ceiling!
+      PrcBudgetLedgerEntry.require_read_committed!("#{self.class.name} create")
+      allowance = PrcBudgetLedgerEntry.uncached { PrcBudgetAllowance.lock.find_by(id: prc_budget_allowance_id) }
+      refuse_create!(:prc_budget_allowance, "must be an allowance in the current tenant") if allowance.nil?
+      refuse_create!(:currency_iso, "must match the allowance's currency") if allowance.currency_iso != currency_iso
+
+      remaining = PrcBudgetLedgerEntry.remainder_of(allowance)
+      return if remaining >= 0 && amount_cents <= remaining
+
+      refuse_create!(:amount_cents, "exceeds the cents remaining on the allowance")
     end
   end
 end

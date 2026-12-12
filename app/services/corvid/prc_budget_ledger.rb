@@ -20,6 +20,14 @@ module Corvid
   # That relies on each statement taking a fresh snapshot, which READ
   # COMMITTED gives and REPEATABLE READ does not, so any other isolation
   # level is refused rather than risk obligating money twice.
+  #
+  # Every read the decision depends on (the isolation level, the locked
+  # allowance, the sum) runs with the query cache off, which Rails turns on
+  # for every request and job; a cached sum would miss an obligation another
+  # connection committed. The transaction and those reads use the ledger
+  # models' own connection, so a host app that puts Corvid on another pool
+  # still locks where it writes. PrcBudgetObligation enforces the same
+  # ceiling on create, so a direct create cannot go around this service.
   class PrcBudgetLedger
     include ExplicitTenantScope
 
@@ -38,14 +46,17 @@ module Corvid
     end
 
     # Integer cents left on the allowance, or nil when no allowance in this
-    # tenant answers to the id. nil is "could not determine", never zero.
+    # tenant answers to the id. nil is "could not determine", never zero. A
+    # negative remainder means rows got past every guard; it is not a figure
+    # anyone can act on, so it is nil too.
     def remaining_cents(allowance_id)
       guard_ambient_tenant!
       return nil unless allowance_id.instance_of?(Integer)
 
       with_service_tenant do
-        allowance = PrcBudgetAllowance.find_by(id: allowance_id)
-        allowance && remainder_of(allowance)
+        allowance = PrcBudgetLedgerEntry.uncached { PrcBudgetAllowance.find_by(id: allowance_id) }
+        remaining = allowance && PrcBudgetLedgerEntry.remainder_of(allowance)
+        remaining if remaining&.>=(0)
       end
     end
 
@@ -88,9 +99,11 @@ module Corvid
     end
 
     def obligate_in_transaction(request)
-      ActiveRecord::Base.transaction do
-        require_read_committed!
-        obligate_locked(request)
+      PrcBudgetAllowance.transaction do
+        PrcBudgetLedgerEntry.uncached do
+          PrcBudgetLedgerEntry.require_read_committed!("PrcBudgetLedger#obligate")
+          obligate_locked(request)
+        end
       end
     rescue ActiveRecord::RecordInvalid => e
       invalid_request(e.record.errors.full_messages.to_sentence)
@@ -103,7 +116,9 @@ module Corvid
         return invalid_request("currency_iso does not match the allowance's currency")
       end
 
-      remaining = remainder_of(allowance)
+      remaining = PrcBudgetLedgerEntry.remainder_of(allowance)
+      return could_not_determine("the allowance's obligations already exceed it") if remaining.negative?
+
       if request[:amount_cents] > remaining
         return Result.new(
           status: :insufficient_allowance,
@@ -127,23 +142,6 @@ module Corvid
         referral_identifier: request[:referral_identifier],
         recorded_by_identifier: request[:recorded_by_identifier]
       )
-    end
-
-    # Integer arithmetic only. The database sums bigint into numeric, so a
-    # large total cannot overflow, and Ruby Integers are unbounded.
-    def remainder_of(allowance)
-      obligated = PrcBudgetObligation.where(prc_budget_allowance_id: allowance.id).sum(:amount_cents)
-      allowance.amount_cents - Integer(obligated)
-    end
-
-    # The lock makes a later obligation wait, but only a fresh per-statement
-    # snapshot lets it see the earlier one once it gets the lock.
-    def require_read_committed!
-      level = ActiveRecord::Base.connection.select_value("SELECT current_setting('transaction_isolation')")
-      return if level == "read committed"
-
-      raise ActiveRecord::TransactionIsolationError,
-        "PrcBudgetLedger#obligate needs READ COMMITTED, got #{level.inspect}"
     end
 
     def invalid_request(reason)
