@@ -5,8 +5,9 @@ module Corvid
   # version) from a source code system to a different target code system.
   #
   # version nil means the map is unversioned. Two unversioned maps with
-  # the same tenant and url are the same map and are refused. name nil
-  # means no name was recorded.
+  # the same tenant and url are the same map and are refused. When
+  # version is present it is a non-blank String equal to its own strip.
+  # name nil means no name was recorded.
   #
   # Absence of elements is not a translation. No element for a code
   # means no mapping was recorded, never that the code is equivalent
@@ -14,7 +15,8 @@ module Corvid
   # when equivalence is unmatched, and that is an explicit non-match.
   #
   # url, status, source_system, and target_system must be Strings equal
-  # to their own strip. A number, a symbol, or a padded value is refused,
+  # to their own strip. version is nil or a non-blank String equal to
+  # its own strip. A number, a symbol, or a padded value is refused,
   # not coerced and not stored trimmed.
   class ConceptMap < ::ActiveRecord::Base
     self.table_name = "corvid_concept_maps"
@@ -34,6 +36,7 @@ module Corvid
     validates :status, inclusion: { in: STATUSES }
     validates :url, uniqueness: { scope: [ :tenant_identifier, :version ] }
     validate :exact_required_strings
+    validate :exact_version
     validate :systems_differ
 
     private
@@ -44,9 +47,14 @@ module Corvid
       EXACT_STRINGS.each { |attribute| refuse_unless_exact_string(attribute) }
     end
 
-    # Nil is left to presence. Anything else must be a non-blank String
-    # equal to its own strip, read before the string column casts a
-    # number or a symbol into text.
+    def exact_version
+      refuse_unless_exact_string(:version)
+    end
+
+    # Nil is allowed here. Required columns reject it separately via
+    # presence. Anything else must be a non-blank String equal to its
+    # own strip, read before the string column casts a number or a
+    # symbol into text.
     def refuse_unless_exact_string(attribute)
       raw = public_send(:"#{attribute}_before_type_cast")
       return if raw.nil?

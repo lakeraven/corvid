@@ -5,18 +5,27 @@ module Corvid
     module V1
       # FHIR ConceptMap/$translate.
       #
-      # GET reads query parameters. reverse accepts only the strings
-      # "true" and "false"; when the parameter is absent it is false.
-      # POST reads a Parameters resource: code (valueCode or valueString),
-      # system (valueUri), targetsystem (valueUri), url (valueUri), and
-      # reverse (valueBoolean). A body that is not Parameters, or a
-      # known parameter whose value is the wrong JSON type, is missing
-      # input.
+      # One input channel per request. GET reads the raw query string.
+      # POST reads a Parameters resource and is refused when the query
+      # string also carries parameters. Only code, system, targetsystem,
+      # url, and reverse are supported, and each name at most once.
+      # reverse on GET accepts only the strings "true" and "false";
+      # when the parameter is absent it is false. On POST, code is
+      # valueCode or valueString, system, targetsystem, and url are
+      # valueUri, and reverse is valueBoolean.
       #
-      # The response is a Parameters resource. result is first. message
-      # is included only when result is false. :missing_input is HTTP 400.
-      # Every other outcome, including an unknown system and no mapping,
-      # is HTTP 200.
+      # Duplicates, a second channel, a body that is not Parameters,
+      # and a known parameter whose value is the wrong JSON type are
+      # missing input: the translator's fixed message. An unsupported
+      # parameter name is a separate fixed message that does not
+      # include the name or the value. Both are HTTP 400 with a
+      # Parameters body (result false, no matches). :missing_input from
+      # the translator is HTTP 400. Every other outcome, including an
+      # unknown system and no mapping, is HTTP 200.
+      #
+      # result is the first parameter. message is included only when
+      # result is false. A match whose code is nil omits concept and
+      # keeps equivalence and source.
       class ConceptMapTranslateController < BaseController
         FHIR_JSON = "application/fhir+json"
 
@@ -30,22 +39,113 @@ module Corvid
 
         CODE_VALUE_KEYS = %w[valueCode valueString].freeze
 
+        REFUSAL_OUTCOMES = %i[missing_input unsupported_parameter].freeze
+
+        UNSUPPORTED_PARAMETER_MESSAGE = "The translation request includes an unsupported parameter."
+
+        Refusal = Data.define(:result, :outcome, :message, :matches)
+
         def translate
           outcome = translation
           render json: parameters_document(outcome),
                  content_type: FHIR_JSON,
-                 status: (outcome.outcome == :missing_input ? :bad_request : :ok)
+                 status: http_status(outcome)
         end
 
         private
 
         def translation
-          inputs = extracted_inputs
-          if inputs == :malformed
-            Corvid::ConceptMapTranslation.translate(code: nil, system: nil)
-          else
-            Corvid::ConceptMapTranslation.translate(**inputs)
+          case refusal
+          when :unsupported_parameter then unsupported_refusal
+          when :missing_input then missing_input_refusal
+          else Corvid::ConceptMapTranslation.translate(**extracted_inputs)
           end
+        end
+
+        def http_status(outcome)
+          REFUSAL_OUTCOMES.include?(outcome.outcome) ? :bad_request : :ok
+        end
+
+        # The only place a request is classified as a refusal. Names
+        # and the malformed flag are gathered first; this method
+        # decides which fixed response, if any, they produce.
+        def refusal
+          return @refusal if defined?(@refusal)
+
+          names, malformed = submitted_parameters
+          @refusal = if names.any? { |name| !INPUT_KEYS.key?(name) }
+            :unsupported_parameter
+          elsif malformed || names.uniq.size != names.size
+            :missing_input
+          end
+        end
+
+        def submitted_parameters
+          request.post? ? post_parameters : [ query_names, false ]
+        end
+
+        def post_parameters
+          return [ [], true ] if query_names.any?
+
+          entries = parameter_entries
+          return [ [], entries == :malformed ] if entries.nil? || entries == :malformed
+
+          [ entry_names(entries), entries.any? { |entry| !entry_acceptable?(entry) } ]
+        end
+
+        def query_names
+          parsed_query.flat_map { |name, value| Array.new(value_count(value), name) }
+        end
+
+        def value_count(value)
+          value.is_a?(Array) ? value.size : 1
+        end
+
+        def parsed_query
+          Rack::Utils.parse_query(request.query_string)
+        end
+
+        def parameter_entries
+          body = request.request_parameters
+          return :malformed unless body.is_a?(Hash) && body["resourceType"] == "Parameters"
+
+          entries = body["parameter"]
+          return nil if entries.nil?
+          return :malformed unless entries.is_a?(Array)
+
+          entries
+        end
+
+        def entry_names(entries)
+          entries.filter_map { |entry| parameter_name(entry) }
+        end
+
+        def parameter_name(entry)
+          return unless entry.is_a?(Hash)
+
+          name = entry["name"]
+          name if name.instance_of?(::String)
+        end
+
+        def entry_acceptable?(entry)
+          name = parameter_name(entry)
+          return false if name.nil?
+          return true unless INPUT_KEYS.key?(name)
+
+          read_value(entry, INPUT_KEYS[name]) != :malformed
+        end
+
+        def unsupported_refusal
+          Refusal.new(
+            result: false,
+            outcome: :unsupported_parameter,
+            message: UNSUPPORTED_PARAMETER_MESSAGE,
+            matches: []
+          )
+        end
+
+        def missing_input_refusal
+          Corvid::ConceptMapTranslation.translate(code: nil, system: nil)
         end
 
         def extracted_inputs
@@ -53,39 +153,32 @@ module Corvid
         end
 
         def query_inputs
+          parsed = parsed_query
           {
-            code: params[:code],
-            system: params[:system],
-            target_system: query_optional(:targetsystem),
-            url: query_optional(:url),
-            reverse: query_reverse
+            code: parsed["code"],
+            system: parsed["system"],
+            target_system: parsed["targetsystem"],
+            url: parsed["url"],
+            reverse: query_reverse(parsed)
           }
-        end
-
-        def query_optional(key)
-          params.key?(key) ? params[key] : nil
         end
 
         # Only the strings "true" and "false". Anything else is passed
         # through so the translator reports missing input instead of
         # guessing a direction.
-        def query_reverse
-          return false unless params.key?(:reverse)
+        def query_reverse(parsed)
+          return false unless parsed.key?("reverse")
 
-          case params[:reverse]
+          case parsed["reverse"]
           when "true" then true
           when "false" then false
-          else params[:reverse]
+          else parsed["reverse"]
           end
         end
 
         def body_inputs
-          body = params.to_unsafe_h
-          return :malformed unless body["resourceType"] == "Parameters"
-
-          entries = body["parameter"]
+          entries = parameter_entries
           return empty_inputs if entries.nil?
-          return :malformed unless entries.is_a?(Array)
 
           read_entries(entries)
         end
@@ -97,13 +190,8 @@ module Corvid
         def read_entries(entries)
           inputs = empty_inputs
           entries.each do |entry|
-            return :malformed unless entry.is_a?(Hash)
-            next if INPUT_KEYS[entry["name"]].nil?
-
-            value = read_value(entry, INPUT_KEYS[entry["name"]])
-            return :malformed if value == :malformed
-
-            inputs[INPUT_KEYS[entry["name"]]] = value
+            key = INPUT_KEYS[entry["name"]]
+            inputs[key] = read_value(entry, key)
           end
           inputs
         end
@@ -161,12 +249,15 @@ module Corvid
         def match_parameter(match)
           {
             name: "match",
-            part: [
-              { name: "equivalence", valueCode: match.equivalence },
-              { name: "concept", valueCoding: coding_for(match) },
-              { name: "source", valueUri: match.source }
-            ]
+            part: match_parts(match)
           }
+        end
+
+        def match_parts(match)
+          parts = [ { name: "equivalence", valueCode: match.equivalence } ]
+          parts << { name: "concept", valueCoding: coding_for(match) } unless match.code.nil?
+          parts << { name: "source", valueUri: match.source }
+          parts
         end
 
         def coding_for(match)

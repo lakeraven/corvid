@@ -4,27 +4,32 @@ module Corvid
   # ConceptMap/$translate for the current tenant.
   #
   # Only maps with status "active" are consulted. Comparison is exact:
-  # codes and systems are not stripped, case-folded, or coerced.
-  # Queries go through Corvid::ConceptMap and Corvid::ConceptMapElement,
-  # so the tenant default scope applies and a missing tenant raises
-  # MissingTenantContextError.
+  # codes and systems are not stripped, case-folded, or coerced. A
+  # string that contains a NUL byte is missing input and is not
+  # queried. Queries go through Corvid::ConceptMap and
+  # Corvid::ConceptMapElement, so the tenant default scope applies and
+  # a missing tenant raises MissingTenantContextError.
   #
-  # No element for a code is outcome :no_mapping: no mapping was
-  # recorded, never an equivalent match. An element with equivalence
-  # unmatched or disjoint is returned, and if every match is one of
-  # those the outcome is :unmatched. One other equivalence makes the
-  # outcome :mapped.
+  # Known means at least one active map passes every supplied filter:
+  # the code system in the requested direction, plus url and target
+  # system when those were given. If none does, the outcome is
+  # :unknown_system (the map could not be determined). No element for
+  # a code on the maps that passed is outcome :no_mapping: no mapping
+  # was recorded, never an equivalent match. An element with
+  # equivalence unmatched or disjoint is returned, and if every match
+  # is one of those the outcome is :unmatched. One other equivalence
+  # makes the outcome :mapped.
   #
   # target_system and url nil mean the filter is not applied. A
-  # non-string or blank value is :missing_input and is not ignored.
-  # reverse must be exactly true or false. Each outcome has one fixed
-  # message. The message never includes the caller's code, system, or
-  # other input.
+  # non-string, blank, or NUL-containing value is :missing_input and
+  # is not ignored. reverse must be exactly true or false. Each
+  # outcome has one fixed message. The message never includes the
+  # caller's code, system, or other input.
   class ConceptMapTranslation
     MESSAGES = {
       mapped: "A mapping was found.",
       missing_input: "The translation request is missing required input.",
-      unknown_system: "No active concept map includes the code system.",
+      unknown_system: "No active concept map matches the code system and filters.",
       no_mapping: "No mapping is recorded for the code.",
       unmatched: "The code is recorded as unmatched."
     }.freeze
@@ -75,7 +80,7 @@ module Corvid
     end
 
     def present_string?(value)
-      value.instance_of?(::String) && !value.strip.empty?
+      value.instance_of?(::String) && !value.include?("\u0000") && !value.strip.empty?
     end
 
     def boolean_reverse?
@@ -87,7 +92,7 @@ module Corvid
     end
 
     def system_known?
-      active_for_system.exists?
+      filtered_maps.exists?
     end
 
     def active_for_system
@@ -114,8 +119,10 @@ module Corvid
 
     def matched_elements
       elements = Corvid::ConceptMapElement.where(concept_map_id: filtered_maps.select(:id))
+      # Unmatched rows store a null target code, so a reverse lookup by
+      # a present target code cannot return them.
       elements = if @reverse
-        elements.where(target_code: @code).where.not(equivalence: "unmatched")
+        elements.where(target_code: @code)
       else
         elements.where(source_code: @code)
       end

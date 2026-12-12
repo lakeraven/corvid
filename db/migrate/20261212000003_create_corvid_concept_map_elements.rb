@@ -10,7 +10,8 @@
 # No row for a source code means no mapping was recorded. It is never
 # a determination that the code is equivalent to anything. source_code,
 # and target_code when present, are stored exactly: blank and padded
-# values are rejected, not trimmed.
+# values, including leading or trailing tabs, newlines, and carriage
+# returns, are rejected, not trimmed.
 #
 # This migration loads no code systems and no mappings.
 class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
@@ -65,7 +66,7 @@ class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
       TARGET_CODE_NULLITY,
       name: "corvid_concept_map_elements_target_code_nullity_check"
     add_check_constraint :corvid_concept_map_elements,
-      "target_code IS NULL OR (target_code = btrim(target_code) AND btrim(target_code) <> '')",
+      nullable_exact_text("target_code"),
       name: "corvid_concept_map_elements_target_code_exact_check"
   end
 
@@ -74,7 +75,15 @@ class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
     "#{column} IN (#{quoted})"
   end
 
+  # Non-blank, with no leading or trailing whitespace. Padding is
+  # rejected, not stripped. [[:space:]] covers the characters Ruby
+  # String#strip removes that PostgreSQL can store, including tab,
+  # newline, and carriage return.
   def exact_text(column)
-    "#{column} = btrim(#{column}) AND btrim(#{column}) <> ''"
+    "#{column} !~ '^[[:space:]]|[[:space:]]$' AND #{column} <> ''"
+  end
+
+  def nullable_exact_text(column)
+    "#{column} IS NULL OR (#{exact_text(column)})"
   end
 end

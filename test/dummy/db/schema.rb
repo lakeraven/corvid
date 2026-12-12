@@ -268,7 +268,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
   end
 
-
   create_table "corvid_concept_map_elements", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.bigint "concept_map_id", null: false
@@ -284,8 +283,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.index ["tenant_identifier", "target_code"], name: "idx_corvid_concept_map_elements_tenant_target"
     t.check_constraint "(equivalence::text = 'unmatched'::text) = (target_code IS NULL)", name: "corvid_concept_map_elements_target_code_nullity_check"
     t.check_constraint "equivalence::text = ANY (ARRAY['relatedto'::character varying, 'equivalent'::character varying, 'equal'::character varying, 'wider'::character varying, 'subsumes'::character varying, 'narrower'::character varying, 'specializes'::character varying, 'inexact'::character varying, 'unmatched'::character varying, 'disjoint'::character varying]::text[])", name: "corvid_concept_map_elements_equivalence_check"
-    t.check_constraint "source_code::text = btrim(source_code::text) AND btrim(source_code::text) <> ''::text", name: "corvid_concept_map_elements_source_code_exact_check"
-    t.check_constraint "target_code IS NULL OR target_code::text = btrim(target_code::text) AND btrim(target_code::text) <> ''::text", name: "corvid_concept_map_elements_target_code_exact_check"
+    t.check_constraint "source_code::text !~ '^[[:space:]]|[[:space:]]$'::text AND source_code::text <> ''::text", name: "corvid_concept_map_elements_source_code_exact_check"
+    t.check_constraint "target_code IS NULL OR target_code::text !~ '^[[:space:]]|[[:space:]]$'::text AND target_code::text <> ''::text", name: "corvid_concept_map_elements_target_code_exact_check"
   end
 
   create_table "corvid_concept_maps", force: :cascade do |t|
@@ -301,11 +300,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.index ["tenant_identifier", "source_system", "status"], name: "idx_corvid_concept_maps_tenant_source_status"
     t.index ["tenant_identifier", "target_system", "status"], name: "idx_corvid_concept_maps_tenant_target_status"
     t.index ["tenant_identifier", "url", "version"], name: "idx_corvid_concept_maps_tenant_url_version", unique: true, nulls_not_distinct: true
+    t.check_constraint "source_system::text !~ '^[[:space:]]|[[:space:]]$'::text AND source_system::text <> ''::text", name: "corvid_concept_maps_source_system_exact_check"
     t.check_constraint "source_system::text <> target_system::text", name: "corvid_concept_maps_systems_differ_check"
-    t.check_constraint "source_system::text = btrim(source_system::text) AND btrim(source_system::text) <> ''::text", name: "corvid_concept_maps_source_system_exact_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'active'::character varying, 'retired'::character varying, 'unknown'::character varying]::text[])", name: "corvid_concept_maps_status_check"
-    t.check_constraint "target_system::text = btrim(target_system::text) AND btrim(target_system::text) <> ''::text", name: "corvid_concept_maps_target_system_exact_check"
-    t.check_constraint "url::text = btrim(url::text) AND btrim(url::text) <> ''::text", name: "corvid_concept_maps_url_exact_check"
+    t.check_constraint "target_system::text !~ '^[[:space:]]|[[:space:]]$'::text AND target_system::text <> ''::text", name: "corvid_concept_maps_target_system_exact_check"
+    t.check_constraint "url::text !~ '^[[:space:]]|[[:space:]]$'::text AND url::text <> ''::text", name: "corvid_concept_maps_url_exact_check"
+    t.check_constraint "version IS NULL OR version::text !~ '^[[:space:]]|[[:space:]]$'::text AND version::text <> ''::text", name: "corvid_concept_maps_version_exact_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|

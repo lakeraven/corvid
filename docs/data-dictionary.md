@@ -319,7 +319,7 @@ A tenant-scoped FHIR ConceptMap from one code system to a different code system.
 | tenant_identifier | character varying | no |  | identifier | Tenant the map belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | url | character varying | no |  | value | Canonical URL of the concept map. Stored exactly; blank and padded values are refused. |
-| version | character varying | yes |  | value | Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused. |
+| version | character varying | yes |  | value | Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused. A recorded version is stored exactly; blank and padded values are refused. |
 
 ## corvid_determinations
 

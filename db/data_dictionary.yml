@@ -321,7 +321,7 @@ corvid_concept_maps:
     id: Primary key.
     tenant_identifier: Tenant the map belongs to.
     url: Canonical URL of the concept map. Stored exactly; blank and padded values are refused.
-    version: Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused.
+    version: Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused. A recorded version is stored exactly; blank and padded values are refused.
     name:
       description: Optional display name of the concept map. Null when none was recorded.
       adr_0003_exception: Optional label for the map. The row has no patient key and this slice loads no real maps, but the column is unconstrained text, so the schema does not show it is free of patient-identifying text.

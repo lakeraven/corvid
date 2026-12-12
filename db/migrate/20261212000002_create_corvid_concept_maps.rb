@@ -4,13 +4,16 @@
 #
 # url is the map's canonical URL. version nil means the map is
 # unversioned; two unversioned rows with the same tenant and url are
-# the same map and are refused. name nil means no name was recorded.
+# the same map and are refused. A version, when present, is stored
+# exactly: blank and padded values are rejected, not trimmed. name
+# nil means no name was recorded.
 #
 # status is a FHIR publication-status code. Only "active" maps are
 # consulted by ConceptMap/$translate. source_system and target_system
 # are canonical code-system URIs and must differ. Each of url,
-# source_system, and target_system is stored exactly: blank and
-# padded values are rejected, not trimmed.
+# version, source_system, and target_system is stored exactly: blank
+# and padded values, including leading or trailing tabs, newlines,
+# and carriage returns, are rejected, not trimmed.
 #
 # No row in corvid_concept_map_elements for a code means no mapping
 # was recorded. It is never a determination that two codes are
@@ -61,6 +64,9 @@ class CreateCorvidConceptMaps < ActiveRecord::Migration[8.1]
         name: "corvid_concept_maps_#{column}_exact_check"
     end
     add_check_constraint :corvid_concept_maps,
+      nullable_exact_text("version"),
+      name: "corvid_concept_maps_version_exact_check"
+    add_check_constraint :corvid_concept_maps,
       "source_system <> target_system",
       name: "corvid_concept_maps_systems_differ_check"
   end
@@ -70,9 +76,15 @@ class CreateCorvidConceptMaps < ActiveRecord::Migration[8.1]
     "#{column} IN (#{quoted})"
   end
 
-  # Non-blank and already equal to its own trim. Padding is rejected,
-  # not stripped. btrim's default character set is the space character.
+  # Non-blank, with no leading or trailing whitespace. Padding is
+  # rejected, not stripped. [[:space:]] covers the characters Ruby
+  # String#strip removes that PostgreSQL can store, including tab,
+  # newline, and carriage return. btrim's default set is only space.
   def exact_text(column)
-    "#{column} = btrim(#{column}) AND btrim(#{column}) <> ''"
+    "#{column} !~ '^[[:space:]]|[[:space:]]$' AND #{column} <> ''"
+  end
+
+  def nullable_exact_text(column)
+    "#{column} IS NULL OR (#{exact_text(column)})"
   end
 end
