@@ -33,7 +33,8 @@ When("all required milestones are completed") do
 end
 
 When("I try to close the case") do
-  @case.update!(lifecycle_status: "closed", status: "closed", closed_at: Time.current)
+  @case.close!
+  @case.update!(status: "closed")
 end
 
 When("I request the audit timeline") do
