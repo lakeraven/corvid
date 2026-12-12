@@ -46,6 +46,13 @@ class CreateCorvidConceptMaps < ActiveRecord::Migration[8.1]
               unique: true,
               nulls_not_distinct: true,
               name: "idx_corvid_concept_maps_tenant_url_version"
+    # Target of the composite foreign key on
+    # corvid_concept_map_elements, so an element can only reference a
+    # map of its own tenant.
+    add_index :corvid_concept_maps,
+              [ :id, :tenant_identifier ],
+              unique: true,
+              name: "idx_corvid_concept_maps_id_tenant"
     add_index :corvid_concept_maps,
               [ :tenant_identifier, :source_system, :status ],
               name: "idx_corvid_concept_maps_tenant_source_status"

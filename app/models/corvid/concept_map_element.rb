@@ -14,10 +14,24 @@ module Corvid
   # must be Strings equal to their own strip. A number, a symbol, or a
   # padded value is refused, not coerced and not stored trimmed. The
   # element's tenant is the map's tenant.
+  #
+  # Writes are fail closed on tenant, with the same guards as
+  # ConceptMap (Corvid::ConceptMap::TenantWrites): no context, or an
+  # assigned or stored tenant other than the current context, raises
+  # Corvid::ConceptMap::TenantWriteError (MissingTenantContextError for
+  # no context) before any write. The database enforces the rest: a
+  # composite foreign key on (concept_map_id, tenant_identifier) rejects
+  # an element whose tenant differs from its map's tenant, so an element
+  # of the current tenant can never point at another tenant's map.
   class ConceptMapElement < ::ActiveRecord::Base
     self.table_name = "corvid_concept_map_elements"
 
     include TenantScoped
+    include Corvid::ConceptMap::TenantWrites
+
+    # update_all may never assign these. An element is not moved to
+    # another tenant or another map in bulk.
+    TENANT_LOCKED_COLUMNS = %w[tenant_identifier concept_map_id].freeze
 
     # FHIR R4 ConceptMapEquivalence, in the order the terminology tests pin.
     # Same set as corvid_concept_map_elements_equivalence_check.
@@ -35,7 +49,49 @@ module Corvid
     validate :target_code_rules
     validate :tenant_matches_concept_map
 
+    # Every row's map must be a map of the current tenant, locked FOR
+    # SHARE so its tenant cannot change before the insert. A row that
+    # names another tenant is then sent unscoped, so the scope cannot
+    # replace that tenant with the current one, and the composite
+    # foreign key rejects it: its map is the current tenant's. If the
+    # statement still returns (ON CONFLICT DO NOTHING skipped the row),
+    # it is refused here and the savepoint discards anything written.
+    def self.guard_bulk_insert(relation, attributes, options, upsert:)
+      tenant = Corvid::ConceptMap::TenantWrites.current_tenant!(self)
+      rows = Corvid::ConceptMap::TenantWrites.rows(attributes)
+      refuse_upsert_primary_key!(rows) if upsert
+      refuse_scope_tenant!(relation, tenant)
+
+      transaction(requires_new: true) do
+        refuse_foreign_maps!(rows, relation)
+        next yield if rows.none? { |row| Corvid::ConceptMap::TenantWrites.foreign_tenant_row?(row, tenant) }
+
+        ::ActiveRecord::InsertAll.execute(unscoped, attributes, **options)
+        raise Corvid::ConceptMap::TenantWriteError,
+          "bulk write row tenant_identifier does not match the current tenant"
+      end
+    end
+
+    def self.refuse_foreign_maps!(rows, relation)
+      scoped_map_id = relation.scope_for_create["concept_map_id"]
+      map_ids = rows.map { |row| row.fetch("concept_map_id", scoped_map_id) }.uniq
+      known = Corvid::ConceptMap.where(id: map_ids).lock("FOR SHARE").pluck(:id)
+      return if (map_ids - known).empty?
+
+      raise Corvid::ConceptMap::TenantWriteError, "concept_map_id is not a concept map of the current tenant"
+    end
+    private_class_method :refuse_foreign_maps!
+
     private
+
+    # A new concept_map_id must name a map of the current tenant. The
+    # composite foreign key would also reject it.
+    def refuse_column_writes!(changes)
+      return unless changes.key?("concept_map_id")
+      return if Corvid::ConceptMap.where(id: changes["concept_map_id"]).exists?
+
+      raise Corvid::ConceptMap::TenantWriteError, "concept_map_id is not a concept map of the current tenant"
+    end
 
     def source_code_exact
       refuse_unless_exact_string(:source_code)

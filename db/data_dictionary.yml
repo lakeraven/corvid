@@ -298,8 +298,8 @@ corvid_concept_map_elements:
   description: One source code on a concept map and the target it records. No row for a code means no mapping was recorded, never that the code is equivalent to another.
   columns:
     id: Primary key.
-    tenant_identifier: Tenant the element belongs to. It must match the parent concept map.
-    concept_map_id: The concept map this element belongs to.
+    tenant_identifier: Tenant the element belongs to. It must match the parent concept map; the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier) enforces it.
+    concept_map_id: The concept map this element belongs to, through the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier).
     source_code:
       description: Code in the map's source system. Stored exactly; blank and padded values are refused.
       code: true

@@ -14,14 +14,17 @@ module Corvid
       # valueCode or valueString, system, targetsystem, and url are
       # valueUri, and reverse is valueBoolean.
       #
-      # Duplicates, a second channel, a body that is not Parameters,
-      # and a known parameter whose value is the wrong JSON type are
-      # missing input: the translator's fixed message. An unsupported
-      # parameter name is a separate fixed message that does not
-      # include the name or the value. Both are HTTP 400 with a
-      # Parameters body (result false, no matches). :missing_input from
-      # the translator is HTTP 400. Every other outcome, including an
-      # unknown system and no mapping, is HTTP 200.
+      # Duplicates, a second channel, a body that is not Parameters, a
+      # known parameter whose value is the wrong JSON type, and on GET
+      # a supported parameter given as a bare key with no "=" (such as
+      # "&url" or "&targetsystem", which the query parser yields as
+      # nil) are missing input: the translator's fixed message. A bare
+      # key is never read as an absent filter. An unsupported parameter
+      # name is a separate fixed message that does not include the name
+      # or the value. Both are HTTP 400 with a Parameters body (result
+      # false, no matches). :missing_input from the translator is HTTP
+      # 400. Every other outcome, including an unknown system and no
+      # mapping, is HTTP 200.
       #
       # result is the first parameter. message is included only when
       # result is false. A match whose code is nil omits concept and
@@ -68,16 +71,27 @@ module Corvid
 
         # The only place a request is classified as a refusal. Names
         # and the malformed flag are gathered first; this method
-        # decides which fixed response, if any, they produce.
+        # decides which fixed response, if any, they produce. On GET a
+        # supported name whose parsed value is nil is a bare key, and
+        # that is missing input.
         def refusal
           return @refusal if defined?(@refusal)
 
           names, malformed = submitted_parameters
           @refusal = if names.any? { |name| !INPUT_KEYS.key?(name) }
             :unsupported_parameter
-          elsif malformed || names.uniq.size != names.size
+          elsif malformed || names.uniq.size != names.size || bare_query_key?
             :missing_input
           end
+        end
+
+        # Rack::Utils.parse_query yields nil for a bare key ("url") and
+        # "" for an empty value ("url="). Only nil is a bare key here;
+        # an empty value is left for the translator to refuse.
+        def bare_query_key?
+          return false if request.post?
+
+          parsed_query.any? { |name, value| INPUT_KEYS.key?(name) && value.nil? }
         end
 
         def submitted_parameters

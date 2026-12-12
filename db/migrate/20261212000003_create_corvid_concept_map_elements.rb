@@ -13,6 +13,12 @@
 # values, including leading or trailing tabs, newlines, and carriage
 # returns, are rejected, not trimmed.
 #
+# An element's tenant is its map's tenant. The foreign key is composite,
+# (concept_map_id, tenant_identifier) to corvid_concept_maps (id,
+# tenant_identifier), so the database rejects an element whose tenant
+# differs from its map's tenant, and a map's tenant cannot change while
+# it has elements.
+#
 # This migration loads no code systems and no mappings.
 class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
   # FHIR R4 ConceptMapEquivalence, in the order the terminology tests pin.
@@ -25,7 +31,7 @@ class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
   def change
     create_table :corvid_concept_map_elements do |t|
       t.string :tenant_identifier, null: false
-      t.references :concept_map, null: false, foreign_key: { to_table: :corvid_concept_maps }, index: false
+      t.references :concept_map, null: false, foreign_key: false, index: false
       t.string :source_code, null: false
       t.string :source_display
       t.string :target_code
@@ -38,6 +44,10 @@ class CreateCorvidConceptMapElements < ActiveRecord::Migration[8.1]
 
     add_element_indexes
     add_element_checks
+    add_foreign_key :corvid_concept_map_elements, :corvid_concept_maps,
+                    column: [ :concept_map_id, :tenant_identifier ],
+                    primary_key: [ :id, :tenant_identifier ],
+                    name: "fk_corvid_concept_map_elements_map_tenant"
   end
 
   private

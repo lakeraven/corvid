@@ -297,6 +297,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.string "target_system", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index ["id", "tenant_identifier"], name: "idx_corvid_concept_maps_id_tenant", unique: true
     t.index ["tenant_identifier", "source_system", "status"], name: "idx_corvid_concept_maps_tenant_source_status"
     t.index ["tenant_identifier", "target_system", "status"], name: "idx_corvid_concept_maps_tenant_target_status"
     t.index ["tenant_identifier", "url", "version"], name: "idx_corvid_concept_maps_tenant_url_version", unique: true, nulls_not_distinct: true
@@ -829,7 +830,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
   add_foreign_key "corvid_cases", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
-  add_foreign_key "corvid_concept_map_elements", "corvid_concept_maps", column: "concept_map_id"
+  add_foreign_key "corvid_concept_map_elements", "corvid_concept_maps", column: ["concept_map_id", "tenant_identifier"], primary_key: ["id", "tenant_identifier"], name: "fk_corvid_concept_map_elements_map_tenant"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"

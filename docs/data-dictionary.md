@@ -294,14 +294,14 @@ One source code on a concept map and the target it records. No row for a code me
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | comment | text | yes |  | value | Optional note on the element. Null when nothing was recorded. It does not change the equivalence. |
-| concept_map_id | bigint | no | corvid_concept_maps.id | identifier | The concept map this element belongs to. |
+| concept_map_id | bigint | no |  | identifier | The concept map this element belongs to, through the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier). |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | equivalence | character varying | no |  | code | FHIR R4 ConceptMapEquivalence (relatedto, equivalent, equal, wider, subsumes, narrower, specializes, inexact, unmatched, disjoint). |
 | source_code | character varying | no |  | code | Code in the map's source system. Stored exactly; blank and padded values are refused. |
 | source_display | character varying | yes |  | value | Display text for the source code. Null when none was recorded. |
 | target_code | character varying | yes |  | code | Code in the map's target system. Null if and only if equivalence is unmatched, which is an explicit non-match, not an equivalent code. |
 | target_display | character varying | yes |  | value | Display text for the target code. Null when none was recorded. |
-| tenant_identifier | character varying | no |  | identifier | Tenant the element belongs to. It must match the parent concept map. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the element belongs to. It must match the parent concept map; the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier) enforces it. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_concept_maps
