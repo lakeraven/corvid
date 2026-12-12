@@ -442,20 +442,51 @@ module Corvid
       )
     end
 
+    # Raised when an approval reaches a referral already in a terminal status.
+    class ExceptionReviewNotOpen < StandardError; end
+
+    TERMINAL_STATUSES = %w[authorized denied deferred cancelled].freeze
+
+    # The vault token is stored before the lock, so a StoreError leaves
+    # the referral unchanged. with_lock reloads the row, so the terminal
+    # check and the exit use the current status, not a stale instance.
+    # The approval and the exit share one savepoint; a failed exit rolls
+    # both back. A raise leaves the in-memory record stale, so reload it
+    # and re-raise the original.
     def approve_exception_review!(rationale:, approved_by:)
-      update!(
-        exception_approved: true,
-        exception_rationale_token: Corvid.vault_text_gateway.store(
-          case_token: self.case&.id&.to_s || "unknown",
-          kind: :rationale,
-          text: rationale
-        ),
-        exception_reviewed_at: Time.current,
-        exception_reviewed_by_identifier: approved_by
+      raise ArgumentError, "approved_by is required" if approved_by.blank?
+
+      rationale_token = Corvid.vault_text_gateway.store(
+        case_token: self.case&.id&.to_s || "unknown",
+        kind: :rationale,
+        text: rationale
       )
-      if exception_review?
-        Corvid::ReferralWorkflow.new(self).fire!(:complete_exception_review)
+      begin
+        with_lock(requires_new: true) do
+          if TERMINAL_STATUSES.include?(status)
+            raise ExceptionReviewNotOpen, "referral is #{status}; exception review is closed"
+          end
+
+          update!(
+            exception_approved: true,
+            exception_rationale_token: rationale_token,
+            exception_reviewed_at: Time.current,
+            exception_reviewed_by_identifier: approved_by
+          )
+          if exception_review? &&
+             !Corvid::ReferralWorkflow.new(self).fire!(:complete_exception_review)
+            raise ActiveRecord::RecordNotSaved.new("complete_exception_review could not be saved", self)
+          end
+        end
+      rescue StandardError => error
+        begin
+          reload
+        rescue ActiveRecord::ActiveRecordError
+          # Ignore a reload failure; the database is already rolled back.
+        end
+        raise error
       end
+      true
     end
 
     # Both vault tokens are resolved before any database write, so a
