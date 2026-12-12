@@ -11,6 +11,8 @@ require_relative "rcm/fixture_clearinghouse_client"
 require_relative "rcm/scrub_ruleset"
 require_relative "rcm/scrub_checks"
 require_relative "rcm/scrubber"
+require_relative "rcm/aaa_retry_policy"
+require_relative "rcm/payer_circuit_breaker"
 
 module Corvid
   # Revenue cycle management.
@@ -27,13 +29,15 @@ module Corvid
   #   Edi835Reader                              — X12 835 -> ClaimResponse shapes
   #   AdjustmentReasonCodes                     — CARC/RARC mapping as data
   #   RemittanceClassifier                      — routing, with unmapped -> human
+  #   AaaRetryPolicy                            — 271 AAA retry, by class
+  #   PayerCircuitBreaker                       — per-payer cooldown, one probe
   #
   # What is deliberately NOT here (wave 2 and later, per the marker issue):
   #   - persistence of any kind (tables, models, the claim event log with #507)
   #   - work queues as durable objects rather than routing destinations
   #   - collections-fee accrual and invoicing
   #   - live clearinghouse transport
-  #   - eligibility 270/271 and carve-out routing
+  #   - eligibility 270/271 adapter and carve-out routing
   #
   # Two distinctions the whole module is built around, kept in separate files
   # so they cannot blur:
