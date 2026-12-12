@@ -286,6 +286,41 @@ A PRC committee review of a referral, with its decision and amounts; rationale a
 | tenant_identifier | character varying | no |  | identifier | Tenant the review belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_concept_map_elements
+
+One source code on a concept map and the target it records. No row for a code means no mapping was recorded, never that the code is equivalent to another.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| comment | text | yes |  | value | Optional note on the element. Null when nothing was recorded. It does not change the equivalence. |
+| concept_map_id | bigint | no | corvid_concept_maps.id | identifier | The concept map this element belongs to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| equivalence | character varying | no |  | code | FHIR R4 ConceptMapEquivalence (relatedto, equivalent, equal, wider, subsumes, narrower, specializes, inexact, unmatched, disjoint). |
+| source_code | character varying | no |  | code | Code in the map's source system. Stored exactly; blank and padded values are refused. |
+| source_display | character varying | yes |  | value | Display text for the source code. Null when none was recorded. |
+| target_code | character varying | yes |  | code | Code in the map's target system. Null if and only if equivalence is unmatched, which is an explicit non-match, not an equivalent code. |
+| target_display | character varying | yes |  | value | Display text for the target code. Null when none was recorded. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the element belongs to. It must match the parent concept map. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_concept_maps
+
+A tenant-scoped FHIR ConceptMap from one code system to a different code system. Only status active is used by ConceptMap/$translate. This slice loads no real code systems or mappings.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| name | character varying | yes |  | value | Optional display name of the concept map. Null when none was recorded. |
+| source_system | character varying | no |  | value | Canonical URI of the source code system. Stored exactly, and it must differ from the target system. |
+| status | character varying | no |  | code | FHIR publication status (draft, active, retired, unknown). Only active maps are used for translation. |
+| target_system | character varying | no |  | value | Canonical URI of the target code system. Stored exactly, and it must differ from the source system. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the map belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| url | character varying | no |  | value | Canonical URL of the concept map. Stored exactly; blank and padded values are refused. |
+| version | character varying | yes |  | value | Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
@@ -825,6 +860,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 Columns that carry a disclosed ADR 0003 exception, with the reason.
 
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+- `corvid_concept_maps.name`: Optional label for the map. The row has no patient key and this slice loads no real maps, but the column is unconstrained text, so the schema does not show it is free of patient-identifying text.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
 - `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.

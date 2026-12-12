@@ -38,6 +38,20 @@ module Corvid
     # second boot or a repeated hook does not append duplicates. Narrow
     # on purpose: the member token and the renewal due date only, the
     # same pair as MedicaidRenewal::FILTERED_ATTRIBUTES.
+    # ConceptMap/$translate accepts and returns application/fhir+json.
+    # Register the type and parse a Parameters body as JSON. A blank
+    # body (a GET that still sends the content type) stays an empty
+    # hash so query parameters are not discarded.
+    initializer "corvid.fhir_json_mime_type" do
+      next if Mime[:fhir_json]
+
+      Mime::Type.register("application/fhir+json", :fhir_json)
+      ActionDispatch::Request.parameter_parsers[:fhir_json] = lambda { |raw_post|
+        decoded = raw_post.blank? ? {} : ActiveSupport::JSON.decode(raw_post)
+        decoded.is_a?(Hash) ? decoded : { _json: decoded }
+      }
+    end
+
     initializer "corvid.medicaid_renewal_filter_attributes", after: "active_record.set_filter_attributes" do
       ActiveSupport.on_load(:active_record) do
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
