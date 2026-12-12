@@ -5,6 +5,11 @@ module Corvid
   # recorded for a person. An open flag has cleared_at nil. The flag does
   # not set exemption status; that stays on MedicaidExemptionRecord, and a
   # missing exemption record stays unknown.
+  #
+  # A new row must carry the current tenant, including under
+  # save(validate: false). A missing tenant, an unset context, or a
+  # different tenant refuses the insert. Relation-level bulk SQL
+  # (insert_all, upsert_all) remains outside that guard.
   class MedicaidStateFlag < ::ActiveRecord::Base
     self.table_name = "corvid_medicaid_state_flags"
 
@@ -15,8 +20,10 @@ module Corvid
 
     validates :flag_type, presence: true, inclusion: { in: FLAG_TYPES }
     validates :person_identifier, :flagged_on, :recorded_by_identifier, presence: true
+    validate :tenant_identifier_matches_current_context, if: :new_record?
 
     before_validation :strip_person_identifier
+    before_create :refuse_cross_tenant_create
 
     scope :open, -> { where(cleared_at: nil) }
 
@@ -24,6 +31,30 @@ module Corvid
     self.filter_attributes += %w[person_identifier source_token]
 
     private
+
+    def tenant_identifier_matches_current_context
+      return if tenant_matches_current_context?
+
+      errors.add(:tenant_identifier, "must equal the current tenant")
+    end
+
+    # save(validate: false) skips validations. The insert still stops when the
+    # tenant is missing, the context is unset, or they differ. Bulk SQL
+    # (insert_all, upsert_all) never runs this callback.
+    def refuse_cross_tenant_create
+      return if tenant_matches_current_context?
+
+      unless errors.added?(:tenant_identifier, "must equal the current tenant")
+        errors.add(:tenant_identifier, "must equal the current tenant")
+      end
+      throw :abort
+    end
+
+    # Nil on either side is not a match.
+    def tenant_matches_current_context?
+      current = Corvid::TenantContext.current_tenant_identifier
+      !tenant_identifier.nil? && !current.nil? && tenant_identifier == current
+    end
 
     # Strings only. Leading and trailing Unicode whitespace is removed, the
     # same set as String#blank? and the person_identifier CHECK. A blank

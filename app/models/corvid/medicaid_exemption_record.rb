@@ -11,6 +11,11 @@ module Corvid
   # update_counters / increment!) are outside the model's guard, as for
   # the repo's other append-only models.
   #
+  # A new row must carry the current tenant, including under
+  # save(validate: false). A missing tenant, an unset context, or a
+  # different tenant refuses the insert. Relation-level bulk SQL
+  # (insert_all, upsert_all) remains outside that guard.
+  #
   # This records that stated status. It is not the 42 CFR 447.51
   # determination (#622). Nothing here infers exemption from race, ethnicity,
   # or self-report. No row yields value "unknown" and reason :no_record.
@@ -72,8 +77,10 @@ module Corvid
                                allow_blank: true
     validate :recorded_at_zoned_time
     validate :recorded_at_in_plausible_range
+    validate :tenant_identifier_matches_current_context, if: :new_record?
 
     before_validation :strip_person_identifier
+    before_create :refuse_cross_tenant_create
 
     # person_identifier and evidence_token are PHI-bearing. Keep them out of
     # inspect, logs that print the record, and exception messages that dump it.
@@ -143,6 +150,30 @@ module Corvid
     end
 
     private
+
+    def tenant_identifier_matches_current_context
+      return if tenant_matches_current_context?
+
+      errors.add(:tenant_identifier, "must equal the current tenant")
+    end
+
+    # save(validate: false) skips validations. The insert still stops when the
+    # tenant is missing, the context is unset, or they differ. Bulk SQL
+    # (insert_all, upsert_all) never runs this callback.
+    def refuse_cross_tenant_create
+      return if tenant_matches_current_context?
+
+      unless errors.added?(:tenant_identifier, "must equal the current tenant")
+        errors.add(:tenant_identifier, "must equal the current tenant")
+      end
+      throw :abort
+    end
+
+    # Nil on either side is not a match.
+    def tenant_matches_current_context?
+      current = Corvid::TenantContext.current_tenant_identifier
+      !tenant_identifier.nil? && !current.nil? && tenant_identifier == current
+    end
 
     # Strings only. Leading and trailing Unicode whitespace is removed, the
     # same set as String#blank? and the person_identifier CHECK. A blank
