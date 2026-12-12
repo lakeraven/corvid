@@ -20,9 +20,12 @@ class CreateCorvidMedicaidExemptionRecordsAndStateFlags < ActiveRecord::Migratio
   # U+2028, U+2029, U+202F, U+205F, U+3000.
   UNICODE_WHITESPACE =
     '\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000'
-  # At least one character outside Unicode whitespace. A token of only spaces,
-  # tabs, NBSP, or other White_Space is not evidence. Interior whitespace stays.
-  EVIDENCE_TOKEN_CHECK = "evidence_token ~ '[^#{UNICODE_WHITESPACE}]'"
+  # At least one ASCII letter or digit. A token of only White_Space, invisible
+  # format characters (U+200B, U+FEFF, U+00AD), or punctuation cites nothing.
+  # An explicit ASCII range does not depend on the server's locale, as
+  # [[:alnum:]] and [[:graph:]] do. Same rule as
+  # Corvid::MedicaidExemptionRecord::EVIDENCE_TOKEN_FORMAT.
+  EVIDENCE_TOKEN_CHECK = "evidence_token ~ '[A-Za-z0-9]'"
   # Stored person tokens neither start nor end with Unicode whitespace, which
   # also makes them non-empty and not whitespace-only. \A and \Z are the
   # start and end of the string, so an interior newline is not an edge. The

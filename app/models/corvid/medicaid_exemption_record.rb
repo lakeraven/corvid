@@ -51,6 +51,12 @@ module Corvid
     # carries no time of day, so midnight in some zone would be a guess.
     TIME_TYPES = [ ::Time, ::ActiveSupport::TimeWithZone, ::DateTime ].freeze
 
+    # An evidence_token cites a vault document, so it holds at least one ASCII
+    # letter or digit. Whitespace, invisible format characters (U+200B,
+    # U+FEFF, U+00AD) and punctuation alone cite nothing. Same rule as the
+    # corvid_medicaid_exemption_records_evidence_token_check constraint.
+    EVIDENCE_TOKEN_FORMAT = /[A-Za-z0-9]/
+
     # value is a STATUSES string. reason is :recorded or :no_record.
     # record is the current row, or nil when none exists.
     Status = Data.define(:value, :reason, :record) do
@@ -62,6 +68,8 @@ module Corvid
     validates :status, presence: true, inclusion: { in: STATUSES }
     validates :basis, presence: true, inclusion: { in: BASES }
     validates :evidence_token, :person_identifier, :recorded_by_identifier, :recorded_at, presence: true
+    validates :evidence_token, format: { with: EVIDENCE_TOKEN_FORMAT, message: "must contain a letter or digit" },
+                               allow_blank: true
     validate :recorded_at_zoned_time
     validate :recorded_at_in_plausible_range
 
