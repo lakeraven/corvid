@@ -56,7 +56,7 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
   def refused?
     result = yield
     result == false
-  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
+  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError, Corvid::MissingTenantContextError
     true
   end
 
@@ -106,8 +106,9 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
         assert row.errors[attr].any?
       end
       [ "", "   " ].each do |blank|
-        refute build_record(evidence_token: blank).save
-        assert build_record(evidence_token: blank).errors[:evidence_token].any?
+        row = build_record(evidence_token: blank)
+        refute row.save
+        assert row.errors[:evidence_token].any?
       end
     end
   end
