@@ -130,6 +130,8 @@ not just recommended:
 *For engineers: this workflow is enforced in `Corvid::PrcReferral` and specified
 end-to-end in
 [`features/prc/prc_referral_workflow.feature`](../features/prc/prc_referral_workflow.feature),
-which runs as an automated test. One declared state, `exception_review` (for
-emergency/late-notification cases), is not yet wired into this path and is
-tracked separately.*
+which runs as an automated test. The `exception_review` state is entered
+explicitly from eligibility review when a late or missing emergency
+notification needs review, and leaves on approval back to eligibility review or
+on denial to denied. Management approval is blocked until an exception that
+needs review is approved.*

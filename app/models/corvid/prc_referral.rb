@@ -91,9 +91,24 @@ module Corvid
                     after: :auto_populate_checklist
       end
 
+      # Management approval is blocked while an exception that needs review
+      # (late or missing emergency notification) has no recorded approval.
       event :request_management_approval do
         transitions from: :eligibility_review, to: :management_approval,
-                    guard: :checklist_items_except_approval_complete?
+                    guards: [ :checklist_items_except_approval_complete?, :exception_review_cleared? ]
+      end
+
+      # Exception review is entered explicitly from eligibility review when a
+      # late or missing emergency notification needs review. It leaves on a
+      # recorded approval back to eligibility review, or on denial to denied.
+      event :begin_exception_review do
+        transitions from: :eligibility_review, to: :exception_review,
+                    guard: :exception_review_pending?
+      end
+
+      event :complete_exception_review do
+        transitions from: :exception_review, to: :eligibility_review,
+                    guard: :exception_approved_recorded?
       end
 
       event :approve_management do
@@ -401,6 +416,20 @@ module Corvid
       hours_since_notification > notification_grace_period
     end
 
+    # Only an explicit true is an approval; nil (not reviewed) and false
+    # (denied) are not.
+    def exception_approved_recorded?
+      exception_approved == true
+    end
+
+    def exception_review_pending?
+      requires_exception_review? && !exception_approved_recorded?
+    end
+
+    def exception_review_cleared?
+      !exception_review_pending?
+    end
+
     def document_late_notification!(reason:, documented_by:)
       update!(
         late_notification_reason_token: Corvid.vault_text_gateway.store(
@@ -424,6 +453,9 @@ module Corvid
         exception_reviewed_at: Time.current,
         exception_reviewed_by_identifier: approved_by
       )
+      if exception_review?
+        Corvid::ReferralWorkflow.new(self).fire!(:complete_exception_review)
+      end
     end
 
     # Both vault tokens are resolved before any database write, so a
