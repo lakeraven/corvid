@@ -9,19 +9,25 @@ module Corvid
   # including update_attribute and save(validate: false). The only change
   # it allows is expires_on (and updated_at) from nil to a calendar date.
   # Inside the save transaction it re-reads expires_on under a row lock
-  # and aborts when the stored value is already a date, so a stale handle
-  # cannot close the row twice.
+  # scoped to the stored tenant. That tenant must be the current tenant,
+  # and the only passing update is a first close, so a stale handle
+  # cannot close the row twice and another tenant cannot write the row.
+  # A missing tenant raises. When there are no changes the guard returns
+  # without an error and no UPDATE is issued.
   #
   # Writes that skip that guard raise ActiveRecord::ReadOnlyRecord and
   # leave the row unchanged. Refused on an instance: touch (any
-  # arguments), update_column, and update_columns. Refused on each
-  # relation subclass (scoped, unscoped, and association) and on the
-  # class, which delegates through that relation: update_all,
-  # update_counters, upsert, and upsert_all. increment! and decrement!
-  # write through update_counters, and touch_all writes through
-  # update_all, so those are refused too. toggle! still goes through
-  # save. Creating a row, insert and insert_all of new rows, and
-  # delete_all stay available. Raw SQL is outside this model's reach.
+  # arguments), update_column, update_columns, and delete. The guard
+  # covers this model's relation delegates and its subclasses' relation
+  # delegates (scoped, unscoped, and association). The class delegates
+  # through that relation: update_all, update_counters, upsert, and
+  # upsert_all. increment! and decrement! write through update_counters,
+  # and touch_all writes through update_all, so those are refused too.
+  # toggle! still goes through save. Creating a row, insert, and
+  # insert_all of new rows stay available. Relation and class delete_all
+  # stay available; that is a known open item (test setup uses
+  # unscoped.delete_all). Internal APIs (ActiveRecord::Relation.new(klass),
+  # _update_record) and raw SQL are outside the model's reach.
   #
   # effective_on and expires_on must be a Date or a real ISO calendar date
   # (YYYY-MM-DD). DateTime, Time, integers, and any other value are
@@ -63,9 +69,10 @@ module Corvid
     before_update :reject_forbidden_update
     before_destroy :reject_destroy
 
-    # Relation writes do not run before_update. Prepending on every
-    # relation delegate covers scoped, unscoped, class (via all), and
-    # association callers. insert_all and delete_all are left in place.
+    # Relation writes do not run before_update. The installer prepends
+    # on this model's relation delegates and, from inherited, on each
+    # subclass's (scoped, unscoped, class via all, and association).
+    # insert_all stays available. delete_all is a known open item.
     module RelationBypassGuard
       def self.refuse!
         raise ::ActiveRecord::ReadOnlyRecord, BYPASS_WRITE_MESSAGE
@@ -89,14 +96,23 @@ module Corvid
     end
     private_constant :RelationBypassGuard
 
-    [
-      ::ActiveRecord::Relation,
-      ::ActiveRecord::AssociationRelation,
-      ::ActiveRecord::Associations::CollectionProxy,
-      ::ActiveRecord::DisableJoinsAssociationRelation
-    ].each do |relation_class|
-      relation_delegate_class(relation_class).prepend(RelationBypassGuard)
+    def self.inherited(subclass)
+      super
+      subclass.send(:install_relation_bypass_guard)
     end
+
+    def self.install_relation_bypass_guard
+      [
+        ::ActiveRecord::Relation,
+        ::ActiveRecord::AssociationRelation,
+        ::ActiveRecord::Associations::CollectionProxy,
+        ::ActiveRecord::DisableJoinsAssociationRelation
+      ].each do |relation_class|
+        relation_delegate_class(relation_class).prepend(RelationBypassGuard)
+      end
+    end
+    private_class_method :install_relation_bypass_guard
+    install_relation_bypass_guard
 
     def touch(...)
       RelationBypassGuard.refuse!
@@ -107,6 +123,10 @@ module Corvid
     end
 
     def update_columns(...)
+      RelationBypassGuard.refuse!
+    end
+
+    def delete(...)
       RelationBypassGuard.refuse!
     end
 
@@ -205,19 +225,45 @@ module Corvid
       self.class.calendar_date(expires_on_before_type_cast)
     end
 
-    # The only update that passes is a first close. The locked re-read
-    # refuses a stale handle that still sees a nil expires_on after
-    # another save already closed the row.
+    # The only update that passes is a first close of the current tenant's
+    # row. The locked re-read is scoped to the stored tenant and refuses a
+    # stale handle that still sees a nil expires_on after another save
+    # already closed the row. No changes is not a write: partial update
+    # issues no UPDATE, and updated_at is not stamped, so the early return
+    # cannot persist a bypass.
     def reject_forbidden_update
-      stored_expires_on = self.class.unscoped.where(id: id).lock.pick(:expires_on)
+      return if changed.empty?
+
+      stored_expires_on = locked_expires_on_for_current_tenant
       return if stored_expires_on.nil? && closing_once?
 
-      if stored_expires_on.nil?
-        errors.add(:base, "cannot be changed")
-      else
+      if stored_expires_on.is_a?(::Date)
         errors.add(:expires_on, "can only be set once")
+      else
+        errors.add(:base, "cannot be changed")
       end
       throw(:abort)
+    end
+
+    # nil when the current tenant's row is still open. A Date when that
+    # row is already closed. false when the stored tenant is not the
+    # current tenant, the locked row is missing, or its tenant differs.
+    # require_tenant! raises when no tenant is set.
+    def locked_expires_on_for_current_tenant
+      current_tenant = Corvid::TenantContext.require_tenant!
+      stored_tenant = tenant_identifier_in_database
+      return false unless stored_tenant == current_tenant
+
+      locked = locked_expires_on_and_tenant(stored_tenant)
+      return false unless locked && locked[1] == current_tenant
+
+      locked[0]
+    end
+
+    def locked_expires_on_and_tenant(stored_tenant)
+      self.class.unscoped.where(id: id, tenant_identifier: stored_tenant).lock.pick(
+        :expires_on, :tenant_identifier
+      )
     end
 
     def closing_once?
