@@ -26,10 +26,11 @@ module Corvid
     validates :member_identifier, :payer_identifier, :response_token, :responded_at, presence: true
     validate :response_token_is_strict
     validate :identifiers_are_strict
-    # The stored tenant must be the tenant on the context. Compared the same
-    # way FmapDetermination refuses a correction outside its own tenant.
-    validate :tenant_identifier_matches_current_context, on: :create
-    validate :responded_at_is_a_time, on: :create
+    # New records, in any validation context. The stored tenant must be the
+    # tenant on the context. Compared the same way FmapDetermination refuses
+    # a correction outside its own tenant.
+    validate :tenant_identifier_matches_current_context, if: :new_record?
+    validate :responded_at_is_a_time, if: :new_record?
     validate :responded_at_not_after_current_time
 
     class << self
@@ -101,10 +102,10 @@ module Corvid
       errors.add(:tenant_identifier, "must equal the current tenant")
     end
 
-    # Create only. The value before cast must already be a Time or
-    # ActiveSupport::TimeWithZone. A loaded row's before-cast value is the
-    # database string, and a persisted row is readonly, so this is not
-    # applied on update.
+    # New records, in any validation context. The value before cast must
+    # already be a Time or ActiveSupport::TimeWithZone. A loaded row's
+    # before-cast value is the database string, and a persisted row is
+    # readonly, so this is not applied on update.
     def responded_at_is_a_time
       return if time_input?(responded_at_before_type_cast)
 
