@@ -4,7 +4,20 @@ require "test_helper"
 
 class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
   DENVER = "America/Denver"
+  HONOLULU = "Pacific/Honolulu"
+  SYDNEY = "Australia/Sydney"
   SYNTHETIC_PAYER_IDS = (1..20).map { |n| format("PAYER-SYN-%03d", n) }.freeze
+  SYNTHETIC_PAYER_IDS_200 = (1..200).map { |n| format("PAYER-SYN-%04d", n) }.freeze
+  SYNTHETIC_PAYER_IDS_2000 = (1..2000).map { |n| format("PAYER-SYN-%04d", n) }.freeze
+  MONTHS_2027 = (1..12).map { |m| Date.new(2027, m, 1) }.freeze
+  NEVER_DAY_ONE_ZONES = [ DENVER, HONOLULU, SYDNEY ].freeze
+  MAXIMAL_VALID_WINDOW_CONFIGS = [
+    { monthly_window_start_hour: 0, monthly_window_hours: 48 },
+    { monthly_window_start_hour: 23, monthly_window_hours: 25, off_peak_stagger_hours: 24 }
+  ].freeze
+  NON_STRING_PAYER_IDS = [
+    false, 0, 1.5, [], {}, [ nil ], :payer_syn_001, Object.new
+  ].freeze
 
   # -- construction -----------------------------------------------------------
 
@@ -23,6 +36,10 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
 
   test "new raises ArgumentError when time_zone is missing" do
     assert_raises(ArgumentError) { Corvid::EligibilityBatchWindow.new }
+  end
+
+  test "new raises ArgumentError when time_zone is nil" do
+    assert_raises(ArgumentError) { Corvid::EligibilityBatchWindow.new(time_zone: nil) }
   end
 
   test "new raises ArgumentError for unknown time_zone" do
@@ -46,6 +63,32 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { batch_window(off_peak_stagger_hours: 6, slot_minutes: 7) }
   end
 
+  test "new rejects monthly window span that would extend past local day 4 midnight" do
+    assert_raises(ArgumentError) { batch_window(monthly_window_start_hour: 18, monthly_window_hours: 31) }
+    assert_raises(ArgumentError) { batch_window(monthly_window_hours: 720) }
+  end
+
+  test "new accepts monthly window span at the configured upper bound" do
+    assert_nothing_raised { batch_window(monthly_window_start_hour: 0, monthly_window_hours: 48) }
+  end
+
+  test "new rejects off_peak_stagger_hours above twenty-four" do
+    assert_raises(ArgumentError) { batch_window(off_peak_stagger_hours: 25) }
+  end
+
+  test "new accepts off_peak_stagger_hours at twenty-four when slot_minutes divides" do
+    assert_nothing_raised { batch_window(off_peak_stagger_hours: 24) }
+  end
+
+  test "new raises ArgumentError for non-integer timing configuration" do
+    assert_raises(ArgumentError) { batch_window(monthly_window_start_hour: "18") }
+    assert_raises(ArgumentError) { batch_window(monthly_window_start_hour: 18.0) }
+    assert_raises(ArgumentError) { batch_window(monthly_window_start_hour: true) }
+    assert_raises(ArgumentError) { batch_window(monthly_window_hours: 30.0) }
+    assert_raises(ArgumentError) { batch_window(slot_minutes: "30") }
+    assert_raises(ArgumentError) { batch_window(off_peak_stagger_hours: 6.0) }
+  end
+
   # -- peak_day? --------------------------------------------------------------
 
   test "peak_day? is true exactly on local day 1 of the month" do
@@ -56,6 +99,15 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     assert window.peak_day?(zone.local(2027, 3, 1, 23, 59))
     refute window.peak_day?(zone.local(2027, 1, 2, 0, 0))
     refute window.peak_day?(zone.local(2026, 12, 31, 23, 59))
+  end
+
+  test "peak_day? raises ArgumentError unless given a Time or TimeWithZone" do
+    window = batch_window
+
+    assert_raises(ArgumentError) { window.peak_day?(nil) }
+    assert_raises(ArgumentError) { window.peak_day?("2027-06-01") }
+    assert_raises(ArgumentError) { window.peak_day?(Date.new(2027, 6, 1)) }
+    assert_raises(ArgumentError) { window.peak_day?(5) }
   end
 
   # -- monthly_reverification_at --------------------------------------------
@@ -71,6 +123,20 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     end
   end
 
+  test "monthly_reverification_at never lands on day 1 across 2027 months zones and valid window configs" do
+    NEVER_DAY_ONE_ZONES.product(MONTHS_2027).each do |zone_name, month|
+      [ {}, *MAXIMAL_VALID_WINDOW_CONFIGS ].each do |config|
+        window = Corvid::EligibilityBatchWindow.new(time_zone: zone_name, **config)
+
+        SYNTHETIC_PAYER_IDS_200.each do |payer_id|
+          at = window.monthly_reverification_at(month: month, payer_id: payer_id)
+
+          refute_equal 1, at.day, "day 1 for #{zone_name} #{month} #{payer_id} #{config.inspect}"
+        end
+      end
+    end
+  end
+
   test "monthly_reverification_at stays within default window on day 2 18:00 through before day 4 00:00" do
     window = batch_window
     zone = denver_zone
@@ -83,6 +149,53 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
 
       assert_operator at, :>=, window_start
       assert_operator at, :<, window_end
+    end
+  end
+
+  test "monthly_reverification_at stays within local wall-clock window for Sydney October 2027 DST spring-forward" do
+    window = batch_window(time_zone: SYDNEY)
+    zone = ActiveSupport::TimeZone[SYDNEY]
+    month = Date.new(2027, 10, 1)
+
+    SYNTHETIC_PAYER_IDS_2000.each do |payer_id|
+      at = window.monthly_reverification_at(month: month, payer_id: payer_id)
+
+      assert_monthly_window_bounds(zone, month, at, start_hour: 18, span_hours: 30)
+      assert_on_slot_boundary(at, slot_minutes: 30)
+    end
+  end
+
+  test "monthly_reverification_at stays within local wall-clock window for Denver November 2031 DST fall-back" do
+    window = batch_window(
+      time_zone: DENVER,
+      monthly_window_start_hour: 0,
+      monthly_window_hours: 48
+    )
+    zone = ActiveSupport::TimeZone[DENVER]
+    month = Date.new(2031, 11, 1)
+    window_start = zone.local(2031, 11, 2, 0, 0)
+    window_end = zone.local(2031, 11, 4, 0, 0)
+
+    SYNTHETIC_PAYER_IDS_2000.each do |payer_id|
+      at = window.monthly_reverification_at(month: month, payer_id: payer_id)
+
+      refute_equal 1, at.day
+      assert_operator at, :>=, window_start
+      assert_operator at, :<, window_end
+    end
+  end
+
+  test "monthly_reverification_at for February 2027 Denver stays in February not March" do
+    window = batch_window(time_zone: DENVER)
+    zone = ActiveSupport::TimeZone[DENVER]
+    month = Date.new(2027, 2, 1)
+
+    SYNTHETIC_PAYER_IDS_2000.each do |payer_id|
+      at = window.monthly_reverification_at(month: month, payer_id: payer_id)
+
+      assert_equal 2, at.month
+      assert_operator at, :>=, zone.local(2027, 2, 2, 18, 0)
+      assert_operator at, :<, zone.local(2027, 2, 4, 0, 0)
     end
   end
 
@@ -106,6 +219,14 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     times = SYNTHETIC_PAYER_IDS.map { |id| window.monthly_reverification_at(month: month, payer_id: id) }
 
     assert_operator times.uniq.size, :>=, 2
+  end
+
+  test "monthly_reverification_at staggers at least thirty distinct times across two hundred payers" do
+    window = batch_window
+    month = Date.new(2027, 6, 1)
+    times = SYNTHETIC_PAYER_IDS_200.map { |id| window.monthly_reverification_at(month: month, payer_id: id) }
+
+    assert_operator times.uniq.size, :>=, 30
   end
 
   test "monthly_reverification_at aligns minutes to slot_minutes" do
@@ -159,6 +280,15 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { window.monthly_reverification_at(month: Date.new(2027, 2, 1), payer_id: "  ") }
   end
 
+  test "monthly_reverification_at raises ArgumentError when payer_id is not a String" do
+    window = batch_window
+    month = Date.new(2027, 2, 1)
+
+    NON_STRING_PAYER_IDS.each do |bad_id|
+      assert_raises(ArgumentError) { window.monthly_reverification_at(month: month, payer_id: bad_id) }
+    end
+  end
+
   test "monthly_reverification_at raises ArgumentError when month is not a Date" do
     window = batch_window
 
@@ -167,6 +297,9 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     end
     assert_raises(ArgumentError) do
       window.monthly_reverification_at(month: Time.utc(2027, 2, 1), payer_id: "PAYER-SYN-001")
+    end
+    assert_raises(ArgumentError) do
+      window.monthly_reverification_at(month: DateTime.new(2027, 2, 1), payer_id: "PAYER-SYN-001")
     end
   end
 
@@ -185,6 +318,67 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
       assert_equal 2, at.to_date.day
       assert_operator at, :>=, day_two_start
       assert_operator at, :<, day_two_end
+    end
+  end
+
+  test "submission_at with short off_peak_stagger_hours keeps deferred runs before day 2 02:00" do
+    window = batch_window(off_peak_stagger_hours: 2)
+    zone = denver_zone
+    requested = zone.local(2027, 4, 1, 12, 0)
+    day_two_start = zone.local(2027, 4, 2, 0, 0)
+    day_two_end = zone.local(2027, 4, 2, 2, 0)
+
+    SYNTHETIC_PAYER_IDS_200.each do |payer_id|
+      at = window.submission_at(requested_at: requested, payer_id: payer_id)
+
+      assert_equal 2, at.day
+      assert_operator at, :>=, day_two_start
+      assert_operator at, :<, day_two_end
+    end
+  end
+
+  test "submission_at never defers onto a later month for Denver February peak requests" do
+    window = batch_window(time_zone: DENVER, off_peak_stagger_hours: 720)
+    zone = ActiveSupport::TimeZone[DENVER]
+    requested = zone.local(2027, 2, 1, 12, 0)
+
+    SYNTHETIC_PAYER_IDS_200.each do |payer_id|
+      at = window.submission_at(requested_at: requested, payer_id: payer_id)
+
+      assert_equal 2, at.month, "expected February for #{payer_id}"
+      assert_operator at, :<, zone.local(2027, 3, 1, 0, 0)
+    end
+  end
+
+  test "submission_at never lands on day 1 across 2027 months zones and valid window configs" do
+    NEVER_DAY_ONE_ZONES.product(MONTHS_2027).each do |zone_name, month|
+      [ {}, *MAXIMAL_VALID_WINDOW_CONFIGS ].each do |config|
+        window = Corvid::EligibilityBatchWindow.new(time_zone: zone_name, **config)
+        zone = ActiveSupport::TimeZone[zone_name]
+        requested = zone.local(month.year, month.month, 1, 12, 0)
+
+        SYNTHETIC_PAYER_IDS_200.each do |payer_id|
+          at = window.submission_at(requested_at: requested, payer_id: payer_id)
+
+          refute_equal 1, at.day, "day 1 for #{zone_name} #{month} #{payer_id} #{config.inspect}"
+        end
+      end
+    end
+  end
+
+  test "submission_at Sydney October 2033 peak stays within day 2 off-peak stagger across DST spring-forward" do
+    window = batch_window(time_zone: SYDNEY)
+    zone = ActiveSupport::TimeZone[SYDNEY]
+    requested = zone.local(2033, 10, 1, 12, 0)
+    day_two_start = zone.local(2033, 10, 2, 0, 0)
+    day_two_end = zone.local(2033, 10, 2, 6, 0)
+
+    SYNTHETIC_PAYER_IDS_2000.each do |payer_id|
+      at = window.submission_at(requested_at: requested, payer_id: payer_id)
+
+      assert_operator at, :>=, day_two_start
+      assert_operator at, :<, day_two_end
+      assert_on_slot_boundary(at, slot_minutes: 30)
     end
   end
 
@@ -268,6 +462,16 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { window.submission_at(requested_at: requested, payer_id: nil) }
   end
 
+  test "submission_at raises ArgumentError when payer_id is not a String" do
+    window = batch_window
+    zone = denver_zone
+    requested = zone.local(2027, 2, 1, 12, 0)
+
+    NON_STRING_PAYER_IDS.each do |bad_id|
+      assert_raises(ArgumentError) { window.submission_at(requested_at: requested, payer_id: bad_id) }
+    end
+  end
+
   private
 
   def batch_window(**kwargs)
@@ -276,5 +480,19 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
 
   def denver_zone
     ActiveSupport::TimeZone[DENVER]
+  end
+
+  def assert_monthly_window_bounds(zone, month, at, start_hour:, span_hours:)
+    window_start = zone.local(month.year, month.month, 2, start_hour, 0)
+    end_hours = start_hour + span_hours
+    window_end = zone.local(month.year, month.month, 2 + end_hours / 24, end_hours % 24, 0)
+
+    assert_operator at, :>=, window_start
+    assert_operator at, :<, window_end
+  end
+
+  def assert_on_slot_boundary(at, slot_minutes:)
+    assert_equal 0, at.min % slot_minutes
+    assert_equal 0, at.sec
   end
 end
