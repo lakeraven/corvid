@@ -13,6 +13,9 @@ module Corvid
   # member is listed as could-not-determine, never dropped as "not due".
   # A member with no row is not invented.
   #
+  # as_of is a Date on the default reform (Date::ITALY). A Date with a
+  # fractional day is refused, not truncated to the whole day.
+  #
   # Returned arrays are frozen. Inspection and pretty-print of an Entry
   # and of the worklist omit the member identifier and the dates. The
   # worklist may show the window length and whether a facility filter is
@@ -85,11 +88,11 @@ module Corvid
 
     private
 
-    # A Date on the default reform (Date::ITALY), the same rule as
-    # MedicaidRenewal.calendar_date. Fixed message: the caller's value
-    # is not echoed.
+    # A whole-day Date on the default reform (Date::ITALY), the same rule
+    # as MedicaidRenewal.calendar_date. A fractional day is refused, not
+    # truncated. Fixed message: the caller's value is not echoed.
     def validate_as_of!
-      return if @as_of.instance_of?(::Date) && @as_of.start == ::Date::ITALY
+      return if @as_of.instance_of?(::Date) && MedicaidRenewal.calendar_date(@as_of).equal?(@as_of)
 
       raise ArgumentError, "as_of must be a Date"
     end

@@ -17,9 +17,10 @@ module Corvid
   # default reform (Date::ITALY) or an ISO-8601 calendar date (YYYY-MM-DD)
   # that Date.valid_civil? accepts. A Julian or proleptic-Gregorian Date
   # is refused, so validations never run on a different day than the one
-  # stored. A Time, a DateTime, a locale date, an impossible day, or any
-  # other value is a validation error rather than stored as a blank or a
-  # guess.
+  # stored. A Date with a fractional day is refused, not truncated to the
+  # whole day. A Time, a DateTime, a locale date, an impossible day, or
+  # any other value is a validation error rather than stored as a blank
+  # or a guess.
   # as_of_on must fall on 2000-01-01 or later and not after today. A
   # renewal_due_on, when present, has the same floor and may not be more
   # than two years after as_of_on. The two-year rule applies to every
@@ -78,11 +79,12 @@ module Corvid
       where(patient_identifier: patient_identifier).order(as_of_on: :desc, id: :desc).first
     end
 
-    # A Date on the default reform (Date::ITALY), or a real ISO calendar
-    # date. A Julian or proleptic-Gregorian Date, a DateTime, or anything
-    # else is nil so callers refuse it instead of guessing.
+    # A Date on the default reform (Date::ITALY) with no fractional day,
+    # or a real ISO calendar date. A Julian or proleptic-Gregorian Date,
+    # a Date with a fractional day, a DateTime, or anything else is nil
+    # so callers refuse it instead of guessing.
     def self.calendar_date(value)
-      return value if value.instance_of?(::Date) && value.start == ::Date::ITALY
+      return value if value.instance_of?(::Date) && value.start == ::Date::ITALY && value.day_fraction.zero?
       return iso_calendar_date(value) if value.is_a?(::String)
 
       nil
