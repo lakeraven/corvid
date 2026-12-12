@@ -73,11 +73,20 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
 
   def assert_bypass_write_refused(version, expected_expires_on:, &block)
     id = version.id
-    assert_equal expected_expires_on, expires_on_in_database(id)
+    assert_stored_expires_on(expected_expires_on, id)
 
     assert_raises(ActiveRecord::ActiveRecordError, &block)
 
-    assert_equal expected_expires_on, expires_on_in_database(id)
+    assert_stored_expires_on(expected_expires_on, id)
+  end
+
+  # assert_equal refuses a nil expectation; an open version expects nil.
+  def assert_stored_expires_on(expected, id)
+    if expected.nil?
+      assert_nil expires_on_in_database(id)
+    else
+      assert_equal expected, expires_on_in_database(id)
+    end
   end
 
   # -- constants and schema -------------------------------------------------
