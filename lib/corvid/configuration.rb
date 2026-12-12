@@ -50,7 +50,7 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
-    attr_reader :policy_template_overrides
+    attr_reader :policy_template_overrides, :eligibility_response_ttl
 
     def initialize
       @adapter = nil
@@ -64,6 +64,7 @@ module Corvid
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
       @policy_template_overrides = {}.freeze
+      @eligibility_response_ttl = 24.hours
     end
 
     def inspect
@@ -105,6 +106,16 @@ module Corvid
       raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
 
       @policy_template_overrides = deep_stringify_and_freeze(overrides)
+    end
+
+    # Positive ActiveSupport::Duration. Default is 24 hours, set in initialize.
+    # Read at lookup time. Not an eligibility decision.
+    def eligibility_response_ttl=(duration)
+      unless duration.is_a?(ActiveSupport::Duration) && duration.positive?
+        raise ArgumentError, "eligibility_response_ttl must be a positive duration"
+      end
+
+      @eligibility_response_ttl = duration
     end
 
     def self.default_alternate_resource_check_max_age

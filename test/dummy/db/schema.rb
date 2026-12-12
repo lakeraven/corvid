@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -318,6 +318,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.datetime "updated_at", null: false
     t.index ["prc_referral_id"], name: "idx_corvid_elig_checklists_referral_unique", unique: true
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_corvid_elig_checklists_tenant_facility"
+  end
+
+  create_table "corvid_eligibility_responses", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "member_identifier", null: false
+    t.string "payer_identifier", null: false
+    t.string "response_token", null: false
+    t.datetime "responded_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "member_identifier", "payer_identifier", "responded_at"], name: "idx_corvid_elig_responses_latest"
+    t.check_constraint "isfinite(responded_at)", name: "corvid_elig_responses_responded_at_finite_check"
   end
 
   create_table "corvid_facility_authorities", force: :cascade do |t|
