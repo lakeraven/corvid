@@ -15,10 +15,16 @@ module Corvid
   # never recorded stays nil both ways; it is never read as true or false.
   #
   # Import never guesses. An extension it cannot map exactly, including
-  # one carrying content the record has no place for, is left out of the
-  # record and reported as an Issue holding the raw extension. A
-  # defective extension is never half-mapped. Entries with any other url
-  # are ignored on import and kept in place by apply.
+  # one carrying content the record has no place for (any key beyond
+  # those listed, of any key type), is left out of the record and
+  # reported as an Issue holding a deeply frozen copy of the raw
+  # extension. A defective extension is never half-mapped. Entries with
+  # any other url are ignored on import and kept in place by apply.
+  #
+  # apply refuses to overwrite extensions it cannot read: when the
+  # Patient holds a tribal affiliation or community extension that
+  # from_patient reports as an Issue, apply raises UnmappedExtensionsError
+  # instead of replacing it, so unread content is never silently dropped.
   #
   # The US Core extension carries only tribalAffiliation and isEnrolled,
   # so the community of residence travels in Corvid's own Patient
@@ -31,6 +37,11 @@ module Corvid
   # be checked, not that it is valid. Code sets are passed in by the
   # caller; loading them from ValueSets is #437.
   #
+  # Reconciliation#clean? means no code on the record was flagged, not
+  # that the patient's affiliation is verified: an empty record is
+  # trivially clean, including one whose extensions all failed to import.
+  # Callers must also check Import#issues.
+  #
   # Nothing here persists: every function takes and returns values.
   module UsCoreTribalAffiliation
     EXTENSION_URL = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-tribal-affiliation"
@@ -41,7 +52,13 @@ module Corvid
     private_constant :TRIBAL_AFFILIATION, :IS_ENROLLED
 
     CODING_KEYS = %w[system code display].freeze
-    private_constant :CODING_KEYS
+    EXTENSION_KEYS = %w[url extension].freeze
+    TRIBE_SUB_KEYS = %w[url valueCodeableConcept].freeze
+    ENROLLED_SUB_KEYS = %w[url valueBoolean].freeze
+    COMMUNITY_KEYS = %w[url valueCoding].freeze
+    CONCEPT_KEYS = %w[coding].freeze
+    private_constant :CODING_KEYS, :EXTENSION_KEYS, :TRIBE_SUB_KEYS, :ENROLLED_SUB_KEYS,
+                     :COMMUNITY_KEYS, :CONCEPT_KEYS
 
     ISSUE_KINDS = %i[
       missing_tribal_affiliation
@@ -99,8 +116,24 @@ module Corvid
     end
 
     # An extension import could not map. kind is one of ISSUE_KINDS, url
-    # the extension's url, raw a copy of the extension as found.
+    # the extension's url, raw a deeply frozen copy of the extension as
+    # found (every nested Hash, Array and String is frozen).
     Issue = Data.define(:kind, :url, :raw)
+
+    # Raised by apply when the Patient holds tribal affiliation or
+    # community extensions that from_patient could not map. issues is the
+    # frozen Array of those Issues. The message names only counts and
+    # kinds, never a code, display, url or other extension content.
+    class UnmappedExtensionsError < StandardError
+      attr_reader :issues
+
+      def initialize(issues)
+        @issues = issues.dup.freeze
+        counts = @issues.map(&:kind).tally.map { |kind, n| "#{kind}: #{n}" }.join(", ")
+        super("Patient has #{@issues.size} tribal affiliation or community extension(s) " \
+              "that could not be mapped (#{counts}); apply will not overwrite them")
+      end
+    end
 
     # The result of from_patient: the record of everything that mapped
     # exactly, and an Issue for each extension that did not.
@@ -116,8 +149,10 @@ module Corvid
     # set was supplied (code_set_version is then nil).
     Flag = Data.define(:field, :index, :coding, :status, :code_set_version)
 
-    # The record reconcile was given, unchanged, and its flags. Clean only
-    # when every code was checked and found active.
+    # The record reconcile was given, unchanged, and its flags. clean?
+    # means no code on the record was flagged; it does not mean the
+    # affiliation is verified. An empty record is trivially clean, so
+    # callers must also check Import#issues.
     Reconciliation = Data.define(:record, :flags) do
       def clean?
         flags.empty?
@@ -139,9 +174,16 @@ module Corvid
       # extensions replaced by those for record. Every other extension
       # entry keeps its place; the new extensions follow them. The input is
       # not changed. An empty result removes the extension key.
+      #
+      # Raises UnmappedExtensionsError, leaving patient unchanged, when
+      # from_patient reports any Issue for patient: apply never overwrites
+      # an owned extension it could not read.
       def apply(patient, record)
         require_patient!(patient)
         require_record!(record)
+
+        existing = from_patient(patient)
+        raise UnmappedExtensionsError, existing.issues if existing.issues.any?
 
         result = patient.deep_dup
         kept = Array(result["extension"]).reject { |ext| ext.is_a?(Hash) && owned_url?(ext["url"]) }
@@ -240,7 +282,24 @@ module Corvid
       end
 
       def issue(kind, ext)
-        Issue.new(kind: kind, url: ext["url"], raw: ext.deep_dup.freeze)
+        Issue.new(kind: kind, url: deep_frozen_copy(ext["url"]), raw: deep_frozen_copy(ext))
+      end
+
+      def deep_frozen_copy(value)
+        case value
+        when Hash
+          value.each_with_object({}) { |(k, v), copy| copy[deep_frozen_copy(k)] = deep_frozen_copy(v) }.freeze
+        when Array
+          value.map { |v| deep_frozen_copy(v) }.freeze
+        else
+          value.dup.freeze
+        end
+      end
+
+      # True when hash has exactly the keys in expected. Keys of any type
+      # are compared without sorting, so a mixed-key Hash is simply false.
+      def exact_keys?(hash, expected)
+        hash.size == expected.size && (hash.keys - expected).empty?
       end
 
       def check(field, index, coding, code_set)
@@ -271,10 +330,14 @@ module Corvid
       # An Affiliation, or the issue kind that stops the extension mapping.
       # One kind is reported per extension. When an extension has several
       # defects, the first that applies in this order wins:
-      #   1. a top-level value[x] key            -> :unexpected_sub_extension
-      #   2. no non-empty extension Array        -> :missing_tribal_affiliation
-      #   3. a sub-extension that is not a Hash, or whose url is neither
-      #      tribalAffiliation nor isEnrolled    -> :unexpected_sub_extension
+      #   1. any top-level key, of any type, other than url and extension
+      #      (value[x], id, modifierExtension, a Symbol key, ...)
+      #                                          -> :unexpected_sub_extension
+      #   2. extension missing, not an Array, or empty
+      #                                          -> :missing_tribal_affiliation
+      #   3. any sub-extension entry that is not a Hash (nil included), or
+      #      whose url is neither tribalAffiliation nor isEnrolled
+      #                                          -> :unexpected_sub_extension
       #   4. no tribalAffiliation                -> :missing_tribal_affiliation
       #   5. more than one tribalAffiliation, or one that is not a
       #      CodeableConcept with exactly one valid coding
@@ -282,10 +345,10 @@ module Corvid
       #   6. more than one isEnrolled, or one that is not exactly
       #      valueBoolean true or false          -> :invalid_is_enrolled
       def parse_affiliation(ext)
-        return :unexpected_sub_extension if ext.keys.any? { |key| key.is_a?(String) && key.start_with?("value") }
+        return :unexpected_sub_extension unless (ext.keys - EXTENSION_KEYS).empty?
 
         subs = ext["extension"]
-        return :missing_tribal_affiliation unless subs.is_a?(Array) && subs.any?
+        return :missing_tribal_affiliation unless subs.is_a?(Array) && !subs.empty?
 
         unless subs.all? { |sub| sub.is_a?(Hash) && [ TRIBAL_AFFILIATION, IS_ENROLLED ].include?(sub["url"]) }
           return :unexpected_sub_extension
@@ -303,7 +366,7 @@ module Corvid
         enrolled_value = nil
         if enrolled.size == 1
           sub = enrolled.first
-          return :invalid_is_enrolled unless sub.keys.sort == %w[url valueBoolean]
+          return :invalid_is_enrolled unless exact_keys?(sub, ENROLLED_SUB_KEYS)
 
           enrolled_value = sub["valueBoolean"]
           return :invalid_is_enrolled unless enrolled_value.equal?(true) || enrolled_value.equal?(false)
@@ -315,10 +378,10 @@ module Corvid
       # The tribe Coding, or nil when the sub-extension holds anything but
       # a CodeableConcept with exactly one mappable coding.
       def parse_tribe(sub)
-        return nil unless sub.keys.sort == %w[url valueCodeableConcept]
+        return nil unless exact_keys?(sub, TRIBE_SUB_KEYS)
 
         concept = sub["valueCodeableConcept"]
-        return nil unless concept.is_a?(Hash) && concept.keys == [ "coding" ]
+        return nil unless concept.is_a?(Hash) && exact_keys?(concept, CONCEPT_KEYS)
 
         codings = concept["coding"]
         return nil unless codings.is_a?(Array) && codings.size == 1
@@ -327,7 +390,7 @@ module Corvid
       end
 
       def parse_community(ext)
-        return nil unless ext.keys.sort == %w[url valueCoding]
+        return nil unless exact_keys?(ext, COMMUNITY_KEYS)
 
         build_coding(ext["valueCoding"])
       end
