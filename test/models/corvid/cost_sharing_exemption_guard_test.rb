@@ -179,4 +179,30 @@ class Corvid::CostSharingExemptionGuardTest < ActiveSupport::TestCase
       end
     end
   end
+
+  test "a caller-assigned id is refused by the id rule alone, with or without validation" do
+    with_tenant(TENANT) do
+      row = build_exemption(id: 9_000_000_000_001)
+
+      refute row.valid?
+      assert_equal [ :id ], row.errors.attribute_names
+      assert_includes row.errors[:id], "is assigned by the database and cannot be set"
+      assert_equal false, row.save(validate: false)
+      assert_equal 0, Corvid::CostSharingExemption.unscoped.count
+    end
+  end
+
+  test "a blank tenant context is a validation error on tenant_identifier alone" do
+    with_tenant(" ") do
+      row = build_exemption(tenant_identifier: " ")
+
+      refute row.valid?
+      assert_equal [ :tenant_identifier ], row.errors.attribute_names
+    end
+  end
+
+  test "the badge's hard-fail codes are TribalEligibilityService's, as strings" do
+    assert_equal Corvid::TribalEligibilityService::HARD_FAIL_REASONS.map(&:to_s),
+                 Corvid::PointOfCareBadge::HARD_FAIL_REASONS
+  end
 end

@@ -43,6 +43,9 @@ class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
       "evidence_reference ~ '[A-Za-z0-9]'",
       name: "corvid_cost_sharing_exemptions_evidence_reference_check"
     add_check_constraint :corvid_cost_sharing_exemptions,
+      "btrim(tenant_identifier) <> ''",
+      name: "corvid_cost_sharing_exemptions_tenant_identifier_check"
+    add_check_constraint :corvid_cost_sharing_exemptions,
       "btrim(person_identifier) <> ''",
       name: "corvid_cost_sharing_exemptions_person_identifier_check"
     add_check_constraint :corvid_cost_sharing_exemptions,

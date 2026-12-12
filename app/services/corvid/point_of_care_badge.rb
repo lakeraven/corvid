@@ -20,18 +20,20 @@ module Corvid
   # as_of_date, and prc_eligibility_checked_on is the day of that decided_at
   # in Time.zone.
   #
-  # Readings of prc_eligibility:
-  #   - :active: the latest decision is eligible with a verified or stale
-  #     provider answer and no fail-closed reason code;
-  #   - :inactive: the latest stored decision was ineligible (see the limit
-  #     below);
-  #   - :unknown with a checked_on date: a decision exists but does not
-  #     establish yes or no: it carries the fail-closed reason code (could
-  #     not determine), it is eligible without a verified or stale provider
-  #     answer, its eligible flag is not exactly true or false, or its
-  #     reason_codes is not an Array;
-  #   - :unknown with a nil checked_on: no decision for the facility by the
-  #     end of the day.
+  # Readings of prc_eligibility, checked in this order:
+  #   - :unknown when reason_codes is not an Array, or any element of it is
+  #     not a String;
+  #   - :unknown when it carries the fail-closed reason code (could not
+  #     determine);
+  #   - :unknown when provider_confidence is not verified or stale, for an
+  #     eligible and an ineligible row alike;
+  #   - :unknown when the row is eligible yet carries any of
+  #     TribalEligibilityService's HARD_FAIL_REASONS (a contradiction);
+  #   - :active when eligible is exactly true;
+  #   - :inactive when eligible is exactly false (see the limit below);
+  #   - :unknown otherwise (eligible is not exactly true or false).
+  # Each :unknown above has a checked_on date. With no decision for the
+  # facility by the end of the day it is :unknown with a nil checked_on.
   # An unknown is never shown as inactive, and a malformed row is never
   # shown as active.
   #
@@ -58,9 +60,13 @@ module Corvid
     # the decision means "could not determine", not "no".
     COULD_NOT_DETERMINE_REASON = :provider_unavailable_fail_closed.to_s.freeze
 
-    # The provider answers TribalEligibilityService accepts for an eligible
-    # decision. Any other stored confidence on an eligible row is unknown.
-    ACTIVE_CONFIDENCES = %w[verified stale].freeze
+    # TribalEligibilityService's HARD_FAIL_REASONS as persisted strings. Any
+    # of them on an eligible row contradicts it.
+    HARD_FAIL_REASONS = TribalEligibilityService::HARD_FAIL_REASONS.map(&:to_s).freeze
+
+    # The provider answers that let a row read as yes or no. Any other
+    # stored confidence, on an eligible or an ineligible row, is unknown.
+    USABLE_CONFIDENCES = %w[verified stale].freeze
 
     # person_identifier must be a non-blank String, facility a non-blank
     # String with no surrounding whitespace, and on a whole Gregorian-reform
@@ -95,11 +101,12 @@ module Corvid
       return :unknown if decision.nil?
 
       codes = decision.reason_codes
-      return :unknown unless codes.is_a?(::Array)
-      return :unknown if codes.map(&:to_s).include?(COULD_NOT_DETERMINE_REASON)
+      return :unknown unless codes.is_a?(::Array) && codes.all? { |code| code.instance_of?(::String) }
+      return :unknown if codes.include?(COULD_NOT_DETERMINE_REASON)
+      return :unknown unless USABLE_CONFIDENCES.include?(decision.provider_confidence)
 
       case decision.eligible
-      when true then ACTIVE_CONFIDENCES.include?(decision.provider_confidence) ? :active : :unknown
+      when true then codes.intersect?(HARD_FAIL_REASONS) ? :unknown : :active
       when false then :inactive
       else :unknown
       end

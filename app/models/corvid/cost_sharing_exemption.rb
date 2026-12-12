@@ -34,7 +34,13 @@ module Corvid
   # context when the row is built. At save time the row is refused unless
   # its tenant_identifier equals the context then in force, including under
   # save(validate: false): a row built under one tenant and saved under
-  # another is refused, not stored under either.
+  # another is refused, not stored under either. A blank tenant_identifier
+  # or a blank context is never a match.
+  #
+  # The id is the database's. Supersession is by id (entry order), so a
+  # caller-assigned id on a new row could pin it above every later
+  # correction or slip it below earlier rows. A new row with an id set is
+  # refused, including under save(validate: false).
   class CostSharingExemption < ::ActiveRecord::Base
     self.table_name = "corvid_cost_sharing_exemptions"
 
@@ -89,9 +95,11 @@ module Corvid
     validate :effective_dates_within_range
     validate :effective_through_not_before_effective_on
     validate :tenant_matches_context, if: :new_record?
+    validate :id_not_assigned_by_caller, if: :new_record?
 
-    # Runs even under save(validate: false).
+    # Run even under save(validate: false).
     before_create :refuse_foreign_or_missing_tenant
+    before_create :refuse_caller_assigned_id
 
     # The status for person_identifier on the Date on. Fails closed: no row
     # for the person, or no row effective that day, is "unknown", never
@@ -212,9 +220,21 @@ module Corvid
       throw(:abort) unless tenant_belongs_to_context?
     end
 
+    # Supersession is by id, so the id must come from the database.
+    def id_not_assigned_by_caller
+      errors.add(:id, "is assigned by the database and cannot be set") unless id.nil?
+    end
+
+    def refuse_caller_assigned_id
+      throw(:abort) unless id.nil?
+    end
+
+    # A blank tenant or a blank context is no match.
     def tenant_belongs_to_context?
       context = Corvid::TenantContext.current_tenant_identifier
-      !tenant_identifier.nil? && !context.nil? && tenant_identifier == context
+      tenant_identifier.instance_of?(::String) && !tenant_identifier.blank? &&
+        context.instance_of?(::String) && !context.blank? &&
+        tenant_identifier == context
     end
   end
 end
