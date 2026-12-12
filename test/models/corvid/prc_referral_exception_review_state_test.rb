@@ -1,0 +1,275 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Issue #503: exception_review was declared on the PrcReferral state machine and
+# used as a source state, but no event entered it. These tests specify the
+# wiring: an explicit, guarded entry (begin_exception_review), an exit that
+# needs a recorded approval (complete_exception_review), and no way round the
+# review through request_management_approval.
+#
+# Grace period: the MockAdapter installed by test_helper reports 72 hours.
+module Corvid
+  class PrcReferralExceptionReviewStateTest < ActiveSupport::TestCase
+    TENANT = "tnt_exc_state"
+    FACILITY = "fac_exc_state"
+
+    # -- helpers -------------------------------------------------------------
+
+    def in_tenant(&block)
+      with_tenant(TENANT, &block)
+    end
+
+    def build_referral(status: "eligibility_review", emergency: true, notification_date: 100.hours.ago, **attrs)
+      kase = Case.create!(
+        patient_identifier: "pt_exc_state_#{SecureRandom.hex(3)}",
+        facility_identifier: FACILITY
+      )
+      PrcReferral.create!(
+        case: kase,
+        referral_identifier: "rf_exc_state_#{SecureRandom.hex(3)}",
+        facility_identifier: FACILITY,
+        emergency_flag: emergency,
+        notification_date: notification_date,
+        status: status,
+        **attrs
+      )
+    end
+
+    # Isolates the exception-review guard from the checklist guard: the
+    # checklist predicate alone is forced to pass on this instance.
+    def with_checklist_guard_passing(referral)
+      referral.define_singleton_method(:checklist_items_except_approval_complete?) { true }
+      referral
+    end
+
+    def persisted_status(referral)
+      PrcReferral.unscoped.where(id: referral.id).pick(:status)
+    end
+
+    # -- 1. begin_exception_review: eligibility_review -> exception_review ----
+
+    test "late emergency referral in eligibility_review may begin exception review and lands in exception_review" do
+      in_tenant do
+        referral = build_referral
+        assert referral.requires_exception_review?, "setup: 100h-old emergency must require exception review"
+
+        assert referral.may_begin_exception_review?
+        assert referral.begin_exception_review!
+        assert_equal "exception_review", referral.status
+        assert_equal "exception_review", persisted_status(referral)
+      end
+    end
+
+    test "emergency referral with no notification date may begin exception review" do
+      in_tenant do
+        referral = build_referral(notification_date: nil)
+        assert referral.requires_exception_review?, "setup: missing notification date must require exception review"
+
+        assert referral.may_begin_exception_review?
+        assert referral.begin_exception_review!
+        assert_equal "exception_review", persisted_status(referral)
+      end
+    end
+
+    test "begin_exception_review is refused for a non-emergency referral" do
+      in_tenant do
+        referral = build_referral(emergency: false)
+
+        refute referral.may_begin_exception_review?
+        refute referral.begin_exception_review!
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    test "begin_exception_review is refused for a timely emergency referral" do
+      in_tenant do
+        referral = build_referral(notification_date: 10.hours.ago)
+
+        refute referral.may_begin_exception_review?
+        refute referral.begin_exception_review!
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    test "begin_exception_review is refused once the exception is already approved" do
+      in_tenant do
+        referral = build_referral(exception_approved: true)
+        assert referral.requires_exception_review?, "setup: still a late emergency"
+
+        refute referral.may_begin_exception_review?
+        refute referral.begin_exception_review!
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    test "begin_exception_review is refused from states other than eligibility_review" do
+      in_tenant do
+        %w[draft submitted management_approval].each do |status|
+          referral = build_referral(status: status)
+
+          refute referral.may_begin_exception_review?, "must not be allowed from #{status}"
+          refute referral.begin_exception_review!, "must not fire from #{status}"
+          assert_equal status, persisted_status(referral)
+        end
+      end
+    end
+
+    test "ReferralWorkflow knows begin_exception_review and complete_exception_review" do
+      in_tenant do
+        late = build_referral
+        timely = build_referral(notification_date: 10.hours.ago)
+
+        assert_includes ReferralWorkflow::EVENTS, :begin_exception_review
+        assert_includes ReferralWorkflow::EVENTS, :complete_exception_review
+        assert ReferralWorkflow.new(late).can_fire?(:begin_exception_review)
+        refute ReferralWorkflow.new(timely).can_fire?(:begin_exception_review)
+
+        assert ReferralWorkflow.new(late).fire!(:begin_exception_review)
+        assert_equal "exception_review", persisted_status(late)
+      end
+    end
+
+    # -- 2. complete_exception_review: exception_review -> eligibility_review --
+
+    test "complete_exception_review is refused without a recorded approval" do
+      in_tenant do
+        [ nil, false ].each do |approved|
+          referral = build_referral(status: "exception_review", exception_approved: approved)
+
+          refute referral.may_complete_exception_review?, "exception_approved=#{approved.inspect} is not an approval"
+          refute referral.complete_exception_review!
+          assert_equal "exception_review", persisted_status(referral)
+        end
+      end
+    end
+
+    test "complete_exception_review returns an approved referral to eligibility_review" do
+      in_tenant do
+        referral = build_referral(status: "exception_review", exception_approved: true)
+
+        assert referral.may_complete_exception_review?
+        assert referral.complete_exception_review!
+        assert_equal "eligibility_review", referral.status
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    # -- 3. approve_exception_review! ----------------------------------------
+
+    test "approve_exception_review! in exception_review records the approval and returns to eligibility_review" do
+      in_tenant do
+        referral = build_referral(status: "exception_review")
+
+        referral.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+
+        assert_equal "eligibility_review", referral.status
+        referral.reload
+        assert_equal "eligibility_review", referral.status
+        assert_equal true, referral.exception_approved
+        assert_equal "pr_exc_state_001", referral.exception_reviewed_by_identifier
+        refute_nil referral.exception_reviewed_at
+        refute_nil referral.exception_rationale_token
+      end
+    end
+
+    test "approve_exception_review! in eligibility_review records the approval, stays put, and closes the entry" do
+      in_tenant do
+        referral = build_referral
+
+        referral.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+        referral.reload
+
+        assert_equal "eligibility_review", referral.status
+        assert_equal true, referral.exception_approved
+        refute_nil referral.exception_reviewed_at
+        # Approved exceptions do not need to enter the review state again.
+        refute referral.may_begin_exception_review?
+      end
+    end
+
+    # -- 4. deny_exception_review! -------------------------------------------
+
+    test "deny_exception_review! on a referral that entered exception_review through the event ends in denied" do
+      in_tenant do
+        referral = build_referral
+        assert referral.begin_exception_review!
+        assert_equal "exception_review", referral.status
+
+        referral.deny_exception_review!(rationale: "Delay not justified", denied_by: "pr_exc_state_001")
+
+        assert_equal "denied", referral.reload.status
+        assert_equal false, referral.exception_approved
+      end
+    end
+
+    # -- 5. No bypass through request_management_approval ---------------------
+
+    test "request_management_approval is refused while exception review is pending even with the checklist complete" do
+      in_tenant do
+        pending_review = with_checklist_guard_passing(build_referral)
+        control = with_checklist_guard_passing(build_referral(emergency: false))
+        assert pending_review.requires_exception_review?, "setup: exception review must be pending"
+
+        # Control: same checklist state, no exception review needed.
+        assert control.may_request_management_approval?, "setup: checklist guard must pass for the control"
+
+        refute pending_review.may_request_management_approval?,
+          "a late emergency referral must not reach management approval before its exception review"
+        refute pending_review.request_management_approval!
+        assert_equal "eligibility_review", persisted_status(pending_review)
+
+        assert control.request_management_approval!
+        assert_equal "management_approval", persisted_status(control)
+      end
+    end
+
+    test "request_management_approval is refused for an emergency referral with no notification date" do
+      in_tenant do
+        referral = with_checklist_guard_passing(build_referral(notification_date: nil))
+
+        refute referral.may_request_management_approval?
+        refute referral.request_management_approval!
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    test "request_management_approval is refused when the exception was reviewed and not approved" do
+      in_tenant do
+        referral = with_checklist_guard_passing(build_referral(exception_approved: false))
+
+        refute referral.may_request_management_approval?
+        refute referral.request_management_approval!
+        assert_equal "eligibility_review", persisted_status(referral)
+      end
+    end
+
+    test "request_management_approval is no longer blocked once the exception is approved" do
+      in_tenant do
+        referral = with_checklist_guard_passing(build_referral)
+        refute referral.may_request_management_approval?, "blocked while the exception review is pending"
+
+        referral.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+
+        assert referral.may_request_management_approval?
+        assert referral.request_management_approval!
+        assert_equal "management_approval", persisted_status(referral)
+      end
+    end
+
+    # -- 6. Nothing moves silently -------------------------------------------
+
+    test "begin_eligibility_review! on a late emergency referral lands in eligibility_review and entry stays explicit" do
+      in_tenant do
+        referral = build_referral(status: "draft")
+        assert referral.submit!
+        assert referral.begin_eligibility_review!
+
+        assert_equal "eligibility_review", referral.status
+        assert_equal "eligibility_review", persisted_status(referral)
+        # The exception review is entered by its own event, not as a side effect.
+        assert referral.may_begin_exception_review?
+      end
+    end
+  end
+end
