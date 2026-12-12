@@ -96,6 +96,25 @@ class Corvid::PrcdaResidencyTest < ActiveSupport::TestCase
     end
   end
 
+  test "invalid inputs without tenant context raise instead of short-circuiting to could_not_determine" do
+    Corvid::TenantContext.reset!
+
+    [
+      -> { evaluate(program_identifier: nil) },
+      -> { evaluate(program_identifier: "   ") },
+      -> { evaluate(county_fips: nil) },
+      -> { evaluate(county_fips: "   ") },
+      -> { evaluate(county_fips: "123") },
+      -> { evaluate(date_of_service: nil) },
+      -> { evaluate(date_of_service: "2025-06-30") },
+      -> { evaluate(date_of_service: Time.utc(2025, 6, 30)) }
+    ].each do |call|
+      assert_raises(Corvid::MissingTenantContextError, &call)
+    end
+  ensure
+    Corvid::TenantContext.reset!
+  end
+
   # -- determined outcomes --------------------------------------------------
 
   test "returns in when exactly one effective version includes the county" do

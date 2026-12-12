@@ -67,6 +67,19 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
     true
   end
 
+  def expires_on_in_database(version_id)
+    Corvid::PrcDeliveryAreaVersion.unscoped.where(id: version_id).pick(:expires_on)
+  end
+
+  def assert_bypass_write_refused(version, expected_expires_on:, &block)
+    id = version.id
+    assert_equal expected_expires_on, expires_on_in_database(id)
+
+    assert_raises(ActiveRecord::ActiveRecordError, &block)
+
+    assert_equal expected_expires_on, expires_on_in_database(id)
+  end
+
   # -- constants and schema -------------------------------------------------
 
   test "basis kinds are exactly the pinned list" do
@@ -653,6 +666,133 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
       version.reload
       assert refused? { version.update_attribute(:expires_on, "20251231") }
       assert_nil Corvid::PrcDeliveryAreaVersion.find(id).expires_on
+    end
+  end
+
+  # -- callback-bypass immutability (issue #414 thread fixes) ---------------
+
+  test "callback bypass on a closed version refuses expires_on changes and plain touch" do
+    with_tenant(TENANT) do
+      version = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+      expected = Date.new(2025, 12, 31)
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        version.touch
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        version.touch(:expires_on, time: Time.utc(2026, 6, 30))
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        version.update_column(:expires_on, Date.new(2027, 1, 1))
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        version.update_columns(expires_on: Date.new(2027, 1, 1))
+      end
+    end
+  end
+
+  test "callback bypass on an open version refuses closing via update_column paths" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+
+      assert_bypass_write_refused(version, expected_expires_on: nil) do
+        version.update_column(:expires_on, Date.new(2025, 12, 31))
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: nil) do
+        version.update_columns(expires_on: Date.new(2025, 12, 31))
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: nil) do
+        version.touch
+      end
+    end
+  end
+
+  test "scoped and unscoped relation update_all refuse expires_on changes" do
+    with_tenant(TENANT) do
+      closed = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+      open_version = record_version(
+        effective_on: Date.new(2026, 1, 1),
+        expires_on: nil,
+        county_fips_codes: %w[99003]
+      )
+
+      [ [ closed, Date.new(2025, 12, 31) ], [ open_version, nil ] ].each do |version, expected|
+        id = version.id
+
+        assert_bypass_write_refused(version, expected_expires_on: expected) do
+          Corvid::PrcDeliveryAreaVersion.where(id: id).update_all(expires_on: Date.new(2027, 1, 1))
+        end
+
+        assert_bypass_write_refused(version, expected_expires_on: expected) do
+          Corvid::PrcDeliveryAreaVersion.unscoped.where(id: id).update_all(expires_on: Date.new(2027, 1, 1))
+        end
+      end
+    end
+  end
+
+  test "class update_all refuses expires_on changes on a closed version" do
+    with_tenant(TENANT) do
+      version = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+
+      assert_bypass_write_refused(version, expected_expires_on: Date.new(2025, 12, 31)) do
+        Corvid::PrcDeliveryAreaVersion.update_all(expires_on: Date.new(2027, 1, 1))
+      end
+    end
+  end
+
+  test "class update_all refuses closing an open version" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+
+      assert_bypass_write_refused(version, expected_expires_on: nil) do
+        Corvid::PrcDeliveryAreaVersion.update_all(expires_on: Date.new(2025, 12, 31))
+      end
+    end
+  end
+
+  test "upsert on existing id refuses overwriting expires_on" do
+    with_tenant(TENANT) do
+      version = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+      expected = Date.new(2025, 12, 31)
+      row = Corvid::PrcDeliveryAreaVersion.unscoped.find(version.id).attributes
+      row["expires_on"] = Date.new(2027, 1, 1)
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        Corvid::PrcDeliveryAreaVersion.upsert_all([ row ], unique_by: :id)
+      end
+
+      assert_bypass_write_refused(version, expected_expires_on: expected) do
+        Corvid::PrcDeliveryAreaVersion.upsert(
+          row,
+          unique_by: :id,
+          update_only: %i[expires_on]
+        )
+      end
+    end
+  end
+
+  test "the supported first-close path via update! still works when bypass paths are guarded" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      version.update!(expires_on: Date.new(2025, 12, 31))
+      assert_equal Date.new(2025, 12, 31), expires_on_in_database(version.id)
     end
   end
 
