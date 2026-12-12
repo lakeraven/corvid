@@ -391,4 +391,46 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
       assert_predicate undetermined, :frozen?
     end
   end
+
+  # -- corvid#410 amendment 4 (gate round 2) --------------------------------
+
+  test "shared patient token on the worklist follows each tenant current renewal row" do
+    patient = "pt_410_shared"
+    in_window_due = AS_OF
+
+    with_tenant(TENANT) do
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 5, 1),
+        renewal_due_on: in_window_due
+      )
+    end
+
+    with_tenant(OTHER_TENANT) do
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 6, 10),
+        renewal_due_on: nil
+      )
+    end
+
+    with_tenant(TENANT) do
+      list = worklist
+      entry_ids = list.entries.map(&:patient_identifier)
+      assert_includes entry_ids, patient
+      refute_includes list.undetermined, patient
+    end
+
+    with_tenant(OTHER_TENANT) do
+      list = worklist
+      assert_includes list.undetermined, patient
+      refute_includes list.entries.map(&:patient_identifier), patient
+    end
+  end
+
+  test "padded facility_identifier raises ArgumentError at construction" do
+    [ " fac_410 ", "fac_410\n" ].each do |padded|
+      assert_raises(ArgumentError) { worklist(facility_identifier: padded) }
+    end
+  end
 end

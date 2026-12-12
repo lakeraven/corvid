@@ -485,4 +485,107 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
       assert_equal TENANT, record(patient_identifier: "pt_410_tenant").tenant_identifier
     end
   end
+
+  # -- corvid#410 amendment 4 (gate round 2) ----------------------------------
+
+  test "facility_identifier must be nil or a trimmed non-blank String not other types or padding" do
+    with_tenant(TENANT) do
+      [
+        5,
+        :fac_410_sym,
+        [ "fac_410" ],
+        true,
+        " fac_410 ",
+        "fac_410\n"
+      ].each_with_index do |bad, i|
+        renewal = build_renewal(
+          patient_identifier: "pt_410_fac_bad_#{i}",
+          facility_identifier: bad
+        )
+        refute renewal.save, "#{bad.inspect} should be refused"
+        assert renewal.errors[:facility_identifier].any?
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "non-Gregorian calendar Date is refused for as_of_on and renewal_due_on" do
+    with_tenant(TENANT) do
+      julian_as_of = Date.new(2026, 6, 1, Date::JULIAN)
+      julian_due = Date.new(2026, 9, 1, Date::JULIAN)
+
+      {
+        as_of_on: julian_as_of,
+        renewal_due_on: julian_due
+      }.each do |attr, value|
+        renewal = build_renewal(patient_identifier: "pt_410_jul_#{attr}", attr => value)
+        saved = nil
+        assert_nothing_raised { saved = renewal.save }
+        assert_equal false, saved
+        assert renewal.errors[attr].any?
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "SQL bind logs filter patient_identifier and renewal_due_on" do
+    with_tenant(TENANT) do
+      patient = "pt_410_log"
+      due = Date.new(2026, 10, 7)
+      filtered = ActiveRecord::Base.filter_attributes.map(&:to_s)
+      assert_includes filtered, "patient_identifier"
+      assert_includes filtered, "renewal_due_on"
+
+      log_io = StringIO.new
+      original_logger = ActiveRecord::Base.logger
+      capture = ActiveSupport::Logger.new(log_io)
+      capture.level = Logger::DEBUG
+      ActiveRecord::Base.logger = capture
+      begin
+        record(patient_identifier: patient, renewal_due_on: due, as_of_on: Date.new(2026, 6, 1))
+        Corvid::MedicaidRenewal.current_for(patient)
+      ensure
+        ActiveRecord::Base.logger = original_logger
+      end
+
+      log_text = log_io.string
+      assert_includes log_text, "[FILTERED]"
+      refute_includes log_text, patient
+      refute_includes log_text, due.iso8601
+      refute_includes log_text, "2026-10-07"
+    end
+  end
+
+  test "leap-day as_of_on accepts renewal_due_on on 2026-02-28 and refuses 2026-03-01 in model and database" do
+    with_tenant(TENANT) do
+      as_of = Date.new(2024, 2, 29)
+      ok_due = Date.new(2026, 2, 28)
+      bad_due = Date.new(2026, 3, 1)
+
+      ok = build_renewal(
+        patient_identifier: "pt_410_leap_ok",
+        as_of_on: as_of,
+        renewal_due_on: ok_due
+      )
+      assert ok.valid?, ok.errors.full_messages.inspect
+      assert ok.save
+
+      bad = build_renewal(
+        patient_identifier: "pt_410_leap_bad",
+        as_of_on: as_of,
+        renewal_due_on: bad_due
+      )
+      refute bad.valid?
+      assert bad.errors[:renewal_due_on].any?
+
+      Corvid::MedicaidRenewal.insert_all([
+        raw_row(patient_identifier: "pt_410_db_leap_ok", as_of_on: as_of, renewal_due_on: ok_due)
+      ])
+      assert_db_rejects do
+        Corvid::MedicaidRenewal.insert_all([
+          raw_row(patient_identifier: "pt_410_db_leap_bad", as_of_on: as_of, renewal_due_on: bad_due)
+        ])
+      end
+    end
+  end
 end
