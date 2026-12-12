@@ -34,7 +34,8 @@ class Corvid::AlternateResourceReverificationAnsweredOnlyTest < ActiveSupport::T
         )
 
         medicare_d = referral.alternate_resource_checks.find_or_create_by!(resource_type: "medicare_d")
-        medicare_d.update!(status: "not_enrolled", checked_at: 31.days.ago)
+        medicare_d.update!(status: "not_enrolled")
+        medicare_d.update!(checked_at: 31.days.ago)
 
         @verify_calls.clear
         Corvid::AlternateResourceReverification.reverify_stale!(referral, date_of_service: dos)
@@ -69,7 +70,8 @@ class Corvid::AlternateResourceReverificationAnsweredOnlyTest < ActiveSupport::T
         )
 
         medicare_d = referral.alternate_resource_checks.find_or_create_by!(resource_type: "medicare_d")
-        medicare_d.update!(status: "not_enrolled", checked_at: 31.days.ago)
+        medicare_d.update!(status: "not_enrolled")
+        medicare_d.update!(checked_at: 31.days.ago)
 
         @verify_calls.clear
         Corvid::AlternateResourceReverification.reverify_stale!(referral, date_of_service: dos)
