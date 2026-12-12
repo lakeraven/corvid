@@ -504,6 +504,22 @@ Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means
 | tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_medicaid_renewals
+
+Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the renewal belongs to, when set. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the member the renewal is about. |
+| renewal_due_on | date | yes |  | value | Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due. |
+| source | character varying | no |  | code | Where the date came from (eligibility_response, state_case_data, staff_entry). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.

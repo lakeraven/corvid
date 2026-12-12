@@ -524,6 +524,21 @@ corvid_isdeaa_cost_entries:
     tenant_identifier: Tenant the entry belongs to.
     updated_at: Row last-update time.
 
+corvid_medicaid_renewals:
+  description: Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the renewal belongs to.
+    facility_identifier: Facility the renewal belongs to, when set.
+    patient_identifier: Opaque identifier of the member the renewal is about.
+    renewal_due_on: Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due.
+    source:
+      description: Where the date came from (eligibility_response, state_case_data, staff_entry).
+      code: true
+    as_of_on: Day this fact was known.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_npi_ccn_crosswalks:
   description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
   columns:
