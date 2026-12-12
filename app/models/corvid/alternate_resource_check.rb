@@ -93,6 +93,12 @@ module Corvid
     # Coordinated coverage is still active: that payer pays first.
     COVERAGE_STATUSES = %w[enrolled pending_enrollment coordinated].freeze
 
+    # No eligibility answer yet. Event-time re-verification does not pass
+    # these rows to verify!. An automatic not_enrolled suggestion leaves
+    # status not_checked until a technician confirms it. Any other status
+    # is an answer, including a seeded row whose checked_at is nil.
+    UNANSWERED_STATUSES = %w[not_checked checking].freeze
+
     scope :active_coverage, -> { where(status: COVERAGE_STATUSES) }
     scope :unavailable, -> { where(status: UNAVAILABLE_STATUSES) }
     scope :pending, -> { where(status: %w[not_checked checking pending_enrollment]) }
@@ -144,8 +150,9 @@ module Corvid
     # Seed checks for a new referral from a previous referral's results.
     # Copies status and policy_token only. checked_at stays nil and coverage
     # dates are not copied, so a seeded row is not a current determination
-    # (#640) and must be re-verified. Coordination of benefits is per service,
-    # so a previous coordinated determination is copied as enrolled.
+    # (#640). Event-time re-verification refreshes an answered seeded row.
+    # not_checked and checking stay unanswered. Coordination of benefits is
+    # per service, so a previous coordinated determination is copied as enrolled.
     def self.seed_from_previous!(new_referral, previous_referral)
       previous_referral.alternate_resource_checks.each do |prev_check|
         new_referral.alternate_resource_checks.find_or_create_by!(resource_type: prev_check.resource_type) do |check|
@@ -164,6 +171,14 @@ module Corvid
 
     def has_coverage?
       COVERAGE_STATUSES.include?(status)
+    end
+
+    def unanswered?
+      UNANSWERED_STATUSES.include?(status)
+    end
+
+    def answered?
+      !unanswered?
     end
 
     def coverage_summary

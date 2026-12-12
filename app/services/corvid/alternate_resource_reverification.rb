@@ -1,18 +1,27 @@
 # frozen_string_literal: true
 
 module Corvid
-  # Re-confirms alternate-resource checks that are not current for a date of
-  # service, and records which answers an authorization or claim relied on.
-  # An unreadable lookup is not a determination (42 CFR 136.61). Identifiers
-  # only — no patient, payer, or policy data (ADR 0003).
+  # Re-confirms answered alternate-resource checks that are not current
+  # for a date of service, and records which answers an authorization or
+  # claim relied on. not_checked and checking are left unchanged, so an
+  # automatic not_enrolled suggestion stays a suggestion until a
+  # technician confirms it. A skipped unanswered row is not a
+  # confirmation. An unreadable lookup is not a determination
+  # (42 CFR 136.61). Identifiers only — no patient, payer, or policy
+  # data (ADR 0003).
   class AlternateResourceReverification
     class << self
       # adapter defaults to Corvid.adapter for model callers. A service
       # that holds an injected adapter passes it (ADR 0005).
+      # Answered rows that are not current are re-verified. An unanswered
+      # row is not passed to verify!. It is not a confirmation, so the
+      # result is false while any not-current row remains unanswered.
       def reverify_stale!(prc_referral, date_of_service:, as_of: Time.current, adapter: Corvid.adapter)
-        stale_checks(prc_referral, date_of_service, as_of).map { |check|
+        checks = prc_referral.alternate_resource_checks.reload.to_a
+        confirmed = stale_checks(checks, date_of_service, as_of).map { |check|
           confirm_check(check, date_of_service, as_of, adapter: adapter)
-        }.all?
+        }
+        confirmed.all? && !any_unanswered_not_current?(checks, date_of_service, as_of)
       end
 
       # entities is the decision-time snapshot. tenant is the TenantContext
@@ -45,22 +54,38 @@ module Corvid
         end
       end
 
-      def stale_checks(prc_referral, date_of_service, as_of)
-        prc_referral.alternate_resource_checks.reload.select do |check|
+      def stale_checks(checks, date_of_service, as_of)
+        checks.select do |check|
           needs_reverification?(check, date_of_service, as_of)
         end
       end
 
-      # current_for? is the only freshness test: the configured per-type
-      # max age and the coverage period. There is no shared 30-day window.
+      # Only an answered row is re-verified. current_for? is the freshness
+      # test: the configured per-type max age and the coverage period.
+      # There is no shared 30-day window. not_checked and checking are
+      # unanswered, including when an automatic not_enrolled suggestion
+      # is stored on the row. A seeded row with any other status is
+      # answered even when checked_at is nil.
       def needs_reverification?(check, date_of_service, as_of)
-        !check.current_for?(date_of_service, as_of: as_of)
+        check.answered? && !check.current_for?(date_of_service, as_of: as_of)
+      end
+
+      # A skipped unanswered row is not a confirmation. The result is
+      # false while any not-current row remains unanswered, so a referral
+      # is not reported current just because those rows were left alone.
+      def any_unanswered_not_current?(checks, date_of_service, as_of)
+        checks.any? do |check|
+          check.unanswered? && !check.current_for?(date_of_service, as_of: as_of)
+        end
       end
 
       # One savepoint per check. A host adapter that raises a database
       # error must not leave the caller's transaction aborted; this check
-      # stays unconfirmed and the transition is refused.
+      # stays unconfirmed and the transition is refused. An unanswered
+      # row is never passed to verify!.
       def confirm_check(check, date_of_service, as_of, adapter:)
+        return false unless check.answered?
+
         verified = check.class.transaction(requires_new: true) do
           check.verify!(adapter: adapter)
         end

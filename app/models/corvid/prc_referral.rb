@@ -200,12 +200,13 @@ module Corvid
       AlternateResourceCheck.all_exhausted?(self, date_of_service: Date.current, as_of: Time.current)
     end
 
-    # Refresh checks that are not current for the authorization date when
-    # authorize can leave this state (priority_assignment or
-    # committee_review). Cancelled, denied, draft, and any other state are
-    # refused without a payer call. Event callbacks use reverify_for_event
-    # for the same from-state rule. Returns true so an AASM before-callback
-    # does not abort; the guard decides.
+    # Refresh answered checks that are not current for the authorization
+    # date when authorize can leave this state (priority_assignment or
+    # committee_review). not_checked and checking are left unchanged, so
+    # the guard still refuses. Cancelled, denied, draft, and any other
+    # state are refused without a payer call. Event callbacks use
+    # reverify_for_event for the same from-state rule. Returns true so an
+    # AASM before-callback does not abort; the guard decides.
     #
     # Per ADR 0005, services inject adapter:. This model method still
     # defaults to Corvid.adapter (#264). CommitteeReviewSyncService passes

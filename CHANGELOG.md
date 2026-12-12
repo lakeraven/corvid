@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays `not_checked` and is recorded as `not_verified`, and that row is
   asked again. A technician status change is left in place and does not
   clear the automatic result.
+- Event-time re-verification refreshes only alternate-resource rows that
+  already hold an answer (#136). `not_checked` and `checking` rows are
+  not passed to `verify!`, so an automatic `not_enrolled` suggestion stays
+  a suggestion until a technician confirms it. `reverify_stale!` is false
+  while any not-current row remains unanswered, and a claim that relies
+  on that result is refused.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

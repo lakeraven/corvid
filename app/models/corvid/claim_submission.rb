@@ -533,9 +533,11 @@ module Corvid
       prc_referral
     end
 
-    # Re-verify first, then decide. A stale row that comes back current and
-    # exhausted is a determination this submission can rely on. An unreadable
-    # answer leaves the row unchanged and the claim is refused.
+    # Re-verify first, then decide. A stale answered row that comes back
+    # current and exhausted is a determination this submission can rely on.
+    # An unreadable answer leaves the row unchanged and the claim is refused.
+    # reverify_stale! is false while any not-current row is unanswered
+    # (not_checked or checking), and that false refuses the claim.
     def alternate_resources_current?(referral)
       return false if service_date.nil?
       return false unless AlternateResourceReverification.reverify_stale!(
