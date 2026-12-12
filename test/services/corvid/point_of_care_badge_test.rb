@@ -7,9 +7,15 @@ require "test_helper"
 # Nothing is persisted; unknown is never reported as inactive.
 #
 # Amended after review: the PRC reading is per facility (facility: is
-# required), the decision used is the latest by as_of_date, a fail-closed
-# "could not determine" decision reads as unknown rather than inactive, and
-# on: must be a plain calendar day.
+# required), a fail-closed "could not determine" decision reads as unknown
+# rather than inactive, and on: must be a plain calendar day.
+#
+# Amendment 2: TribalEligibilityService.decide queries the adapter at the
+# moment of the call, so the evidence is as old as decided_at; as_of_date is
+# only a label on the row. The decision used is therefore the latest by
+# decided_at (on or before the end of the day asked about, in Time.zone),
+# then the highest id, and the badge shows the day it was checked. A
+# malformed or contradictory decision row reads as unknown.
 class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
   TENANT = "tnt_439"
   OTHER_TENANT = "tnt_439_other"
@@ -19,7 +25,7 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
   PERSON = "pt_439_a"
   EVIDENCE = "evd_439_a"
   ON = Date.new(2026, 6, 15)
-  BADGE_KEYS = %i[cost_sharing_exemption prc_eligibility prc_eligibility_as_of].freeze
+  BADGE_KEYS = %i[cost_sharing_exemption prc_eligibility prc_eligibility_checked_on].freeze
 
   def record_exemption(**attrs)
     Corvid::CostSharingExemption.create!(
@@ -36,17 +42,20 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
     )
   end
 
+  # An eligible row defaults to a verified provider answer, as
+  # TribalEligibilityService records one; an ineligible row defaults to none.
   def record_decision(**attrs)
-    Corvid::PrcEligibilityDecision.create!(
-      {
-        person_identifier: PERSON,
-        facility_identifier: FACILITY,
-        decided_at: Time.utc(2026, 6, 1, 9, 0, 0),
-        as_of_date: Date.new(2026, 6, 1),
-        eligible: true,
-        reason_codes: []
-      }.merge(attrs)
-    )
+    row = {
+      person_identifier: PERSON,
+      facility_identifier: FACILITY,
+      decided_at: Time.utc(2026, 6, 1, 9, 0, 0),
+      as_of_date: Date.new(2026, 6, 1),
+      eligible: true,
+      reason_codes: []
+    }.merge(attrs)
+    row[:provider_confidence] = "verified" if row[:eligible] == true && !row.key?(:provider_confidence)
+
+    Corvid::PrcEligibilityDecision.create!(row)
   end
 
   def badge(person = PERSON, facility: FACILITY, on: ON)
@@ -72,12 +81,12 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       assert result.frozen?
       assert_equal :active, result.cost_sharing_exemption
       assert_equal :active, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
       assert_equal(
         {
           cost_sharing_exemption: :active,
           prc_eligibility: :active,
-          prc_eligibility_as_of: Date.new(2026, 6, 1)
+          prc_eligibility_checked_on: Date.new(2026, 6, 1)
         },
         result.to_h
       )
@@ -141,9 +150,9 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
 
       assert_equal :unknown, result.cost_sharing_exemption
       assert_equal :unknown, result.prc_eligibility
-      assert_nil result.prc_eligibility_as_of
+      assert_nil result.prc_eligibility_checked_on
       assert_equal(
-        { cost_sharing_exemption: :unknown, prc_eligibility: :unknown, prc_eligibility_as_of: nil },
+        { cost_sharing_exemption: :unknown, prc_eligibility: :unknown, prc_eligibility_checked_on: nil },
         result.to_h
       )
     end
@@ -192,109 +201,181 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
 
   # -- PRC eligibility ------------------------------------------------------
 
-  test "an ineligible decision shows as inactive with its as-of date" do
+  test "an ineligible decision shows as inactive with the day it was checked" do
     with_tenant(TENANT) do
       record_decision(eligible: false, reason_codes: [ "not_enrolled" ])
 
       result = badge
 
       assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
       assert_equal :unknown, result.cost_sharing_exemption
     end
   end
 
-  test "a decision whose as_of_date is the requested date is used" do
+  test "checked_on is the day of decided_at, not the as_of_date label" do
     with_tenant(TENANT) do
-      record_decision(as_of_date: ON)
+      record_decision(decided_at: Time.utc(2026, 6, 10, 9, 0, 0), as_of_date: Date.new(2026, 6, 3))
 
       result = badge
 
       assert_equal :active, result.prc_eligibility
-      assert_equal ON, result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
+      assert_instance_of Date, result.prc_eligibility_checked_on
     end
   end
 
-  test "a future-dated decision is ignored" do
+  test "a forward-dated pre-check does not outrank a newer no" do
     with_tenant(TENANT) do
-      record_decision(as_of_date: ON + 1, decided_at: Time.utc(2026, 6, 16, 9, 0, 0))
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0), as_of_date: Date.new(2026, 12, 11))
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 12, 10, 9, 0, 0),
+        as_of_date: Date.new(2026, 12, 10)
+      )
+
+      result = badge(on: Date.new(2026, 12, 12))
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 12, 10), result.prc_eligibility_checked_on
+    end
+  end
+
+  test "a back-dated re-check outranks an older yes" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, decided_at: Time.utc(2026, 12, 5, 9, 0, 0), as_of_date: Date.new(2026, 12, 5))
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 12, 12, 8, 0, 0),
+        as_of_date: Date.new(2026, 12, 1)
+      )
+
+      result = badge(on: Date.new(2026, 12, 12))
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 12, 12), result.prc_eligibility_checked_on
+    end
+  end
+
+  test "the latest decided_at wins in either insertion order" do
+    with_tenant(TENANT) do
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 12, 12, 8, 0, 0),
+        as_of_date: Date.new(2026, 12, 1)
+      )
+      record_decision(eligible: true, decided_at: Time.utc(2026, 12, 5, 9, 0, 0), as_of_date: Date.new(2026, 12, 5))
+
+      result = badge(on: Date.new(2026, 12, 12))
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 12, 12), result.prc_eligibility_checked_on
+    end
+  end
+
+  test "an as_of_date after the requested day does not exclude a decision already made" do
+    with_tenant(TENANT) do
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 6, 10, 9, 0, 0),
+        as_of_date: ON + 30
+      )
+
+      result = badge
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
+    end
+  end
+
+  test "a decision decided at 23:59 on the requested day is used" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0), as_of_date: ON)
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 6, 15, 23, 59, 0),
+        as_of_date: Date.new(2026, 5, 1)
+      )
+
+      result = badge
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal ON, result.prc_eligibility_checked_on
+    end
+  end
+
+  test "a decision decided after the end of the requested day is ignored" do
+    with_tenant(TENANT) do
+      record_decision(decided_at: Time.utc(2026, 6, 16, 0, 0, 0), as_of_date: ON)
 
       result = badge
 
       assert_equal :unknown, result.prc_eligibility
-      assert_nil result.prc_eligibility_as_of
+      assert_nil result.prc_eligibility_checked_on
     end
   end
 
-  test "a future-dated decision does not hide an earlier decision" do
+  test "a decision decided after the end of the requested day does not hide an earlier decision" do
     with_tenant(TENANT) do
-      record_decision(eligible: false, as_of_date: Date.new(2026, 6, 1), decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
-      record_decision(eligible: true, as_of_date: ON + 1, decided_at: Time.utc(2026, 6, 16, 9, 0, 0))
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 6, 1, 9, 0, 0),
+        as_of_date: Date.new(2026, 6, 1)
+      )
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 16, 0, 0, 0), as_of_date: ON)
 
       result = badge
 
       assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
     end
   end
 
-  test "the decision with the latest as_of_date is used, even when an older one was decided later" do
+  test "the end of the requested day and checked_on are taken in Time.zone" do
     with_tenant(TENANT) do
-      record_decision(eligible: false, as_of_date: Date.new(2026, 6, 10), decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
-      record_decision(eligible: true, as_of_date: Date.new(2024, 1, 15), decided_at: Time.utc(2026, 6, 12, 9, 0, 0))
+      # 22:00 on the 15th in Los Angeles, already the 16th in UTC.
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 6, 16, 5, 0, 0),
+        as_of_date: Date.new(2026, 6, 1)
+      )
+      # 01:00 on the 16th in Los Angeles.
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 16, 8, 0, 0), as_of_date: Date.new(2026, 6, 1))
 
-      result = badge(on: Date.new(2026, 6, 15))
+      Time.use_zone("Pacific Time (US & Canada)") do
+        result = badge
 
-      assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+        assert_equal :inactive, result.prc_eligibility
+        assert_equal ON, result.prc_eligibility_checked_on
+      end
     end
   end
 
-  test "the latest as_of_date wins in either insertion order" do
-    with_tenant(TENANT) do
-      record_decision(eligible: true, as_of_date: Date.new(2024, 1, 15), decided_at: Time.utc(2026, 6, 12, 9, 0, 0))
-      record_decision(eligible: false, as_of_date: Date.new(2026, 6, 10), decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
-
-      result = badge(on: Date.new(2026, 6, 15))
-
-      assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
-    end
-  end
-
-  test "the latest decision by decided_at is used when as_of_date is the same" do
-    with_tenant(TENANT) do
-      as_of = Date.new(2026, 5, 1)
-      record_decision(eligible: false, as_of_date: as_of, decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
-      record_decision(eligible: true, as_of_date: as_of, decided_at: Time.utc(2026, 5, 1, 9, 0, 0))
-
-      result = badge
-
-      assert_equal :inactive, result.prc_eligibility
-      assert_equal as_of, result.prc_eligibility_as_of
-    end
-  end
-
-  test "the highest id wins when as_of_date and decided_at are the same" do
+  test "the highest id wins when decided_at is the same, whatever the as_of_date" do
     with_tenant(TENANT) do
       at = Time.utc(2026, 6, 1, 9, 0, 0)
-      as_of = Date.new(2026, 6, 1)
-      record_decision(eligible: true, decided_at: at, as_of_date: as_of)
-      record_decision(eligible: false, decided_at: at, as_of_date: as_of)
+      record_decision(eligible: true, decided_at: at, as_of_date: Date.new(2026, 6, 10))
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: at, as_of_date: Date.new(2026, 6, 1))
 
       result = badge
 
       assert_equal :inactive, result.prc_eligibility
-      assert_equal as_of, result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
     end
 
     clean_corvid_tables!
 
     with_tenant(TENANT) do
       at = Time.utc(2026, 6, 1, 9, 0, 0)
-      as_of = Date.new(2026, 6, 1)
-      record_decision(eligible: false, decided_at: at, as_of_date: as_of)
-      record_decision(eligible: true, decided_at: at, as_of_date: as_of)
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: at, as_of_date: Date.new(2026, 6, 10))
+      record_decision(eligible: true, decided_at: at, as_of_date: Date.new(2026, 6, 1))
 
       assert_equal :active, badge.prc_eligibility
     end
@@ -302,14 +383,14 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
 
   # -- could not determine is not "no" ---------------------------------------
 
-  test "a fail-closed could-not-determine decision is unknown, with its as-of date" do
+  test "a fail-closed could-not-determine decision is unknown, with the day it was checked" do
     with_tenant(TENANT) do
-      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], as_of_date: Date.new(2026, 6, 10))
+      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
 
       result = badge
 
       assert_equal :unknown, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
     end
   end
 
@@ -318,13 +399,13 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       record_decision(
         eligible: false,
         reason_codes: [ "not_enrolled", COULD_NOT_DETERMINE ],
-        as_of_date: Date.new(2026, 6, 10)
+        decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
       )
 
       result = badge
 
       assert_equal :unknown, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
     end
   end
 
@@ -341,21 +422,21 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       result = badge
 
       assert_equal :unknown, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
     end
   end
 
-  test "a failed check is distinguishable from no decision by its as-of date" do
+  test "a failed check is distinguishable from no decision by the day it was checked" do
     with_tenant(TENANT) do
-      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], as_of_date: Date.new(2026, 6, 10))
+      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
 
       failed = badge
       none = badge("pt_439_none")
 
       assert_equal :unknown, failed.prc_eligibility
       assert_equal :unknown, none.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), failed.prc_eligibility_as_of
-      assert_nil none.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), failed.prc_eligibility_checked_on
+      assert_nil none.prc_eligibility_checked_on
     end
   end
 
@@ -374,7 +455,80 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       result = badge
 
       assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+    end
+  end
+
+  # -- malformed or contradictory rows fail closed ----------------------------
+
+  %w[verified stale].each do |confidence|
+    test "an eligible decision with provider_confidence #{confidence} is active" do
+      with_tenant(TENANT) do
+        record_decision(eligible: true, provider_confidence: confidence, reason_codes: [ "enrolled" ])
+
+        result = badge
+
+        assert_equal :active, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+      end
+    end
+  end
+
+  { "nil" => nil, "unavailable" => "unavailable" }.each do |label, confidence|
+    test "an eligible decision with provider_confidence #{label} is unknown, never active" do
+      with_tenant(TENANT) do
+        record_decision(eligible: true, provider_confidence: confidence, reason_codes: [ "enrolled" ])
+
+        result = badge
+
+        assert_equal :unknown, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+      end
+    end
+  end
+
+  test "an eligible decision carrying the fail-closed reason code is unknown, never active" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, provider_confidence: "verified", reason_codes: [ COULD_NOT_DETERMINE ])
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+    end
+  end
+
+  NOT_AN_ARRAY_OF_REASON_CODES = {
+    "a Hash keyed by the fail-closed code" => { COULD_NOT_DETERMINE => true },
+    "a Hash keyed by a determined code" => { "not_enrolled" => true },
+    "a String naming the fail-closed code" => COULD_NOT_DETERMINE,
+    "a String naming a determined code" => "not_enrolled"
+  }.freeze
+
+  NOT_AN_ARRAY_OF_REASON_CODES.each do |label, reason_codes|
+    [ true, false ].each do |eligible|
+      test "reason_codes that is #{label} is unknown when eligible is #{eligible}" do
+        with_tenant(TENANT) do
+          record_decision(eligible: eligible, reason_codes: reason_codes)
+
+          result = badge
+
+          assert_equal :unknown, result.prc_eligibility
+          assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+        end
+      end
+    end
+  end
+
+  test "a malformed latest decision hides an earlier eligible decision" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(eligible: true, provider_confidence: nil, decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
     end
   end
 
@@ -399,9 +553,9 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       this = badge(facility: FACILITY)
 
       assert_equal :inactive, other.prc_eligibility
-      assert_equal Date.new(2026, 6, 1), other.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 1), other.prc_eligibility_checked_on
       assert_equal :active, this.prc_eligibility
-      assert_equal Date.new(2026, 6, 10), this.prc_eligibility_as_of
+      assert_equal Date.new(2026, 6, 10), this.prc_eligibility_checked_on
     end
   end
 
@@ -412,7 +566,7 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       result = badge(facility: FACILITY)
 
       assert_equal :unknown, result.prc_eligibility
-      assert_nil result.prc_eligibility_as_of
+      assert_nil result.prc_eligibility_checked_on
     end
   end
 
@@ -442,7 +596,7 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
 
       assert_equal :unknown, result.cost_sharing_exemption
       assert_equal :unknown, result.prc_eligibility
-      assert_nil result.prc_eligibility_as_of
+      assert_nil result.prc_eligibility_checked_on
     end
   end
 
@@ -459,7 +613,7 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
 
       assert_equal :unknown, result.cost_sharing_exemption
       assert_equal :unknown, result.prc_eligibility
-      assert_nil result.prc_eligibility_as_of
+      assert_nil result.prc_eligibility_checked_on
     end
   end
 
@@ -508,6 +662,28 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       record_decision
 
       assert_argument_refused("a fractional on:") { badge(on: Date.new(2026, 6, 15) + Rational(1, 2)) }
+    end
+  end
+
+  test "on outside 0001-01-01..9999-12-31 raises ArgumentError before any query" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+
+      [ Date.new(-5000, 1, 1), Date.new(0, 12, 31), Date.new(10_000, 1, 1) ].each do |bad|
+        assert_no_queries do
+          assert_argument_refused("on: #{bad.iso8601}") { badge(on: bad) }
+        end
+      end
+    end
+  end
+
+  test "on of exactly 0001-01-01 or 9999-12-31 is accepted" do
+    with_tenant(TENANT) do
+      record_decision
+
+      assert_equal :unknown, badge(on: Date.new(1, 1, 1)).prc_eligibility
+      assert_equal :active, badge(on: Date.new(9999, 12, 31)).prc_eligibility
     end
   end
 

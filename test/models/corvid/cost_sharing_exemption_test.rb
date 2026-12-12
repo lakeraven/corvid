@@ -194,6 +194,59 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
+  # -- effective period bounds ------------------------------------------------
+
+  test "effective_on before 2000-01-01 is invalid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_on: Date.new(1999, 12, 31))
+
+      refute row.valid?
+      assert row.errors[:effective_on].any?, row.errors.full_messages.inspect
+      refute row.save
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "effective_on after 9999-12-31 is invalid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_on: Date.new(10_000, 1, 1), effective_through: nil)
+
+      refute row.valid?
+      assert row.errors[:effective_on].any?, row.errors.full_messages.inspect
+      refute row.save
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "effective_through after 9999-12-31 is invalid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_through: Date.new(10_000, 1, 1))
+
+      refute row.valid?
+      assert row.errors[:effective_through].any?, row.errors.full_messages.inspect
+      refute row.save
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "effective_through before 2000-01-01 is invalid in its own right" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_on: Date.new(1999, 12, 30), effective_through: Date.new(1999, 12, 31))
+
+      refute row.valid?
+      assert row.errors[:effective_on].any?, row.errors.full_messages.inspect
+      assert row.errors[:effective_through].any?, row.errors.full_messages.inspect
+    end
+  end
+
+  test "an effective period of exactly 2000-01-01 through 9999-12-31 is valid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_on: Date.new(2000, 1, 1), effective_through: Date.new(9999, 12, 31))
+
+      assert row.save, row.errors.full_messages.inspect
+    end
+  end
+
   # -- recorded_at bounds ----------------------------------------------------
 
   test "recorded_at more than 5 minutes after now is invalid" do
@@ -357,6 +410,20 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
+  test "database refuses an effective_on of -infinity" do
+    with_tenant(TENANT) do
+      assert_db_rejects { raw_sql_insert(effective_on: "-infinity") }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "database refuses an effective_through of infinity" do
+    with_tenant(TENANT) do
+      assert_db_rejects { raw_sql_insert(effective_through: "infinity") }
+      assert_equal 0, stored_count
+    end
+  end
+
   %i[person_identifier recorded_by_identifier].each do |column|
     test "database refuses a blank #{column}" do
       with_tenant(TENANT) do
@@ -370,10 +437,10 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
 
   # -- tenant ---------------------------------------------------------------
 
-  test "tenant_identifier defaults from the tenant context" do
+  test "tenant_identifier is prefilled from the tenant context at build" do
     with_tenant(TENANT) do
       row = build_exemption
-      assert_nil row.tenant_identifier
+      assert_equal TENANT, row.tenant_identifier
 
       row.save!
 
@@ -406,6 +473,26 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       row.write_attribute(:tenant_identifier, OTHER_TENANT)
 
       assert refused? { row.save(validate: false) }, "write_attribute + save(validate: false) should be refused"
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "a row built under one tenant is refused when saved under another, with or without validation" do
+    {
+      "save" => ->(row) { row.save },
+      "save(validate: false)" => ->(row) { row.save(validate: false) }
+    }.each do |label, save|
+      row = with_tenant(TENANT) { build_exemption }
+
+      with_tenant(OTHER_TENANT) do
+        assert refused? { save.call(row) }, "#{label} under another tenant context should be refused"
+      end
+
+      refute row.persisted?, "#{label} should not persist the row"
+      assert_equal 0, Corvid::CostSharingExemption.unscoped.where(tenant_identifier: OTHER_TENANT).count,
+                   "#{label} stored a row under the saving context's tenant"
+      assert_equal 0, Corvid::CostSharingExemption.unscoped.where(tenant_identifier: TENANT).count,
+                   "#{label} stored a row under the building context's tenant"
       assert_equal 0, stored_count
     end
   end
@@ -648,13 +735,29 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
-  test "latest recorded_at wins over a higher id" do
+  test "a correction saved later wins even when its recorded_at is earlier" do
     with_tenant(TENANT) do
-      newer = record(status: "not_exempt", recorded_at: RECORDED_AT + 1.day)
-      older = record(status: "exempt", recorded_at: RECORDED_AT, evidence_reference: "evd_439_b")
-      assert_operator older.id, :>, newer.id
+      first = record(status: "exempt", recorded_at: Time.utc(2026, 6, 1, 12, 0, 0))
+      correction = record(
+        status: "not_exempt",
+        recorded_at: Time.utc(2026, 5, 1, 12, 0, 0),
+        evidence_reference: "evd_439_b"
+      )
+      assert_operator correction.id, :>, first.id
 
-      assert_equal "not_exempt", status_on(on: Date.new(2026, 6, 15)).value
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+    end
+  end
+
+  test "entry order decides in the other direction too: a later exempt row with an earlier recorded_at wins" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt", recorded_at: Time.utc(2026, 6, 1, 12, 0, 0))
+      record(status: "exempt", recorded_at: Time.utc(2026, 5, 1, 12, 0, 0), evidence_reference: "evd_439_b")
+
+      assert_equal "exempt", status_on(on: Date.new(2026, 6, 15)).value
     end
   end
 
@@ -765,6 +868,29 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       record
 
       assert_raises(ArgumentError) { status_on(on: Date.new(2026, 6, 15) + Rational(1, 2)) }
+    end
+  end
+
+  test "on outside 0001-01-01..9999-12-31 raises ArgumentError before any query" do
+    with_tenant(TENANT) do
+      record
+
+      [ Date.new(-5000, 1, 1), Date.new(0, 12, 31), Date.new(10_000, 1, 1) ].each do |bad|
+        assert_no_queries do
+          assert_raises(ArgumentError, "on: #{bad.iso8601} should raise") { status_on(on: bad) }
+        end
+      end
+    end
+  end
+
+  test "on of exactly 0001-01-01 or 9999-12-31 is accepted" do
+    with_tenant(TENANT) do
+      record(effective_through: nil)
+
+      first_day = status_on(on: Date.new(1, 1, 1))
+      assert_equal "unknown", first_day.value
+      assert_equal :none_effective, first_day.reason
+      assert_equal "exempt", status_on(on: Date.new(9999, 12, 31)).value
     end
   end
 
