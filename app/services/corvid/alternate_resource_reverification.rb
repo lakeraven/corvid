@@ -6,9 +6,11 @@ module Corvid
   # claim relied on. not_checked and checking are left unchanged, so an
   # automatic not_enrolled suggestion stays a suggestion until a
   # technician confirms it. A skipped unanswered row is not a
-  # confirmation. An unreadable lookup is not a determination
-  # (42 CFR 136.61). Identifiers only — no patient, payer, or policy
-  # data (ADR 0003).
+  # confirmation. An automatic enrolled answer is not overturned by an
+  # adapter no: that row is left unchanged and is not a confirmation.
+  # An adapter yes still refreshes it. An unreadable lookup is not a
+  # determination (42 CFR 136.61). Identifiers only — no patient, payer,
+  # or policy data (ADR 0003).
   class AlternateResourceReverification
     class << self
       # adapter defaults to Corvid.adapter for model callers. A service
@@ -16,6 +18,9 @@ module Corvid
       # Answered rows that are not current are re-verified. An unanswered
       # row is not passed to verify!. It is not a confirmation, so the
       # result is false while any not-current row remains unanswered.
+      # An automatic enrolled row is re-verified with eligible_only. An
+      # adapter no is not applied, the row stays not current, and the
+      # result is false. An adapter yes refreshes that row.
       def reverify_stale!(prc_referral, date_of_service:, as_of: Time.current, adapter: Corvid.adapter)
         checks = prc_referral.alternate_resource_checks.reload.to_a
         confirmed = stale_checks(checks, date_of_service, as_of).map { |check|
@@ -82,12 +87,13 @@ module Corvid
       # One savepoint per check. A host adapter that raises a database
       # error must not leave the caller's transaction aborted; this check
       # stays unconfirmed and the transition is refused. An unanswered
-      # row is never passed to verify!.
+      # row is never passed to verify!. An automatic enrolled row takes
+      # only an eligible answer, so an adapter no leaves it unchanged.
       def confirm_check(check, date_of_service, as_of, adapter:)
         return false unless check.answered?
 
         verified = check.class.transaction(requires_new: true) do
-          check.verify!(adapter: adapter)
+          check.verify!(adapter: adapter, eligible_only: check.automatic_answer?)
         end
         return false unless verified
 

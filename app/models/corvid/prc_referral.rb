@@ -203,7 +203,9 @@ module Corvid
     # Refresh answered checks that are not current for the authorization
     # date when authorize can leave this state (priority_assignment or
     # committee_review). not_checked and checking are left unchanged, so
-    # the guard still refuses. Cancelled, denied, draft, and any other
+    # the guard still refuses. An adapter no does not change an automatic
+    # enrolled answer, so that row stays not current and the guard still
+    # refuses. Cancelled, denied, draft, and any other
     # state are refused without a payer call. Event callbacks use
     # reverify_for_event for the same from-state rule. Returns true so an
     # AASM before-callback does not abort; the guard decides.

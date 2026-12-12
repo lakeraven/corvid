@@ -97,6 +97,8 @@ module Corvid
     # these rows to verify!. An automatic not_enrolled suggestion leaves
     # status not_checked until a technician confirms it. Any other status
     # is an answer, including a seeded row whose checked_at is nil.
+    # An automatic enrolled answer is an answer. Event-time re-verification
+    # applies only an eligible result to that row.
     UNANSWERED_STATUSES = %w[not_checked checking].freeze
 
     scope :active_coverage, -> { where(status: COVERAGE_STATUSES) }
@@ -181,6 +183,15 @@ module Corvid
       !unanswered?
     end
 
+    # The automatic yes: status enrolled and auto_verification_result
+    # enrolled. A technician enrolled row has a nil automatic result and
+    # is not this. Event-time re-verification applies only an eligible
+    # answer here. An adapter no is not a determination until a
+    # technician confirms it.
+    def automatic_answer?
+      enrolled? && auto_verification_result == "enrolled"
+    end
+
     def coverage_summary
       case status
       when "not_checked"        then "Not checked"
@@ -196,9 +207,15 @@ module Corvid
 
     # Per ADR 0005, services inject adapter: and pass it through. Model
     # callers still default to Corvid.adapter; decoupling those paths
-    # from the global is #264.
-    def verify!(adapter: Corvid.adapter)
-      return false unless apply_readable_answer!(fetch_eligibility_result(adapter))
+    # from the global is #264. A plain call records a readable ineligible
+    # answer. eligible_only is event-time re-verification of an automatic
+    # enrolled answer: a readable ineligible result is not applied, this
+    # returns false, and the row is left unchanged.
+    def verify!(adapter: Corvid.adapter, eligible_only: false)
+      return false unless apply_readable_answer!(
+        fetch_eligibility_result(adapter),
+        eligible_only: eligible_only
+      )
 
       record_medicaid_eligibility_group
       true
@@ -276,14 +293,26 @@ module Corvid
     # coverage_start, coverage_end, and renewal_date must be an exact
     # Date or nil. Any other type updates nothing. Absent keys store nil.
     # auto_verification stamps the automatic outcome on the same write.
-    def apply_readable_answer!(result, auto_verification: false)
+    # eligible_only refuses a readable ineligible result before any write.
+    # Status mapping for an applied answer is status_for_eligibility.
+    def apply_readable_answer!(result, auto_verification: false, eligible_only: false)
       return false unless readable_answer?(result)
+      return false unless applicable_answer?(result, eligible_only: eligible_only)
 
       next_status = status_for_eligibility(result)
       return false if next_status.nil?
 
       update!(verification_attributes_for(result, next_status, auto_verification))
       true
+    end
+
+    # Event-time re-verification of an automatic enrolled answer applies
+    # only an eligible result. Every other call applies a readable
+    # ineligible answer. The check is exact true, after readable_answer?.
+    def applicable_answer?(result, eligible_only:)
+      return true unless eligible_only
+
+      result[:eligible] == true
     end
 
     def verification_attributes_for(result, next_status, auto_verification)

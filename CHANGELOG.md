@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a suggestion until a technician confirms it. `reverify_stale!` is false
   while any not-current row remains unanswered, and a claim that relies
   on that result is refused.
+- Event-time re-verification does not apply an adapter no to an automatic
+  enrolled answer (#136). A row with status `enrolled` and
+  `auto_verification_result` `enrolled` is left unchanged, stays not
+  current, and `reverify_stale!` is false. An eligible answer still
+  refreshes that row. A technician answer keeps today's behaviour.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
