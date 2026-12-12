@@ -785,6 +785,36 @@ corvid_referral_status_syncs:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_social_care_referrals:
+  description: Social care referral from screening through close, codes only. Separate from PRC (no budget, priority, or authorization). Part 2 possible needs stay restricted, and nothing is disclosed outside the tenant.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    patient_identifier: Opaque identifier of the patient. Required, and blank is refused.
+    status:
+      description: Workflow state (screened, need_identified, routed, outcome_recorded, closed).
+      code: true
+    need_category:
+      description: Identified need (housing, food, transportation, behavioral_health, substance_use_treatment). Null until a need is identified, and unchanged once set.
+      code: true
+    part2_restricted: True unless the need category is present and is not behavioral health or substance use treatment. Defaults to true, and an assigned value is ignored.
+    community_resource_identifier: Opaque identifier of the community resource the referral was routed to. Null when not routed, and never stored while the referral is Part 2 restricted.
+    connection_outcome:
+      description: Whether the patient connected (connected, not_connected). Null until an outcome is recorded.
+      code: true
+    need_outcome:
+      description: Whether the need was met (met, partially_met, not_met, not_determined). Null until an outcome is recorded.
+      code: true
+    closure_reason:
+      description: Why the referral closed (no_need_identified, patient_declined, no_resource_available, loop_closed). Null until closed.
+      code: true
+    routed_at: When the referral was routed to a community resource.
+    outcome_recorded_at: When the connection and need outcomes were recorded.
+    closed_at: When the referral was closed.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_tasks:
   description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
   columns:

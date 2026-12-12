@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -712,6 +712,40 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.check_constraint "chs_approval_status::text = ANY (ARRAY['A'::character varying, 'D'::character varying, 'P'::character varying]::text[])", name: "corvid_status_syncs_chs_status_check"
     t.check_constraint "state::text = ANY (ARRAY['pending'::character varying, 'synced'::character varying, 'superseded'::character varying, 'dead_lettered'::character varying]::text[])", name: "corvid_status_syncs_state_check"
     t.check_constraint "target_status::text = ANY (ARRAY['authorized'::character varying, 'denied'::character varying, 'deferred'::character varying]::text[])", name: "corvid_status_syncs_target_status_check"
+  end
+
+  create_table "corvid_social_care_referrals", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "patient_identifier", null: false
+    t.string "status", default: "screened", null: false
+    t.string "need_category"
+    t.boolean "part2_restricted", default: true, null: false
+    t.string "community_resource_identifier"
+    t.string "connection_outcome"
+    t.string "need_outcome"
+    t.string "closure_reason"
+    t.datetime "routed_at"
+    t.datetime "outcome_recorded_at"
+    t.datetime "closed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "patient_identifier"], name: "idx_corvid_social_care_referrals_tenant_patient"
+    t.check_constraint "(community_resource_identifier IS NULL) = (routed_at IS NULL)", name: "corvid_social_care_referrals_resource_routed_pair_check"
+    t.check_constraint "btrim(patient_identifier::text) <> ''::text", name: "corvid_social_care_referrals_patient_identifier_check"
+    t.check_constraint "closure_reason IS NULL OR (closure_reason::text = ANY (ARRAY['no_need_identified'::character varying, 'patient_declined'::character varying, 'no_resource_available'::character varying, 'loop_closed'::character varying]::text[]))", name: "corvid_social_care_referrals_closure_reason_check"
+    t.check_constraint "community_resource_identifier IS NULL OR NOT part2_restricted", name: "corvid_social_care_referrals_community_resource_check"
+    t.check_constraint "connection_outcome IS NULL OR (connection_outcome::text = ANY (ARRAY['connected'::character varying, 'not_connected'::character varying]::text[]))", name: "corvid_social_care_referrals_connection_outcome_check"
+    t.check_constraint "need_category IS NULL OR (need_category::text = ANY (ARRAY['housing'::character varying, 'food'::character varying, 'transportation'::character varying, 'behavioral_health'::character varying, 'substance_use_treatment'::character varying]::text[]))", name: "corvid_social_care_referrals_need_category_check"
+    t.check_constraint "need_outcome IS NULL OR (need_outcome::text = ANY (ARRAY['met'::character varying, 'partially_met'::character varying, 'not_met'::character varying, 'not_determined'::character varying]::text[]))", name: "corvid_social_care_referrals_need_outcome_check"
+    t.check_constraint "part2_restricted OR need_category IS NOT NULL AND (need_category::text <> ALL (ARRAY['behavioral_health'::character varying, 'substance_use_treatment'::character varying]::text[]))", name: "corvid_social_care_referrals_part2_restricted_check"
+    t.check_constraint "status::text <> 'closed'::text OR closure_reason IS NOT NULL AND closed_at IS NOT NULL AND (closure_reason::text = 'loop_closed'::text AND need_category IS NOT NULL AND community_resource_identifier IS NOT NULL AND routed_at IS NOT NULL AND connection_outcome IS NOT NULL AND need_outcome IS NOT NULL AND outcome_recorded_at IS NOT NULL OR closure_reason::text = 'no_need_identified'::text AND need_category IS NULL AND community_resource_identifier IS NULL AND routed_at IS NULL AND connection_outcome IS NULL AND need_outcome IS NULL AND outcome_recorded_at IS NULL OR (closure_reason::text = ANY (ARRAY['patient_declined'::character varying, 'no_resource_available'::character varying]::text[])) AND connection_outcome IS NULL AND need_outcome IS NULL AND outcome_recorded_at IS NULL)", name: "corvid_social_care_referrals_closed_shape_check"
+    t.check_constraint "status::text <> 'need_identified'::text OR need_category IS NOT NULL AND community_resource_identifier IS NULL AND routed_at IS NULL AND connection_outcome IS NULL AND need_outcome IS NULL AND outcome_recorded_at IS NULL AND closure_reason IS NULL AND closed_at IS NULL", name: "corvid_social_care_referrals_need_identified_shape_check"
+    t.check_constraint "status::text <> 'outcome_recorded'::text OR need_category IS NOT NULL AND community_resource_identifier IS NOT NULL AND routed_at IS NOT NULL AND connection_outcome IS NOT NULL AND need_outcome IS NOT NULL AND outcome_recorded_at IS NOT NULL AND closure_reason IS NULL AND closed_at IS NULL", name: "corvid_social_care_referrals_outcome_recorded_shape_check"
+    t.check_constraint "status::text <> 'routed'::text OR need_category IS NOT NULL AND community_resource_identifier IS NOT NULL AND routed_at IS NOT NULL AND connection_outcome IS NULL AND need_outcome IS NULL AND outcome_recorded_at IS NULL AND closure_reason IS NULL AND closed_at IS NULL", name: "corvid_social_care_referrals_routed_shape_check"
+    t.check_constraint "status::text <> 'screened'::text OR community_resource_identifier IS NULL AND routed_at IS NULL AND connection_outcome IS NULL AND need_outcome IS NULL AND outcome_recorded_at IS NULL AND closure_reason IS NULL AND closed_at IS NULL", name: "corvid_social_care_referrals_screened_shape_check"
+    t.check_constraint "status::text = 'screened'::text OR need_category IS NOT NULL OR status::text = 'closed'::text", name: "corvid_social_care_referrals_need_category_required_check"
+    t.check_constraint "status::text = ANY (ARRAY['screened'::character varying, 'need_identified'::character varying, 'routed'::character varying, 'outcome_recorded'::character varying, 'closed'::character varying]::text[])", name: "corvid_social_care_referrals_status_check"
   end
 
   create_table "corvid_tasks", force: :cascade do |t|
