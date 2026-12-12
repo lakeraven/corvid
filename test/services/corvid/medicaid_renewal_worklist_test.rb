@@ -433,4 +433,15 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
       assert_raises(ArgumentError) { worklist(facility_identifier: padded) }
     end
   end
+
+  # -- corvid#410 amendment 5 (gate round 3) --------------------------------
+
+  test "non-default-reform Date for as_of raises ArgumentError at construction" do
+    [
+      Date.new(2026, 6, 15, Date::JULIAN),
+      Date.new(2026, 6, 15, Date::GREGORIAN)
+    ].each do |bad_as_of|
+      assert_raises(ArgumentError) { worklist(as_of: bad_as_of) }
+    end
+  end
 end

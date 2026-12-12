@@ -588,4 +588,43 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # -- corvid#410 amendment 5 (gate round 3) --------------------------------
+
+  test "patient_identifier must equal its own strip not padding or surrounding whitespace" do
+    with_tenant(TENANT) do
+      [
+        " pt_410_pad ",
+        "pt_410_pad\n",
+        "\tpt_410_pad"
+      ].each do |padded|
+        renewal = build_renewal(patient_identifier: padded)
+        refute renewal.save, "#{padded.inspect} should be refused"
+        assert renewal.errors[:patient_identifier].any?
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "current_for raises ArgumentError for a non-String patient_identifier" do
+    with_tenant(TENANT) do
+      [ 123, :pt_410_sym, [ "pt_410_a" ], nil ].each do |bad|
+        assert_raises(ArgumentError) { Corvid::MedicaidRenewal.current_for(bad) }
+      end
+    end
+  end
+
+  test "ArgumentError from current_for does not echo the caller's value" do
+    with_tenant(TENANT) do
+      sym = :pt_410_sym
+      err = assert_raises(ArgumentError) { Corvid::MedicaidRenewal.current_for(sym) }
+      refute_includes err.message, "pt_410_sym"
+
+      err = assert_raises(ArgumentError) { Corvid::MedicaidRenewal.current_for(123) }
+      refute_includes err.message, "123"
+
+      err = assert_raises(ArgumentError) { Corvid::MedicaidRenewal.current_for([ "pt_410_a" ]) }
+      refute_includes err.message, "pt_410_a"
+    end
+  end
 end
