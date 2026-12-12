@@ -51,6 +51,13 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
     true
   end
 
+  # Ruby Date can carry a fractional day (deprecated); parsing must refuse it.
+  def fractional_calendar_day(base = Date.new(2026, 6, 15), fraction: Rational(1, 2))
+    base + fraction
+  end
+
+  FRACTIONAL_DAY_PARTS = [ Rational(1, 2), Rational(1, 86_400) ].freeze
+
   # -- constants and schema -------------------------------------------------
 
   test "source codes are exactly the issue's code list" do
@@ -277,6 +284,66 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
   end
 
   # -- date inputs fail closed ----------------------------------------------
+
+  test "calendar_date returns nil for a Date with a fractional day" do
+    FRACTIONAL_DAY_PARTS.each do |fraction|
+      fractional = fractional_calendar_day(fraction: fraction)
+      assert_instance_of ::Date, fractional
+      assert_predicate fractional.day_fraction, :nonzero?
+      assert_nil Corvid::MedicaidRenewal.calendar_date(fractional)
+    end
+  end
+
+  test "a fractional as_of_on is refused and nothing is saved" do
+    with_tenant(TENANT) do
+      FRACTIONAL_DAY_PARTS.each do |fraction|
+        fractional = fractional_calendar_day(fraction: fraction)
+        renewal = build_renewal(patient_identifier: "pt_410_frac_asof_#{fraction}", as_of_on: fractional)
+        refute renewal.valid?, fraction.inspect
+        assert renewal.errors[:as_of_on].any?
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "a fractional renewal_due_on is refused and nothing is saved" do
+    with_tenant(TENANT) do
+      FRACTIONAL_DAY_PARTS.each do |fraction|
+        fractional = fractional_calendar_day(Date.new(2026, 9, 1), fraction: fraction)
+        renewal = build_renewal(patient_identifier: "pt_410_frac_due_#{fraction}", renewal_due_on: fractional)
+        refute renewal.valid?, fraction.inspect
+        assert renewal.errors[:renewal_due_on].any?
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
+
+  test "create! raises when a date field has a fractional day and nothing is stored" do
+    with_tenant(TENANT) do
+      fractional_as_of = fractional_calendar_day
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::MedicaidRenewal.create!(
+          patient_identifier: "pt_410_frac_ci",
+          facility_identifier: FACILITY,
+          source: "eligibility_response",
+          as_of_on: fractional_as_of,
+          renewal_due_on: Date.new(2026, 9, 1)
+        )
+      end
+
+      fractional_due = fractional_calendar_day(Date.new(2026, 9, 1))
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::MedicaidRenewal.create!(
+          patient_identifier: "pt_410_frac_ci_due",
+          facility_identifier: FACILITY,
+          source: "eligibility_response",
+          as_of_on: AS_OF,
+          renewal_due_on: fractional_due
+        )
+      end
+      assert_equal 0, Corvid::MedicaidRenewal.count
+    end
+  end
 
   test "as_of_on and renewal_due_on accept Date and ISO YYYY-MM-DD strings" do
     with_tenant(TENANT) do

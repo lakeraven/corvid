@@ -31,6 +31,11 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
     Corvid::MedicaidRenewalWorklist.new(as_of: as_of, window_days: window_days, facility_identifier: facility_identifier)
   end
 
+  # Ruby Date can carry a fractional day (deprecated); constructors must refuse it.
+  def fractional_calendar_day(base = Date.new(2026, 6, 15), fraction: Rational(1, 2))
+    base + fraction
+  end
+
   # -- constructor validation -----------------------------------------------
 
   test "as_of must be a Date" do
@@ -49,6 +54,24 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
     bad_as_of = "not-a-calendar-date"
     err = assert_raises(ArgumentError) { worklist(as_of: bad_as_of) }
     refute_includes err.message, bad_as_of
+  end
+
+  test "as_of with a fractional day raises ArgumentError at construction" do
+    assert_nothing_raised { worklist(as_of: Date.new(2026, 6, 15)) }
+
+    [ Rational(1, 2), Rational(1, 86_400) ].each do |fraction|
+      fractional = fractional_calendar_day(fraction: fraction)
+      assert_instance_of ::Date, fractional
+      assert_predicate fractional.day_fraction, :nonzero?
+      assert_raises(ArgumentError) { worklist(as_of: fractional) }
+    end
+  end
+
+  test "ArgumentError for fractional as_of does not echo the caller's value" do
+    fractional = fractional_calendar_day
+    err = assert_raises(ArgumentError) { worklist(as_of: fractional) }
+    refute_includes err.message, fractional.to_s
+    refute_includes err.message, "0.5"
   end
 
   test "ArgumentError for window_days does not echo the caller's value" do
