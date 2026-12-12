@@ -290,4 +290,81 @@ class Corvid::MedicaidStateFlagTest < ActiveSupport::TestCase
       assert_equal flag.id, Corvid::MedicaidStateFlag.find_by(person_identifier: PERSON_NBSP).id
     end
   end
+
+  # -- saved flag stays in its tenant (corvid#420 round 5) ------------------
+
+  def assert_saved_flag_stays_in_home_tenant
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidStateFlag.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+  end
+
+  test "refuses moving a saved flag to another tenant on update" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_upd", source_token: "srctok_420_stay_upd")
+      refute flag.update(tenant_identifier: OTHER_TENANT)
+      assert_includes flag.errors[:tenant_identifier], "cannot be changed"
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "update! raises RecordInvalid when moving a saved flag to another tenant" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_upd_bang", source_token: "srctok_420_stay_upd_bang")
+      assert_raises(ActiveRecord::RecordInvalid) do
+        flag.update!(tenant_identifier: OTHER_TENANT)
+      end
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "refuses moving a saved flag to another tenant under save(validate: false)" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_nv", source_token: "srctok_420_stay_nv")
+      flag.tenant_identifier = OTHER_TENANT
+      refute flag.save(validate: false)
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "save!(validate: false) raises RecordNotSaved when moving a saved flag to another tenant" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_nv_bang", source_token: "srctok_420_stay_nv_bang")
+      flag.tenant_identifier = OTHER_TENANT
+      error = assert_raises(ActiveRecord::RecordNotSaved) { flag.save!(validate: false) }
+      assert_equal flag, error.record
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "update_column refuses changing tenant_identifier on a saved flag" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_col", source_token: "srctok_420_stay_col")
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        flag.update_column(:tenant_identifier, OTHER_TENANT)
+      end
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "update_columns refuses changing tenant_identifier on a saved flag" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_cols", source_token: "srctok_420_stay_cols")
+      assert_raises(ActiveRecord::ActiveRecordError) do
+        flag.update_columns(tenant_identifier: OTHER_TENANT)
+      end
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
+
+  test "a saved flag may still update cleared_at within its tenant" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: "per_420_stay_clear", source_token: "srctok_420_stay_clear")
+      cleared = Time.utc(2026, 7, 2, 12, 0, 0)
+      assert flag.update(cleared_at: cleared)
+      flag.reload
+      assert_in_delta cleared, flag.cleared_at, 1
+      assert_equal TENANT, flag.tenant_identifier
+    end
+    assert_saved_flag_stays_in_home_tenant
+  end
 end
