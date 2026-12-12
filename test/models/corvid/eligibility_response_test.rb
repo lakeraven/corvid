@@ -2,14 +2,14 @@
 
 require "test_helper"
 
-# corvid#408 (slice 1): append-only store for parsed 271 payloads (PHI-safe inspect).
+# corvid#408 (slice 1): append-only store for eligibility response vault tokens (PHI-safe inspect).
 class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
   TENANT_A = "tnt_408"
   TENANT_B = "tnt_408_b"
   MEMBER = "mbr_408_a"
   PAYER = "pyr_408_a"
   FACILITY = "fac_408_a"
-  PAYLOAD_MARKER = "SYNTH_271_MARKER_408"
+  RESPONSE_TOKEN = "rsp_408_a"
   RESPONDED_AT = Time.utc(2026, 3, 15, 12, 0, 0)
 
   setup do
@@ -18,16 +18,12 @@ class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
     end
   end
 
-  def sample_payload
-    { "synthetic_271" => PAYLOAD_MARKER, "status" => "synthetic_active" }
-  end
-
   def build_record(**attrs)
     Corvid::EligibilityResponse.new(
       {
         member_identifier: MEMBER,
         payer_identifier: PAYER,
-        response_payload: sample_payload,
+        response_token: RESPONSE_TOKEN,
         responded_at: RESPONDED_AT,
         facility_identifier: FACILITY
       }.merge(attrs)
@@ -42,7 +38,7 @@ class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
     assert_equal "corvid_eligibility_responses", Corvid::EligibilityResponse.table_name
     expected = %w[
       id tenant_identifier facility_identifier member_identifier payer_identifier
-      response_payload responded_at created_at updated_at
+      response_token responded_at created_at updated_at
     ]
     assert_equal expected.sort, Corvid::EligibilityResponse.column_names.sort
   end
@@ -86,11 +82,15 @@ class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
     end
   end
 
-  test "response_payload is required" do
+  test "response_token is required" do
     with_tenant(TENANT_A) do
-      entry = build_record(response_payload: nil)
+      entry = build_record(response_token: nil)
       refute entry.save
-      assert entry.errors[:response_payload].any?
+      assert entry.errors[:response_token].any?
+
+      entry = build_record(response_token: "   ")
+      refute entry.save
+      assert entry.errors[:response_token].any?
     end
   end
 
@@ -107,11 +107,11 @@ class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
       entry = persist!
 
       assert_raises(ActiveRecord::ReadOnlyRecord) do
-        entry.update!(response_payload: { "changed" => true })
+        entry.update!(response_token: "rsp_408_changed")
       end
 
       assert_raises(ActiveRecord::ReadOnlyRecord) do
-        entry.response_payload = { "changed" => true }
+        entry.response_token = "rsp_408_changed"
         entry.save!
       end
     end
@@ -129,12 +129,11 @@ class Corvid::EligibilityResponseTest < ActiveSupport::TestCase
     end
   end
 
-  test "inspect omits response payload values and member identifier" do
+  test "inspect omits member identifier" do
     with_tenant(TENANT_A) do
       entry = persist!
       inspected = entry.inspect
 
-      refute_includes inspected, PAYLOAD_MARKER
       refute_includes inspected, MEMBER
     end
   end

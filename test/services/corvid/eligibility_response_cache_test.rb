@@ -11,7 +11,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
   PAYER = "pyr_408_a"
   OTHER_PAYER = "pyr_408_b"
   FACILITY = "fac_408_a"
-  PAYLOAD_MARKER = "SYNTH_271_MARKER_408"
+  RESPONSE_TOKEN = "rsp_408_a"
 
   AS_OF = Time.utc(2026, 3, 15, 12, 0, 0)
 
@@ -26,16 +26,12 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
     Corvid.reset_configuration!
   end
 
-  def sample_response
-    { "synthetic_271" => PAYLOAD_MARKER, "status" => "synthetic_active" }
-  end
-
   def store!(member: MEMBER, payer: PAYER, responded_at: AS_OF - 1.hour, **opts)
     with_tenant(TENANT_A) do
       Corvid::EligibilityResponseCache.store(
         member_identifier: member,
         payer_identifier: payer,
-        response: sample_response,
+        response_token: RESPONSE_TOKEN,
         responded_at: responded_at,
         facility_identifier: FACILITY,
         **opts
@@ -66,20 +62,20 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
 
   # -- store -----------------------------------------------------------------
 
-  test "store persists a parsed 271 hash and returns the record" do
+  test "store persists a vault token and returns the record" do
     travel_to(AS_OF) do
       with_tenant(TENANT_A) do
         record = Corvid::EligibilityResponseCache.store(
           member_identifier: MEMBER,
           payer_identifier: PAYER,
-          response: sample_response,
+          response_token: RESPONSE_TOKEN,
           responded_at: AS_OF - 30.minutes,
           facility_identifier: FACILITY
         )
 
         assert_kind_of Corvid::EligibilityResponse, record
         assert record.persisted?
-        assert_equal sample_response, record.response_payload
+        assert_equal RESPONSE_TOKEN, record.response_token
         assert_equal MEMBER, record.member_identifier
         assert_equal PAYER, record.payer_identifier
         assert_equal FACILITY, record.facility_identifier
@@ -93,7 +89,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
         record = Corvid::EligibilityResponseCache.store(
           member_identifier: MEMBER,
           payer_identifier: PAYER,
-          response: sample_response,
+          response_token: RESPONSE_TOKEN,
           responded_at: AS_OF - 1.hour,
           facility_identifier: nil
         )
@@ -103,14 +99,14 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
     end
   end
 
-  test "store raises ArgumentError when response is not a Hash and persists nothing" do
+  test "store raises ArgumentError when response_token is not a String and persists nothing" do
     travel_to(AS_OF) do
       with_tenant(TENANT_A) do
         assert_raises(ArgumentError) do
           Corvid::EligibilityResponseCache.store(
             member_identifier: MEMBER,
             payer_identifier: PAYER,
-            response: "not-a-hash",
+            response_token: { "a" => 1 },
             responded_at: AS_OF - 1.hour
           )
         end
@@ -119,14 +115,30 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
     end
   end
 
-  test "store raises ArgumentError when response is an empty Hash and persists nothing" do
+  test "store raises ArgumentError when response_token is blank and persists nothing" do
     travel_to(AS_OF) do
       with_tenant(TENANT_A) do
         assert_raises(ArgumentError) do
           Corvid::EligibilityResponseCache.store(
             member_identifier: MEMBER,
             payer_identifier: PAYER,
-            response: {},
+            response_token: "  ",
+            responded_at: AS_OF - 1.hour
+          )
+        end
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
+  test "store raises ArgumentError when response keyword is passed instead of response_token" do
+    travel_to(AS_OF) do
+      with_tenant(TENANT_A) do
+        assert_raises(ArgumentError) do
+          Corvid::EligibilityResponseCache.store(
+            member_identifier: MEMBER,
+            payer_identifier: PAYER,
+            response: { "synthetic_271" => "SYNTH_408", "status" => "synthetic_active" },
             responded_at: AS_OF - 1.hour
           )
         end
@@ -142,7 +154,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
           Corvid::EligibilityResponseCache.store(
             member_identifier: MEMBER,
             payer_identifier: PAYER,
-            response: sample_response,
+            response_token: RESPONSE_TOKEN,
             responded_at: nil
           )
         end
@@ -158,7 +170,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
           Corvid::EligibilityResponseCache.store(
             member_identifier: "",
             payer_identifier: PAYER,
-            response: sample_response,
+            response_token: RESPONSE_TOKEN,
             responded_at: AS_OF - 1.hour
           )
         end
@@ -174,7 +186,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
           Corvid::EligibilityResponseCache.store(
             member_identifier: MEMBER,
             payer_identifier: nil,
-            response: sample_response,
+            response_token: RESPONSE_TOKEN,
             responded_at: AS_OF - 1.hour
           )
         end
@@ -190,7 +202,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
           Corvid::EligibilityResponseCache.store(
             member_identifier: MEMBER,
             payer_identifier: PAYER,
-            response: sample_response,
+            response_token: RESPONSE_TOKEN,
             responded_at: AS_OF + 1.minute
           )
         end
@@ -209,7 +221,8 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
       assert result.miss?
       refute result.hit?
       refute result.expired?
-      assert_nil result.response
+      assert_nil result.response_token
+      refute result.respond_to?(:response)
       assert_nil result.as_of
       refute result.cached?
       refute result.decision_grade?
@@ -228,7 +241,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
       assert result.hit?
       refute result.expired?
       refute result.miss?
-      assert_equal sample_response, result.response
+      assert_equal RESPONSE_TOKEN, result.response_token
       assert_equal responded_at, result.as_of
       assert result.cached?
       assert result.decision_grade?
@@ -247,7 +260,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
       assert result.expired?
       refute result.hit?
       refute result.miss?
-      assert_equal sample_response, result.response
+      assert_equal RESPONSE_TOKEN, result.response_token
       assert_equal responded_at, result.as_of
       assert result.cached?
       refute result.decision_grade?
@@ -355,7 +368,7 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
         Corvid::EligibilityResponseCache.store(
           member_identifier: MEMBER,
           payer_identifier: PAYER,
-          response: sample_response,
+          response_token: RESPONSE_TOKEN,
           responded_at: AS_OF - 1.hour
         )
       end
@@ -399,13 +412,12 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
     end
   end
 
-  test "Lookup inspect and to_s omit payload values and member identifier" do
+  test "Lookup inspect and to_s omit member identifier" do
     travel_to(AS_OF) do
       store!(responded_at: AS_OF - 1.hour)
       result = lookup
 
       [ result.inspect, result.to_s ].each do |text|
-        refute_includes text, PAYLOAD_MARKER
         refute_includes text, MEMBER
       end
     end
@@ -518,13 +530,12 @@ class Corvid::EligibilityResponseCacheTest < ActiveSupport::TestCase
     end
   end
 
-  test "degraded inspect and to_s omit payload values and member identifier" do
+  test "degraded inspect and to_s omit member identifier" do
     travel_to(AS_OF) do
       store!(responded_at: AS_OF - 1.hour)
       result = degraded(retry_queued: true)
 
       [ result.inspect, result.to_s ].each do |text|
-        refute_includes text, PAYLOAD_MARKER
         refute_includes text, MEMBER
       end
     end
