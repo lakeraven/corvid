@@ -5,21 +5,28 @@ module Corvid
   #
   # One check row per resource type. Creation uses create_or_find_by! so a
   # race on idx_corvid_arc_referral_type does not raise or duplicate.
-  # Only rows that are still not_checked when the run starts are asked.
+  # A row is asked only while it is not_checked and its automatic result
+  # is nil or not_verified. An automatic enrolled or not_enrolled result
+  # is not asked again. not_verified is retried.
   # The adapter call runs with no open transaction and no row lock. The
   # answer is written in a short transaction that locks the row and writes
   # only when the status is still not_checked. A technician change discards
   # the automatic answer.
   #
-  # A missing patient, an unreadable answer, or a payer failure leaves
-  # status not_checked and checked_at nil, and records not_verified.
+  # An automatic eligible answer writes status enrolled, coverage,
+  # policy_token, checked_at, and result enrolled. An automatic ineligible
+  # answer does not set status. It records not_enrolled, a suggestion that
+  # leaves status not_checked and checked_at nil until a technician
+  # confirms it. A missing patient, an unreadable answer, or a payer
+  # failure leaves status not_checked and checked_at nil, and records
+  # not_verified.
   # StandardError (including Timeout::Error) and NotImplementedError are
   # payer failures. NotImplementedError is a ScriptError, rescued beside
   # StandardError. One payer failure does not stop the others. A failed
   # answer write leaves the in-memory row dirty, so the not_verified
   # fallback loads a fresh row before it locks and still writes only
   # while status is not_checked.
-  # Medicaid group recording runs after the row lock commits.
+  # Medicaid group recording runs only after a write that set status.
   # The failure log is fixed text plus the exception class (ADR 0003).
   class AlternateResourceAutoVerification
     # Fixed text. No exception message and no patient identifier.
@@ -67,10 +74,13 @@ module Corvid
       end
     end
 
+    # not_checked, and the automatic result is still open. enrolled and
+    # not_enrolled are not asked again. not_verified is retried.
     def unchecked_auto_checks(referral)
       by_type = referral.alternate_resource_checks.where(
         resource_type: AlternateResourceCheck::AUTO_VERIFY_TYPES,
-        status: "not_checked"
+        status: "not_checked",
+        auto_verification_result: [ nil, "not_verified" ]
       ).index_by(&:resource_type)
 
       AlternateResourceCheck::AUTO_VERIFY_TYPES.filter_map { |type| by_type[type] }

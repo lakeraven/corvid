@@ -11,11 +11,13 @@ module Corvid
     ].freeze
 
     # Payers the adapter can answer. Automatic verification asks only
-    # these, and only while the row is still not_checked.
+    # these, and only while the row is still not_checked and the automatic
+    # result is nil or not_verified.
     AUTO_VERIFY_TYPES = %w[medicare_a medicare_b medicaid private_insurance].freeze
 
     # Recorded automatic outcome. Null until an automatic run writes one.
-    # A later technician status change does not clear it.
+    # not_enrolled is a suggestion that leaves status not_checked until a
+    # technician confirms it. A later status change does not clear it.
     AUTO_VERIFICATION_RESULTS = %w[enrolled not_enrolled not_verified].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
@@ -189,9 +191,14 @@ module Corvid
 
     # Automatic answer for one payer. The row is locked and written only
     # while it is still not_checked; a technician change discards the
-    # answer and leaves auto_verification_result nil. An unreadable
-    # result records not_verified without changing status or checked_at.
-    # Medicaid group recording runs after that lock is released.
+    # answer and leaves auto_verification_result nil. An eligible answer
+    # writes status enrolled with coverage, policy_token, checked_at, and
+    # result enrolled. An ineligible answer records not_enrolled and
+    # auto_verified_at and leaves status not_checked and checked_at nil.
+    # That not_enrolled result is a suggestion until a technician confirms
+    # it. An unreadable result records not_verified without changing
+    # status or checked_at. Medicaid group recording runs only after a
+    # write that set status.
     def commit_auto_verification!(result)
       applied = lock_auto_verification(result)
       record_medicaid_eligibility_group if applied
@@ -282,15 +289,25 @@ module Corvid
       applied = false
       with_lock do
         if not_checked?
-          applied = apply_readable_answer!(result, auto_verification: true)
-          stamp_auto_not_verified unless applied
+          if ineligible_auto_suggestion?(result)
+            stamp_auto_outcome("not_enrolled")
+          else
+            applied = apply_readable_answer!(result, auto_verification: true)
+            stamp_auto_outcome("not_verified") unless applied
+          end
         end
       end
       applied
     end
 
-    def stamp_auto_not_verified
-      update!(auto_verification_result: "not_verified", auto_verified_at: Time.current)
+    # A readable ineligible answer is a suggestion. Status stays
+    # not_checked and checked_at stays nil.
+    def ineligible_auto_suggestion?(result)
+      readable_answer?(result) && result[:eligible] == false
+    end
+
+    def stamp_auto_outcome(outcome)
+      update!(auto_verification_result: outcome, auto_verified_at: Time.current)
     end
 
     # checked_at is when eligibility was answered. Only a persisted row

@@ -39,7 +39,7 @@ corvid_alternate_resource_checks:
     renewal_date: Coverage renewal date returned by the eligibility check.
     eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
     auto_verification_result:
-      description: Automatic verification outcome (enrolled, not_enrolled, not_verified); null until an automatic run writes one. A technician status change does not clear it.
+      description: Automatic verification outcome (enrolled, not_enrolled, not_verified); null until an automatic run writes one. A not_enrolled result is a suggestion that leaves status not_checked until a technician confirms it. A technician status change does not clear it.
       code: true
     auto_verified_at: When the automatic verification result was recorded; present exactly when that result is.
 

@@ -32,12 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs after that commit, under the tenant captured with the transition.
   `AlternateResourceAutoVerification` creates the twelve check rows and
   asks `medicare_a`, `medicare_b`, `medicaid`, and `private_insurance`
-  while they are still `not_checked`. The outcome is stored in
-  `auto_verification_result` (`enrolled`, `not_enrolled`, or
-  `not_verified`) together with `auto_verified_at`. An absent, unreadable,
-  or failed payer answer stays `not_checked` and is recorded as
-  `not_verified`. A technician status change is left in place and does
-  not clear the automatic result.
+  while they are still `not_checked` and `auto_verification_result` is
+  nil or `not_verified`. An automatic eligible answer writes status
+  `enrolled` with coverage, `checked_at`, and result `enrolled`. An
+  automatic ineligible answer records `not_enrolled`. A `not_enrolled`
+  result is a suggestion that leaves status `not_checked` until a
+  technician confirms it. An absent, unreadable, or failed payer answer
+  stays `not_checked` and is recorded as `not_verified`, and that row is
+  asked again. A technician status change is left in place and does not
+  clear the automatic result.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
