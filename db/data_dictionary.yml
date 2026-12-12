@@ -346,6 +346,19 @@ corvid_eligibility_checklists:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_eligibility_responses:
+  description: Append-only parsed 271 eligibility response for one tenant, member, and payer. A later response is a new row.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the response belongs to.
+    facility_identifier: Facility the response was received for, when set.
+    member_identifier: Opaque member token the response is about.
+    payer_identifier: Opaque payer token that returned the response.
+    response_token: Vault token for the parsed 271 response body.
+    responded_at: When the payer returned the response.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_facility_authorities:
   description: The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.
   columns:

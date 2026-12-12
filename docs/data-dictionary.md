@@ -340,6 +340,22 @@ The seven PRC eligibility documentation items for one referral, each with when i
 | tenant_identifier | character varying | no |  | identifier | Tenant the checklist belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_eligibility_responses
+
+Append-only parsed 271 eligibility response for one tenant, member, and payer. A later response is a new row.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the response was received for, when set. |
+| member_identifier | character varying | no |  | identifier | Opaque member token the response is about. |
+| payer_identifier | character varying | no |  | identifier | Opaque payer token that returned the response. |
+| responded_at | timestamp(6) without time zone | no |  | value | When the payer returned the response. |
+| response_token | character varying | no |  | token | Vault token for the parsed 271 response body. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the response belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_facility_authorities
 
 The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.
