@@ -234,6 +234,10 @@ class Corvid::AlternateResourceReverificationAnsweredOnlyTest < ActiveSupport::T
   class EligibleRecordingReverifyAdapter
     attr_reader :calls
 
+    def initialize
+      @calls = []
+    end
+
     def verify_eligibility(patient_identifier, resource_type)
       @calls << [ patient_identifier, resource_type ]
       {
