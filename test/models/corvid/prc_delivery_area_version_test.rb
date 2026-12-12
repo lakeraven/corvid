@@ -483,4 +483,124 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
       assert_equal TENANT, record_version.tenant_identifier
     end
   end
+
+  # -- round 1 review findings ----------------------------------------------
+
+  test "immutability holds on validation-skipping paths that still run callbacks" do
+    with_tenant(TENANT) do
+      version = record_version(county_fips_codes: %w[99001], basis_citation: BASIS_CFR)
+
+      assert refused? { version.update_attribute(:county_fips_codes, %w[99009]) }
+      assert refused? { version.update_attribute(:basis_citation, "rewritten") }
+
+      version.effective_on = Date.new(2020, 1, 1)
+      assert refused? { version.save(validate: false) }
+
+      version.reload
+      version.county_fips_codes << "99009"
+      assert refused? { version.save(validate: false) }
+
+      fresh = Corvid::PrcDeliveryAreaVersion.find(version.id)
+      assert_equal %w[99001], fresh.county_fips_codes
+      assert_equal BASIS_CFR, fresh.basis_citation
+      assert_equal Date.new(2025, 1, 1), fresh.effective_on
+    end
+  end
+
+  test "closed versions refuse expires_on changes via update_attribute including reopening" do
+    with_tenant(TENANT) do
+      version = record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+
+      assert refused? { version.update_attribute(:expires_on, nil) }
+      assert refused? { version.update_attribute(:expires_on, Date.new(2026, 6, 30)) }
+      assert_equal Date.new(2025, 12, 31), Corvid::PrcDeliveryAreaVersion.find(version.id).expires_on
+    end
+  end
+
+  test "an open version may close via update_attribute on expires_on" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      assert version.update_attribute(:expires_on, Date.new(2025, 12, 31))
+      assert_equal Date.new(2025, 12, 31), Corvid::PrcDeliveryAreaVersion.find(version.id).expires_on
+    end
+  end
+
+  test "invalid calendar dates on create are refused without silent nil coercion" do
+    with_tenant(TENANT) do
+      version = build_version(expires_on: "2025-13-45")
+      refute version.save
+      assert version.errors[:expires_on].any?
+      assert_equal 0, Corvid::PrcDeliveryAreaVersion.count
+
+      version = build_version(effective_on: "2025-02-30")
+      refute version.save
+      assert version.errors[:effective_on].any?
+    end
+  end
+
+  test "closing with invalid expires_on values is refused and leaves expires_on unset" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+
+      refute version.update(expires_on: "2025-13-45")
+      assert version.errors[:expires_on].any?
+      assert_nil version.reload.expires_on
+
+      refute version.update(expires_on: 20_251_231)
+      assert version.errors[:expires_on].any?
+
+      dt_version = build_version(expires_on: DateTime.new(2025, 12, 31))
+      refute dt_version.save
+      assert dt_version.errors[:expires_on].any?
+
+      time_version = build_version(expires_on: Time.utc(2025, 12, 31))
+      refute time_version.save
+      assert time_version.errors[:expires_on].any?
+    end
+  end
+
+  test "an ISO date string for expires_on is accepted and stored as a Date" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: "2025-12-31")
+      assert_equal Date.new(2025, 12, 31), version.reload.expires_on
+    end
+  end
+
+  test "closing is once only even from stale handles" do
+    with_tenant(TENANT) do
+      id = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil).id
+      a = Corvid::PrcDeliveryAreaVersion.find(id)
+      b = Corvid::PrcDeliveryAreaVersion.find(id)
+
+      assert a.update(expires_on: Date.new(2025, 6, 30))
+      assert refused? { b.update(expires_on: Date.new(2025, 3, 31)) }
+      assert_equal Date.new(2025, 6, 30), Corvid::PrcDeliveryAreaVersion.find(id).expires_on
+    end
+  end
+
+  test "a version cannot be written into another tenant" do
+    with_tenant(TENANT) do
+      version = build_version(tenant_identifier: OTHER_TENANT)
+      refute version.save
+      assert version.errors[:tenant_identifier].any?
+    end
+    with_tenant(OTHER_TENANT) do
+      assert_equal 0, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "the database rejects county elements containing a comma or invalid fips lengths" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(county_fips_codes: ["99001,99002"]) ])
+      end
+      assert_db_rejects do
+        Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(county_fips_codes: %w[9900 990011]) ])
+      end
+      assert_equal 0, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
 end
