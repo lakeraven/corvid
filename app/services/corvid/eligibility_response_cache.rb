@@ -123,6 +123,9 @@ module Corvid
         )
       end
 
+      # lookup answers as of `as_of`. hit/expired and decision_grade? are
+      # relative to that `as_of`, not to the current time, so a caller
+      # deciding now must pass the current time (the default).
       def lookup(member_identifier:, payer_identifier:, as_of: Time.current)
         require_identifier!(member_identifier, "member_identifier")
         require_identifier!(payer_identifier, "payer_identifier")

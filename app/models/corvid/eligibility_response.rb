@@ -5,9 +5,10 @@ module Corvid
   # response body. Append-only on the model API. For a persisted row, save,
   # update, destroy, delete, increment!, decrement!, and toggle! raise
   # ActiveRecord::ReadOnlyRecord. Class-level delete and update_counters
-  # always raise ActiveRecord::ReadOnlyRecord. Bulk relation SQL
-  # (delete_all, update_all, insert_all, upsert_all) is not guarded. A
-  # later response is a new row.
+  # always raise ActiveRecord::ReadOnlyRecord. The tenant and raw-time
+  # checks also hold under save(validate: false) via a before_create guard.
+  # Bulk relation SQL (insert_all, upsert_all, update_all, delete_all)
+  # remains unguarded. A later response is a new row.
   #
   # The engine does not store the 271 body. member_identifier is filtered
   # from inspect.
@@ -32,6 +33,7 @@ module Corvid
     validate :tenant_identifier_matches_current_context, if: :new_record?
     validate :responded_at_is_a_time, if: :new_record?
     validate :responded_at_not_after_current_time
+    before_create :refuse_unguarded_create
 
     class << self
       def acceptable_response_token?(value)
@@ -97,7 +99,7 @@ module Corvid
     end
 
     def tenant_identifier_matches_current_context
-      return if tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+      return if same_tenant_as_current_context?
 
       errors.add(:tenant_identifier, "must equal the current tenant")
     end
@@ -110,6 +112,31 @@ module Corvid
       return if time_input?(responded_at_before_type_cast)
 
       errors.add(:responded_at, "must be a time")
+    end
+
+    # save(validate: false) skips the new-record validations. The insert
+    # still stops when the tenant is missing or not the current tenant,
+    # or when responded_at before cast is not a time. Bulk SQL never
+    # runs this callback.
+    def refuse_unguarded_create
+      tenant_ok = tenant_guarded_for_create?
+      time_ok = time_input?(responded_at_before_type_cast)
+      errors.add(:tenant_identifier, "must equal the current tenant") unless tenant_ok
+      errors.add(:responded_at, "must be a time") unless time_ok
+      throw :abort unless tenant_ok && time_ok
+    end
+
+    def same_tenant_as_current_context?
+      tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+    end
+
+    # Nil on either side is not a match. Presence does not run under
+    # save(validate: false), so a missing tenant must not be inserted.
+    def tenant_guarded_for_create?
+      current = Corvid::TenantContext.current_tenant_identifier
+      return false if tenant_identifier.nil? || current.nil?
+
+      same_tenant_as_current_context?
     end
 
     # The cast value must be a finite time not after Time.current.
