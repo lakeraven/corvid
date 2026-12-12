@@ -510,6 +510,11 @@ module Corvid
       # Eligibility
       # ----------------------------------------------------------------------
 
+      # Absence or ambiguity is never a determination. FHIR R4
+      # Coverage.status codes: active | cancelled | draft | entered-in-error.
+      # The first exact "active" match answers eligible. When every type
+      # match is exactly "cancelled", the first answers not eligible. Any
+      # other status, or no match, is undetermined.
       def verify_eligibility(patient_identifier, resource_type)
         bundle = fhir_search("Coverage", beneficiary: "Patient/#{patient_identifier}")
         coverage = coverage_for_resource_type(extract_entries(bundle), resource_type)
@@ -1468,11 +1473,20 @@ module Corvid
 
       # A nil, empty, or whitespace-only resource_type is undetermined:
       # nil, never the first coverage. A requested type that matches
-      # nothing is unknown — never another type's coverage.
+      # nothing is unknown — never another type's coverage. Among matches,
+      # the first exact "active" wins; otherwise the first only when every
+      # status is exactly "cancelled".
       def coverage_for_resource_type(coverages, resource_type)
         return nil if resource_type.to_s.strip.empty?
 
-        coverages.find { |coverage| coverage_type_matches?(coverage, resource_type) }
+        matches = coverages.select { |coverage| coverage_type_matches?(coverage, resource_type) }
+        return nil if matches.empty?
+
+        active = matches.find { |coverage| coverage["status"] == "active" }
+        return active if active
+        return matches.first if matches.all? { |coverage| coverage["status"] == "cancelled" }
+
+        nil
       end
 
       def coverage_type_matches?(coverage, resource_type)

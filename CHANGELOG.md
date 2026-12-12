@@ -37,7 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `not_verified`) together with `auto_verified_at`. An absent, unreadable,
   or failed payer answer stays `not_checked` and is recorded as
   `not_verified`. A technician status change is left in place and does
-  not clear the automatic result.
+  not clear the automatic result. A non-active, non-cancelled FHIR
+  Coverage now answers "could not determine", and an active coverage
+  is no longer hidden by a cancelled one.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
