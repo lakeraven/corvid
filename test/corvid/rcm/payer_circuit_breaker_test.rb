@@ -440,4 +440,110 @@ class Corvid::Rcm::PayerCircuitBreakerTest < Minitest::Test
       assert_equal :open, b.state(payer)
     end
   end
+
+  def test_trip_rejects_huge_integer_open_deadline_and_preserves_state
+    clock = SwitchableClock.new(0.0)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 2,
+      cooldown: 300.0,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    b.record_retryable_failure(payer)
+    assert_equal :closed, b.state(payer)
+
+    clock.use_bad_time!(10**400)
+    assert_raises(ArgumentError) { b.record_retryable_failure(payer) }
+    clock.use_good_time!
+
+    assert_equal :closed, b.state(payer)
+    assert_nil b.open_until(payer)
+
+    b.record_retryable_failure(payer)
+    assert_equal :open, b.state(payer)
+  end
+
+  def test_trip_rejects_absorbed_float_open_deadline_and_preserves_state
+    clock = SwitchableClock.new(0.0)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 1,
+      cooldown: 0.001,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    clock.use_bad_time!(1e300)
+    assert_raises(ArgumentError) { b.record_retryable_failure(payer) }
+    clock.use_good_time!
+
+    assert_equal :closed, b.state(payer)
+    assert_nil b.open_until(payer)
+  end
+
+  def test_allow_rejects_non_finite_probe_deadline_and_preserves_claim
+    clock = SwitchableClock.new(0.0)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 1,
+      cooldown: 300.0,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    b.record_retryable_failure(payer)
+    assert_equal :open, b.state(payer)
+
+    clock.use_bad_time!(10**400)
+    assert_raises(ArgumentError) { b.allow?(payer) }
+    clock.use_good_time!
+
+    clock.advance(301.0)
+    assert_equal :half_open, b.state(payer)
+    assert b.allow?(payer), "first probe after bad reading rejected"
+    refute b.allow?(payer), "probe already claimed"
+  end
+
+  def test_allow_rejects_absorbed_probe_deadline_and_preserves_claim
+    clock = SwitchableClock.new(0.0)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 1,
+      cooldown: 0.001,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    b.record_retryable_failure(payer)
+    clock.advance(0.001)
+    assert_equal :half_open, b.state(payer)
+
+    clock.use_bad_time!(1e300)
+    assert_raises(ArgumentError) { b.allow?(payer) }
+    clock.use_good_time!
+
+    clock.advance(0.001)
+    assert b.allow?(payer), "first probe after bad reading rejected"
+    refute b.allow?(payer), "probe already claimed"
+  end
+
+  def test_large_safe_clock_readings_trip_and_recover_normally
+    clock = SwitchableClock.new(1e12)
+    b = Corvid::Rcm::PayerCircuitBreaker.new(
+      failure_threshold: 1,
+      cooldown: 300.0,
+      clock: clock.method(:call)
+    )
+    payer = "PAYER-A"
+
+    b.record_retryable_failure(payer)
+    assert_equal :open, b.state(payer)
+    assert_in_delta 1e12 + 300.0, b.open_until(payer), 0.001
+
+    clock.advance(300.0)
+    assert b.allow?(payer)
+    refute b.allow?(payer)
+
+    b.record_success(payer)
+    assert_equal :closed, b.state(payer)
+    assert b.allow?(payer)
+  end
 end
