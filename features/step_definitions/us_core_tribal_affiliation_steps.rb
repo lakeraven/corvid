@@ -74,7 +74,7 @@ Given("a Patient carrying a deprecated community code") do
         "valueCodeableConcept" => {
           "coding" => [
             {
-              "system" => TRIBE_SYSTEM,
+              "system" => UsCoreTribalAffiliationCucumberHelpers::TRIBE_SYSTEM,
               "code" => "SYN-T01",
               "display" => "Synthetic Tribe SYN-T01"
             }
@@ -87,7 +87,7 @@ Given("a Patient carrying a deprecated community code") do
   community_ext = {
     "url" => svc::COMMUNITY_EXTENSION_URL,
     "valueCoding" => {
-      "system" => COMMUNITY_SYSTEM,
+      "system" => UsCoreTribalAffiliationCucumberHelpers::COMMUNITY_SYSTEM,
       "code" => "SYN-C99",
       "display" => "Synthetic Community SYN-C99"
     }
@@ -101,12 +101,12 @@ end
 
 Given("US Core tribal affiliation code sets mark {string} deprecated") do |community_code|
   @us_core_tribe_code_set = Corvid::TribalAffiliationCodeSet.new(
-    system: TRIBE_SYSTEM,
+    system: UsCoreTribalAffiliationCucumberHelpers::TRIBE_SYSTEM,
     version: "cucumber-v1",
     codes: { "SYN-T01" => :active }
   )
   @us_core_community_code_set = Corvid::TribalAffiliationCodeSet.new(
-    system: COMMUNITY_SYSTEM,
+    system: UsCoreTribalAffiliationCucumberHelpers::COMMUNITY_SYSTEM,
     version: "cucumber-v1",
     codes: {
       "SYN-C01" => :active,
@@ -117,12 +117,12 @@ end
 
 Given("US Core tribal affiliation code sets recognize {string} as active only") do |community_code|
   @us_core_tribe_code_set = Corvid::TribalAffiliationCodeSet.new(
-    system: TRIBE_SYSTEM,
+    system: UsCoreTribalAffiliationCucumberHelpers::TRIBE_SYSTEM,
     version: "cucumber-v2",
     codes: { "SYN-T01" => :active }
   )
   @us_core_community_code_set = Corvid::TribalAffiliationCodeSet.new(
-    system: COMMUNITY_SYSTEM,
+    system: UsCoreTribalAffiliationCucumberHelpers::COMMUNITY_SYSTEM,
     version: "cucumber-v2",
     codes: { community_code => :active }
   )
