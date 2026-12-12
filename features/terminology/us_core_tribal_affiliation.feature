@@ -8,10 +8,11 @@ Feature: US Core tribal affiliation mapping
     Then US Core tribal affiliation tribalAffiliation and isEnrolled survive the round-trip with no loss
 
   Scenario: Deprecated community code flagged, not dropped
-    Given a US Core tribal affiliation internal record with tribe "SYN-T01" and deprecated community code "SYN-C99"
+    Given a Patient carrying a deprecated community code
     And US Core tribal affiliation code sets mark "SYN-C99" deprecated
-    When Corvid reconciles US Core tribal affiliation against those code sets
-    Then the US Core tribal affiliation community code is flagged for reconciliation
+    When Corvid normalizes it
+    Then US Core tribal affiliation import has no issues
+    And the US Core tribal affiliation community code is flagged for reconciliation
     And the US Core tribal affiliation community code remains on the internal record
 
   Scenario: Unknown tribe code flagged for reconciliation
