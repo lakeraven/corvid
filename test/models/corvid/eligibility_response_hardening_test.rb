@@ -70,6 +70,70 @@ class Corvid::EligibilityResponseHardeningTest < ActiveSupport::TestCase
     end
   end
 
+  test "import context cannot save a row for a different tenant" do
+    travel_to(RESPONDED_AT) do
+      foreign = nil
+      assert_raises(ActiveRecord::RecordInvalid) do
+        with_tenant(TENANT_A) do
+          foreign = build_record(tenant_identifier: TENANT_B)
+          foreign.save!(context: :import)
+        end
+      end
+      assert foreign.errors[:tenant_identifier].any?,
+        "a different tenant_identifier must be rejected on create in any validation context"
+      assert_empty foreign.errors[:responded_at]
+    end
+
+    assert_equal 0, Corvid::EligibilityResponse.unscoped.count
+    assert_equal 0, with_tenant(TENANT_B) { Corvid::EligibilityResponse.count }
+  end
+
+  test "import validation context rejects a different tenant without persisting" do
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        foreign = build_record(tenant_identifier: TENANT_B)
+
+        refute foreign.valid?(:import)
+        assert foreign.errors[:tenant_identifier].any?
+
+        foreign = build_record(tenant_identifier: TENANT_B)
+        refute foreign.save(context: [ :import, :backfill ])
+        assert foreign.errors[:tenant_identifier].any?
+        refute foreign.persisted?
+      end
+    end
+
+    assert_equal 0, Corvid::EligibilityResponse.unscoped.count
+    assert_equal 0, with_tenant(TENANT_B) { Corvid::EligibilityResponse.count }
+  end
+
+  test "import context rejects a zone-less responded_at string without persisting" do
+    zone_less = "2026-03-15 12:00:00"
+
+    travel_to(RESPONDED_AT) do
+      with_tenant(TENANT_A) do
+        entry = build_record(responded_at: zone_less)
+
+        refute entry.save(context: :import)
+        assert_includes entry.errors[:responded_at], "must be a time"
+        refute entry.persisted?
+        assert_equal 0, Corvid::EligibilityResponse.count
+      end
+    end
+  end
+
+  test "import context persists a valid new row in the current tenant" do
+    travel_to(RESPONDED_AT) do
+      saved = with_tenant(TENANT_A) do
+        build_record.tap { |entry| entry.save!(context: :import) }
+      end
+
+      assert saved.persisted?
+      assert_equal TENANT_A, saved.tenant_identifier
+      assert_equal 1, with_tenant(TENANT_A) { Corvid::EligibilityResponse.count }
+    end
+  end
+
   test "responded_at after the current time is not saved" do
     travel_to(RESPONDED_AT) do
       with_tenant(TENANT_A) do
