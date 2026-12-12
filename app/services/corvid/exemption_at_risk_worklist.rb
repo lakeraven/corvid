@@ -7,8 +7,8 @@ module Corvid
   # rule as status_for. A person with no exemption record is unknown and is
   # left off the list. This is not the 42 CFR 447.51 determination (#622).
   #
-  # Identifiers are not logged. Entry#inspect and #to_s show person_identifier
-  # as [FILTERED]; the reader still returns the value.
+  # Identifiers are not logged. Entry#inspect, #to_s, and #pretty_print show
+  # person_identifier as [FILTERED]; the reader still returns the value.
   class ExemptionAtRiskWorklist
     Entry = Data.define(:person_identifier, :flag_types, :earliest_flagged_on, :exemption_record) do
       def inspect
@@ -17,11 +17,18 @@ module Corvid
           "exemption_record: #{exemption_record.inspect}>"
       end
       alias to_s inspect
+
+      # Data#pretty_print walks each member, which would print the identifier.
+      # pp uses this instead, so it shows the same filtered inspect.
+      def pretty_print(q)
+        q.text(inspect)
+      end
     end
 
     def self.entries(facility_identifier: nil)
       flags = open_flags(facility_identifier)
-      records = MedicaidExemptionRecord.current_for(flags.map(&:person_identifier))
+      identifiers = flags.map { |flag| normalized_person_identifier(flag.person_identifier) }
+      records = MedicaidExemptionRecord.current_for(identifiers)
       entries_for(flags, records)
     end
 
@@ -35,10 +42,17 @@ module Corvid
       end
 
       def entries_for(flags, records)
-        built = flags.group_by(&:person_identifier).filter_map do |person, person_flags|
+        built = flags.group_by { |flag| normalized_person_identifier(flag.person_identifier) }
+        built = built.filter_map do |person, person_flags|
           entry_for(person, person_flags, records[person])
         end
         built.sort_by { |entry| [ entry.earliest_flagged_on, entry.person_identifier ] }
+      end
+
+      # Same stringify-and-strip as MedicaidExemptionRecord.current_for, so the
+      # flag group and the exemption-row hash share one key.
+      def normalized_person_identifier(person_identifier)
+        person_identifier.to_s.strip
       end
 
       def entry_for(person, person_flags, record)

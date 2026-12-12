@@ -16,9 +16,22 @@ module Corvid
     validates :flag_type, presence: true, inclusion: { in: FLAG_TYPES }
     validates :person_identifier, :flagged_on, :recorded_by_identifier, presence: true
 
+    before_validation :strip_person_identifier
+
     scope :open, -> { where(cleared_at: nil) }
 
     # person_identifier and source_token are PHI-bearing. Keep them out of inspect.
     self.filter_attributes += %w[person_identifier source_token]
+
+    private
+
+    # Strings only. A blank required identifier stays blank so presence
+    # validation refuses it. Same approach as IsdeaaCostEntry#strip_identifiers.
+    def strip_person_identifier
+      value = person_identifier
+      return unless value.is_a?(String)
+
+      self.person_identifier = value.strip
+    end
   end
 end

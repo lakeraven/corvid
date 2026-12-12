@@ -5,9 +5,11 @@ module Corvid
   # documentary evidence. Rows are append-only. The current status is the
   # latest recorded_at, and the higher id when those times tie.
   #
-  # Instance paths are refused: a persisted row accepts no update, delete,
-  # or destroy. Relation-level bulk SQL (update_all, delete_all, insert_all)
-  # is outside the model's guard, as for the repo's other append-only models.
+  # On a persisted row, the instance paths save, update, update_column,
+  # update_columns, touch, destroy, and delete are refused. Relation-level
+  # bulk SQL and counter updates (update_all, delete_all, insert_all,
+  # update_counters / increment!) are outside the model's guard, as for
+  # the repo's other append-only models.
   #
   # This records that stated status. It is not the 42 CFR 447.51
   # determination (#622). Nothing here infers exemption from race, ethnicity,
@@ -33,6 +35,22 @@ module Corvid
     # (such as a two-digit year), not a status that was recorded.
     RECORDED_AT_FLOOR = Time.utc(2000, 1, 1).freeze
 
+    # The only string form accepted for recorded_at. Same expression as
+    # Corvid::ReferralContactAttempt::ZONED_ISO_TIME; duplicated so that
+    # model's behaviour stays unchanged. Date, T, time with optional
+    # fractional seconds, then Z or an explicit offset. A bare date or a
+    # zone-less time would be read in the server's zone, a guess about
+    # when the status was recorded; locale forms are ambiguous; and
+    # "infinity" casts to a Float that is not a moment at all.
+    ZONED_ISO_TIME = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})
+      T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?
+      (?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/x
+
+    # Non-string values recorded_at may be assigned. Same set as
+    # Corvid::ReferralContactAttempt::TIME_TYPES. A Date is refused: it
+    # carries no time of day, so midnight in some zone would be a guess.
+    TIME_TYPES = [ ::Time, ::ActiveSupport::TimeWithZone, ::DateTime ].freeze
+
     # value is a STATUSES string. reason is :recorded or :no_record.
     # record is the current row, or nil when none exists.
     Status = Data.define(:value, :reason, :record) do
@@ -44,7 +62,10 @@ module Corvid
     validates :status, presence: true, inclusion: { in: STATUSES }
     validates :basis, presence: true, inclusion: { in: BASES }
     validates :evidence_token, :person_identifier, :recorded_by_identifier, :recorded_at, presence: true
+    validate :recorded_at_zoned_time
     validate :recorded_at_in_plausible_range
+
+    before_validation :strip_person_identifier
 
     # person_identifier and evidence_token are PHI-bearing. Keep them out of
     # inspect, logs that print the record, and exception messages that dump it.
@@ -112,6 +133,46 @@ module Corvid
 
     private
 
+    # Strings only. A blank required identifier stays blank so presence
+    # validation refuses it. Same approach as IsdeaaCostEntry#strip_identifiers.
+    def strip_person_identifier
+      value = person_identifier
+      return unless value.is_a?(String)
+
+      self.person_identifier = value.strip
+    end
+
+    # nil is left to the presence check. A String must be a zoned ISO-8601
+    # timestamp with a valid civil date; any other raw value must already be
+    # a time. Anything else (a Date, an Integer, a locale or zone-less
+    # string) would be cast by guessing, or pass through and fail later.
+    def recorded_at_zoned_time
+      raw = recorded_at_before_type_cast
+      return if raw.nil?
+      return if zoned_recorded_at?(raw)
+
+      errors.add(:recorded_at, "is not a valid time")
+    end
+
+    def zoned_recorded_at?(raw)
+      if raw.is_a?(::String)
+        zoned_iso_time?(raw) && recorded_at_time?
+      else
+        TIME_TYPES.any? { |type| raw.is_a?(type) } && recorded_at_time?
+      end
+    end
+
+    # The cast rolls an impossible date (30 February) forward to a real
+    # one, so the calendar date is checked before the cast is trusted.
+    def zoned_iso_time?(raw)
+      match = ZONED_ISO_TIME.match(raw)
+      !match.nil? && ::Date.valid_civil?(match[:year].to_i, match[:month].to_i, match[:day].to_i)
+    end
+
+    def recorded_at_time?
+      recorded_at.is_a?(::Time) || recorded_at.is_a?(::ActiveSupport::TimeWithZone)
+    end
+
     # A cast value that is not a time (a Float infinity from "infinity" or
     # "-infinity") cannot be placed in range, so it is refused here rather
     # than let through unchecked.
@@ -119,7 +180,7 @@ module Corvid
       return if recorded_at.nil?
 
       unless recorded_at_time?
-        errors.add(:recorded_at, "is not a valid time")
+        errors.add(:recorded_at, "is not a valid time") unless errors.added?(:recorded_at, "is not a valid time")
         return
       end
 
@@ -128,10 +189,6 @@ module Corvid
       elsif recorded_at < RECORDED_AT_FLOOR
         errors.add(:recorded_at, "is too early to be a recorded status")
       end
-    end
-
-    def recorded_at_time?
-      recorded_at.is_a?(::Time) || recorded_at.is_a?(::ActiveSupport::TimeWithZone)
     end
   end
 end

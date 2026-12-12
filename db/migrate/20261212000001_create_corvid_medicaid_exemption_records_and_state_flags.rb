@@ -12,6 +12,12 @@ class CreateCorvidMedicaidExemptionRecordsAndStateFlags < ActiveRecord::Migratio
   FLAG_TYPES = %w[work_reporting six_month_renewal].freeze
 
   EVIDENCE_TOKEN_CHECK = "btrim(evidence_token) <> ''"
+  # Stored person tokens are already trimmed and non-blank. The model strips
+  # on write; this refuses a raw insert that skips that.
+  PERSON_IDENTIFIER_CHECK = "person_identifier = btrim(person_identifier) AND person_identifier <> ''"
+  # recorded_at is a real moment. Infinity is not a time, and a value before
+  # 2000-01-01 is a mistyped date, not a status that was recorded.
+  RECORDED_AT_CHECK = "isfinite(recorded_at) AND recorded_at >= '2000-01-01'"
 
   def change
     create_exemption_records_table
@@ -78,12 +84,21 @@ class CreateCorvidMedicaidExemptionRecordsAndStateFlags < ActiveRecord::Migratio
     add_check_constraint :corvid_medicaid_exemption_records,
                          EVIDENCE_TOKEN_CHECK,
                          name: "corvid_medicaid_exemption_records_evidence_token_check"
+    add_check_constraint :corvid_medicaid_exemption_records,
+                         PERSON_IDENTIFIER_CHECK,
+                         name: "corvid_medicaid_exemption_records_person_identifier_check"
+    add_check_constraint :corvid_medicaid_exemption_records,
+                         RECORDED_AT_CHECK,
+                         name: "corvid_medicaid_exemption_records_recorded_at_check"
   end
 
   def add_state_flag_checks
     add_check_constraint :corvid_medicaid_state_flags,
                          in_list("flag_type", FLAG_TYPES),
                          name: "corvid_medicaid_state_flags_flag_type_check"
+    add_check_constraint :corvid_medicaid_state_flags,
+                         PERSON_IDENTIFIER_CHECK,
+                         name: "corvid_medicaid_state_flags_person_identifier_check"
   end
 
   def in_list(column, values)
