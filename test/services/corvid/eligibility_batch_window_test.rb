@@ -214,13 +214,37 @@ class Corvid::EligibilityBatchWindowTest < ActiveSupport::TestCase
     unchanged = window.submission_at(requested_at: utc_first_denver_prior, payer_id: payer_id)
     assert_equal utc_first_denver_prior, unchanged
 
-    # Denver local month-start peak defers even when the underlying instant is not UTC day 1.
-    denver_first = zone.local(2027, 6, 1, 0, 30)
-    deferred = window.submission_at(requested_at: denver_first, payer_id: payer_id)
+    # Denver local month-start peak defers even when UTC calendar is already day 2.
+    denver_first_utc_second = zone.local(2027, 6, 1, 22, 0)
+    assert_equal 2, denver_first_utc_second.utc.to_date.day
+
+    deferred = window.submission_at(requested_at: denver_first_utc_second, payer_id: payer_id)
 
     assert_equal 2, deferred.to_date.day
     assert_operator deferred, :>=, zone.local(2027, 6, 2, 0, 0)
     assert_operator deferred, :<, zone.local(2027, 6, 2, 6, 0)
+  end
+
+  test "submission_at raises ArgumentError when requested_at is a Date or a String" do
+    window = batch_window
+
+    assert_raises(ArgumentError) do
+      window.submission_at(requested_at: Date.new(2027, 6, 1), payer_id: "PAYER-SYN-006")
+    end
+    assert_raises(ArgumentError) do
+      window.submission_at(requested_at: "2027-06-01T12:00:00", payer_id: "PAYER-SYN-006")
+    end
+  end
+
+  test "submission_at returns a value in the configured zone" do
+    window = batch_window(time_zone: DENVER)
+    payer_id = "PAYER-SYN-007"
+    requested = Time.utc(2027, 6, 10, 12, 0)
+
+    result = window.submission_at(requested_at: requested, payer_id: payer_id)
+
+    assert_equal requested, result
+    assert_equal DENVER, result.time_zone.name
   end
 
   test "submission_at is deterministic per payer on month-start peak" do
