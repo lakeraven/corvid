@@ -595,7 +595,7 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
   test "the database rejects county elements containing a comma or invalid fips lengths" do
     with_tenant(TENANT) do
       assert_db_rejects do
-        Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(county_fips_codes: ["99001,99002"]) ])
+        Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(county_fips_codes: [ "99001,99002" ]) ])
       end
       assert_db_rejects do
         Corvid::PrcDeliveryAreaVersion.insert_all([ raw_row(county_fips_codes: %w[9900 990011]) ])
