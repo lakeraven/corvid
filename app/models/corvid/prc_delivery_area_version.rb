@@ -1,0 +1,177 @@
+# frozen_string_literal: true
+
+module Corvid
+  # A program's PRC delivery area, versioned by the counties in force on a
+  # date of service (42 CFR 136.22). A stored version is immutable except
+  # that an open-ended range may be closed once by setting expires_on, and
+  # destroy is refused. Nil expires_on means the range has no end date.
+  # A before_update guard applies that rule on every callback path,
+  # including update_attribute and save(validate: false). The only change
+  # it allows is expires_on (and updated_at) from nil to a calendar date.
+  # Inside the save transaction it re-reads expires_on under a row lock
+  # and aborts when the stored value is already a date, so a stale handle
+  # cannot close the row twice.
+  #
+  # effective_on and expires_on must be a Date or a real ISO calendar date
+  # (YYYY-MM-DD). DateTime, Time, integers, and any other value are
+  # refused. Ordering and overlap are skipped when a date does not parse,
+  # so an invalid value cannot raise on comparison. On create,
+  # tenant_identifier must be the current tenant.
+  #
+  # No other version for the same tenant and program may have an inclusive
+  # range that intersects this one. A nil expires_on means unbounded. Two
+  # ranges [a1, b1] and [a2, b2] intersect when a1 <= (b2 || ∞) and
+  # a2 <= (b1 || ∞). That one check runs on create and on update. Another
+  # tenant or another program is a different area.
+  class PrcDeliveryAreaVersion < ::ActiveRecord::Base
+    self.table_name = "corvid_prc_delivery_area_versions"
+
+    include TenantScoped
+    include CalendarDate
+
+    BASIS_KINDS = %w[cfr_136_22 federal_register_redesignation statutory_expansion].freeze
+    FIPS = /\A\d{5}\z/
+    MUTABLE_ON_UPDATE = %w[expires_on updated_at].freeze
+
+    validates :program_identifier, :basis_citation, :recorded_by_identifier, presence: true
+    validates :basis_kind, inclusion: { in: BASIS_KINDS }
+    validates :effective_on, :county_fips_codes, presence: true
+    validate :county_fips_codes_are_unique_fips
+    validate :dates_are_calendar_dates
+    validate :expires_on_on_or_after_effective_on
+    validate :no_overlapping_version
+    validate :only_expires_on_may_change, on: :update
+    validate :tenant_identifier_matches_context, on: :create
+
+    scope :effective_on_date, lambda { |date|
+      where(effective_on: ..date).where("expires_on IS NULL OR expires_on >= ?", date)
+    }
+
+    before_update :reject_forbidden_update
+    before_destroy :reject_destroy
+
+    private
+
+    def county_fips_codes_are_unique_fips
+      codes = raw_county_fips_codes
+      return if codes.nil? || (codes.is_a?(Array) && codes.empty?)
+      return if codes.is_a?(Array) && unique_fips_codes?(codes)
+
+      errors.add(:county_fips_codes, "must be unique five-digit county FIPS codes")
+    end
+
+    # The assigned array, not the cast one, so a non-String element is
+    # invalid instead of being stored as its string form. A row loaded
+    # back from PostgreSQL may present the list as text; that list was
+    # already checked and is read through the cast value.
+    def raw_county_fips_codes
+      raw = county_fips_codes_before_type_cast
+      return raw if raw.is_a?(Array)
+      return county_fips_codes if persisted? && changed.exclude?("county_fips_codes")
+
+      raw
+    end
+
+    def unique_fips_codes?(codes)
+      codes.all? { |code| code.is_a?(String) && FIPS.match?(code) } && codes.uniq.size == codes.size
+    end
+
+    # before_type_cast, not the cast value. An invalid string becomes nil,
+    # and a DateTime or Time becomes a Date, so the cast value would hide
+    # the assignment. A loaded, unchanged column is already a Date.
+    def dates_are_calendar_dates
+      %i[effective_on expires_on].each do |attribute|
+        raw = public_send(:"#{attribute}_before_type_cast")
+        next if raw.nil? || self.class.calendar_date(raw)
+
+        errors.add(attribute, "is not a valid date")
+      end
+    end
+
+    def expires_on_on_or_after_effective_on
+      start_on = calendar_effective_on
+      end_on = calendar_expires_on
+      return if start_on.nil? || end_on.nil? || end_on >= start_on
+
+      errors.add(:expires_on, "must be on or after effective_on")
+    end
+
+    def no_overlapping_version
+      start_on = calendar_effective_on
+      return if program_identifier.blank? || start_on.nil?
+      # An invalid expires_on is not an open range. Skip the comparison so
+      # a non-date cannot raise against effective_on.
+      return if !expires_on_before_type_cast.nil? && calendar_expires_on.nil?
+      return unless overlapping_sibling?(start_on, calendar_expires_on)
+
+      errors.add(:base, "overlaps another version for this program")
+    end
+
+    # This range is [a1, b1] and the sibling is [a2, b2]. They intersect
+    # when a1 <= (b2 || ∞) and a2 <= (b1 || ∞). A nil end skips that side's
+    # comparison because the end is unbounded.
+    def overlapping_sibling?(start_on, end_on)
+      scope = other_versions.where("expires_on IS NULL OR expires_on >= ?", start_on)
+      scope = scope.where(effective_on: ..end_on) if end_on
+      scope.exists?
+    end
+
+    def other_versions
+      scope = self.class.where(program_identifier: program_identifier)
+      persisted? ? scope.where.not(id: id) : scope
+    end
+
+    def only_expires_on_may_change
+      (changed - MUTABLE_ON_UPDATE).each do |attribute|
+        errors.add(attribute, "cannot be changed")
+      end
+      return unless changed.include?("expires_on")
+      return if expires_on_in_database.nil?
+
+      errors.add(:expires_on, "can only be set once")
+    end
+
+    def tenant_identifier_matches_context
+      return if tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+
+      errors.add(:tenant_identifier, "must be the current tenant")
+    end
+
+    def calendar_effective_on
+      self.class.calendar_date(effective_on_before_type_cast)
+    end
+
+    def calendar_expires_on
+      self.class.calendar_date(expires_on_before_type_cast)
+    end
+
+    # The only update that passes is a first close. The locked re-read
+    # refuses a stale handle that still sees a nil expires_on after
+    # another save already closed the row.
+    def reject_forbidden_update
+      stored_expires_on = self.class.unscoped.where(id: id).lock.pick(:expires_on)
+      return if stored_expires_on.nil? && closing_once?
+
+      if stored_expires_on.nil?
+        errors.add(:base, "cannot be changed")
+      else
+        errors.add(:expires_on, "can only be set once")
+      end
+      throw(:abort)
+    end
+
+    def closing_once?
+      names = changed
+      return false unless names.include?("expires_on")
+      return false unless (names - MUTABLE_ON_UPDATE).empty?
+      return false unless expires_on_in_database.nil?
+
+      !calendar_expires_on.nil?
+    end
+
+    def reject_destroy
+      errors.add(:base, "cannot be destroyed")
+      throw :abort
+    end
+  end
+end

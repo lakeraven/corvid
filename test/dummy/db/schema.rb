@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -531,6 +531,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.index ["tenant_identifier", "patient_identifier"], name: "idx_on_tenant_identifier_patient_identifier_238e33c764"
     t.index ["tenant_identifier", "status"], name: "index_corvid_payments_on_tenant_identifier_and_status"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'processing'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'refunded'::character varying]::text[])", name: "corvid_payments_status_check"
+  end
+
+  create_table "corvid_prc_delivery_area_versions", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "program_identifier", null: false
+    t.string "county_fips_codes", null: false, array: true
+    t.string "basis_kind", null: false
+    t.string "basis_citation", null: false
+    t.date "effective_on", null: false
+    t.date "expires_on"
+    t.string "recorded_by_identifier", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "program_identifier", "effective_on"], name: "idx_corvid_prcda_versions_tenant_program_effective"
+    t.check_constraint "basis_kind::text = ANY (ARRAY['cfr_136_22'::character varying, 'federal_register_redesignation'::character varying, 'statutory_expansion'::character varying]::text[])", name: "corvid_prcda_versions_basis_kind_check"
+    t.check_constraint "btrim(basis_citation::text) <> ''::text", name: "corvid_prcda_versions_basis_citation_check"
+    t.check_constraint "btrim(program_identifier::text) <> ''::text", name: "corvid_prcda_versions_program_identifier_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prcda_versions_recorded_by_check"
+    t.check_constraint "cardinality(county_fips_codes) > 0 AND array_position(county_fips_codes, NULL::character varying) IS NULL AND array_to_string(county_fips_codes, ','::text) ~ '^[0-9]{5}(,[0-9]{5})*$'::text AND array_to_string(county_fips_codes, ''::text) ~ '^[0-9]*$'::text", name: "corvid_prcda_versions_county_fips_check"
+    t.check_constraint "expires_on IS NULL OR expires_on >= effective_on", name: "corvid_prcda_versions_expires_on_check"
   end
 
   create_table "corvid_prc_eligibility_decisions", force: :cascade do |t|
