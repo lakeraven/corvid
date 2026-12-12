@@ -568,6 +568,24 @@ A patient payment (copay, balance, patient responsibility) processed through the
 | tenant_identifier | character varying | no |  | identifier | Tenant the payment belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_prc_delivery_area_versions
+
+Versioned PRC delivery area for a program, the counties in force over an inclusive effective date range (42 CFR 136.22). A stored row is immutable except that an open range may be closed once, and rows are kept.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| basis_citation | character varying | no |  | value | Citation for the basis that set this county list. |
+| basis_kind | character varying | no |  | code | Which basis set the area (cfr_136_22, federal_register_redesignation, statutory_expansion). |
+| county_fips_codes | character varying[] | no |  | code | Five-digit county FIPS codes inside the delivery area for this version. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First date this version is in force, inclusive. |
+| expires_on | date | yes |  | value | Last date this version is in force, inclusive; null while the version is open-ended. |
+| program_identifier | character varying | no |  | identifier | Program this delivery area belongs to. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the version. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the version belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_prc_eligibility_decisions
 
 Audit record of one tribal PRC eligibility decision, written atomically with the decision.

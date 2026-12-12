@@ -588,6 +588,25 @@ corvid_payments:
     updated_at: Row last-update time.
     receipt_url: Receipt URL returned by the payment processor on success.
 
+corvid_prc_delivery_area_versions:
+  description: Versioned PRC delivery area for a program, the counties in force over an inclusive effective date range (42 CFR 136.22). A stored row is immutable except that an open range may be closed once, and rows are kept.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the version belongs to.
+    program_identifier: Program this delivery area belongs to.
+    county_fips_codes:
+      description: Five-digit county FIPS codes inside the delivery area for this version.
+      code: true
+    basis_kind:
+      description: Which basis set the area (cfr_136_22, federal_register_redesignation, statutory_expansion).
+      code: true
+    basis_citation: Citation for the basis that set this county list.
+    effective_on: First date this version is in force, inclusive.
+    expires_on: Last date this version is in force, inclusive; null while the version is open-ended.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the version.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_prc_eligibility_decisions:
   description: Audit record of one tribal PRC eligibility decision, written atomically with the decision.
   columns:
