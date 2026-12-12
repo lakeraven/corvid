@@ -85,8 +85,11 @@ module Corvid
 
     private
 
+    # A Date on the default reform (Date::ITALY), the same rule as
+    # MedicaidRenewal.calendar_date. Fixed message: the caller's value
+    # is not echoed.
     def validate_as_of!
-      return if @as_of.instance_of?(::Date)
+      return if @as_of.instance_of?(::Date) && @as_of.start == ::Date::ITALY
 
       raise ArgumentError, "as_of must be a Date"
     end

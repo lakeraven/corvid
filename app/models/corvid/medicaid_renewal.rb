@@ -28,8 +28,9 @@ module Corvid
   # facility_identifier may be nil when the member is not assigned to a
   # facility. Otherwise it must be a non-blank String equal to its own
   # strip. A blank, padded, or non-String value is refused, not stored.
-  # patient_identifier must be a String. A number, a symbol, or an array
-  # is a validation error rather than coerced into an identifier.
+  # patient_identifier must be a String equal to its own strip. A number,
+  # a symbol, an array, or a padded value is a validation error rather
+  # than coerced into an identifier.
   class MedicaidRenewal < ::ActiveRecord::Base
     self.table_name = "corvid_medicaid_renewals"
 
@@ -67,7 +68,13 @@ module Corvid
 
     # The current row for one member, or nil when none has been recorded.
     # Nil is "nothing recorded", not a due date and not "not due".
+    # The argument must be a String. Anything else raises ArgumentError
+    # with a fixed message that does not include the caller's value.
     def self.current_for(patient_identifier)
+      unless patient_identifier.instance_of?(::String)
+        raise ArgumentError, "patient_identifier must be a String"
+      end
+
       where(patient_identifier: patient_identifier).order(as_of_on: :desc, id: :desc).first
     end
 
@@ -107,10 +114,12 @@ module Corvid
     private
 
     # The value the caller passed, before the string column casts a number,
-    # a symbol, or an array into text. Nil stays the presence error.
+    # a symbol, or an array into text. Nil stays the presence error. A
+    # String must equal its own strip; padding is an error.
     def patient_identifier_is_a_string
       raw = patient_identifier_before_type_cast
-      return if raw.nil? || raw.instance_of?(::String)
+      return if raw.nil?
+      return if raw.instance_of?(::String) && raw == raw.strip
 
       errors.add(:patient_identifier, "must be a String")
     end
