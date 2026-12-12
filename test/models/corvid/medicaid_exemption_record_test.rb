@@ -390,4 +390,124 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # -- whitespace-only CHECK gap (corvid#420) -------------------------------
+
+  NBSP = "\u00A0"
+  IDEO_SPACE = "\u3000"
+  EM_SPACE = "\u2003"
+  PERSON_RAW = "per_420_raw"
+  PERSON_NBSP = "per_420_nbsp"
+
+  WHITESPACE_ONLY_EVIDENCE_TOKENS = {
+    "tab" => "\t",
+    "lf" => "\n",
+    "crlf" => "\r\n",
+    "form_feed" => "\f",
+    "vertical_tab" => "\v",
+    "spaces_and_tab" => " \t ",
+    "nbsp" => NBSP,
+    "ideographic_space" => IDEO_SPACE,
+    "em_space" => EM_SPACE
+  }.freeze
+
+  WHITESPACE_VIOLATING_PERSON_IDENTIFIERS = {
+    "tab_only" => "\t",
+    "leading_tab" => "\t#{PERSON_RAW}",
+    "trailing_lf" => "#{PERSON_RAW}\n",
+    "leading_nbsp" => "#{NBSP}#{PERSON_RAW}",
+    "trailing_ideographic_space" => "#{PERSON_RAW}#{IDEO_SPACE}",
+    "nbsp_only" => NBSP
+  }.freeze
+
+  WHITESPACE_ONLY_EVIDENCE_TOKENS.each do |label, token|
+    test "the database rejects whitespace-only evidence_token #{label}" do
+      with_tenant(TENANT) do
+        assert_db_rejects do
+          Corvid::MedicaidExemptionRecord.insert_all([ raw_row(evidence_token: token) ])
+        end
+        assert_equal 0, Corvid::MedicaidExemptionRecord.count
+      end
+    end
+  end
+
+  test "status_for stays unknown after a raw exempt insert with tab-only evidence_token" do
+    with_tenant(TENANT) do
+      begin
+        Corvid::MedicaidExemptionRecord.insert_all([ raw_row(evidence_token: "\t") ])
+      rescue ActiveRecord::StatementInvalid
+        nil
+      end
+
+      result = Corvid::MedicaidExemptionRecord.status_for(PERSON_A)
+      assert_equal "unknown", result.value
+      assert_equal :no_record, result.reason
+      refute result.exempt?
+    end
+  end
+
+  WHITESPACE_VIOLATING_PERSON_IDENTIFIERS.each do |label, person_identifier|
+    test "the database rejects raw person_identifier #{label}" do
+      with_tenant(TENANT) do
+        assert_db_rejects do
+          Corvid::MedicaidExemptionRecord.insert_all([ raw_row(person_identifier: person_identifier) ])
+        end
+        assert_equal 0, Corvid::MedicaidExemptionRecord.count
+      end
+    end
+  end
+
+  test "a raw insert_all of a fully valid exemption row succeeds" do
+    with_tenant(TENANT) do
+      Corvid::MedicaidExemptionRecord.insert_all([
+        raw_row(person_identifier: "per_420_raw_ok", evidence_token: "evtok_420_raw_ok")
+      ])
+      assert_equal 1, Corvid::MedicaidExemptionRecord.count
+    end
+  end
+
+  test "the database accepts evidence_token with interior spaces and tabs" do
+    with_tenant(TENANT) do
+      Corvid::MedicaidExemptionRecord.insert_all([
+        raw_row(person_identifier: "per_420_int_tok", evidence_token: "evtok 420\tb")
+      ])
+      assert_equal 1, Corvid::MedicaidExemptionRecord.count
+    end
+  end
+
+  test "model save strips nbsp and ideographic space from person_identifier" do
+    with_tenant(TENANT) do
+      row = record(
+        person_identifier: "#{NBSP}#{PERSON_NBSP}#{IDEO_SPACE}",
+        evidence_token: "evtok_420_nbsp_save"
+      )
+      assert_equal PERSON_NBSP, Corvid::MedicaidExemptionRecord.find(row.id).person_identifier
+    end
+  end
+
+  test "status_for and current_for find a row saved after nbsp-padded person_identifier" do
+    with_tenant(TENANT) do
+      saved = record(
+        person_identifier: "#{NBSP}#{PERSON_NBSP}#{IDEO_SPACE}",
+        evidence_token: "evtok_420_nbsp_lu"
+      )
+
+      result = Corvid::MedicaidExemptionRecord.status_for("#{NBSP}#{PERSON_NBSP} ")
+      assert_equal :recorded, result.reason
+      assert_equal saved.id, result.record.id
+
+      current = Corvid::MedicaidExemptionRecord.current_for([ "#{PERSON_NBSP}#{IDEO_SPACE}" ])
+      assert_equal saved.id, current[PERSON_NBSP].id
+    end
+  end
+
+  { "tab" => "\t", "nbsp" => NBSP }.each do |label, token|
+    test "model save refuses #{label}-only evidence_token with a validation error" do
+      with_tenant(TENANT) do
+        row = build_record(evidence_token: token)
+        refute row.save
+        assert row.errors[:evidence_token].any?
+      end
+    end
+  end
 end

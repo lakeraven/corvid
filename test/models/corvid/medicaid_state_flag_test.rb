@@ -125,4 +125,60 @@ class Corvid::MedicaidStateFlagTest < ActiveSupport::TestCase
       assert_db_rejects { Corvid::MedicaidStateFlag.insert_all([ raw_row(person_identifier: "") ]) }
     end
   end
+
+  # -- whitespace-only CHECK gap (corvid#420) -------------------------------
+
+  NBSP = "\u00A0"
+  IDEO_SPACE = "\u3000"
+  PERSON_RAW = "per_420_raw"
+  PERSON_NBSP = "per_420_nbsp"
+
+  WHITESPACE_VIOLATING_PERSON_IDENTIFIERS = {
+    "tab_only" => "\t",
+    "leading_tab" => "\t#{PERSON_RAW}",
+    "trailing_lf" => "#{PERSON_RAW}\n",
+    "leading_nbsp" => "#{NBSP}#{PERSON_RAW}",
+    "trailing_ideographic_space" => "#{PERSON_RAW}#{IDEO_SPACE}",
+    "nbsp_only" => NBSP
+  }.freeze
+
+  WHITESPACE_VIOLATING_PERSON_IDENTIFIERS.each do |label, person_identifier|
+    test "the database rejects raw person_identifier #{label}" do
+      with_tenant(TENANT) do
+        assert_db_rejects do
+          Corvid::MedicaidStateFlag.insert_all([ raw_row(person_identifier: person_identifier) ])
+        end
+        assert_equal 0, Corvid::MedicaidStateFlag.count
+      end
+    end
+  end
+
+  test "a raw insert_all of a fully valid state flag row succeeds" do
+    with_tenant(TENANT) do
+      Corvid::MedicaidStateFlag.insert_all([
+        raw_row(person_identifier: "per_420_raw_ok", source_token: "srctok_420_raw_ok")
+      ])
+      assert_equal 1, Corvid::MedicaidStateFlag.count
+    end
+  end
+
+  test "model save strips nbsp and ideographic space from person_identifier" do
+    with_tenant(TENANT) do
+      flag = record(
+        person_identifier: "#{NBSP}#{PERSON_NBSP}#{IDEO_SPACE}",
+        source_token: "srctok_420_nbsp_save"
+      )
+      assert_equal PERSON_NBSP, Corvid::MedicaidStateFlag.find(flag.id).person_identifier
+    end
+  end
+
+  test "a flag saved after nbsp-padded person_identifier is found by canonical identifier" do
+    with_tenant(TENANT) do
+      flag = record(
+        person_identifier: "#{NBSP}#{PERSON_NBSP}#{IDEO_SPACE}",
+        source_token: "srctok_420_nbsp_find"
+      )
+      assert_equal flag.id, Corvid::MedicaidStateFlag.find_by(person_identifier: PERSON_NBSP).id
+    end
+  end
 end
