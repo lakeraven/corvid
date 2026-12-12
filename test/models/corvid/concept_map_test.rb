@@ -118,16 +118,40 @@ class Corvid::ConceptMapTest < ActiveSupport::TestCase
     end
   end
 
-  test "url and systems are stored stripped" do
+  test "url source_system and target_system must equal their own strip" do
     with_tenant(TENANT) do
-      map = record_map(
-        url: " #{MAP_URL}/strip ",
-        source_system: " #{LOCAL_SYSTEM} ",
-        target_system: " #{STD_SYSTEM} "
-      )
-      assert_equal "#{MAP_URL}/strip", map.url
-      assert_equal LOCAL_SYSTEM, map.source_system
-      assert_equal STD_SYSTEM, map.target_system
+      values = {
+        url: "#{MAP_URL}/strip-refusal",
+        source_system: LOCAL_SYSTEM,
+        target_system: STD_SYSTEM
+      }
+      pads = [
+        ->(v) { " #{v}" },
+        ->(v) { "#{v} " },
+        ->(v) { "#{v}\n" }
+      ]
+      %i[url source_system target_system].each do |attr|
+        pads.each do |pad|
+          map = build_map(**values.merge(attr => pad.call(values[attr])))
+          refute map.save, "#{attr} padded value should be refused"
+          assert map.errors[attr].any?
+        end
+      end
+      assert_equal 0, Corvid::ConceptMap.count
+    end
+  end
+
+  test "url source_system and target_system refuse non-String values" do
+    with_tenant(TENANT) do
+      map = build_map(url: :active)
+      refute map.save
+      assert map.errors[:url].any?
+
+      map = build_map(source_system: 12_345)
+      refute map.save
+      assert map.errors[:source_system].any?
+
+      assert_equal 0, Corvid::ConceptMap.count
     end
   end
 

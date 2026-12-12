@@ -233,8 +233,21 @@ class Corvid::ConceptMapTranslationTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       map = active_map
       map_element(map, source_code: "LOC-UNM-REV", target_code: nil, equivalence: "unmatched")
-      result = translate(code: "LOC-UNM-REV", system: LOCAL_SYSTEM, reverse: true)
-      assert_equal :no_mapping, result.outcome
+      map_element(map, source_code: "LOC-OK", target_code: "STD-OK", equivalence: "equal")
+
+      ok = translate(code: "STD-OK", system: STD_SYSTEM, reverse: true)
+      assert_equal :mapped, ok.outcome
+      assert_equal 1, ok.matches.size
+      assert_equal "LOC-OK", ok.matches.first.code
+      assert_equal "equal", ok.matches.first.equivalence
+
+      none = translate(code: "STD-NONE", system: STD_SYSTEM, reverse: true)
+      assert_equal :no_mapping, none.outcome
+      assert_empty none.matches
+
+      [ ok, none ].each do |res|
+        res.matches.each { |m| refute_equal "unmatched", m.equivalence }
+      end
     end
   end
 
@@ -260,7 +273,49 @@ class Corvid::ConceptMapTranslationTest < ActiveSupport::TestCase
       result = translate(code: "LOC-ORD", system: LOCAL_SYSTEM)
       ids = result.matches.map(&:code)
       assert_equal %w[STD-2 STD-1], ids
-      refute_operator el_a.id, :>, el_b.id
+      assert_operator el_a.id, :>, el_b.id
+    end
+  end
+
+  test "multiple elements on one map for the same source code are ordered by element id" do
+    with_tenant(TENANT) do
+      map = active_map
+      map_element(map, source_code: "LOC-SAME", target_code: "STD-Z", equivalence: "equal")
+      map_element(map, source_code: "LOC-SAME", target_code: "STD-A", equivalence: "relatedto")
+      result = translate(code: "LOC-SAME", system: LOCAL_SYSTEM)
+      assert_equal %w[STD-Z STD-A], result.matches.map(&:code)
+    end
+  end
+
+  test "reverse with target_system restricts to maps with that source system" do
+    with_tenant(TENANT) do
+      other_source = "http://example.org/fhir/CodeSystem/synthetic-other"
+      active_map(source_system: LOCAL_SYSTEM, target_system: STD_SYSTEM)
+      map_local = Corvid::ConceptMap.find_by!(source_system: LOCAL_SYSTEM, url: MAP_URL)
+      map_element(map_local, source_code: "LOC-100", target_code: "STD-100", equivalence: "equal")
+
+      active_map(url: ALT_MAP_URL, source_system: other_source, target_system: STD_SYSTEM)
+      map_other = Corvid::ConceptMap.find_by!(url: ALT_MAP_URL)
+      map_element(map_other, source_code: "OTH-100", target_code: "STD-100", equivalence: "equal")
+
+      result = translate(code: "STD-100", system: STD_SYSTEM, reverse: true, target_system: LOCAL_SYSTEM)
+      assert_equal :mapped, result.outcome
+      assert_equal 1, result.matches.size
+      assert_equal "LOC-100", result.matches.first.code
+      assert_equal LOCAL_SYSTEM, result.matches.first.system
+    end
+  end
+
+  test "unknown_system and no_mapping messages differ" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      unknown = translate(code: "LOC-001", system: "http://example.org/fhir/CodeSystem/unknown")
+      no_map = translate(code: "LOC-999", system: LOCAL_SYSTEM)
+      assert_equal :unknown_system, unknown.outcome
+      assert_equal :no_mapping, no_map.outcome
+      assert_predicate unknown.message, :present?
+      assert_predicate no_map.message, :present?
+      assert_not_equal unknown.message, no_map.message
     end
   end
 

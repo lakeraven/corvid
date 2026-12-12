@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
-LOCAL_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-local"
-STD_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-standard"
-FEAT_MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-feature"
+module ConceptMapTranslateSteps
+  LOCAL_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-local"
+  STD_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-standard"
+  FEAT_MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-feature"
+end
 
 Given("a tenant {string} for concept map translation") do |tenant|
   @tenant = tenant
@@ -11,10 +13,10 @@ end
 
 Given("an active synthetic concept map from local to standard codes") do
   @concept_map = Corvid::ConceptMap.create!(
-    url: FEAT_MAP_URL,
+    url: ConceptMapTranslateSteps::FEAT_MAP_URL,
     status: "active",
-    source_system: LOCAL_SYSTEM,
-    target_system: STD_SYSTEM
+    source_system: ConceptMapTranslateSteps::LOCAL_SYSTEM,
+    target_system: ConceptMapTranslateSteps::STD_SYSTEM
   )
   Corvid::ConceptMapElement.create!(
     concept_map: @concept_map,
@@ -25,7 +27,10 @@ Given("an active synthetic concept map from local to standard codes") do
 end
 
 When("I translate concept map code {string} in the local synthetic system forward") do |code|
-  @translation = Corvid::ConceptMapTranslation.translate(code: code, system: LOCAL_SYSTEM)
+  @translation = Corvid::ConceptMapTranslation.translate(
+    code: code,
+    system: ConceptMapTranslateSteps::LOCAL_SYSTEM
+  )
 end
 
 When("I translate concept map code {string} in system {string} forward") do |code, system|
@@ -37,7 +42,7 @@ When("I translate the last concept map match code in the standard synthetic syst
   refute_nil match, "expected a prior forward translation match"
   @translation = Corvid::ConceptMapTranslation.translate(
     code: match.code,
-    system: STD_SYSTEM,
+    system: ConceptMapTranslateSteps::STD_SYSTEM,
     reverse: true
   )
 end

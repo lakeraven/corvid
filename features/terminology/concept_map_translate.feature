@@ -16,6 +16,8 @@ Feature: ConceptMap translation for synthetic terminology
 
   Scenario: Round trip preserves equivalence
     When I translate concept map code "LOC-001" in the local synthetic system forward
+    Then the concept map translation match code should be "STD-100"
+    And the concept map translation match should have equivalence "equivalent"
     And I translate the last concept map match code in the standard synthetic system in reverse
     Then the concept map translation match code should be "LOC-001"
     And the concept map translation match should have equivalence "equivalent"

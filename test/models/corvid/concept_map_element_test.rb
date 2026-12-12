@@ -146,12 +146,35 @@ class Corvid::ConceptMapElementTest < ActiveSupport::TestCase
     end
   end
 
-  test "codes are stored stripped" do
+  test "source_code and target_code must equal their own strip" do
     with_tenant(TENANT) do
       map = record_map
-      element = record_element(map, source_code: " LOC-STRIP ", target_code: " STD-STRIP ")
-      assert_equal "LOC-STRIP", element.source_code
-      assert_equal "STD-STRIP", element.target_code
+      values = { source_code: "LOC-STRIP", target_code: "STD-STRIP" }
+      pads = [
+        ->(v) { " #{v}" },
+        ->(v) { "#{v} " },
+        ->(v) { "#{v}\n" }
+      ]
+      %i[source_code target_code].each do |attr|
+        pads.each do |pad|
+          element = build_element(map, **values.merge(attr => pad.call(values[attr])))
+          refute element.save, "#{attr} padded value should be refused"
+          assert element.errors[attr].any?
+        end
+      end
+    end
+  end
+
+  test "source_code and target_code refuse non-String values" do
+    with_tenant(TENANT) do
+      map = record_map
+      element = build_element(map, source_code: :LOC_SYM)
+      refute element.save
+      assert element.errors[:source_code].any?
+
+      element = build_element(map, source_code: "LOC-OK", target_code: 99)
+      refute element.save
+      assert element.errors[:target_code].any?
     end
   end
 
@@ -238,6 +261,28 @@ class Corvid::ConceptMapElementTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       map = record_map(url: "#{MAP_URL}/blank-src")
       assert_db_rejects { Corvid::ConceptMapElement.insert_all([ raw_row(map, source_code: "   ") ]) }
+    end
+  end
+
+  test "the database rejects a null target_code for an equivalence other than unmatched" do
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/null-tgt")
+      assert_db_rejects do
+        Corvid::ConceptMapElement.insert_all([
+          raw_row(map, source_code: "LOC-NULL-TGT", equivalence: "equal", target_code: nil)
+        ])
+      end
+    end
+  end
+
+  test "the database rejects a blank target_code" do
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/blank-tgt")
+      assert_db_rejects do
+        Corvid::ConceptMapElement.insert_all([
+          raw_row(map, source_code: "LOC-BLANK-TGT", equivalence: "equal", target_code: "   ")
+        ])
+      end
     end
   end
 
