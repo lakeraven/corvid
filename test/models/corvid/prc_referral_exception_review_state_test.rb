@@ -271,5 +271,119 @@ module Corvid
         assert referral.may_begin_exception_review?
       end
     end
+
+    # -- 7. approve_exception_review! decides on the current row --------------
+
+    test "approve_exception_review! through a stale instance does not resurrect a denied referral" do
+      in_tenant do
+        stale = build_referral(status: "exception_review")
+        PrcReferral.find(stale.id).deny_exception_review!(rationale: "Delay not justified", denied_by: "pr_exc_state_002")
+        assert_equal "denied", persisted_status(stale), "setup: the row must be denied"
+        assert_equal "exception_review", stale.status, "setup: the first instance must be stale"
+
+        assert_raises(StandardError) do
+          stale.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+        end
+
+        row = PrcReferral.find(stale.id)
+        assert_equal "denied", row.status
+        assert_equal false, row.exception_approved
+        assert_equal "pr_exc_state_002", row.exception_reviewed_by_identifier
+      end
+    end
+
+    test "approve_exception_review! through a stale instance does not resurrect a cancelled referral" do
+      in_tenant do
+        stale = build_referral(status: "exception_review")
+        assert PrcReferral.find(stale.id).cancel!
+        assert_equal "cancelled", persisted_status(stale), "setup: the row must be cancelled"
+        assert_equal "exception_review", stale.status, "setup: the first instance must be stale"
+
+        assert_raises(StandardError) do
+          stale.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+        end
+
+        row = PrcReferral.find(stale.id)
+        assert_equal "cancelled", row.status
+        assert_nil row.exception_approved
+        assert_nil row.exception_reviewed_at
+      end
+    end
+
+    test "approve_exception_review! through an instance loaded before the review began still exits exception_review" do
+      in_tenant do
+        stale = build_referral
+        assert PrcReferral.find(stale.id).begin_exception_review!
+        assert_equal "exception_review", persisted_status(stale), "setup: the row must be in exception_review"
+        assert_equal "eligibility_review", stale.status, "setup: the first instance must be stale"
+
+        stale.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+
+        row = PrcReferral.find(stale.id)
+        assert_equal true, row.exception_approved
+        assert_equal "pr_exc_state_001", row.exception_reviewed_by_identifier
+        refute_nil row.exception_reviewed_at
+        assert_equal "eligibility_review", row.status,
+          "the decision must use the current row, not the stale in-memory status"
+      end
+    end
+
+    # -- 8. approve_exception_review! is atomic -------------------------------
+
+    test "approve_exception_review! records nothing when the exit transition cannot be saved" do
+      in_tenant do
+        referral = build_referral(status: "exception_review")
+        referral.define_singleton_method(:complete_exception_review!) { false }
+
+        assert_raises(StandardError) do
+          referral.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001")
+        end
+
+        row = PrcReferral.find(referral.id)
+        assert_nil row.exception_approved
+        assert_nil row.exception_reviewed_at
+        assert_nil row.exception_reviewed_by_identifier
+        assert_equal "exception_review", row.status
+      end
+    end
+
+    # -- 9. approve_exception_review! return value ----------------------------
+
+    test "approve_exception_review! returns true from exception_review and from eligibility_review" do
+      in_tenant do
+        in_review = build_referral(status: "exception_review")
+        in_eligibility = build_referral
+
+        assert_equal true,
+          in_review.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001"),
+          "from exception_review"
+        assert_equal true,
+          in_eligibility.approve_exception_review!(rationale: "Remote transport delay", approved_by: "pr_exc_state_001"),
+          "from eligibility_review"
+      end
+    end
+
+    # -- 10. No anonymous approval --------------------------------------------
+
+    test "approve_exception_review! refuses a nil or blank approver and records nothing" do
+      in_tenant do
+        [ nil, "  " ].each do |approver|
+          %w[eligibility_review exception_review].each do |status|
+            referral = build_referral(status: status)
+
+            assert_raises(ArgumentError, "approved_by=#{approver.inspect} in #{status} must be refused") do
+              referral.approve_exception_review!(rationale: "Remote transport delay", approved_by: approver)
+            end
+
+            row = PrcReferral.find(referral.id)
+            assert_nil row.exception_approved
+            assert_nil row.exception_reviewed_at
+            assert_nil row.exception_reviewed_by_identifier
+            assert_nil row.exception_rationale_token
+            assert_equal status, row.status
+          end
+        end
+      end
+    end
   end
 end
