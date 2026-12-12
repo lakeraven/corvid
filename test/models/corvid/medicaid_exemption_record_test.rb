@@ -433,10 +433,8 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
 
   test "status_for stays unknown after a raw exempt insert with tab-only evidence_token" do
     with_tenant(TENANT) do
-      begin
+      assert_db_rejects do
         Corvid::MedicaidExemptionRecord.insert_all([ raw_row(evidence_token: "\t") ])
-      rescue ActiveRecord::StatementInvalid
-        nil
       end
 
       result = Corvid::MedicaidExemptionRecord.status_for(PERSON_A)
