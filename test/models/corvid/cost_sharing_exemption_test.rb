@@ -55,6 +55,24 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
+  # A literal SQL insert, for values the attribute types would rewrite
+  # before they reach the database (a timestamp of 'infinity').
+  def raw_sql_insert(overrides = {})
+    row = raw_row(overrides).merge(created_at: RECORDED_AT, updated_at: RECORDED_AT)
+    connection = Corvid::CostSharingExemption.connection
+    columns = row.keys.map { |name| connection.quote_column_name(name) }.join(", ")
+    values = row.values.map { |value| connection.quote(value) }.join(", ")
+    connection.execute("INSERT INTO corvid_cost_sharing_exemptions (#{columns}) VALUES (#{values})")
+  end
+
+  # The values of field that the model wrongly accepts as valid or saves.
+  def wrongly_accepted(field, values)
+    values.select do |bad|
+      row = build_exemption(field => bad)
+      row.valid? || row.errors[field].none? || row.save
+    end
+  end
+
   # True when the operation returned false or raised a refusal.
   def refused?
     result = yield
@@ -176,6 +194,75 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
+  # -- recorded_at bounds ----------------------------------------------------
+
+  test "recorded_at more than 5 minutes after now is invalid" do
+    with_tenant(TENANT) do
+      now = Time.utc(2026, 6, 1, 9, 0, 0)
+
+      travel_to(now) do
+        [ now + 5.minutes + 1.second, now + 1.day, Time.utc(2999, 1, 1) ].each do |bad|
+          row = build_exemption(recorded_at: bad)
+
+          refute row.valid?, "recorded_at #{bad.iso8601} should be invalid at #{now.iso8601}"
+          assert row.errors[:recorded_at].any?, "expected an error on recorded_at for #{bad.iso8601}"
+          refute row.save
+        end
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
+  test "recorded_at up to 5 minutes after now is valid" do
+    with_tenant(TENANT) do
+      now = Time.utc(2026, 6, 1, 9, 0, 0)
+
+      travel_to(now) do
+        [ now, now + 5.minutes ].each do |good|
+          row = build_exemption(recorded_at: good)
+
+          assert row.valid?, "recorded_at #{good.iso8601} should be valid: #{row.errors.full_messages.inspect}"
+        end
+      end
+    end
+  end
+
+  test "recorded_at before 2000-01-01 UTC is invalid" do
+    with_tenant(TENANT) do
+      [ Time.utc(1999, 12, 31, 23, 59, 59), Time.utc(1970, 1, 1) ].each do |bad|
+        row = build_exemption(recorded_at: bad)
+
+        refute row.valid?, "recorded_at #{bad.iso8601} should be invalid"
+        assert row.errors[:recorded_at].any?, "expected an error on recorded_at for #{bad.iso8601}"
+        refute row.save
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "recorded_at of exactly 2000-01-01 UTC is valid" do
+    with_tenant(TENANT) do
+      row = build_exemption(recorded_at: Time.utc(2000, 1, 1))
+
+      assert row.valid?, row.errors.full_messages.inspect
+    end
+  end
+
+  # -- identifiers are exact, non-blank Strings ------------------------------
+
+  NOT_AN_EXACT_IDENTIFIER = [ 123, :pt_439_sym, " pt_439_a", "pt_439_a ", "", "   " ].freeze
+
+  %i[person_identifier recorded_by_identifier].each do |field|
+    test "#{field} must be a non-blank String with no surrounding whitespace" do
+      with_tenant(TENANT) do
+        accepted = wrongly_accepted(field, NOT_AN_EXACT_IDENTIFIER)
+
+        assert_empty accepted, "#{field} accepted #{accepted.inspect}"
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
   # -- database constraints (raw inserts that skip the model) ----------------
 
   test "control: a well-formed raw insert is accepted" do
@@ -237,6 +324,47 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
         assert_db_rejects { Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(column => nil) ]) }
       end
       assert_equal 0, stored_count
+    end
+  end
+
+  test "control: a well-formed literal SQL insert is accepted" do
+    with_tenant(TENANT) do
+      raw_sql_insert
+
+      assert_equal 1, stored_count
+    end
+  end
+
+  test "database refuses a recorded_at before 2000-01-01" do
+    with_tenant(TENANT) do
+      assert_db_rejects { raw_sql_insert(recorded_at: "1999-12-31 23:59:59") }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "database accepts a recorded_at of exactly 2000-01-01" do
+    with_tenant(TENANT) do
+      raw_sql_insert(recorded_at: "2000-01-01 00:00:00")
+
+      assert_equal 1, stored_count
+    end
+  end
+
+  test "database refuses a recorded_at of infinity" do
+    with_tenant(TENANT) do
+      assert_db_rejects { raw_sql_insert(recorded_at: "infinity") }
+      assert_equal 0, stored_count
+    end
+  end
+
+  %i[person_identifier recorded_by_identifier].each do |column|
+    test "database refuses a blank #{column}" do
+      with_tenant(TENANT) do
+        [ "", "   " ].each do |bad|
+          assert_db_rejects { Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(column => bad) ]) }
+        end
+        assert_equal 0, stored_count
+      end
     end
   end
 
@@ -325,6 +453,28 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     end
   end
 
+  COUNTER_OPERATIONS = {
+    "increment!(:id, 0)" => ->(row) { row.increment!(:id, 0) },
+    "increment!(:id)" => ->(row) { row.increment!(:id) },
+    "decrement!(:id)" => ->(row) { row.decrement!(:id) }
+  }.freeze
+
+  COUNTER_OPERATIONS.each do |label, operation|
+    test "a persisted row refuses #{label} with ReadOnlyRecord and is unchanged" do
+      with_tenant(TENANT) do
+        id = record.id
+        before = stored_attributes(id)
+        row = Corvid::CostSharingExemption.find(id)
+
+        assert_raises(ActiveRecord::ReadOnlyRecord, "#{label} should be refused") { operation.call(row) }
+
+        assert_equal 1, stored_count
+        assert_equal [ id ], Corvid::CostSharingExemption.unscoped.pluck(:id)
+        assert_equal before, stored_attributes(id)
+      end
+    end
+  end
+
   TENANT_MOVES = {
     "update_column" => ->(row) { row.update_column(:tenant_identifier, OTHER_TENANT) },
     "update_columns" => ->(row) { row.update_columns(tenant_identifier: OTHER_TENANT) },
@@ -361,6 +511,10 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
         refute_includes text, EVIDENCE
       end
     end
+  end
+
+  test "evidence_reference is in ActiveRecord::Base.filter_attributes, so SQL bind logging filters it" do
+    assert_includes ActiveRecord::Base.filter_attributes.map(&:to_s), "evidence_reference"
   end
 
   # -- status_on ------------------------------------------------------------
@@ -595,6 +749,22 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       [ "2026-06-15", Time.utc(2026, 6, 15, 12, 0, 0), nil ].each do |bad|
         assert_raises(ArgumentError, "on: #{bad.inspect} should raise") { status_on(on: bad) }
       end
+    end
+  end
+
+  test "on must be on the default calendar reform: a Julian-reform Date raises ArgumentError" do
+    with_tenant(TENANT) do
+      record
+
+      assert_raises(ArgumentError) { status_on(on: Date.new(2026, 6, 15, Date::JULIAN)) }
+    end
+  end
+
+  test "on must be a whole day: a Date with a day fraction raises ArgumentError" do
+    with_tenant(TENANT) do
+      record
+
+      assert_raises(ArgumentError) { status_on(on: Date.new(2026, 6, 15) + Rational(1, 2)) }
     end
   end
 

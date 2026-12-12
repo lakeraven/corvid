@@ -5,10 +5,17 @@ require "test_helper"
 # corvid#439 (slice 1): the point-of-care badge. Active PRC eligibility and
 # cost-sharing exemption at a glance, with no financial or identifying detail.
 # Nothing is persisted; unknown is never reported as inactive.
+#
+# Amended after review: the PRC reading is per facility (facility: is
+# required), the decision used is the latest by as_of_date, a fail-closed
+# "could not determine" decision reads as unknown rather than inactive, and
+# on: must be a plain calendar day.
 class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
   TENANT = "tnt_439"
   OTHER_TENANT = "tnt_439_other"
   FACILITY = "fac_439"
+  OTHER_FACILITY = "fac_439_b"
+  COULD_NOT_DETERMINE = "provider_unavailable_fail_closed"
   PERSON = "pt_439_a"
   EVIDENCE = "evd_439_a"
   ON = Date.new(2026, 6, 15)
@@ -42,8 +49,15 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
     )
   end
 
-  def badge(person = PERSON, on: ON)
-    Corvid::PointOfCareBadge.for(person, on: on)
+  def badge(person = PERSON, facility: FACILITY, on: ON)
+    Corvid::PointOfCareBadge.for(person, facility: facility, on: on)
+  end
+
+  # The argument itself is refused: an ArgumentError that is about the
+  # value, not about the method's keywords.
+  def assert_argument_refused(label, &block)
+    error = assert_raises(ArgumentError, "#{label} should raise", &block)
+    refute_match(/keyword/, error.message, "#{label} should be refused for its value")
   end
 
   # -- the issue's scenario -------------------------------------------------
@@ -224,28 +238,198 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
     end
   end
 
-  test "the latest decision by decided_at is used" do
+  test "the decision with the latest as_of_date is used, even when an older one was decided later" do
     with_tenant(TENANT) do
       record_decision(eligible: false, as_of_date: Date.new(2026, 6, 10), decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
-      record_decision(eligible: true, as_of_date: Date.new(2026, 5, 1), decided_at: Time.utc(2026, 5, 1, 9, 0, 0))
+      record_decision(eligible: true, as_of_date: Date.new(2024, 1, 15), decided_at: Time.utc(2026, 6, 12, 9, 0, 0))
 
-      result = badge
+      result = badge(on: Date.new(2026, 6, 15))
 
       assert_equal :inactive, result.prc_eligibility
       assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
     end
   end
 
-  test "the highest id wins when decided_at is the same" do
+  test "the latest as_of_date wins in either insertion order" do
     with_tenant(TENANT) do
-      at = Time.utc(2026, 6, 1, 9, 0, 0)
-      record_decision(eligible: true, decided_at: at, as_of_date: Date.new(2026, 6, 1))
-      record_decision(eligible: false, decided_at: at, as_of_date: Date.new(2026, 6, 2))
+      record_decision(eligible: true, as_of_date: Date.new(2024, 1, 15), decided_at: Time.utc(2026, 6, 12, 9, 0, 0))
+      record_decision(eligible: false, as_of_date: Date.new(2026, 6, 10), decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      result = badge(on: Date.new(2026, 6, 15))
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+    end
+  end
+
+  test "the latest decision by decided_at is used when as_of_date is the same" do
+    with_tenant(TENANT) do
+      as_of = Date.new(2026, 5, 1)
+      record_decision(eligible: false, as_of_date: as_of, decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+      record_decision(eligible: true, as_of_date: as_of, decided_at: Time.utc(2026, 5, 1, 9, 0, 0))
 
       result = badge
 
       assert_equal :inactive, result.prc_eligibility
-      assert_equal Date.new(2026, 6, 2), result.prc_eligibility_as_of
+      assert_equal as_of, result.prc_eligibility_as_of
+    end
+  end
+
+  test "the highest id wins when as_of_date and decided_at are the same" do
+    with_tenant(TENANT) do
+      at = Time.utc(2026, 6, 1, 9, 0, 0)
+      as_of = Date.new(2026, 6, 1)
+      record_decision(eligible: true, decided_at: at, as_of_date: as_of)
+      record_decision(eligible: false, decided_at: at, as_of_date: as_of)
+
+      result = badge
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal as_of, result.prc_eligibility_as_of
+    end
+
+    clean_corvid_tables!
+
+    with_tenant(TENANT) do
+      at = Time.utc(2026, 6, 1, 9, 0, 0)
+      as_of = Date.new(2026, 6, 1)
+      record_decision(eligible: false, decided_at: at, as_of_date: as_of)
+      record_decision(eligible: true, decided_at: at, as_of_date: as_of)
+
+      assert_equal :active, badge.prc_eligibility
+    end
+  end
+
+  # -- could not determine is not "no" ---------------------------------------
+
+  test "a fail-closed could-not-determine decision is unknown, with its as-of date" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], as_of_date: Date.new(2026, 6, 10))
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+    end
+  end
+
+  test "could-not-determine among other reason codes is still unknown" do
+    with_tenant(TENANT) do
+      record_decision(
+        eligible: false,
+        reason_codes: [ "not_enrolled", COULD_NOT_DETERMINE ],
+        as_of_date: Date.new(2026, 6, 10)
+      )
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+    end
+  end
+
+  test "a later could-not-determine decision hides an earlier eligible decision" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, as_of_date: Date.new(2026, 6, 1), decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(
+        eligible: false,
+        reason_codes: [ COULD_NOT_DETERMINE ],
+        as_of_date: Date.new(2026, 6, 10),
+        decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
+      )
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_as_of
+    end
+  end
+
+  test "a failed check is distinguishable from no decision by its as-of date" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], as_of_date: Date.new(2026, 6, 10))
+
+      failed = badge
+      none = badge("pt_439_none")
+
+      assert_equal :unknown, failed.prc_eligibility
+      assert_equal :unknown, none.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), failed.prc_eligibility_as_of
+      assert_nil none.prc_eligibility_as_of
+    end
+  end
+
+  test "an ineligible decision with a determined reason stays inactive" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ])
+
+      assert_equal :inactive, badge.prc_eligibility
+    end
+  end
+
+  test "an ineligible decision with no reason codes stays inactive" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [])
+
+      result = badge
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_as_of
+    end
+  end
+
+  # -- facility --------------------------------------------------------------
+
+  test "the PRC reading uses only the requested facility's decisions" do
+    with_tenant(TENANT) do
+      record_decision(
+        facility_identifier: OTHER_FACILITY,
+        eligible: false,
+        as_of_date: Date.new(2026, 6, 1),
+        decided_at: Time.utc(2026, 6, 1, 9, 0, 0)
+      )
+      record_decision(
+        facility_identifier: FACILITY,
+        eligible: true,
+        as_of_date: Date.new(2026, 6, 10),
+        decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
+      )
+
+      other = badge(facility: OTHER_FACILITY)
+      this = badge(facility: FACILITY)
+
+      assert_equal :inactive, other.prc_eligibility
+      assert_equal Date.new(2026, 6, 1), other.prc_eligibility_as_of
+      assert_equal :active, this.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), this.prc_eligibility_as_of
+    end
+  end
+
+  test "a facility with no decision is unknown even when another facility has one" do
+    with_tenant(TENANT) do
+      record_decision(facility_identifier: OTHER_FACILITY, eligible: true)
+
+      result = badge(facility: FACILITY)
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_nil result.prc_eligibility_as_of
+    end
+  end
+
+  test "the exemption reading is not filtered by facility" do
+    with_tenant(TENANT) do
+      record_exemption(facility_identifier: FACILITY)
+
+      assert_equal :active, badge(facility: OTHER_FACILITY).cost_sharing_exemption
+      assert_equal :active, badge(facility: FACILITY).cost_sharing_exemption
+    end
+
+    clean_corvid_tables!
+
+    with_tenant(TENANT) do
+      record_exemption(facility_identifier: nil, status: "not_exempt")
+
+      assert_equal :inactive, badge(facility: OTHER_FACILITY).cost_sharing_exemption
     end
   end
 
@@ -294,7 +478,7 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
   test "a blank or nil person_identifier raises ArgumentError" do
     with_tenant(TENANT) do
       [ nil, "", "   " ].each do |bad|
-        assert_raises(ArgumentError, "person_identifier #{bad.inspect} should raise") { badge(bad) }
+        assert_argument_refused("person_identifier #{bad.inspect}") { badge(bad) }
       end
     end
   end
@@ -304,14 +488,52 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       record_exemption
 
       [ "2026-06-15", Time.utc(2026, 6, 15, 12, 0, 0), nil ].each do |bad|
-        assert_raises(ArgumentError, "on: #{bad.inspect} should raise") { badge(on: bad) }
+        assert_argument_refused("on: #{bad.inspect}") { badge(on: bad) }
       end
+    end
+  end
+
+  test "on must be on the default calendar reform: a Julian-reform Date raises ArgumentError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+
+      assert_argument_refused("a Julian-reform on:") { badge(on: Date.new(2026, 6, 15, Date::JULIAN)) }
+    end
+  end
+
+  test "on must be a whole day: a Date with a day fraction raises ArgumentError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+
+      assert_argument_refused("a fractional on:") { badge(on: Date.new(2026, 6, 15) + Rational(1, 2)) }
     end
   end
 
   test "on is a required keyword" do
     with_tenant(TENANT) do
-      assert_raises(ArgumentError) { Corvid::PointOfCareBadge.for(PERSON) }
+      assert_raises(ArgumentError) { Corvid::PointOfCareBadge.for(PERSON, facility: FACILITY) }
+    end
+  end
+
+  test "facility must be a non-blank String: nil, blank, or a Symbol raises ArgumentError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+
+      [ nil, "", "  ", FACILITY.to_sym ].each do |bad|
+        assert_argument_refused("facility: #{bad.inspect}") { badge(facility: bad) }
+      end
+    end
+  end
+
+  test "facility is a required keyword" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+
+      assert_raises(ArgumentError) { Corvid::PointOfCareBadge.for(PERSON, on: ON) }
     end
   end
 end
