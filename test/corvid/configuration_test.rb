@@ -248,4 +248,77 @@ class Corvid::ConfigurationTest < Minitest::Test
       refute_includes serialized.to_s, "test-snapshot-key-0001"
     end
   end
+
+  # -- api_authenticator (#604) ----------------------------------------------
+
+  # A host authenticator whose class name and inspect output are recognisable,
+  # so a serialized configuration that mentions it is caught.
+  class SyntheticApiAuthenticator
+    def call(_request) = nil
+
+    def inspect = "#<SyntheticApiAuthenticator synthetic-authenticator-detail>"
+    alias to_s inspect
+  end
+
+  def test_api_authenticator_starts_nil
+    # Fail closed: an unconfigured engine has no authenticator, and the API
+    # refuses every request until the host supplies one.
+    assert_nil Corvid.configuration.api_authenticator
+  end
+
+  def test_api_authenticator_accepts_a_lambda
+    authenticator = ->(_request) { nil }
+    Corvid.configure { |c| c.api_authenticator = authenticator }
+    assert_same authenticator, Corvid.configuration.api_authenticator
+  end
+
+  def test_api_authenticator_accepts_any_object_responding_to_call
+    authenticator = SyntheticApiAuthenticator.new
+    Corvid.configure { |c| c.api_authenticator = authenticator }
+    assert_same authenticator, Corvid.configuration.api_authenticator
+  end
+
+  def test_api_authenticator_can_be_set_back_to_nil
+    Corvid.configure { |c| c.api_authenticator = ->(_request) { nil } }
+    Corvid.configure { |c| c.api_authenticator = nil }
+    assert_nil Corvid.configuration.api_authenticator
+  end
+
+  def test_api_authenticator_rejects_objects_that_do_not_respond_to_call
+    [ "token", :authenticator, 42, true, false, Object.new, { call: true } ].each do |invalid|
+      assert_raises(ArgumentError, "expected #{invalid.inspect} to be rejected") do
+        Corvid.configure { |c| c.api_authenticator = invalid }
+      end
+    end
+  end
+
+  def test_api_authenticator_rejected_value_leaves_previous_authenticator_in_place
+    authenticator = ->(_request) { nil }
+    Corvid.configure { |c| c.api_authenticator = authenticator }
+
+    assert_raises(ArgumentError) do
+      Corvid.configure { |c| c.api_authenticator = "token" }
+    end
+    assert_same authenticator, Corvid.configuration.api_authenticator
+  end
+
+  def test_api_authenticator_resets_with_configuration
+    Corvid.configure { |c| c.api_authenticator = ->(_request) { nil } }
+    Corvid.reset_configuration!
+    assert_nil Corvid.configuration.api_authenticator
+  end
+
+  def test_configuration_inspect_and_json_do_not_mention_the_api_authenticator
+    Corvid.configure { |c| c.api_authenticator = SyntheticApiAuthenticator.new }
+
+    config = Corvid.configuration
+    refute config.as_json.key?("api_authenticator")
+    refute JSON.parse(config.to_json).key?("api_authenticator")
+
+    [ config.inspect, config.as_json.to_s, config.to_json ].each do |serialized|
+      refute_includes serialized, "api_authenticator"
+      refute_includes serialized, "SyntheticApiAuthenticator"
+      refute_includes serialized, "synthetic-authenticator-detail"
+    end
+  end
 end

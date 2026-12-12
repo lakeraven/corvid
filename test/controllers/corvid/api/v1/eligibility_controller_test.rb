@@ -10,9 +10,12 @@ class Corvid::Api::V1::EligibilityControllerTest < ActionDispatch::IntegrationTe
     Corvid.configure { |c| c.adapter = Corvid::Adapters::MockAdapter.new }
     Corvid::PrcEligibilityDecision.unscoped.delete_all
     Corvid::TenantContext.current_tenant_identifier = TENANT
+    principal = Struct.new(:tenant_identifier).new(TENANT)
+    Corvid.configuration.api_authenticator = ->(_request) { principal }
   end
 
   teardown do
+    Corvid.configuration.api_authenticator = nil
     Corvid::TenantContext.reset!
   end
 
@@ -103,11 +106,20 @@ class Corvid::Api::V1::EligibilityControllerTest < ActionDispatch::IntegrationTe
     assert_nil body["provider_confidence"]
   end
 
-  test "check requires X-Tenant-Identifier header" do
+  test "check without X-Tenant-Identifier header proceeds under the authenticated principal's tenant" do
+    Corvid.adapter.add_enrollment("pt_tp",
+                                  enrolled: true, tribe_name: "Demo Tribe",
+                                  tribe_code: "DEMO", member_status: "enrolled",
+                                  confidence: :verified)
+    Corvid::TenantContext.reset!
+
     post "/corvid/api/v1/eligibility/check",
          params: check_body("pt_tp"),
          headers: { "Content-Type" => "application/json" }
 
-    assert_response :bad_request
+    assert_response :success
+    body = JSON.parse(response.body)
+    decision = Corvid::PrcEligibilityDecision.unscoped.find(body["decision_id"])
+    assert_equal TENANT, decision.tenant_identifier
   end
 end
