@@ -1,0 +1,219 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# corvid#410 (slice 1): renewal-risk worklist from each member's current Medicaid renewal
+# row. Nil renewal_due_on is undetermined (could not determine), never silently excluded
+# as "not due". Members with no row are not invented.
+class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
+  TENANT = "tnt_410"
+  OTHER_TENANT = "tnt_410_other"
+  FACILITY = "fac_410"
+  FACILITY_B = "fac_410_b"
+  AS_OF = Date.new(2026, 6, 15)
+  WINDOW = 30
+
+  def record(patient:, renewal_due_on:, as_of_on: AS_OF, source: "eligibility_response",
+             facility: FACILITY, **extra)
+    Corvid::MedicaidRenewal.create!(
+      {
+        patient_identifier: patient,
+        facility_identifier: facility,
+        source: source,
+        as_of_on: as_of_on,
+        renewal_due_on: renewal_due_on
+      }.merge(extra)
+    )
+  end
+
+  def worklist(as_of: AS_OF, window_days: WINDOW, facility_identifier: nil)
+    Corvid::MedicaidRenewalWorklist.new(as_of: as_of, window_days: window_days, facility_identifier: facility_identifier)
+  end
+
+  # -- constructor validation -----------------------------------------------
+
+  test "as_of must be a Date" do
+    [ Time.utc(2026, 6, 15), "2026-06-15", nil ].each do |bad|
+      assert_raises(ArgumentError) { worklist(as_of: bad) }
+    end
+  end
+
+  test "window_days must be an Integer from 1 through 365" do
+    [ 0, -1, 366, 30.0, "30", nil ].each do |bad|
+      assert_raises(ArgumentError) { worklist(window_days: bad) }
+    end
+  end
+
+  test "ArgumentError for as_of does not echo the caller's value" do
+    bad_as_of = "not-a-calendar-date"
+    err = assert_raises(ArgumentError) { worklist(as_of: bad_as_of) }
+    refute_includes err.message, bad_as_of
+  end
+
+  test "ArgumentError for window_days does not echo the caller's value" do
+    bad_window = 9_999
+    err = assert_raises(ArgumentError) { worklist(window_days: bad_window) }
+    refute_includes err.message, bad_window.to_s
+  end
+
+  # -- tenant context ---------------------------------------------------------
+
+  test "entries raises MissingTenantContextError without tenant context" do
+    assert_raises(Corvid::MissingTenantContextError) { worklist.entries }
+  end
+
+  test "undetermined raises MissingTenantContextError without tenant context" do
+    assert_raises(Corvid::MissingTenantContextError) { worklist.undetermined }
+  end
+
+  test "another tenant's renewals never appear on the worklist" do
+    with_tenant(OTHER_TENANT) do
+      record(patient: "pt_410_other", renewal_due_on: AS_OF)
+    end
+
+    with_tenant(TENANT) do
+      record(patient: "pt_410_mine", renewal_due_on: AS_OF)
+      list = worklist
+      ids = list.entries.map(&:patient_identifier)
+      assert_equal [ "pt_410_mine" ], ids
+      refute_includes ids, "pt_410_other"
+    end
+  end
+
+  # -- entries ----------------------------------------------------------------
+
+  test "entries lists members whose current due date is on or before as_of plus window_days" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_b", renewal_due_on: AS_OF + 20.days)
+      record(patient: "pt_410_a", renewal_due_on: AS_OF + 5.days)
+      record(patient: "pt_410_far", renewal_due_on: AS_OF + WINDOW.days + 1.day)
+
+      entries = worklist.entries
+      assert_equal %w[pt_410_a pt_410_b], entries.map(&:patient_identifier)
+      assert_equal Date.new(2026, 6, 20), entries.first.renewal_due_on
+      assert_equal "eligibility_response", entries.first.source
+      assert_equal AS_OF, entries.first.as_of_on
+    end
+  end
+
+  test "entries includes overdue members and assigns status and days_until_due" do
+    with_tenant(TENANT) do
+      overdue_due = AS_OF - 3.days
+      record(patient: "pt_410_late", renewal_due_on: overdue_due)
+      due_soon_due = AS_OF + 10.days
+      record(patient: "pt_410_soon", renewal_due_on: due_soon_due)
+
+      list = worklist
+      late = list.entries.find { |e| e.patient_identifier == "pt_410_late" }
+      soon = list.entries.find { |e| e.patient_identifier == "pt_410_soon" }
+
+      assert_equal :overdue, late.status
+      assert_equal(-3, late.days_until_due)
+      assert_equal :due_soon, soon.status
+      assert_equal 10, soon.days_until_due
+    end
+  end
+
+  test "due exactly on as_of plus window_days is included and one day later is not" do
+    with_tenant(TENANT) do
+      on_boundary = AS_OF + WINDOW.days
+      after_boundary = AS_OF + WINDOW.days + 1.day
+      record(patient: "pt_410_edge", renewal_due_on: on_boundary)
+      record(patient: "pt_410_out", renewal_due_on: after_boundary)
+
+      ids = worklist.entries.map(&:patient_identifier)
+      assert_includes ids, "pt_410_edge"
+      refute_includes ids, "pt_410_out"
+    end
+  end
+
+  test "a superseded older in-window row does not put a member on the worklist" do
+    with_tenant(TENANT) do
+      patient = "pt_410_hist"
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 5, 1),
+        renewal_due_on: AS_OF + 5.days
+      )
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 6, 1),
+        renewal_due_on: AS_OF + WINDOW.days + 5.days
+      )
+
+      assert_empty worklist.entries
+    end
+  end
+
+  test "entries are ordered oldest deadline first then patient_identifier" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_z", renewal_due_on: AS_OF + 10.days)
+      record(patient: "pt_410_y", renewal_due_on: AS_OF + 10.days)
+      record(patient: "pt_410_x", renewal_due_on: AS_OF - 1.day)
+
+      ordered = worklist.entries.map(&:patient_identifier)
+      assert_equal %w[pt_410_x pt_410_y pt_410_z], ordered
+    end
+  end
+
+  # -- undetermined -----------------------------------------------------------
+
+  test "undetermined lists current unknown renewal dates sorted by patient_identifier" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_u2", as_of_on: Date.new(2026, 6, 1), renewal_due_on: nil)
+      record(patient: "pt_410_u1", as_of_on: Date.new(2026, 6, 2), renewal_due_on: nil)
+      record(patient: "pt_410_dated", renewal_due_on: AS_OF + 5.days)
+
+      assert_equal %w[pt_410_u1 pt_410_u2], worklist.undetermined
+    end
+  end
+
+  test "undetermined members never appear in entries" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_unk_wl", renewal_due_on: nil)
+      record(patient: "pt_410_due_wl", renewal_due_on: AS_OF)
+
+      list = worklist
+      assert_includes list.undetermined, "pt_410_unk_wl"
+      refute_includes list.entries.map(&:patient_identifier), "pt_410_unk_wl"
+    end
+  end
+
+  test "a newer nil due date supersedes an older dated row for undetermined" do
+    with_tenant(TENANT) do
+      patient = "pt_410_flip"
+      record(patient: patient, as_of_on: Date.new(2026, 5, 1), renewal_due_on: AS_OF)
+      record(patient: patient, as_of_on: Date.new(2026, 6, 1), renewal_due_on: nil)
+
+      list = worklist
+      assert_includes list.undetermined, patient
+      refute_includes list.entries.map(&:patient_identifier), patient
+    end
+  end
+
+  test "members with no renewal row appear in neither entries nor undetermined" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_only", renewal_due_on: AS_OF + 1.day)
+
+      list = worklist
+      assert_equal [ "pt_410_only" ], list.entries.map(&:patient_identifier)
+      assert_empty list.undetermined
+      refute_includes list.entries.map(&:patient_identifier), "pt_410_nobody"
+      refute_includes list.undetermined, "pt_410_nobody"
+    end
+  end
+
+  # -- facility filter --------------------------------------------------------
+
+  test "facility_identifier narrows entries and undetermined to that facility" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_fa", facility: FACILITY, renewal_due_on: AS_OF)
+      record(patient: "pt_410_fb", facility: FACILITY_B, renewal_due_on: AS_OF)
+      record(patient: "pt_410_fu", facility: FACILITY, renewal_due_on: nil)
+
+      scoped = worklist(facility_identifier: FACILITY)
+      assert_equal [ "pt_410_fa" ], scoped.entries.map(&:patient_identifier)
+      assert_equal [ "pt_410_fu" ], scoped.undetermined
+    end
+  end
+end
