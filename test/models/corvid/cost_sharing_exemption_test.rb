@@ -510,6 +510,137 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     assert_raises(Corvid::MissingTenantContextError) { Corvid::CostSharingExemption.count }
   end
 
+  # -- a blank tenant context is not a tenant ---------------------------------
+
+  BLANK_TENANTS = { "an empty String" => "", "whitespace" => " " }.freeze
+
+  BLANK_TENANTS.each do |label, blank|
+    test "save without validation is refused when the tenant context is #{label}" do
+      with_tenant(blank) do
+        assert_equal blank, Corvid::TenantContext.current_tenant_identifier
+        row = build_exemption(tenant_identifier: blank)
+
+        assert_equal false, row.save(validate: false), "save(validate: false) stored a row under a blank tenant"
+        refute row.persisted?
+        assert_equal 0, stored_count
+      end
+    end
+
+    test "control: save with validation is refused when the tenant context is #{label}" do
+      with_tenant(blank) do
+        row = build_exemption
+
+        assert refused? { row.save }, "save under a blank tenant context should be refused"
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
+  test "database refuses a blank tenant_identifier" do
+    with_tenant(TENANT) do
+      [ "", "  " ].each do |bad|
+        assert_db_rejects { raw_sql_insert(tenant_identifier: bad) }
+        assert_db_rejects { Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(tenant_identifier: bad) ]) }
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  # -- the id is assigned by the database, never by the caller ----------------
+  # Supersession is by entry order (highest id), so a caller-chosen id could
+  # pin a row above every later correction, or slip one below earlier rows.
+
+  HIGH_ID = 9_000_000_000_000
+
+  test "a new record with a caller-assigned high id is invalid" do
+    with_tenant(TENANT) do
+      row = build_exemption(id: HIGH_ID)
+
+      refute row.valid?, "a caller-assigned id should be invalid"
+      assert row.errors[:id].any?, "expected an error on id, got #{row.errors.full_messages.inspect}"
+      assert refused? { row.save }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "a new record with a caller-assigned high id is refused under save without validation" do
+    with_tenant(TENANT) do
+      row = build_exemption(id: HIGH_ID)
+
+      assert_equal false, row.save(validate: false), "save(validate: false) stored a caller-assigned id"
+      refute row.persisted?
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "a new record with a caller-assigned low id is refused, with or without validation" do
+    with_tenant(TENANT) do
+      first = record
+      low_id = first.id - 1
+
+      row = build_exemption(id: low_id, status: "not_exempt", evidence_reference: "evd_439_b")
+      refute row.valid?, "a caller-assigned low id should be invalid"
+      assert row.errors[:id].any?, "expected an error on id, got #{row.errors.full_messages.inspect}"
+
+      unvalidated = build_exemption(id: low_id, status: "not_exempt", evidence_reference: "evd_439_b")
+      assert_equal false, unvalidated.save(validate: false), "save(validate: false) stored a caller-assigned low id"
+
+      assert_equal 1, stored_count
+      assert_equal [ first.id ], Corvid::CostSharingExemption.unscoped.pluck(:id)
+    end
+  end
+
+  test "an id assigned after build is refused too" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      row.id = HIGH_ID
+
+      refute row.valid?
+      assert row.errors[:id].any?, "expected an error on id, got #{row.errors.full_messages.inspect}"
+      assert_equal false, row.save(validate: false)
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "control: a new record with a nil id saves and takes its id from the database" do
+    with_tenant(TENANT) do
+      row = build_exemption(id: nil)
+
+      assert_nil row.id
+      assert row.valid?, row.errors.full_messages.inspect
+      assert row.save
+      assert_kind_of Integer, row.id
+      assert_operator row.id, :<, HIGH_ID
+
+      unvalidated = build_exemption(evidence_reference: "evd_439_b")
+      assert unvalidated.save(validate: false)
+      assert_operator unvalidated.id, :>, row.id
+      assert_equal 2, stored_count
+    end
+  end
+
+  test "an exempt row cannot be pinned above a later correction by choosing a huge id" do
+    with_tenant(TENANT) do
+      first = record(status: "exempt")
+
+      pinned = Corvid::CostSharingExemption.create(
+        build_exemption(status: "exempt", evidence_reference: "evd_439_pin").attributes.merge("id" => HIGH_ID)
+      )
+      refute pinned.persisted?, "create with a caller-assigned id should be refused"
+      assert pinned.errors[:id].any?, "expected an error on id, got #{pinned.errors.full_messages.inspect}"
+      assert_equal 1, stored_count
+
+      correction = record(status: "not_exempt", evidence_reference: "evd_439_b")
+      assert_operator correction.id, :>, first.id
+      assert_operator correction.id, :<, HIGH_ID
+
+      result = status_on(on: Date.new(2026, 6, 15))
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
   # -- append-only ----------------------------------------------------------
 
   APPEND_ONLY_OPERATIONS = {

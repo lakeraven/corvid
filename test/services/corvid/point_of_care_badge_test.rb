@@ -16,6 +16,10 @@ require "test_helper"
 # decided_at (on or before the end of the day asked about, in Time.zone),
 # then the highest id, and the badge shows the day it was checked. A
 # malformed or contradictory decision row reads as unknown.
+#
+# Amendment 3: an eligible row carrying any hard-fail reason code, or any
+# reason code that is not a String, reads as unknown; and an ineligible row
+# reads as inactive only with a verified or stale provider answer.
 class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
   TENANT = "tnt_439"
   OTHER_TENANT = "tnt_439_other"
@@ -42,8 +46,8 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
     )
   end
 
-  # An eligible row defaults to a verified provider answer, as
-  # TribalEligibilityService records one; an ineligible row defaults to none.
+  # Every row defaults to a verified provider answer, so an ineligible row
+  # means "determined no" unless a test says otherwise.
   def record_decision(**attrs)
     row = {
       person_identifier: PERSON,
@@ -51,9 +55,9 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       decided_at: Time.utc(2026, 6, 1, 9, 0, 0),
       as_of_date: Date.new(2026, 6, 1),
       eligible: true,
+      provider_confidence: "verified",
       reason_codes: []
     }.merge(attrs)
-    row[:provider_confidence] = "verified" if row[:eligible] == true && !row.key?(:provider_confidence)
 
     Corvid::PrcEligibilityDecision.create!(row)
   end
@@ -517,6 +521,158 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
           assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
         end
       end
+    end
+  end
+
+  # -- hard-fail codes contradict an eligible row -----------------------------
+
+  HARD_FAIL_CODES = Corvid::TribalEligibilityService::HARD_FAIL_REASONS.map(&:to_s).freeze
+
+  test "the hard-fail codes under test are the service's, as stored strings" do
+    assert_includes HARD_FAIL_CODES, "not_enrolled"
+    assert_includes HARD_FAIL_CODES, "ssn_missing"
+    assert_includes HARD_FAIL_CODES, COULD_NOT_DETERMINE
+    assert_equal 5, HARD_FAIL_CODES.size
+  end
+
+  HARD_FAIL_CODES.each do |code|
+    %w[verified stale].each do |confidence|
+      test "an eligible #{confidence} decision carrying hard-fail code #{code} is unknown, never active" do
+        with_tenant(TENANT) do
+          record_decision(eligible: true, provider_confidence: confidence, reason_codes: [ code ])
+
+          result = badge
+
+          assert_equal :unknown, result.prc_eligibility
+          assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+        end
+      end
+    end
+
+    test "an eligible decision carrying hard-fail code #{code} among informational codes is unknown" do
+      with_tenant(TENANT) do
+        record_decision(eligible: true, provider_confidence: "verified", reason_codes: [ "enrolled", code, "enrollment_stale" ])
+
+        assert_equal :unknown, badge.prc_eligibility
+      end
+    end
+  end
+
+  test "a contradictory eligible decision hides an earlier clean eligible decision" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(eligible: true, reason_codes: [ "ssn_missing" ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
+    end
+  end
+
+  %w[verified stale].each do |confidence|
+    test "the informational enrollment_stale code on an eligible #{confidence} decision stays active" do
+      with_tenant(TENANT) do
+        record_decision(eligible: true, provider_confidence: confidence, reason_codes: [ "enrollment_stale" ])
+
+        result = badge
+
+        assert_equal :active, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+      end
+    end
+  end
+
+  # -- reason codes that are not Strings --------------------------------------
+
+  NON_STRING_REASON_CODES = {
+    "a nested Array naming the fail-closed code" => [ [ COULD_NOT_DETERMINE ] ],
+    "a nested Array naming a determined code" => [ [ "not_enrolled" ] ],
+    "an Integer" => [ 1 ],
+    "a nil" => [ nil ],
+    "a Hash" => [ { "not_enrolled" => true } ],
+    "a true" => [ true ],
+    "a String code followed by a nil" => [ "enrolled", nil ]
+  }.freeze
+
+  NON_STRING_REASON_CODES.each do |label, reason_codes|
+    [ true, false ].each do |eligible|
+      test "reason_codes holding #{label} is unknown when eligible is #{eligible}" do
+        with_tenant(TENANT) do
+          record_decision(eligible: eligible, provider_confidence: "verified", reason_codes: reason_codes)
+
+          result = badge
+
+          assert_equal :unknown, result.prc_eligibility
+          assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+        end
+      end
+    end
+  end
+
+  # -- an ineligible row needs a usable provider answer too -------------------
+
+  { "nil" => nil, "unavailable" => "unavailable" }.each do |label, confidence|
+    test "an ineligible decision with provider_confidence #{label} is unknown, never inactive" do
+      with_tenant(TENANT) do
+        record_decision(
+          eligible: false,
+          provider_confidence: confidence,
+          reason_codes: [ "not_enrolled" ],
+          decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
+        )
+
+        result = badge
+
+        assert_equal :unknown, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
+      end
+    end
+
+    test "an ineligible decision with provider_confidence #{label} and no reason codes is unknown" do
+      with_tenant(TENANT) do
+        record_decision(eligible: false, provider_confidence: confidence, reason_codes: [])
+
+        result = badge
+
+        assert_equal :unknown, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+      end
+    end
+  end
+
+  %w[verified stale].each do |confidence|
+    test "an ineligible decision with provider_confidence #{confidence} is inactive" do
+      with_tenant(TENANT) do
+        record_decision(
+          eligible: false,
+          provider_confidence: confidence,
+          reason_codes: [ "not_enrolled" ],
+          decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
+        )
+
+        result = badge
+
+        assert_equal :inactive, result.prc_eligibility
+        assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
+      end
+    end
+  end
+
+  test "an ineligible decision without a usable provider answer hides an earlier determined no" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(
+        eligible: false,
+        provider_confidence: nil,
+        reason_codes: [ "not_enrolled" ],
+        decided_at: Time.utc(2026, 6, 10, 9, 0, 0)
+      )
+
+      result = badge
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), result.prc_eligibility_checked_on
     end
   end
 
