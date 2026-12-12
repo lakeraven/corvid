@@ -3,10 +3,12 @@
 module Corvid
   # Whether a county was inside a program's PRC delivery area on a date of
   # service (42 CFR 136.22). Reads the version effective that day and does
-  # not write. Missing program, county, or date, a county that is not a
-  # five-digit FIPS, no effective version, or more than one effective
-  # version is could_not_determine. That is a failure to determine, and
-  # it is never reported as in or out.
+  # not write. evaluate requires a current tenant and raises
+  # MissingTenantContextError before any input is classified, so a missing
+  # tenant is never reported as could_not_determine. Missing program,
+  # county, or date, a county that is not a five-digit FIPS, no effective
+  # version, or more than one effective version is could_not_determine.
+  # That is a failure to determine, and it is never reported as in or out.
   class PrcdaResidency
     STATUSES = %i[in out could_not_determine].freeze
     UNDETERMINED_REASONS = %i[
@@ -45,6 +47,7 @@ module Corvid
 
     class << self
       def evaluate(program_identifier:, county_fips:, date_of_service:)
+        Corvid::TenantContext.require_tenant!
         reason = input_reason(program_identifier, county_fips, date_of_service)
         return undetermined(reason) if reason
 

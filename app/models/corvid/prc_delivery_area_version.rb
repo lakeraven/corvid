@@ -12,6 +12,17 @@ module Corvid
   # and aborts when the stored value is already a date, so a stale handle
   # cannot close the row twice.
   #
+  # Writes that skip that guard raise ActiveRecord::ReadOnlyRecord and
+  # leave the row unchanged. Refused on an instance: touch (any
+  # arguments), update_column, and update_columns. Refused on each
+  # relation subclass (scoped, unscoped, and association) and on the
+  # class, which delegates through that relation: update_all,
+  # update_counters, upsert, and upsert_all. increment! and decrement!
+  # write through update_counters, and touch_all writes through
+  # update_all, so those are refused too. toggle! still goes through
+  # save. Creating a row, insert and insert_all of new rows, and
+  # delete_all stay available. Raw SQL is outside this model's reach.
+  #
   # effective_on and expires_on must be a Date or a real ISO calendar date
   # (YYYY-MM-DD). DateTime, Time, integers, and any other value are
   # refused. Ordering and overlap are skipped when a date does not parse,
@@ -32,6 +43,8 @@ module Corvid
     BASIS_KINDS = %w[cfr_136_22 federal_register_redesignation statutory_expansion].freeze
     FIPS = /\A\d{5}\z/
     MUTABLE_ON_UPDATE = %w[expires_on updated_at].freeze
+    BYPASS_WRITE_MESSAGE =
+      "PRC delivery area versions change only through save's first-close path".freeze
 
     validates :program_identifier, :basis_citation, :recorded_by_identifier, presence: true
     validates :basis_kind, inclusion: { in: BASIS_KINDS }
@@ -49,6 +62,53 @@ module Corvid
 
     before_update :reject_forbidden_update
     before_destroy :reject_destroy
+
+    # Relation writes do not run before_update. Prepending on every
+    # relation delegate covers scoped, unscoped, class (via all), and
+    # association callers. insert_all and delete_all are left in place.
+    module RelationBypassGuard
+      def self.refuse!
+        raise ::ActiveRecord::ReadOnlyRecord, BYPASS_WRITE_MESSAGE
+      end
+
+      def update_all(...)
+        RelationBypassGuard.refuse!
+      end
+
+      def update_counters(...)
+        RelationBypassGuard.refuse!
+      end
+
+      def upsert(...)
+        RelationBypassGuard.refuse!
+      end
+
+      def upsert_all(...)
+        RelationBypassGuard.refuse!
+      end
+    end
+    private_constant :RelationBypassGuard
+
+    [
+      ::ActiveRecord::Relation,
+      ::ActiveRecord::AssociationRelation,
+      ::ActiveRecord::Associations::CollectionProxy,
+      ::ActiveRecord::DisableJoinsAssociationRelation
+    ].each do |relation_class|
+      relation_delegate_class(relation_class).prepend(RelationBypassGuard)
+    end
+
+    def touch(...)
+      RelationBypassGuard.refuse!
+    end
+
+    def update_column(...)
+      RelationBypassGuard.refuse!
+    end
+
+    def update_columns(...)
+      RelationBypassGuard.refuse!
+    end
 
     private
 
