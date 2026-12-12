@@ -216,4 +216,98 @@ class Corvid::MedicaidRenewalWorklistTest < ActiveSupport::TestCase
       assert_equal [ "pt_410_fu" ], scoped.undetermined
     end
   end
+
+  test "facility filter uses current row facility for in-window entries not an older row at another facility" do
+    with_tenant(TENANT) do
+      patient = "pt_410_fac_hist"
+      in_window = AS_OF + 5.days
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 5, 1),
+        facility: FACILITY,
+        renewal_due_on: in_window
+      )
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 6, 1),
+        facility: FACILITY_B,
+        renewal_due_on: in_window
+      )
+
+      at_b = worklist(facility_identifier: FACILITY_B).entries.map(&:patient_identifier)
+      at_a = worklist(facility_identifier: FACILITY).entries.map(&:patient_identifier)
+      assert_includes at_b, patient
+      refute_includes at_a, patient
+    end
+  end
+
+  test "facility filter uses current row facility for undetermined not an older dated row elsewhere" do
+    with_tenant(TENANT) do
+      patient = "pt_410_fac_nil"
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 5, 1),
+        facility: FACILITY,
+        renewal_due_on: AS_OF
+      )
+      record(
+        patient: patient,
+        as_of_on: Date.new(2026, 6, 1),
+        facility: FACILITY_B,
+        renewal_due_on: nil
+      )
+
+      scoped_b = worklist(facility_identifier: FACILITY_B)
+      scoped_a = worklist(facility_identifier: FACILITY)
+      assert_includes scoped_b.undetermined, patient
+      refute_includes scoped_a.undetermined, patient
+      refute_includes scoped_a.entries.map(&:patient_identifier), patient
+    end
+  end
+
+  # -- PHI filtered from inspect ----------------------------------------------
+
+  test "entry and worklist inspect and to_s omit patient identifiers and renewal due dates" do
+    with_tenant(TENANT) do
+      due = Date.new(2026, 7, 4)
+      record(patient: "pt_410_phi", renewal_due_on: due)
+      record(patient: "pt_410_phi_u", renewal_due_on: nil)
+
+      list = worklist
+      list.entries
+      list.undetermined
+
+      entry = list.entries.find { |e| e.patient_identifier == "pt_410_phi" }
+      refute_nil entry
+      assert_equal "pt_410_phi", entry.patient_identifier
+      assert_equal due, entry.renewal_due_on
+
+      [ entry.inspect, entry.to_s ].each do |text|
+        refute_includes text, "pt_410_phi"
+        refute_includes text, "2026-07-04"
+      end
+
+      inspected = list.inspect
+      refute_includes inspected, "pt_410_phi"
+      refute_includes inspected, "2026-07-04"
+      refute_includes inspected, "pt_410_phi_u"
+    end
+  end
+
+  # -- frozen value objects ---------------------------------------------------
+
+  test "entries are frozen value objects and entries and undetermined return frozen arrays" do
+    with_tenant(TENANT) do
+      record(patient: "pt_410_frz", renewal_due_on: AS_OF)
+      record(patient: "pt_410_frz_u", renewal_due_on: nil)
+
+      list = worklist
+      entries = list.entries
+      undetermined = list.undetermined
+
+      assert_predicate entries.first, :frozen?
+      assert_predicate entries, :frozen?
+      assert_predicate undetermined, :frozen?
+    end
+  end
 end
