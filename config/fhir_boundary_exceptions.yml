@@ -1,0 +1,17 @@
+# Exception registry for the stock-FHIR boundary check (tools/fhir_boundary.rb, #551).
+#
+# The generic adapter path may use only certified-API surface (FHIR R4, SMART, bulk export).
+# Deliberate vendor-specific code in that path must be declared here. Each entry is a Hash
+# with exactly these keys:
+#
+#   location:      "<file>#<method>", e.g. "lib/corvid/adapters/fhir_adapter.rb#vendor_flowsheet"
+#                  ("(top)" for code outside any def)
+#   kind:          resource_type | operation | transport | request_sink | endpoint | require |
+#                  dynamic_dispatch
+#   justification: why there is no stock-FHIR way to do this (non-blank)
+#   sunset:        ISO date (YYYY-MM-DD) after which the exception is no longer allowed
+#
+# An entry exempts every finding with the same location and kind. An undeclared finding, an
+# expired sunset (on or before today), a malformed entry, or a stale entry (one that matches
+# no finding) fails the check. Use synthetic names only.
+exceptions: []
