@@ -111,7 +111,8 @@ class FhirBoundaryTest < Minitest::Test
 
   def test_generic_path_and_registry_path_constants
     expected = [ "lib/corvid/adapters/base.rb", "lib/corvid/adapters/fhir_adapter.rb",
-                "lib/corvid/fhir_reference.rb" ]
+                "lib/corvid/fhir_reference.rb", "lib/corvid/value_objects.rb",
+                "lib/corvid/adapter_error.rb" ]
     assert_equal expected, FhirBoundary::GENERIC_PATH
     assert_predicate FhirBoundary::GENERIC_PATH, :frozen?
     assert_equal "config/fhir_boundary_exceptions.yml", FhirBoundary::REGISTRY_PATH
@@ -314,7 +315,9 @@ class FhirBoundaryTest < Minitest::Test
     write_registry(flowsheet_registry)
     result = check
     refute result.ok?, "a registry entry must not excuse an unparseable file"
+    refute_empty result.errors
     assert(result.errors.any? { |error| error.include?(ADAPTER) }, result.message)
+    assert_empty result.findings
   end
 
   # --- registry ------------------------------------------------------------------------------
@@ -446,6 +449,282 @@ class FhirBoundaryTest < Minitest::Test
 
   def test_invalid_yaml_is_an_error
     write_registry("exceptions: [\n  - location: \"unterminated\n")
+    assert_registry_error check
+  end
+
+  # --- round 2: allowlists -------------------------------------------------------------------
+  # Each bypass below slipped past the round-1 denylist. Several kinds may fire for one
+  # snippet; the test pins the kind the amended contract requires.
+
+  FHIR_READ_CALL = 'http_get("#{@base_url}/#{resource_type}/#{id}")'
+  BUILD_HTTP_DEF = "def build_http(uri)\n"
+
+  # Methods injected into the re-opened Corvid::Adapters::FhirAdapter.
+  INJECTED_BYPASSES = {
+    "alias_keyword_to_sink" => [ :dynamic_dispatch, <<~'BODY' ],
+      alias vendor_get http_get
+
+      def vendor_flowsheet(id)
+        vendor_get("#{@base_url}/api/vendor/#{id}")
+      end
+    BODY
+    "alias_method_to_sink" => [ :dynamic_dispatch, <<~BODY ],
+      alias_method :vendor_get, :http_get
+    BODY
+    "public_method_call" => [ :dynamic_dispatch, <<~BODY ],
+      def vendor_dispatch
+        public_method(:http_get).call("x")
+      end
+    BODY
+    "instance_method_bind_call" => [ :dynamic_dispatch, <<~BODY ],
+      def vendor_dispatch
+        self.class.instance_method(:http_get).bind_call(self, "x")
+      end
+    BODY
+    "symbol_to_proc_call" => [ :dynamic_dispatch, <<~BODY ],
+      def vendor_dispatch
+        :http_get.to_proc.call(self, "x")
+      end
+    BODY
+    "sink_called_on_a_receiver" => [ :request_sink, <<~'BODY' ],
+      def vendor_flowsheet(id)
+        me = self
+        me.http_get("https://vendor.example.test/api/#{id}")
+      end
+    BODY
+    "build_http_is_a_sink" => [ :request_sink, <<~BODY ],
+      def vendor_fetch
+        build_http(URI("https://vendor.example.test/api")).get("/api")
+      end
+    BODY
+    "singleton_def_named_like_plumbing" => [ :transport, <<~BODY ],
+      def self.build_http(u)
+        Net::HTTP.get(URI(u))
+      end
+    BODY
+    "unlisted_constant_vendor_sdk" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        VendorSdk::Client.new.get("/api/vendor")
+      end
+    BODY
+    "unlisted_constant_undefined_corvid_class" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        Corvid::Adapters::VendorClient.new.flowsheet(id)
+      end
+    BODY
+    "unlisted_constant_net_http_session" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        Net::HTTPSession.get(URI("https://vendor.example.test/x"))
+      end
+    BODY
+    "unlisted_constant_object_prefixed_net_http" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        Object::Net::HTTP.get(URI("https://vendor.example.test/x"))
+      end
+    BODY
+    "unlisted_constant_process" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        Process.spawn("vendor-cli")
+      end
+    BODY
+    "unlisted_constant_addrinfo" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        Addrinfo.tcp("vendor.example.test", 443)
+      end
+    BODY
+    "dynamic_constant_path" => [ :constant, <<~BODY ],
+      def vendor_const(id)
+        n = Net
+        n::HTTP.get(URI("https://vendor.example.test/x"))
+      end
+    BODY
+    "receiverless_fork" => [ :transport, <<~BODY ],
+      def vendor_fork
+        fork { }
+      end
+    BODY
+    "open_on_uri_result" => [ :transport, <<~BODY ],
+      def vendor_open
+        URI("https://vendor.example.test/x").open
+      end
+    BODY
+    "wrapper_id_argument_with_dot_segment" => [ :endpoint, <<~'BODY' ],
+      def vendor_read(id)
+        fhir_read("Patient", "../api/vendor/flowsheets/#{id}")
+      end
+    BODY
+    "wrapper_id_argument_with_vendor_suffix" => [ :endpoint, <<~'BODY' ],
+      def vendor_read(id)
+        fhir_read("Binary", "#{id}/_vendor/flowsheet-export")
+      end
+    BODY
+    "base_url_written_outside_initialize" => [ :endpoint, <<~BODY ],
+      def repoint
+        @base_url = "https://vendor.example.test/api"
+      end
+    BODY
+    "operation_percent_encoded_dollar" => [ :operation, <<~'BODY' ],
+      def vendor_op(id)
+        path = "#{id}/%24vendor-match"
+        path
+      end
+    BODY
+    "operation_dollar_alone" => [ :operation, <<~'BODY' ],
+      def vendor_op(id)
+        path = "#{id}/" + "$" + "vendor-match"
+        path
+      end
+    BODY
+    "operation_dollar_underscore" => [ :operation, <<~'BODY' ],
+      def vendor_op(id)
+        path = "#{id}/$_vendor"
+        path
+      end
+    BODY
+    "operation_dollar_in_query_string" => [ :operation, <<~'BODY' ],
+      def vendor_op(id)
+        path = "_id=1&x=$vendor-match"
+        path
+      end
+    BODY
+    "operation_in_symbol_literal" => [ :operation, <<~'BODY' ]
+      def vendor_op(id)
+        name = :"$vendor-match"
+        name
+      end
+    BODY
+  }.freeze
+
+  # Code appended at the top level of the copied adapter file, outside FhirAdapter.
+  APPENDED_BYPASSES = {
+    "plumbing_named_def_in_another_class" => [ :transport, <<~'RUBY' ],
+      class VendorClient
+        def execute_http(path)
+          Net::HTTP.get(URI("https://vendor.example.test/api/#{path}"))
+        end
+      end
+    RUBY
+    "kernel_require_with_receiver" => [ :require, %(Kernel.require "faraday"\n) ],
+    "load_at_top_level" => [ :require, %(load "vendor_sdk.rb"\n) ],
+    "autoload_at_top_level" => [ :require, %(autoload :VendorSdk, "vendor_sdk"\n) ],
+    "wrapper_named_def_outside_fhir_adapter" => [ :resource_type, <<~RUBY ]
+      module VendorW
+        def clinical_search(t, id)
+          fhir_read(t, id)
+        end
+      end
+    RUBY
+  }.freeze
+
+  # Text substitutions inside the real plumbing of the copied adapter file.
+  PLUMBING_EDITS = {
+    "net_http_get_inside_real_build_http" => [ :transport, BUILD_HTTP_DEF,
+      "#{BUILD_HTTP_DEF}        Net::HTTP.get(URI(\"https://vendor.example.test/x\"))\n" ],
+    "fhir_read_url_with_dot_segment_after_resource_type" => [ :endpoint, FHIR_READ_CALL,
+      'http_get("#{@base_url}/#{resource_type}/../api/vendor/#{id}")' ],
+    "fhir_read_url_with_dot_segments_after_literal_type" => [ :endpoint, FHIR_READ_CALL,
+      'http_get("#{@base_url}/Patient/../../vendor-api/#{id}")' ],
+    "fhir_read_url_from_local_that_is_not_a_parameter" => [ :endpoint, "response = #{FHIR_READ_CALL}",
+      "vendor = \"https://vendor.example.test/api/\#{id}\"\n        response = http_get(vendor)" ],
+    "fhir_read_reassigns_resource_type_parameter" => [ :endpoint, "response = #{FHIR_READ_CALL}",
+      "resource_type = \"api/vendor\"\n        response = #{FHIR_READ_CALL}" ]
+  }.freeze
+
+  def substitute(rel, from, to)
+    path = File.join(@root, rel)
+    source = File.read(path)
+    assert_equal 1, source.scan(from).length, "expected exactly one #{from.inspect} in #{rel}"
+    File.write(path, source.sub(from) { to })
+    assert_includes File.read(path), to, "substitution did not happen in #{rel}"
+  end
+
+  def assert_finding_kind(result, *kinds)
+    refute result.ok?, "expected a #{kinds.join(' or ')} finding"
+    assert_empty result.errors
+    found = result.findings.map(&:kind)
+    assert kinds.any? { |kind| found.include?(kind) },
+           "expected #{kinds.join(' or ')} among #{found.uniq.inspect}"
+  end
+
+  def test_external_constants_allowlist
+    assert_predicate FhirBoundary::EXTERNAL_CONSTANTS, :frozen?
+    assert_includes FhirBoundary::EXTERNAL_CONSTANTS, "Net::HTTPSuccess"
+    assert_includes FhirBoundary::EXTERNAL_CONSTANTS, "URI"
+    refute_includes FhirBoundary::EXTERNAL_CONSTANTS, "Net::HTTPSession"
+    refute_includes FhirBoundary::EXTERNAL_CONSTANTS, "Kernel"
+  end
+
+  INJECTED_BYPASSES.each do |name, (kind, body)|
+    define_method("test_#{name}_is_#{kind}") do
+      inject(body)
+      assert_finding_kind check, kind
+    end
+  end
+
+  APPENDED_BYPASSES.each do |name, (kind, code)|
+    define_method("test_#{name}_is_#{kind}") do
+      append(ADAPTER, "\n#{code}")
+      assert_finding_kind check, kind
+    end
+  end
+
+  PLUMBING_EDITS.each do |name, (kind, from, to)|
+    define_method("test_#{name}_is_#{kind}") do
+      substitute(ADAPTER, from, to)
+      assert_finding_kind check, kind
+    end
+  end
+
+  def test_kernel_system_with_leading_colons_is_transport_or_constant
+    inject(<<~BODY)
+      def vendor_shell
+        ::Kernel.system("vendor-cli")
+      end
+    BODY
+    assert_finding_kind check, :transport, :constant
+  end
+
+  # --- round 2: robustness -------------------------------------------------------------------
+
+  def test_empty_files_list_is_an_error
+    result = check(files: [])
+    refute result.ok?, "checking nothing must not pass"
+    refute_empty result.errors
+  end
+
+  def test_today_given_as_string_is_an_error
+    result = FhirBoundary.check(root: @root, files: FhirBoundary::GENERIC_PATH, registry: REGISTRY,
+                                today: "2026-12-12")
+    refute result.ok?, "a today that is not a Date must not pass"
+    refute_empty result.errors
+  end
+
+  def test_invalid_byte_in_string_literal_fails_without_raising
+    path = File.join(@root, ADAPTER)
+    method = "      def vendor_bytes\n        \"".b + "\xff".b + "/$vendor\"\n      end\n".b
+    File.binwrite(path, File.binread(path) + "\nmodule Corvid\n  module Adapters\n    class FhirAdapter\n".b +
+                        method + "    end\n  end\nend\n".b)
+    result = check
+    refute result.ok?, "a source with an invalid byte sequence must not pass"
+    refute_empty result.errors + result.findings
+  end
+
+  # --- round 2: registry ---------------------------------------------------------------------
+
+  def test_unknown_top_level_key_is_an_error
+    write_registry("exceptions: []\nexemptions: []\n")
+    assert_registry_error check
+  end
+
+  def test_duplicate_sunset_key_in_one_entry_is_an_error
+    inject(VENDOR_FLOWSHEET)
+    write_registry(flowsheet_registry(sunset: "2020-01-01", extra: "sunset: 2027-01-01"))
+    assert_registry_error check
+  end
+
+  def test_two_identical_entries_are_an_error
+    inject(VENDOR_FLOWSHEET)
+    write_registry("#{flowsheet_registry}#{entry('endpoint')}")
     assert_registry_error check
   end
 end
