@@ -375,4 +375,20 @@ class Corvid::PrcdaResidencyTest < ActiveSupport::TestCase
       assert_instance_of Corvid::PrcdaResidency::Result, result
     end
   end
+
+  # -- round 2 review findings --
+
+  test "a non-String program identifier never matches a stored version" do
+    with_tenant(TENANT) do
+      record_version
+
+      symbol_result = evaluate(program_identifier: :prg_414_a)
+      assert symbol_result.could_not_determine?
+      assert_equal :missing_program, symbol_result.reason
+
+      integer_result = evaluate(program_identifier: 414)
+      assert integer_result.could_not_determine?
+      assert_equal :missing_program, integer_result.reason
+    end
+  end
 end

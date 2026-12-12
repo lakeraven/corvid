@@ -603,4 +603,82 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
       assert_equal 0, Corvid::PrcDeliveryAreaVersion.count
     end
   end
+
+  # -- round 2 review findings --
+
+  test "a first close combined with another change is refused on the validation-skipping path" do
+    with_tenant(TENANT) do
+      version = record_version(county_fips_codes: %w[99001], basis_citation: BASIS_CFR)
+
+      version.expires_on = Date.new(2025, 12, 31)
+      version.county_fips_codes = %w[99009]
+      refute version.save(validate: false)
+
+      fresh = Corvid::PrcDeliveryAreaVersion.find(version.id)
+      assert_nil fresh.expires_on
+      assert_equal %w[99001], fresh.county_fips_codes
+
+      version.reload
+      version.expires_on = Date.new(2025, 12, 31)
+      version.basis_citation = "rewritten alongside close"
+      refute version.save(validate: false)
+
+      fresh = Corvid::PrcDeliveryAreaVersion.find(version.id)
+      assert_nil fresh.expires_on
+      assert_equal BASIS_CFR, fresh.basis_citation
+
+      version.reload
+      version.expires_on = Date.new(2025, 12, 31)
+      version.effective_on = Date.new(2024, 6, 1)
+      refute version.save(validate: false)
+
+      fresh = Corvid::PrcDeliveryAreaVersion.find(version.id)
+      assert_nil fresh.expires_on
+      assert_equal Date.new(2025, 1, 1), fresh.effective_on
+    end
+  end
+
+  test "a close with a non-calendar expires_on is refused on the callback path" do
+    with_tenant(TENANT) do
+      version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      id = version.id
+
+      assert refused? { version.update_attribute(:expires_on, "2026-3-4") }
+      assert_nil Corvid::PrcDeliveryAreaVersion.find(id).expires_on
+
+      version.reload
+      assert refused? { version.update_attribute(:expires_on, DateTime.new(2025, 12, 31)) }
+      assert_nil Corvid::PrcDeliveryAreaVersion.find(id).expires_on
+
+      version.reload
+      assert refused? { version.update_attribute(:expires_on, "20251231") }
+      assert_nil Corvid::PrcDeliveryAreaVersion.find(id).expires_on
+    end
+  end
+
+  test "a new version starting on an existing version's expires_on day overlaps and is refused" do
+    with_tenant(TENANT) do
+      record_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+
+      on_expiry_day = build_version(
+        effective_on: Date.new(2025, 12, 31),
+        expires_on: nil,
+        county_fips_codes: %w[99003]
+      )
+      refute on_expiry_day.save
+      assert on_expiry_day.errors.any?
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
+
+      day_after = build_version(
+        effective_on: Date.new(2026, 1, 1),
+        expires_on: nil,
+        county_fips_codes: %w[99003]
+      )
+      assert day_after.save, day_after.errors.full_messages.inspect
+      assert_equal 2, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
 end
