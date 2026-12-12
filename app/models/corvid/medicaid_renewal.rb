@@ -21,6 +21,11 @@ module Corvid
   # renewal_due_on, when present, has the same floor and may not be more
   # than two years after as_of_on. The two-year rule applies to every
   # as_of_on, including the earliest day.
+  #
+  # facility_identifier may be nil when the member is not assigned to a
+  # facility. A blank or whitespace-only value is refused, not stored.
+  # patient_identifier must be a String. A number, a symbol, or an array
+  # is a validation error rather than coerced into an identifier.
   class MedicaidRenewal < ::ActiveRecord::Base
     self.table_name = "corvid_medicaid_renewals"
 
@@ -49,19 +54,12 @@ module Corvid
     validates :patient_identifier, presence: true
     validates :source, inclusion: { in: SOURCES }
     validates :as_of_on, presence: true
+    validate :patient_identifier_is_a_string
+    validate :facility_identifier_not_blank
     validate :as_of_on_parseable
     validate :renewal_due_on_parseable
     validate :as_of_on_in_range
     validate :renewal_due_on_in_range
-
-    # One current row per member, tenant-wide: latest as_of_on, then
-    # highest id. DISTINCT ON requires this ORDER BY to stay in the same
-    # query, so callers wrap the relation as a subquery before adding
-    # their own order or a facility predicate.
-    scope :latest_per_patient, lambda {
-      select(Arel.sql("DISTINCT ON (patient_identifier) #{quoted_table_name}.*"))
-        .order(Arel.sql("patient_identifier, as_of_on DESC, id DESC"))
-    }
 
     # The current row for one member, or nil when none has been recorded.
     # Nil is "nothing recorded", not a due date and not "not due".
@@ -102,6 +100,24 @@ module Corvid
     end
 
     private
+
+    # The value the caller passed, before the string column casts a number,
+    # a symbol, or an array into text. Nil stays the presence error.
+    def patient_identifier_is_a_string
+      raw = patient_identifier_before_type_cast
+      return if raw.nil? || raw.instance_of?(::String)
+
+      errors.add(:patient_identifier, "must be a String")
+    end
+
+    # Nil means unassigned. A blank or whitespace-only token is not stored.
+    def facility_identifier_not_blank
+      raw = facility_identifier_before_type_cast
+      return if raw.nil?
+      return unless raw.instance_of?(::String) && raw.strip.empty?
+
+      errors.add(:facility_identifier, "can't be blank")
+    end
 
     def as_of_on_parseable
       return if as_of_on_before_type_cast.nil? || accepted_on(:as_of_on)

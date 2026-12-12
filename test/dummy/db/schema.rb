@@ -491,7 +491,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "patient_identifier", "as_of_on"], name: "idx_corvid_medicaid_renewals_tenant_patient_as_of"
     t.index ["tenant_identifier", "renewal_due_on"], name: "idx_corvid_medicaid_renewals_tenant_renewal_due"
+    t.check_constraint "as_of_on >= '2000-01-01'::date", name: "corvid_medicaid_renewals_as_of_on_check"
     t.check_constraint "btrim(patient_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_patient_identifier_present_check"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_facility_identifier_present_check"
+    t.check_constraint "renewal_due_on IS NULL OR renewal_due_on >= '2000-01-01'::date AND renewal_due_on <= (as_of_on + 'P2Y'::interval)::date", name: "corvid_medicaid_renewals_renewal_due_on_check"
     t.check_constraint "source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_medicaid_renewals_source_check"
   end
 

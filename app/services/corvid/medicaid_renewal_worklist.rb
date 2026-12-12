@@ -6,13 +6,17 @@ module Corvid
   # The current row is chosen tenant-wide (latest as_of_on, then highest
   # id) before an optional facility filter is applied, so an older row at
   # the requested facility cannot stand in for a newer row elsewhere.
+  # The filter keeps a current row at that facility or with no facility,
+  # so a member not assigned to any facility stays on the list.
   #
   # A nil renewal_due_on is undetermined: the date is unknown, so the
   # member is listed as could-not-determine, never dropped as "not due".
   # A member with no row is not invented.
   #
-  # Returned arrays are frozen. Entry and worklist inspection omit the
-  # member identifier and the dates.
+  # Returned arrays are frozen. Inspection and pretty-print of an Entry
+  # and of the worklist omit the member identifier and the dates. The
+  # worklist may show the window length and whether a facility filter is
+  # set, not the facility value.
   class MedicaidRenewalWorklist
     Entry = Data.define(
       :patient_identifier,
@@ -30,6 +34,12 @@ module Corvid
       def to_s
         inspect
       end
+
+      # PP would otherwise print every member, including the identifier
+      # and the due date.
+      def pretty_print(q)
+        q.text(inspect)
+      end
     end
 
     def initialize(as_of:, window_days:, facility_identifier: nil)
@@ -38,6 +48,7 @@ module Corvid
       @facility_identifier = facility_identifier
       validate_as_of!
       validate_window_days!
+      validate_facility_identifier!
     end
 
     def entries
@@ -57,6 +68,21 @@ module Corvid
         .freeze
     end
 
+    # Window length and whether a facility filter is set. No member rows,
+    # no as-of date, and not the facility value.
+    def inspect
+      filter_set = !@facility_identifier.nil?
+      "#<#{self.class.name} window_days=#{@window_days.inspect} facility_filter=#{filter_set}>"
+    end
+
+    def to_s
+      inspect
+    end
+
+    def pretty_print(q)
+      q.text(inspect)
+    end
+
     private
 
     def validate_as_of!
@@ -71,18 +97,42 @@ module Corvid
       raise ArgumentError, "window_days must be an Integer from 1 through 365"
     end
 
+    # Fixed message: the caller's value is not echoed.
+    def validate_facility_identifier!
+      return if facility_identifier_accepted?
+
+      raise ArgumentError, "facility_identifier must be nil or a non-blank String"
+    end
+
+    def facility_identifier_accepted?
+      return true if @facility_identifier.nil?
+
+      @facility_identifier.instance_of?(::String) && !@facility_identifier.strip.empty?
+    end
+
     def window_end
       @as_of + @window_days
     end
 
     # Current rows for the tenant, then the facility filter on that row.
-    # Building the relation applies the tenant default scope, including
-    # when the table has no rows.
+    # A set facility keeps rows at that facility and rows with no facility.
     def current_rows
-      rows = MedicaidRenewal.from(MedicaidRenewal.latest_per_patient, MedicaidRenewal.table_name)
+      rows = MedicaidRenewal.from(latest_per_patient, MedicaidRenewal.table_name)
       return rows if @facility_identifier.nil?
 
-      rows.where(facility_identifier: @facility_identifier)
+      facility = MedicaidRenewal.arel_table[:facility_identifier]
+      rows.where(facility.eq(@facility_identifier).or(facility.eq(nil)))
+    end
+
+    # One current row per member: latest as_of_on, then highest id.
+    # DISTINCT ON requires that ORDER BY to stay in this query. Built on
+    # MedicaidRenewal so the tenant default scope applies here and again
+    # on the outer query.
+    def latest_per_patient
+      quoted = MedicaidRenewal.quoted_table_name
+      MedicaidRenewal
+        .select(Arel.sql("DISTINCT ON (patient_identifier) #{quoted}.*"))
+        .order(Arel.sql("patient_identifier, as_of_on DESC, id DESC"))
     end
 
     def entry_for(row)

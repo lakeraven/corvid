@@ -529,7 +529,7 @@ corvid_medicaid_renewals:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the renewal belongs to.
-    facility_identifier: Facility the renewal belongs to, when set.
+    facility_identifier: Facility the renewal belongs to. Null when the member is not assigned to a facility.
     patient_identifier: Opaque identifier of the member the renewal is about.
     renewal_due_on: Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due.
     source:
