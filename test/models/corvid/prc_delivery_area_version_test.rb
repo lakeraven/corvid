@@ -105,11 +105,11 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       assert record_version(
         basis_kind: "cfr_136_22", basis_citation: BASIS_CFR,
-        effective_on: Date.new(2025, 1, 1)
+        effective_on: Date.new(2024, 1, 1), expires_on: Date.new(2024, 12, 31)
       ).persisted?
       assert record_version(
         basis_kind: "federal_register_redesignation", basis_citation: BASIS_FR,
-        effective_on: Date.new(2025, 7, 1), expires_on: Date.new(2025, 12, 31)
+        effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 12, 31)
       ).persisted?
       assert record_version(
         basis_kind: "statutory_expansion", basis_citation: BASIS_STAT,
@@ -313,20 +313,75 @@ class Corvid::PrcDeliveryAreaVersionTest < ActiveSupport::TestCase
     end
   end
 
-  test "closing an open version must respect overlap rules" do
+  test "a second open version for the same program is refused" do
+    with_tenant(TENANT) do
+      record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      second_open = build_version(effective_on: Date.new(2026, 1, 1), expires_on: nil)
+      refute second_open.save
+      assert second_open.errors.any?
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "a bounded version inside an open version's range is refused" do
+    with_tenant(TENANT) do
+      record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      bounded = build_version(
+        effective_on: Date.new(2026, 1, 1),
+        expires_on: Date.new(2026, 12, 31)
+      )
+      refute bounded.save
+      assert bounded.errors.any?
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "a bounded version before an open version's start is accepted" do
+    with_tenant(TENANT) do
+      record_version(effective_on: Date.new(2026, 1, 1), expires_on: nil)
+      earlier = build_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2025, 12, 31)
+      )
+      assert earlier.save, earlier.errors.full_messages.inspect
+      assert_equal 2, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "a version that starts before and runs into an open version is refused" do
+    with_tenant(TENANT) do
+      record_version(effective_on: Date.new(2026, 1, 1), expires_on: nil)
+      overlapping = build_version(
+        effective_on: Date.new(2025, 1, 1),
+        expires_on: Date.new(2026, 1, 1)
+      )
+      refute overlapping.save
+      assert overlapping.errors.any?
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "closing an open version lets its successor be recorded" do
+    with_tenant(TENANT) do
+      open_version = record_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      successor = build_version(effective_on: Date.new(2026, 1, 1), expires_on: nil)
+      refute successor.save
+      assert open_version.update(expires_on: Date.new(2025, 12, 31))
+      assert successor.save, successor.errors.full_messages.inspect
+      assert_equal 2, Corvid::PrcDeliveryAreaVersion.count
+    end
+  end
+
+  test "an open version starting before an existing bounded version is refused" do
     with_tenant(TENANT) do
       record_version(
         effective_on: Date.new(2026, 1, 1),
-        expires_on: nil,
-        county_fips_codes: %w[99003]
+        expires_on: Date.new(2026, 12, 31)
       )
-      earlier = record_version(
-        effective_on: Date.new(2025, 1, 1),
-        expires_on: nil,
-        county_fips_codes: %w[99001]
-      )
-      refute earlier.update(expires_on: Date.new(2026, 6, 30))
-      assert_nil earlier.reload.expires_on
+      open_version = build_version(effective_on: Date.new(2025, 1, 1), expires_on: nil)
+      refute open_version.save
+      assert open_version.errors.any?
+      assert_equal 1, Corvid::PrcDeliveryAreaVersion.count
     end
   end
 
