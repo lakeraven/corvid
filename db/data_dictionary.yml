@@ -543,6 +543,21 @@ corvid_medicaid_exemption_records:
     tenant_identifier: Tenant the record belongs to.
     updated_at: Row last-update time.
 
+corvid_medicaid_renewals:
+  description: Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the renewal belongs to.
+    facility_identifier: Facility the renewal belongs to. Null when the member is not assigned to a facility.
+    patient_identifier: Opaque identifier of the member the renewal is about.
+    renewal_due_on: Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due.
+    source:
+      description: Where the date came from (eligibility_response, state_case_data, staff_entry).
+      code: true
+    as_of_on: Day this fact was known.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_medicaid_state_flags:
   description: State Medicaid work-reporting or six-month renewal flag for a person. A null cleared_at means the flag is open. The flag does not set exemption status.
   columns:

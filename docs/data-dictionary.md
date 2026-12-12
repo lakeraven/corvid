@@ -522,6 +522,22 @@ Append-only staff record of a Medicaid Indian exemption status taken from docume
 | tenant_identifier | character varying | no |  | identifier | Tenant the record belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_medicaid_renewals
+
+Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the renewal belongs to. Null when the member is not assigned to a facility. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the member the renewal is about. |
+| renewal_due_on | date | yes |  | value | Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due. |
+| source | character varying | no |  | code | Where the date came from (eligibility_response, state_case_data, staff_entry). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_medicaid_state_flags
 
 State Medicaid work-reporting or six-month renewal flag for a person. A null cleared_at means the flag is open. The flag does not set exemption status.
