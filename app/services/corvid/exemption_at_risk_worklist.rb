@@ -7,9 +7,17 @@ module Corvid
   # rule as status_for. A person with no exemption record is unknown and is
   # left off the list. This is not the 42 CFR 447.51 determination (#622).
   #
-  # Identifiers are not logged.
+  # Identifiers are not logged. Entry#inspect and #to_s show person_identifier
+  # as [FILTERED]; the reader still returns the value.
   class ExemptionAtRiskWorklist
-    Entry = Data.define(:person_identifier, :flag_types, :earliest_flagged_on, :exemption_record)
+    Entry = Data.define(:person_identifier, :flag_types, :earliest_flagged_on, :exemption_record) do
+      def inspect
+        "#<data #{self.class.name} person_identifier: \"[FILTERED]\", " \
+          "flag_types: #{flag_types.inspect}, earliest_flagged_on: #{earliest_flagged_on.inspect}, " \
+          "exemption_record: #{exemption_record.inspect}>"
+      end
+      alias to_s inspect
+    end
 
     def self.entries(facility_identifier: nil)
       flags = open_flags(facility_identifier)
