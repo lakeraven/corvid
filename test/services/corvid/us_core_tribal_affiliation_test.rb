@@ -174,7 +174,7 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     }
     patient = patient_hash("extension" => [ other_ext, old_us, old_comm ])
     patient_frozen_copy = JSON.parse(JSON.generate(patient))
-    rec = record
+    rec = record(community: community_coding)
 
     result = svc.apply(patient, rec)
 
@@ -183,6 +183,8 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_equal [ other_ext ], result["extension"][0, 1]
     assert_equal svc::EXTENSION_URL, result["extension"][1]["url"]
     assert_equal svc::COMMUNITY_EXTENSION_URL, result["extension"][2]["url"]
+    assert_equal "SYN-C01", result["extension"][2].dig("valueCoding", "code")
+    assert_equal 3, result["extension"].size
   end
 
   test "apply requires extension to be an Array when present" do
