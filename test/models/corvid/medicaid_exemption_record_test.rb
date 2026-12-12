@@ -232,6 +232,108 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
     end
   end
 
+  # -- cross-tenant writes fail closed (corvid#420) -------------------------
+
+  def assert_no_exemption_rows_in_either_tenant
+    with_tenant(TENANT) { assert_equal 0, Corvid::MedicaidExemptionRecord.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidExemptionRecord.count }
+  end
+
+  def cross_tenant_exemption_attrs(suffix)
+    {
+      tenant_identifier: OTHER_TENANT,
+      person_identifier: "per_420_ct_#{suffix}",
+      evidence_token: "evtok_420_ct_#{suffix}"
+    }
+  end
+
+  test "refuses a new record for another tenant on save" do
+    with_tenant(TENANT) do
+      row = build_record(**cross_tenant_exemption_attrs("save"))
+      refute row.save
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_exemption_rows_in_either_tenant
+  end
+
+  test "create! raises RecordInvalid for a new record for another tenant" do
+    with_tenant(TENANT) do
+      assert_raises(ActiveRecord::RecordInvalid) do
+        build_record(**cross_tenant_exemption_attrs("create_bang")).save!
+      end
+    end
+    assert_no_exemption_rows_in_either_tenant
+  end
+
+  test "refuses a new record for another tenant under save(validate: false)" do
+    with_tenant(TENANT) do
+      row = build_record(**cross_tenant_exemption_attrs("skip_val"))
+      refute row.save(validate: false)
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_exemption_rows_in_either_tenant
+  end
+
+  test "save!(validate: false) raises RecordNotSaved for another tenant" do
+    with_tenant(TENANT) do
+      row = build_record(**cross_tenant_exemption_attrs("skip_val_bang"))
+      error = assert_raises(ActiveRecord::RecordNotSaved) { row.save!(validate: false) }
+      assert_equal row, error.record
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_exemption_rows_in_either_tenant
+  end
+
+  test "save(validate: false) with nil tenant_identifier writes no row" do
+    with_tenant(TENANT) do
+      row = build_record(person_identifier: "per_420_ct_nil_tnt", evidence_token: "evtok_420_ct_nil_tnt")
+      row.tenant_identifier = nil
+      assert refused? { row.save(validate: false) }
+    end
+    assert_no_exemption_rows_in_either_tenant
+  end
+
+  test "saves a new record with an explicit matching tenant on save" do
+    with_tenant(TENANT) do
+      row = build_record(
+        tenant_identifier: TENANT,
+        person_identifier: "per_420_ct_explicit",
+        evidence_token: "evtok_420_ct_explicit"
+      )
+      assert row.save
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidExemptionRecord.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidExemptionRecord.count }
+  end
+
+  test "saves a new record with an explicit matching tenant under save(validate: false)" do
+    with_tenant(TENANT) do
+      row = build_record(
+        tenant_identifier: TENANT,
+        person_identifier: "per_420_ct_explicit_nv",
+        evidence_token: "evtok_420_ct_explicit_nv"
+      )
+      assert row.save(validate: false)
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidExemptionRecord.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidExemptionRecord.count }
+  end
+
+  test "saves when tenant_identifier defaults from context on save" do
+    with_tenant(TENANT) do
+      row = build_record(tenant_identifier: nil, person_identifier: "per_420_ct_default", evidence_token: "evtok_420_ct_default")
+      assert_nil row.tenant_identifier
+      assert row.save
+      assert_equal TENANT, row.tenant_identifier
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidExemptionRecord.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidExemptionRecord.count }
+  end
+
+
   # -- status_for -----------------------------------------------------------
 
   test "status_for with no row returns unknown no_record and never not_exempt" do

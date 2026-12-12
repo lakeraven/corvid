@@ -102,6 +102,115 @@ class Corvid::MedicaidStateFlagTest < ActiveSupport::TestCase
     end
   end
 
+  # -- cross-tenant writes fail closed (corvid#420) -------------------------
+
+  def refused?
+    result = yield
+    result == false
+  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError, Corvid::MissingTenantContextError
+    true
+  end
+
+  def assert_no_flag_rows_in_either_tenant
+    with_tenant(TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+  end
+
+  def cross_tenant_flag_attrs(suffix)
+    {
+      tenant_identifier: OTHER_TENANT,
+      person_identifier: "per_420_ct_#{suffix}",
+      source_token: "srctok_420_ct_#{suffix}"
+    }
+  end
+
+  test "refuses a new flag for another tenant on save" do
+    with_tenant(TENANT) do
+      row = build_flag(**cross_tenant_flag_attrs("save"))
+      refute row.save
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_flag_rows_in_either_tenant
+  end
+
+  test "create! raises RecordInvalid for a new flag for another tenant" do
+    with_tenant(TENANT) do
+      assert_raises(ActiveRecord::RecordInvalid) do
+        build_flag(**cross_tenant_flag_attrs("create_bang")).save!
+      end
+    end
+    assert_no_flag_rows_in_either_tenant
+  end
+
+  test "refuses a new flag for another tenant under save(validate: false)" do
+    with_tenant(TENANT) do
+      row = build_flag(**cross_tenant_flag_attrs("skip_val"))
+      refute row.save(validate: false)
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_flag_rows_in_either_tenant
+  end
+
+  test "save!(validate: false) raises RecordNotSaved for another tenant flag" do
+    with_tenant(TENANT) do
+      row = build_flag(**cross_tenant_flag_attrs("skip_val_bang"))
+      error = assert_raises(ActiveRecord::RecordNotSaved) { row.save!(validate: false) }
+      assert_equal row, error.record
+      assert_includes row.errors[:tenant_identifier], "must equal the current tenant"
+    end
+    assert_no_flag_rows_in_either_tenant
+  end
+
+  test "save(validate: false) with nil tenant_identifier writes no flag row" do
+    with_tenant(TENANT) do
+      row = build_flag(person_identifier: "per_420_ct_nil_tnt", source_token: "srctok_420_ct_nil_tnt")
+      row.tenant_identifier = nil
+      assert refused? { row.save(validate: false) }
+    end
+    assert_no_flag_rows_in_either_tenant
+  end
+
+  test "saves a new flag with an explicit matching tenant on save" do
+    with_tenant(TENANT) do
+      row = build_flag(
+        tenant_identifier: TENANT,
+        person_identifier: "per_420_ct_explicit",
+        source_token: "srctok_420_ct_explicit"
+      )
+      assert row.save
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidStateFlag.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+  end
+
+  test "saves a new flag with an explicit matching tenant under save(validate: false)" do
+    with_tenant(TENANT) do
+      row = build_flag(
+        tenant_identifier: TENANT,
+        person_identifier: "per_420_ct_explicit_nv",
+        source_token: "srctok_420_ct_explicit_nv"
+      )
+      assert row.save(validate: false)
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidStateFlag.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+  end
+
+  test "saves a flag when tenant_identifier defaults from context on save" do
+    with_tenant(TENANT) do
+      row = build_flag(tenant_identifier: nil, person_identifier: "per_420_ct_default", source_token: "srctok_420_ct_default")
+      assert_nil row.tenant_identifier
+      assert row.save
+      assert_equal TENANT, row.tenant_identifier
+      assert row.persisted?
+    end
+    with_tenant(TENANT) { assert_equal 1, Corvid::MedicaidStateFlag.count }
+    with_tenant(OTHER_TENANT) { assert_equal 0, Corvid::MedicaidStateFlag.count }
+  end
+
+
   # -- person_identifier normalised on write (corvid#420 round 3) -----------
 
   test "person_identifier is stripped before save" do
