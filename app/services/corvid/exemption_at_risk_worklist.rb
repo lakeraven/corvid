@@ -49,10 +49,11 @@ module Corvid
         built.sort_by { |entry| [ entry.earliest_flagged_on, entry.person_identifier ] }
       end
 
-      # Same stringify-and-strip as MedicaidExemptionRecord.current_for, so the
-      # flag group and the exemption-row hash share one key.
+      # Same stringify and Unicode-whitespace strip as
+      # MedicaidExemptionRecord.current_for, so the flag group and the
+      # exemption-row hash share one key.
       def normalized_person_identifier(person_identifier)
-        person_identifier.to_s.strip
+        UnicodeWhitespace.strip_edges(person_identifier.to_s)
       end
 
       def entry_for(person, person_flags, record)

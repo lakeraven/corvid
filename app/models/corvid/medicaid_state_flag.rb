@@ -25,13 +25,15 @@ module Corvid
 
     private
 
-    # Strings only. A blank required identifier stays blank so presence
-    # validation refuses it. Same approach as IsdeaaCostEntry#strip_identifiers.
+    # Strings only. Leading and trailing Unicode whitespace is removed, the
+    # same set as String#blank? and the person_identifier CHECK. A blank
+    # required identifier stays blank so presence validation refuses it.
+    # String#strip is not used: it leaves NBSP and ideographic space.
     def strip_person_identifier
       value = person_identifier
       return unless value.is_a?(String)
 
-      self.person_identifier = value.strip
+      self.person_identifier = UnicodeWhitespace.strip_edges(value)
     end
   end
 end

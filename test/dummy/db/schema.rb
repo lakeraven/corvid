@@ -493,9 +493,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "person_identifier", "recorded_at", "id"], name: "idx_corvid_medicaid_exemption_records_current"
     t.check_constraint "basis::text = ANY (ARRAY['tribal_enrollment_document'::character varying, 'ihs_eligibility_record'::character varying, 'state_medicaid_record'::character varying, 'other_documentary_evidence'::character varying]::text[])", name: "corvid_medicaid_exemption_records_basis_check"
-    t.check_constraint "btrim(evidence_token::text) <> ''::text", name: "corvid_medicaid_exemption_records_evidence_token_check"
+    t.check_constraint "evidence_token::text ~ '[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]'::text", name: "corvid_medicaid_exemption_records_evidence_token_check"
     t.check_constraint "isfinite(recorded_at) AND recorded_at >= '2000-01-01 00:00:00'::timestamp without time zone", name: "corvid_medicaid_exemption_records_recorded_at_check"
-    t.check_constraint "person_identifier::text = btrim(person_identifier::text) AND person_identifier::text <> ''::text", name: "corvid_medicaid_exemption_records_person_identifier_check"
+    t.check_constraint "person_identifier::text ~ '\\A[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]'::text AND person_identifier::text ~ '[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]\\Z'::text", name: "corvid_medicaid_exemption_records_person_identifier_check"
     t.check_constraint "status::text = ANY (ARRAY['exempt'::character varying, 'not_exempt'::character varying, 'unknown'::character varying]::text[])", name: "corvid_medicaid_exemption_records_status_check"
   end
 
@@ -513,7 +513,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["tenant_identifier", "person_identifier", "flagged_on"], name: "idx_corvid_medicaid_state_flags_open", where: "(cleared_at IS NULL)"
     t.index ["tenant_identifier", "person_identifier"], name: "idx_corvid_medicaid_state_flags_tenant_person"
     t.check_constraint "flag_type::text = ANY (ARRAY['work_reporting'::character varying, 'six_month_renewal'::character varying]::text[])", name: "corvid_medicaid_state_flags_flag_type_check"
-    t.check_constraint "person_identifier::text = btrim(person_identifier::text) AND person_identifier::text <> ''::text", name: "corvid_medicaid_state_flags_person_identifier_check"
+    t.check_constraint "person_identifier::text ~ '\\A[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]'::text AND person_identifier::text ~ '[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]\\Z'::text", name: "corvid_medicaid_state_flags_person_identifier_check"
   end
 
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|

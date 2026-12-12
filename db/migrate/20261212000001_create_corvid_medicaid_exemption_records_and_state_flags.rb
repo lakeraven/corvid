@@ -11,10 +11,27 @@ class CreateCorvidMedicaidExemptionRecordsAndStateFlags < ActiveRecord::Migratio
   ].freeze
   FLAG_TYPES = %w[work_reporting six_month_renewal].freeze
 
-  EVIDENCE_TOKEN_CHECK = "btrim(evidence_token) <> ''"
-  # Stored person tokens are already trimmed and non-blank. The model strips
-  # on write; this refuses a raw insert that skips that.
-  PERSON_IDENTIFIER_CHECK = "person_identifier = btrim(person_identifier) AND person_identifier <> ''"
+  # Unicode White_Space: the set Ruby /[[:space:]]/ and String#blank? treat as
+  # blank. Postgres ARE escapes, in a single-quoted Ruby string so the
+  # backslashes reach SQL. [[:space:]] is not used. On this server's C.UTF-8
+  # locale it does not match U+00A0 or U+0085. The span U+2000 through U+200A
+  # (en quad through hair space) is one code-point range and contains nothing
+  # else. \t \n \v (U+000B) \f \r space, U+0085, U+00A0, U+1680, that span,
+  # U+2028, U+2029, U+202F, U+205F, U+3000.
+  UNICODE_WHITESPACE =
+    '\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000'
+  # At least one character outside Unicode whitespace. A token of only spaces,
+  # tabs, NBSP, or other White_Space is not evidence. Interior whitespace stays.
+  EVIDENCE_TOKEN_CHECK = "evidence_token ~ '[^#{UNICODE_WHITESPACE}]'"
+  # Stored person tokens neither start nor end with Unicode whitespace, which
+  # also makes them non-empty and not whitespace-only. \A and \Z are the
+  # start and end of the string, so an interior newline is not an edge. The
+  # model strips on write; this refuses a raw insert that skips that. btrim is
+  # not used: it removes only U+0020.
+  PERSON_IDENTIFIER_CHECK = [
+    "person_identifier ~ '\\A[^#{UNICODE_WHITESPACE}]'",
+    "person_identifier ~ '[^#{UNICODE_WHITESPACE}]\\Z'"
+  ].join(" AND ")
   # recorded_at is a real moment. Infinity is not a time, and a value before
   # 2000-01-01 is a mistyped date, not a status that was recorded.
   RECORDED_AT_CHECK = "isfinite(recorded_at) AND recorded_at >= '2000-01-01'"

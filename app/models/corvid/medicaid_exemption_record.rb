@@ -82,8 +82,9 @@ module Corvid
       # One current row per person_identifier: latest recorded_at, then
       # highest id. People with no row are absent from the hash. Callers
       # must treat a missing key as unknown, never as not_exempt.
-      # Identifiers are stringified before the query and the hash is keyed
-      # by that string, so a symbol finds the same row as its text.
+      # Identifiers are stringified and stripped of leading and trailing
+      # Unicode whitespace before the query. The hash is keyed by the stored
+      # string, so a symbol or a padded value finds the same row as its text.
       def current_for(person_identifiers)
         identifiers = normalized_person_identifiers(person_identifiers)
         return {} if identifiers.empty?
@@ -93,8 +94,10 @@ module Corvid
 
       private
 
+      # Same edge-strip as strip_person_identifier, so a lookup finds the
+      # value a write stored. String#strip leaves NBSP and ideographic space.
       def normalized_person_identifier(person_identifier)
-        person_identifier.to_s.strip
+        UnicodeWhitespace.strip_edges(person_identifier.to_s)
       end
 
       def normalized_person_identifiers(person_identifiers)
@@ -133,13 +136,15 @@ module Corvid
 
     private
 
-    # Strings only. A blank required identifier stays blank so presence
-    # validation refuses it. Same approach as IsdeaaCostEntry#strip_identifiers.
+    # Strings only. Leading and trailing Unicode whitespace is removed, the
+    # same set as String#blank? and the person_identifier CHECK. A blank
+    # required identifier stays blank so presence validation refuses it.
+    # String#strip is not used: it leaves NBSP and ideographic space.
     def strip_person_identifier
       value = person_identifier
       return unless value.is_a?(String)
 
-      self.person_identifier = value.strip
+      self.person_identifier = UnicodeWhitespace.strip_edges(value)
     end
 
     # nil is left to the presence check. A String must be a zoned ISO-8601
