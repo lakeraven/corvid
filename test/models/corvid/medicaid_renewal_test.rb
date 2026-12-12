@@ -278,7 +278,12 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
       early = build_renewal(patient_identifier: "pt_410_early", as_of_on: Date.new(1999, 12, 31))
       refute early.valid?
       assert early.errors[:as_of_on].any?
-      assert build_renewal(patient_identifier: "pt_410_floor", as_of_on: Date.new(2000, 1, 1)).valid?
+      floor = build_renewal(
+        patient_identifier: "pt_410_floor",
+        as_of_on: Date.new(2000, 1, 1),
+        renewal_due_on: Date.new(2000, 6, 1)
+      )
+      assert floor.valid?, floor.errors.full_messages.inspect
     end
   end
 
@@ -310,6 +315,14 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
         renewal_due_on: as_of + 2.years
       )
       assert edge.valid?, edge.errors.full_messages.inspect
+
+      floor_span = build_renewal(
+        patient_identifier: "pt_410_floor_span",
+        as_of_on: Date.new(2000, 1, 1),
+        renewal_due_on: Date.new(2026, 9, 1)
+      )
+      refute floor_span.valid?
+      assert floor_span.errors[:renewal_due_on].any?
     end
   end
 
