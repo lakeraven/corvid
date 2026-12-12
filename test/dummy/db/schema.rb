@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -551,6 +551,45 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'processing'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'refunded'::character varying]::text[])", name: "corvid_payments_status_check"
   end
 
+  create_table "corvid_prc_budget_allowances", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.integer "fiscal_year", null: false
+    t.bigint "amount_cents", null: false
+    t.string "currency_iso", null: false
+    t.string "recorded_by_identifier", null: false
+    t.string "source_note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "fiscal_year", "facility_identifier"], name: "idx_corvid_prc_budget_allowances_tenant_year_facility"
+    t.index ["tenant_identifier", "id", "currency_iso"], name: "idx_corvid_prc_budget_allowances_tenant_id_currency", unique: true
+    t.check_constraint "amount_cents > 0", name: "corvid_prc_budget_allowances_amount_cents_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_recorded_by_identifier_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_tenant_identifier_check"
+    t.check_constraint "char_length(currency_iso::text) = 3", name: "corvid_prc_budget_allowances_currency_iso_check"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_facility_identifier_check"
+    t.check_constraint "fiscal_year >= 2000 AND fiscal_year <= 2100", name: "corvid_prc_budget_allowances_fiscal_year_check"
+    t.check_constraint "source_note IS NULL OR char_length(source_note::text) <= 500", name: "corvid_prc_budget_allowances_source_note_length_check"
+  end
+
+  create_table "corvid_prc_budget_obligations", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.bigint "prc_budget_allowance_id", null: false
+    t.string "referral_identifier", null: false
+    t.bigint "amount_cents", null: false
+    t.string "currency_iso", null: false
+    t.string "recorded_by_identifier", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "prc_budget_allowance_id", "currency_iso"], name: "idx_corvid_prc_budget_obligations_tenant_allowance_currency"
+    t.index ["tenant_identifier", "referral_identifier"], name: "idx_corvid_prc_budget_obligations_tenant_referral"
+    t.check_constraint "amount_cents > 0", name: "corvid_prc_budget_obligations_amount_cents_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_recorded_by_identifier_check"
+    t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_referral_identifier_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_tenant_identifier_check"
+    t.check_constraint "char_length(currency_iso::text) = 3", name: "corvid_prc_budget_obligations_currency_iso_check"
+  end
+
   create_table "corvid_prc_eligibility_decisions", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "person_identifier", null: false
@@ -795,6 +834,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
+  add_foreign_key "corvid_prc_budget_obligations", "corvid_prc_budget_allowances", column: ["tenant_identifier", "prc_budget_allowance_id", "currency_iso"], primary_key: ["tenant_identifier", "id", "currency_iso"], name: "fk_corvid_prc_budget_obligations_same_tenant_currency"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
