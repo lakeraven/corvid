@@ -607,4 +607,146 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_equal svc::EXTENSION_URL, issue.url
     assert_equal ext, issue.raw
   end
+
+  # --- amendment 3: strict top-level keys, apply refusal, mixed keys, deep-frozen raw ---
+
+  def valid_tribal_sub
+    {
+      "url" => "tribalAffiliation",
+      "valueCodeableConcept" => {
+        "coding" => [ { "system" => TRIBE_SYSTEM, "code" => "SYN-T01", "display" => "Synthetic Tribe One" } ]
+      }
+    }
+  end
+
+  def valid_tribal_ext
+    { "url" => svc::EXTENSION_URL, "extension" => [ valid_tribal_sub ] }
+  end
+
+  def valid_community_ext(code: "SYN-C01")
+    {
+      "url" => svc::COMMUNITY_EXTENSION_URL,
+      "valueCoding" => { "system" => COMMUNITY_SYSTEM, "code" => code, "display" => "Synthetic Community #{code}" }
+    }
+  end
+
+  # A tribal extension whose CodeableConcept carries text the record cannot hold.
+  def text_tribal_ext
+    ext = valid_tribal_ext
+    ext["extension"].first["valueCodeableConcept"]["text"] = "Synthetic Tribe Two"
+    ext
+  end
+
+  def assert_whole_extension_unexpected(ext)
+    import = svc.from_patient(patient_hash("extension" => [ ext ]))
+
+    assert_empty import.record.affiliations, "nothing may be mapped from an extension with an unexpected key"
+    issue = import.issues.sole
+    assert_equal :unexpected_sub_extension, issue.kind
+    assert_equal svc::EXTENSION_URL, issue.url
+    assert_equal ext, issue.raw
+  end
+
+  test "from_patient reports unexpected_sub_extension when US Core extension carries an id key" do
+    assert_whole_extension_unexpected(valid_tribal_ext.merge("id" => "aff-syn-1"))
+  end
+
+  test "from_patient reports unexpected_sub_extension when US Core extension carries modifierExtension" do
+    modifier = { "url" => OTHER_EXTENSION_URL, "valueBoolean" => true }
+    assert_whole_extension_unexpected(valid_tribal_ext.merge("modifierExtension" => [ modifier ]))
+  end
+
+  test "from_patient reports unexpected_sub_extension when US Core extension carries a Symbol key" do
+    assert_whole_extension_unexpected(valid_tribal_ext.merge(note: "synthetic note"))
+  end
+
+  test "apply raises UnmappedExtensionsError rather than dropping a tribal extension import could not map" do
+    patient = patient_hash("extension" => [ text_tribal_ext ])
+    before = patient.deep_dup
+    import = svc.from_patient(patient)
+    assert_empty import.record.affiliations
+    assert_equal [ :invalid_tribal_affiliation ], import.issues.map(&:kind)
+
+    error = assert_raises(svc::UnmappedExtensionsError) { svc.apply(patient, import.record) }
+
+    assert_kind_of StandardError, error
+    assert_not_kind_of ArgumentError, error
+    assert_equal [ :invalid_tribal_affiliation ], error.issues.map(&:kind)
+    assert_equal import.issues, error.issues
+    refute_includes error.message, "Synthetic Tribe Two"
+    refute_includes error.message, "SYN-T01"
+    refute_includes error.message, "Synthetic Tribe One"
+    assert_equal before, patient, "apply must not mutate its input"
+  end
+
+  test "apply raises UnmappedExtensionsError with two duplicate_community issues" do
+    patient = patient_hash("extension" => [ valid_community_ext(code: "SYN-C01"), valid_community_ext(code: "SYN-C02") ])
+    before = patient.deep_dup
+
+    error = assert_raises(svc::UnmappedExtensionsError) { svc.apply(patient, record(community: community_coding)) }
+
+    assert_not_kind_of ArgumentError, error
+    assert_equal %i[duplicate_community duplicate_community], error.issues.map(&:kind)
+    refute_includes error.message, "SYN-C01"
+    refute_includes error.message, "SYN-C02"
+    assert_equal before, patient, "apply must not mutate its input"
+  end
+
+  test "apply raises UnmappedExtensionsError when one tribal extension is valid and another is defective" do
+    patient = patient_hash("extension" => [ valid_tribal_ext, text_tribal_ext ])
+    before = patient.deep_dup
+    import = svc.from_patient(patient)
+    assert_equal 1, import.record.affiliations.size
+
+    error = assert_raises(svc::UnmappedExtensionsError) { svc.apply(patient, import.record) }
+
+    assert_not_kind_of ArgumentError, error
+    assert_equal [ :invalid_tribal_affiliation ], error.issues.map(&:kind)
+    assert_equal before, patient, "apply must not mutate its input"
+  end
+
+  test "from_patient reports invalid_tribal_affiliation for a tribalAffiliation with mixed String and Symbol keys" do
+    sub = valid_tribal_sub.merge(extra: 1)
+    ext = { "url" => svc::EXTENSION_URL, "extension" => [ sub ] }
+
+    import = svc.from_patient(patient_hash("extension" => [ ext ]))
+
+    assert_empty import.record.affiliations
+    assert_equal [ :invalid_tribal_affiliation ], import.issues.map(&:kind)
+  end
+
+  test "from_patient reports invalid_community for a community extension with mixed String and Symbol keys" do
+    ext = valid_community_ext.merge(extra: 1)
+
+    import = svc.from_patient(patient_hash("extension" => [ ext ]))
+
+    assert_nil import.record.community
+    assert_equal [ :invalid_community ], import.issues.map(&:kind)
+  end
+
+  test "from_patient reports unexpected_sub_extension when the extension array holds only nil" do
+    ext = { "url" => svc::EXTENSION_URL, "extension" => [ nil ] }
+
+    import = svc.from_patient(patient_hash("extension" => [ ext ]))
+
+    assert_empty import.record.affiliations
+    assert_equal [ :unexpected_sub_extension ], import.issues.map(&:kind)
+  end
+
+  test "Issue raw is a deeply frozen copy independent of the input" do
+    sub = { "url" => "syntheticUnknown", "valueString" => "synthetic" }
+    ext = { "url" => svc::EXTENSION_URL, "extension" => [ sub ] }
+    expected = ext.deep_dup
+
+    issue = svc.from_patient(patient_hash("extension" => [ ext ])).issues.sole
+
+    assert_predicate issue.raw, :frozen?
+    assert_predicate issue.raw["extension"], :frozen?
+    assert_predicate issue.raw["extension"].first, :frozen?
+
+    sub["valueString"] = "changed"
+    ext["extension"] << { "url" => "isEnrolled", "valueBoolean" => true }
+    ext["id"] = "aff-syn-9"
+    assert_equal expected, issue.raw
+  end
 end

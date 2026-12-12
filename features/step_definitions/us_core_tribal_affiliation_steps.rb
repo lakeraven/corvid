@@ -47,10 +47,6 @@ Given("a US Core tribal affiliation internal record with tribe {string} and comm
   @us_core_tribal_record = us_core_affiliation_record(tribe_code: tribe, community_code: community, enrolled: true)
 end
 
-Given("a US Core tribal affiliation internal record with tribe {string} and deprecated community code {string}") do |tribe, community|
-  @us_core_tribal_record = us_core_affiliation_record(tribe_code: tribe, community_code: community)
-end
-
 Given("a US Core tribal affiliation internal record with unknown tribe code {string} and community {string}") do |tribe, community|
   @us_core_tribal_record = us_core_affiliation_record(tribe_code: tribe, community_code: community)
 end
