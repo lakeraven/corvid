@@ -64,6 +64,20 @@ class Corvid::ExemptionAtRiskWorklistTest < ActiveSupport::TestCase
     end
   end
 
+  test "entry inspect filters person_identifier" do
+    with_tenant(TENANT) do
+      person = "per_420_inspect"
+      exemption(person, status: "exempt", evidence: "evtok_420_wl_inspect")
+      flag(person, flag_type: "work_reporting", flagged_on: EARLY_ON)
+
+      entry = Corvid::ExemptionAtRiskWorklist.entries.first
+      inspected = entry.inspect
+      refute_includes inspected, person
+      assert_includes inspected, "[FILTERED]"
+      assert_equal person, entry.person_identifier
+    end
+  end
+
   test "excludes unknown not_exempt cleared-only and flag-free exempt members" do
     with_tenant(TENANT) do
       flag("per_420_unknown_only", flag_type: "work_reporting", flagged_on: EARLY_ON)
@@ -82,6 +96,16 @@ class Corvid::ExemptionAtRiskWorklistTest < ActiveSupport::TestCase
       flag("per_420_superseded", flag_type: "work_reporting", flagged_on: EARLY_ON)
 
       assert_empty Corvid::ExemptionAtRiskWorklist.entries
+    end
+  end
+
+  test "excludes member whose current exemption status is unknown" do
+    with_tenant(TENANT) do
+      person = "per_420_unknown_status"
+      exemption(person, status: "unknown", evidence: "evtok_420_wl_unknown")
+      flag(person, flag_type: "work_reporting", flagged_on: EARLY_ON)
+
+      assert_nil entry_for(Corvid::ExemptionAtRiskWorklist.entries, person)
     end
   end
 

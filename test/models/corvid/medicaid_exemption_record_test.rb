@@ -131,6 +131,29 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
     end
   end
 
+  test "recorded_at infinity and negative infinity are refused" do
+    with_tenant(TENANT) do
+      %w[infinity -infinity].each do |non_finite|
+        row = build_record(recorded_at: non_finite, evidence_token: "evtok_420_nf_#{non_finite.tr('-', 'n')}")
+        refute row.save, non_finite
+        assert row.errors[:recorded_at].any?, non_finite
+      end
+    end
+  end
+
+  test "recorded_at must be on or after RECORDED_AT_FLOOR" do
+    floor = Corvid::MedicaidExemptionRecord::RECORDED_AT_FLOOR
+    assert_equal Time.utc(2000, 1, 1), floor
+
+    with_tenant(TENANT) do
+      row = build_record(recorded_at: Time.utc(1999, 12, 31, 23, 59, 59), evidence_token: "evtok_420_before_floor")
+      refute row.save
+      assert row.errors[:recorded_at].any?
+
+      assert build_record(recorded_at: floor, evidence_token: "evtok_420_at_floor").tap(&:save!).persisted?
+    end
+  end
+
   # -- database constraints -------------------------------------------------
 
   test "the database rejects an unknown status or basis" do
@@ -148,6 +171,16 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects non-finite or pre-floor recorded_at" do
+    with_tenant(TENANT) do
+      assert_db_rejects { Corvid::MedicaidExemptionRecord.insert_all([ raw_row(recorded_at: "infinity") ]) }
+      assert_db_rejects do
+        Corvid::MedicaidExemptionRecord.insert_all([ raw_row(recorded_at: Time.utc(1999, 1, 1)) ])
+      end
+      assert_equal 0, Corvid::MedicaidExemptionRecord.count
+    end
+  end
+
   # -- append-only and PHI --------------------------------------------------
 
   test "a persisted record cannot be updated or destroyed" do
@@ -159,6 +192,21 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
       assert refused? { row.save }
       assert refused? { row.destroy }
 
+      assert_equal "exempt", Corvid::MedicaidExemptionRecord.find(row.id).status
+    end
+  end
+
+  test "instance delete and column bypass updates are refused" do
+    with_tenant(TENANT) do
+      row = record(status: "exempt")
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { row.delete }
+      assert Corvid::MedicaidExemptionRecord.exists?(row.id)
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { row.update_columns(status: "not_exempt") }
+      assert_equal "exempt", Corvid::MedicaidExemptionRecord.find(row.id).status
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { row.update_column(:status, "not_exempt") }
       assert_equal "exempt", Corvid::MedicaidExemptionRecord.find(row.id).status
     end
   end
@@ -192,6 +240,16 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
       assert_equal :no_record, result.reason
       assert_nil result.record
       refute result.exempt?
+    end
+  end
+
+  test "status_for normalises the person identifier" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt")
+
+      result = Corvid::MedicaidExemptionRecord.status_for(:per_420_a)
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
     end
   end
 
