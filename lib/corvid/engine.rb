@@ -43,5 +43,17 @@ module Corvid
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
       end
     end
+
+    # The same for the AI/AN cost-sharing exemption (#439): register
+    # evidence_reference at boot so SQL bind logging filters it before
+    # CostSharingExemption is autoloaded. Union, as above. Narrow on
+    # purpose: person_identifier is filtered from the model's own inspect
+    # (CostSharingExemption::FILTERED_ATTRIBUTES) but not registered
+    # globally, which would change every other model's inspect.
+    initializer "corvid.cost_sharing_exemption_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[evidence_reference]
+      end
+    end
   end
 end

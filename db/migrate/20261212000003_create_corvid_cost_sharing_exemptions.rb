@@ -42,5 +42,15 @@ class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_cost_sharing_exemptions,
       "evidence_reference ~ '[A-Za-z0-9]'",
       name: "corvid_cost_sharing_exemptions_evidence_reference_check"
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "btrim(person_identifier) <> ''",
+      name: "corvid_cost_sharing_exemptions_person_identifier_check"
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "btrim(recorded_by_identifier) <> ''",
+      name: "corvid_cost_sharing_exemptions_recorded_by_identifier_check"
+    # Not infinity, and not before the system could have recorded anything.
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "isfinite(recorded_at) AND recorded_at >= '2000-01-01'",
+      name: "corvid_cost_sharing_exemptions_recorded_at_check"
   end
 end
