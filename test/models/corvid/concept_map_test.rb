@@ -214,6 +214,38 @@ class Corvid::ConceptMapTest < ActiveSupport::TestCase
     end
   end
 
+  test "version must be nil or a non-blank String equal to its own strip" do
+    with_tenant(TENANT) do
+      [ "", "  ", " 1", "1 " ].each_with_index do |bad, index|
+        map = build_map(url: "#{MAP_URL}/version-invalid-#{index}", version: bad)
+        refute map.save, "version #{bad.inspect} should be refused"
+        assert map.errors[:version].any?
+      end
+
+      map = build_map(url: "#{MAP_URL}/version-not-string", version: 1)
+      refute map.save
+      assert map.errors[:version].any?
+      assert_equal 0, Corvid::ConceptMap.count
+    end
+  end
+
+  test "the database rejects a blank version via insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::ConceptMap.insert_all([ raw_row(url: "#{MAP_URL}/raw-blank-version", version: "") ])
+      end
+      assert_equal 0, Corvid::ConceptMap.count
+    end
+  end
+
+  test "the database rejects a padded version via insert_all" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::ConceptMap.insert_all([ raw_row(url: "#{MAP_URL}/raw-padded-version", version: " 1 ") ])
+      end
+    end
+  end
+
   # -- database constraints (bypass model validation) ---------------------
 
   test "the database accepts a valid raw row so constraint tests are not vacuous" do

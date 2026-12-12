@@ -7,8 +7,13 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
 
   LOCAL_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-local"
   STD_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-standard"
+  OTHER_TARGET_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-other"
   MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-api"
   TRANSLATE_PATH = "/corvid/api/v1/fhir/ConceptMap/$translate"
+
+  UNSUPPORTED_FHIR_QUERY_PARAMS = %w[
+    conceptMapVersion version source target coding codeableConcept dependency
+  ].freeze
 
   setup do
     Corvid::TenantContext.reset!
@@ -55,6 +60,28 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
 
   def match_parts(body)
     body.fetch("parameter").select { |p| p["name"] == "match" }
+  end
+
+  def assert_refused_translate_request(expected_status: :bad_request)
+    assert_response expected_status
+    params = parse_parameters
+    assert_equal false, parameter_named(params, "result")["valueBoolean"]
+    assert_predicate parameter_named(params, "message")["valueString"], :present?
+    assert_empty match_parts(params)
+    params
+  end
+
+  def missing_input_message_via_get
+    get TRANSLATE_PATH, params: { system: LOCAL_SYSTEM }, headers: headers
+    parameter_named(parse_parameters, "message")["valueString"]
+  end
+
+  def post_translate_body(body)
+    post TRANSLATE_PATH, params: body.to_json, headers: headers
+  end
+
+  def get_translate_raw_query(query_string)
+    get "#{TRANSLATE_PATH}?#{query_string}", headers: headers
   end
 
   test "GET translate returns FHIR Parameters for a successful forward mapping" do
@@ -165,7 +192,7 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
   end
 
   test "POST translate passes targetsystem and url filters" do
-    map = seed_mapping
+    seed_mapping
     alt_url = "http://example.org/fhir/ConceptMap/synthetic-api-alt"
     Corvid::ConceptMap.create!(
       url: alt_url,
@@ -192,10 +219,238 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
     post TRANSLATE_PATH, params: body.to_json, headers: headers
 
     assert_response :success
-    coding = match_parts(parse_parameters).first.fetch("part").find { |p| p["name"] == "concept" }["valueCoding"]
+    matches = match_parts(parse_parameters)
+    assert_equal 1, matches.size
+    coding = matches.first.fetch("part").find { |p| p["name"] == "concept" }["valueCoding"]
     assert_equal "STD-ALT", coding["code"]
-    assert_equal alt_url, Corvid::ConceptMap.find_by!(url: alt_url).url
-    refute_equal map.url, alt_url
+    assert_equal alt_url, matches.first.fetch("part").find { |p| p["name"] == "source" }["valueUri"]
+  end
+
+  test "POST translate targetsystem returns only the map into the requested target system" do
+    seed_mapping
+    other_url = "http://example.org/fhir/ConceptMap/synthetic-api-other-target"
+    Corvid::ConceptMap.create!(
+      url: other_url,
+      status: "active",
+      source_system: LOCAL_SYSTEM,
+      target_system: OTHER_TARGET_SYSTEM
+    )
+    Corvid::ConceptMapElement.create!(
+      concept_map: Corvid::ConceptMap.find_by!(url: other_url),
+      source_code: "LOC-001",
+      target_code: "OTH-001",
+      equivalence: "equivalent",
+      target_display: "Other system code"
+    )
+
+    body = {
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC-001" },
+        { name: "targetsystem", valueUri: OTHER_TARGET_SYSTEM }
+      ]
+    }
+    post_translate_body(body)
+
+    assert_response :success
+    matches = match_parts(parse_parameters)
+    assert_equal 1, matches.size
+    coding = matches.first.fetch("part").find { |p| p["name"] == "concept" }["valueCoding"]
+    assert_equal OTHER_TARGET_SYSTEM, coding["system"]
+    assert_equal "OTH-001", coding["code"]
+  end
+
+  test "GET translate rejects duplicate code query values" do
+    seed_mapping
+    system_q = CGI.escape(LOCAL_SYSTEM)
+    get_translate_raw_query("system=#{system_q}&code=Z&code=LOC-001")
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects duplicate code parameters" do
+    seed_mapping
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC-001" },
+        { name: "code", valueCode: "LOC-002" }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects duplicate system parameters" do
+    seed_mapping
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "system", valueUri: STD_SYSTEM },
+        { name: "code", valueCode: "LOC-001" }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects duplicate reverse parameters" do
+    seed_mapping
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC-001" },
+        { name: "reverse", valueBoolean: true },
+        { name: "reverse", valueBoolean: false }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  UNSUPPORTED_FHIR_QUERY_PARAMS.each do |param_name|
+    test "GET translate refuses unsupported FHIR parameter #{param_name}" do
+      seed_mapping
+      missing_msg = missing_input_message_via_get
+      get TRANSLATE_PATH,
+          params: { code: "LOC-001", system: LOCAL_SYSTEM, param_name => "http://example.org/fhir/synthetic" },
+          headers: headers
+
+      params = assert_refused_translate_request
+      msg = parameter_named(params, "message")["valueString"]
+      assert_not_equal missing_msg, msg
+    end
+
+    test "POST translate refuses unsupported FHIR parameter #{param_name}" do
+      seed_mapping
+      missing_msg = missing_input_message_via_get
+      post_translate_body(
+        resourceType: "Parameters",
+        parameter: [
+          { name: "system", valueUri: LOCAL_SYSTEM },
+          { name: "code", valueCode: "LOC-001" },
+          { name: param_name, valueUri: "http://example.org/fhir/synthetic" }
+        ]
+      )
+
+      params = assert_refused_translate_request
+      msg = parameter_named(params, "message")["valueString"]
+      assert_not_equal missing_msg, msg
+    end
+  end
+
+  test "GET translate refuses unknown query parameter foo" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    get TRANSLATE_PATH, params: { code: "LOC-001", system: LOCAL_SYSTEM, foo: "bar" }, headers: headers
+
+    params = assert_refused_translate_request
+    assert_not_equal missing_msg, parameter_named(params, "message")["valueString"]
+  end
+
+  test "POST translate refuses unknown parameter foo" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC-001" },
+        { name: "foo", valueString: "bar" }
+      ]
+    )
+
+    params = assert_refused_translate_request
+    assert_not_equal missing_msg, parameter_named(params, "message")["valueString"]
+  end
+
+  test "POST translate rejects a non-Parameters resource body" do
+    post_translate_body(resourceType: "Bundle")
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects a JSON array body" do
+    post TRANSLATE_PATH, params: [].to_json, headers: headers
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects parameter entry that is not an array" do
+    post_translate_body(resourceType: "Parameters", parameter: {})
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects code parameter with valueBoolean" do
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueBoolean: true }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects reverse parameter with string valueBoolean" do
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC-001" },
+        { name: "reverse", valueBoolean: "true" }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  test "GET translate rejects NUL byte in code" do
+    seed_mapping
+    get TRANSLATE_PATH, params: { code: "LOC\u0000", system: LOCAL_SYSTEM }, headers: headers
+
+    assert_refused_translate_request
+  end
+
+  test "POST translate rejects NUL byte in code" do
+    seed_mapping
+    post_translate_body(
+      resourceType: "Parameters",
+      parameter: [
+        { name: "system", valueUri: LOCAL_SYSTEM },
+        { name: "code", valueCode: "LOC\u0000" }
+      ]
+    )
+
+    assert_refused_translate_request
+  end
+
+  test "GET translate unmatched match omits concept part" do
+    map = seed_mapping
+    Corvid::ConceptMapElement.create!(
+      concept_map: map,
+      source_code: "LOC-UNM",
+      target_code: nil,
+      equivalence: "unmatched"
+    )
+
+    get TRANSLATE_PATH, params: { code: "LOC-UNM", system: LOCAL_SYSTEM }, headers: headers
+
+    assert_response :success
+    params = parse_parameters
+    assert_equal false, parameter_named(params, "result")["valueBoolean"]
+    matches = match_parts(params)
+    assert_equal 1, matches.size
+    parts = matches.first.fetch("part")
+    assert_nil parts.find { |p| p["name"] == "concept" }
+    assert_equal "unmatched", parts.find { |p| p["name"] == "equivalence" }["valueCode"]
+    assert_equal MAP_URL, parts.find { |p| p["name"] == "source" }["valueUri"]
   end
 
   test "missing tenant header returns 400" do

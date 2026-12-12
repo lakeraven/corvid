@@ -11,6 +11,9 @@ class Corvid::ConceptMapTranslationTest < ActiveSupport::TestCase
   STD_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-standard"
   MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-translate"
   ALT_MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-translate-alt"
+  MISSING_MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-translate-missing"
+  DRAFT_ONLY_MAP_URL = "http://example.org/fhir/ConceptMap/synthetic-translate-draft-only"
+  UNMATCHED_TARGET_SYSTEM = "http://example.org/fhir/CodeSystem/synthetic-unmatched-target"
 
   def translate(**kwargs)
     Corvid::ConceptMapTranslation.translate(**kwargs)
@@ -203,6 +206,115 @@ class Corvid::ConceptMapTranslationTest < ActiveSupport::TestCase
       result = translate(code: "LOC-001", system: LOCAL_SYSTEM, url: ALT_MAP_URL)
       assert_equal :mapped, result.outcome
       assert_equal "STD-ALT", result.matches.first.code
+    end
+  end
+
+  test "url filter for a url no active map has yields unknown_system" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(code: "LOC-001", system: LOCAL_SYSTEM, url: MISSING_MAP_URL)
+      refute result.result
+      assert_equal :unknown_system, result.outcome
+      assert_empty result.matches
+    end
+  end
+
+  test "url filter for a draft-only map url yields unknown_system when another active map exists" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      draft = Corvid::ConceptMap.create!(
+        url: DRAFT_ONLY_MAP_URL,
+        status: "draft",
+        source_system: LOCAL_SYSTEM,
+        target_system: STD_SYSTEM
+      )
+      map_element(draft, source_code: "LOC-001", target_code: "STD-DRAFT", equivalence: "equal")
+
+      result = translate(code: "LOC-001", system: LOCAL_SYSTEM, url: DRAFT_ONLY_MAP_URL)
+      refute result.result
+      assert_equal :unknown_system, result.outcome
+      assert_empty result.matches
+    end
+  end
+
+  test "target_system filter with no active map for that target yields unknown_system" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(code: "LOC-001", system: LOCAL_SYSTEM, target_system: UNMATCHED_TARGET_SYSTEM)
+      refute result.result
+      assert_equal :unknown_system, result.outcome
+      assert_empty result.matches
+    end
+  end
+
+  test "reverse target_system filter with no matching source system yields unknown_system" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      other_source = "http://example.org/fhir/CodeSystem/synthetic-missing-source"
+      result = translate(
+        code: "STD-100",
+        system: STD_SYSTEM,
+        reverse: true,
+        target_system: other_source
+      )
+      refute result.result
+      assert_equal :unknown_system, result.outcome
+      assert_empty result.matches
+    end
+  end
+
+  test "code with NUL byte yields missing_input" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(code: "LOC\u0000", system: LOCAL_SYSTEM)
+      refute result.result
+      assert_equal :missing_input, result.outcome
+      assert_empty result.matches
+    end
+  end
+
+  test "system with NUL byte yields missing_input" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(code: "LOC-001", system: "#{LOCAL_SYSTEM}\u0000")
+      refute result.result
+      assert_equal :missing_input, result.outcome
+    end
+  end
+
+  test "url filter with NUL byte yields missing_input" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(code: "LOC-001", system: LOCAL_SYSTEM, url: "#{MAP_URL}\u0000")
+      refute result.result
+      assert_equal :missing_input, result.outcome
+    end
+  end
+
+  test "target_system filter with NUL byte yields missing_input" do
+    with_tenant(TENANT) do
+      seed_forward_mapping
+      result = translate(
+        code: "LOC-001",
+        system: LOCAL_SYSTEM,
+        target_system: "#{STD_SYSTEM}\u0000"
+      )
+      refute result.result
+      assert_equal :missing_input, result.outcome
+    end
+  end
+
+  test "same url returns nil version matches before non-nil version" do
+    with_tenant(TENANT) do
+      shared_url = "http://example.org/fhir/ConceptMap/synthetic-version-order"
+      map_v2 = active_map(url: shared_url, version: "2")
+      el_v2 = map_element(map_v2, source_code: "LOC-V", target_code: "STD-TWO", equivalence: "equal")
+      map_nil = active_map(url: shared_url, version: nil)
+      el_nil = map_element(map_nil, source_code: "LOC-V", target_code: "STD-NIL", equivalence: "relatedto")
+
+      result = translate(code: "LOC-V", system: LOCAL_SYSTEM)
+      assert_equal %w[STD-NIL STD-TWO], result.matches.map(&:code)
+      assert_operator el_v2.id, :<, el_nil.id
     end
   end
 
