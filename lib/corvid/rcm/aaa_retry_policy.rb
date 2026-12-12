@@ -5,8 +5,9 @@ module Corvid
     # One X12 271 AAA code, classified for retry. This is not an eligibility
     # answer: nothing here says the patient is covered.
     #
-    # `mapped?` is the load-bearing flag. Nil, blank, and any code that is not
-    # in the table are `:unmapped`. Absence is not a retry and not a
+    # `mapped?` is the load-bearing flag. It is true only for `:retryable`,
+    # `:not_retryable`, and `:retry_once`. Nil, blank, and any code that is
+    # not in the table are `:unmapped`. Absence is not a retry and not a
     # correctable-input claim — those are reserved for codes the table calls
     # `:not_retryable`.
     AaaClassification = Data.define(:code, :retry_class) do
@@ -20,12 +21,12 @@ module Corvid
         retry_class == :not_retryable
       end
 
-      def unmapped?
-        retry_class == :unmapped
+      def mapped?
+        retry_class == :retryable || retry_class == :not_retryable || retry_class == :retry_once
       end
 
-      def mapped?
-        !unmapped?
+      def unmapped?
+        !mapped?
       end
     end
 
@@ -39,18 +40,13 @@ module Corvid
 
     # Which 271 AAA codes may be retried, and the wait before the next try.
     #
-    # The table is the whole mapping. A code is normalised with `to_s.strip`
-    # and nothing else — no padding, no alias — so "042" is not "42". Nil and
-    # blank normalise to an empty string and are unmapped. An injected table
-    # is copied and frozen; a default proc on the caller's hash cannot turn
-    # an unknown code into a retry.
+    # The table is the whole mapping. A code is normalised by stripping
+    # leading and trailing ASCII whitespace from `to_s` and nothing else —
+    # no padding, no alias — so "042" is not "42". Nil and blank normalise
+    # to an empty string and are unmapped. An injected table is copied and
+    # frozen; a default proc on the caller's hash cannot turn an unknown
+    # code into a retry.
     class AaaRetryPolicy
-      # Doubling a positive finite Float overflows to Infinity within this
-      # many steps. The backoff loop stops earlier, once the span reaches
-      # `max_delay`, so a large attempt never builds `2**n`.
-      MAX_BACKOFF_DOUBLINGS = 2100
-      private_constant :MAX_BACKOFF_DOUBLINGS
-
       RETRY_CLASSES = %i[retryable not_retryable retry_once].freeze
       private_constant :RETRY_CLASSES
 
@@ -71,8 +67,8 @@ module Corvid
 
       def initialize(max_attempts: 4, base_delay: 1.0, max_delay: 60.0, rng: Random.new, table: TABLE)
         @max_attempts = positive_integer(max_attempts, "max_attempts")
-        @base_delay = non_negative_number(base_delay, "base_delay")
-        @max_delay = positive_number(max_delay, "max_delay")
+        @base_delay = positive_finite_float(base_delay, "base_delay")
+        @max_delay = positive_finite_float(max_delay, "max_delay")
         raise ArgumentError, "base_delay exceeds max_delay" if @base_delay > @max_delay
         raise ArgumentError, "rng must respond to #rand" unless rng.respond_to?(:rand)
 
@@ -109,7 +105,7 @@ module Corvid
       private
 
       def normalize_code(code)
-        code.to_s.strip.dup.freeze
+        code.to_s.sub(/\A[ \t\n\v\f\r]+/, "").sub(/[ \t\n\v\f\r]+\z/, "").dup.freeze
       end
 
       def unmapped(code)
@@ -143,33 +139,33 @@ module Corvid
         )
       end
 
-      # Full jitter: `rng.rand(1.0) * min(base * 2**(attempt - 1), max_delay)`.
+      # Full jitter: a unit-interval sample times the capped backoff span.
       def full_jitter(attempt)
-        @rng.rand(1.0) * backoff_span(attempt)
+        rng_unit_interval * backoff_span(attempt)
+      end
+
+      def rng_unit_interval
+        sample = @rng.rand(1.0)
+        return Float(sample) if unit_interval?(sample)
+
+        raise ArgumentError, "rng sample must be a finite number in 0..1, got #{sample.class}"
+      end
+
+      def unit_interval?(sample)
+        numeric = sample.is_a?(Integer) || sample.is_a?(Float)
+        numeric && sample.finite? && sample.between?(0, 1)
       end
 
       # Double from `base_delay` and stop at `max_delay`. Building
       # `2**(attempt - 1)` would allocate a bignum, or overflow a Float to
       # Infinity, for a large attempt.
       def backoff_span(attempt)
-        base = @base_delay.to_f
-        cap = @max_delay.to_f
-        return base if attempt <= 1
-        return 0.0 if base.zero?
-        return cap if base >= cap
-
-        span = base
-        doublings = capped_doublings(attempt)
-        doublings.times do
+        span = @base_delay
+        (attempt - 1).times do
           span *= 2.0
-          return cap if span >= cap
+          return @max_delay if span >= @max_delay
         end
-        attempt - 1 > doublings ? cap : span
-      end
-
-      def capped_doublings(attempt)
-        doublings = attempt - 1
-        doublings > MAX_BACKOFF_DOUBLINGS ? MAX_BACKOFF_DOUBLINGS : doublings
+        span
       end
 
       def copy_table(table)
@@ -204,20 +200,15 @@ module Corvid
         raise ArgumentError, "#{label} must be a positive Integer, got #{value.inspect}"
       end
 
-      def non_negative_number(value, label)
-        return value if finite_real?(value) && value >= 0
+      def positive_finite_float(value, label)
+        unless value.is_a?(Integer) || value.is_a?(Float)
+          raise ArgumentError, "#{label} must be a positive finite number, got #{value.inspect}"
+        end
 
-        raise ArgumentError, "#{label} must be a non-negative finite number, got #{value.inspect}"
-      end
-
-      def positive_number(value, label)
-        return value if finite_real?(value) && value.positive?
+        number = Float(value)
+        return number if number.finite? && number.positive?
 
         raise ArgumentError, "#{label} must be a positive finite number, got #{value.inspect}"
-      end
-
-      def finite_real?(value)
-        (value.is_a?(Integer) || value.is_a?(Float)) && value.finite?
       end
     end
   end
