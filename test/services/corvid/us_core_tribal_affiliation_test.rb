@@ -67,6 +67,13 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_equal " Mixed Case ", coding.display
   end
 
+  test "Coding rejects nil or Symbol system and code" do
+    assert_raises(ArgumentError) { svc::Coding.new(system: nil, code: "SYN-T01") }
+    assert_raises(ArgumentError) { svc::Coding.new(system: TRIBE_SYSTEM, code: nil) }
+    assert_raises(ArgumentError) { svc::Coding.new(system: :tribe, code: "SYN-T01") }
+    assert_raises(ArgumentError) { svc::Coding.new(system: TRIBE_SYSTEM, code: :syn_t01) }
+  end
+
   # --- Affiliation ---
 
   test "Affiliation enrolled must be exactly true false or nil" do
@@ -79,6 +86,10 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { svc::Affiliation.new(tribe: tribe, enrolled: 1) }
   end
 
+  test "Affiliation requires tribe to be a Coding" do
+    assert_raises(ArgumentError) { svc::Affiliation.new(tribe: { system: TRIBE_SYSTEM, code: "SYN-T01" }, enrolled: true) }
+  end
+
   # --- Record ---
 
   test "Record stores affiliations frozen and allows empty affiliations and nil community" do
@@ -88,6 +99,13 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_predicate rec.affiliations, :frozen?
 
     assert_raises(FrozenError) { rec.affiliations << affiliation }
+  end
+
+  test "Record rejects bad affiliations and community types" do
+    aff = affiliation
+    assert_raises(ArgumentError) { svc::Record.new(affiliations: aff, community: nil) }
+    assert_raises(ArgumentError) { svc::Record.new(affiliations: [ aff, { tribe: aff.tribe } ], community: nil) }
+    assert_raises(ArgumentError) { svc::Record.new(affiliations: [ aff ], community: { system: COMMUNITY_SYSTEM, code: "SYN-C01" }) }
   end
 
   # --- to_extensions ---
@@ -167,6 +185,40 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_equal svc::COMMUNITY_EXTENSION_URL, result["extension"][2]["url"]
   end
 
+  test "apply requires extension to be an Array when present" do
+    patient = patient_hash("extension" => { "url" => OTHER_EXTENSION_URL })
+    assert_raises(ArgumentError) { svc.apply(patient, record) }
+  end
+
+  test "apply on Patient without extension key emits only new tribal affiliation extensions" do
+    rec = record
+    result = svc.apply(patient_hash, rec)
+    exts = result["extension"]
+    assert_equal svc.to_extensions(rec), exts
+    assert exts.all? { |e| [ svc::EXTENSION_URL, svc::COMMUNITY_EXTENSION_URL ].include?(e["url"]) }
+  end
+
+  test "apply empty record removes prior US Core and community extensions from Patient" do
+    old_us = {
+      "url" => svc::EXTENSION_URL,
+      "extension" => [
+        { "url" => "tribalAffiliation", "valueCodeableConcept" => { "coding" => [ { "system" => TRIBE_SYSTEM, "code" => "OLD" } ] } }
+      ]
+    }
+    old_comm = {
+      "url" => svc::COMMUNITY_EXTENSION_URL,
+      "valueCoding" => { "system" => COMMUNITY_SYSTEM, "code" => "OLD-C" }
+    }
+    patient = patient_hash("extension" => [ old_us, old_comm ])
+    empty = record(affiliations: [], community: nil)
+
+    result = svc.apply(patient, empty)
+
+    urls = (result["extension"] || []).map { |e| e["url"] }
+    refute_includes urls, svc::EXTENSION_URL
+    refute_includes urls, svc::COMMUNITY_EXTENSION_URL
+  end
+
   # --- from_patient empty ---
 
   test "from_patient without extension key yields empty record and no issues" do
@@ -178,6 +230,35 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
 
   test "from_patient requires Patient hash" do
     assert_raises(ArgumentError) { svc.from_patient("not-a-hash") }
+  end
+
+  test "from_patient requires extension to be an Array when present" do
+    patient = patient_hash("extension" => { "url" => svc::EXTENSION_URL })
+    assert_raises(ArgumentError) { svc.from_patient(patient) }
+  end
+
+  test "from_patient reports missing_tribal_affiliation when US Core extension lacks extension array" do
+    [ { "url" => svc::EXTENSION_URL }, { "url" => svc::EXTENSION_URL, "extension" => { "url" => "tribalAffiliation" } } ].each do |ext|
+      import = svc.from_patient(patient_hash("extension" => [ ext ]))
+      assert_empty import.record.affiliations
+      assert_nil import.record.community
+      assert_equal 1, import.issues.size
+      assert_equal :missing_tribal_affiliation, import.issues[0].kind
+      assert_equal ext, import.issues[0].raw
+    end
+  end
+
+  test "from_patient ignores unrecognized extension entries and apply leaves them unchanged" do
+    other = { "url" => OTHER_EXTENSION_URL, "valueString" => "kept" }
+    patient = patient_hash("extension" => [ other, "not-a-hash" ])
+    import = svc.from_patient(patient)
+    assert_empty import.issues
+    assert_empty import.record.affiliations
+
+    rec = record(community: nil)
+    applied = svc.apply(patient, rec)
+    assert_equal other, applied["extension"][0]
+    assert_equal "not-a-hash", applied["extension"][1]
   end
 
   # --- import issue kinds ---
@@ -402,6 +483,40 @@ class Corvid::UsCoreTribalAffiliationTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { svc.reconcile(rec, tribe_code_set: tribe_set) }
     assert_raises(ArgumentError) { svc.reconcile(rec, community_code_set: tribe_set) }
     assert svc.reconcile(rec, tribe_code_set: nil, community_code_set: nil)
+  end
+
+  test "reconcile rejects non-Record and invalid code set types" do
+    tribe_set = Corvid::TribalAffiliationCodeSet.new(
+      system: TRIBE_SYSTEM,
+      version: "1",
+      codes: { "SYN-T01" => :active }
+    )
+    assert_raises(ArgumentError) { svc.reconcile({ affiliations: [], community: nil }, tribe_code_set: nil, community_code_set: nil) }
+    assert_raises(ArgumentError) do
+      svc.reconcile(record, tribe_code_set: { "SYN-T01" => :active }, community_code_set: nil)
+    end
+    assert_raises(ArgumentError) do
+      svc.reconcile(record, tribe_code_set: nil, community_code_set: { "SYN-C01" => :active })
+    end
+    assert svc.reconcile(record, tribe_code_set: tribe_set, community_code_set: nil)
+  end
+
+  test "reconcile flags only community unverifiable when tribe active in set and community set nil" do
+    tribe_set = Corvid::TribalAffiliationCodeSet.new(
+      system: TRIBE_SYSTEM,
+      version: "2026-01",
+      codes: { "SYN-T01" => :active }
+    )
+    rec = record(community: community_coding)
+
+    result = svc.reconcile(rec, tribe_code_set: tribe_set, community_code_set: nil)
+
+    refute result.clean?
+    assert_equal 1, result.flags.size
+    flag = result.flags.sole
+    assert_equal :community, flag.field
+    assert_equal :unverifiable, flag.status
+    assert_nil flag.code_set_version
   end
 
   test "reconcile leaves record unchanged and flags non-active tribe and community codes" do
