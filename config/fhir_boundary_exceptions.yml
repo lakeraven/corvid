@@ -7,11 +7,13 @@
 #   location:      "<file>#<method>", e.g. "lib/corvid/adapters/fhir_adapter.rb#vendor_flowsheet"
 #                  ("(top)" for code outside any def)
 #   kind:          resource_type | operation | transport | request_sink | endpoint | require |
-#                  dynamic_dispatch
+#                  dynamic_dispatch | constant
 #   justification: why there is no stock-FHIR way to do this (non-blank)
-#   sunset:        ISO date (YYYY-MM-DD) after which the exception is no longer allowed
+#   sunset:        ISO date (YYYY-MM-DD); the exception expires ON this date (a sunset on or
+#                  before today fails)
 #
 # An entry exempts every finding with the same location and kind. An undeclared finding, an
-# expired sunset (on or before today), a malformed entry, or a stale entry (one that matches
+# expired sunset (on or before today), a malformed entry, an unknown top-level key, a duplicate
+# YAML key, two entries with the same location and kind, or a stale entry (one that matches
 # no finding) fails the check. Use synthetic names only.
 exceptions: []
