@@ -16,6 +16,7 @@ require "corvid/auth/backend_services_client"
 require "corvid/permissions"
 require "corvid/rcm"
 require "corvid/data_dictionary"
+require "corvid/piks"
 
 # When loaded inside a Rails app, also load the engine.
 require "corvid/engine" if defined?(Rails::Engine)

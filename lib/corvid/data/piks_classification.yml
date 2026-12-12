@@ -1,0 +1,41 @@
+# Hand-written PIKS classification for FileMan files shared by VistA and RPMS.
+# Each basis is one sentence on why that category applies:
+#   P (Patient): records about a person receiving care.
+#   I (Institution): the facility, its sites, or the staff who work there.
+#   K (Knowledge): a reference set that holds no patient data.
+#   S (System): definitions of the running application.
+# Bulk import of an outside classification is out of scope (#95).
+
+files:
+  "2":
+    name: "PATIENT"
+    category: "P"
+    basis: "One registration record for each patient, covering identity and demographics."
+  "9000001":
+    name: "IHS PATIENT"
+    category: "P"
+    basis: "RPMS extension of file 2 that stores the patient's chart number and tribal data."
+  "200":
+    name: "NEW PERSON"
+    category: "I"
+    basis: "One record for each staff user or provider who belongs to the institution."
+  "4":
+    name: "INSTITUTION"
+    category: "I"
+    basis: "The facilities and sites that make up the institution."
+  "80":
+    name: "ICD DIAGNOSIS"
+    category: "K"
+    basis: "A reference set of diagnosis codes that holds no patient data."
+  "81":
+    name: "CPT"
+    category: "K"
+    basis: "A reference set of procedure codes that holds no patient data."
+  "19":
+    name: "OPTION"
+    category: "S"
+    basis: "The menu options defined by the running system."
+  "8994":
+    name: "REMOTE PROCEDURE"
+    category: "S"
+    basis: "The remote procedure definitions the broker exposes."
