@@ -13,6 +13,7 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
   STAFF = "staff_420_1"
   PERSON_A = "per_420_a"
   PERSON_B = "per_420_b"
+  PERSON_PAD = "per_420_pad"
   EVIDENCE = "evtok_420_a"
   T0 = Time.utc(2026, 6, 1, 12, 0, 0)
 
@@ -317,6 +318,76 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
       assert_raises(ArgumentError) { Corvid::MedicaidExemptionRecord.status_for(nil) }
       assert_raises(ArgumentError) { Corvid::MedicaidExemptionRecord.status_for("") }
       assert_raises(ArgumentError) { Corvid::MedicaidExemptionRecord.status_for("   ") }
+    end
+  end
+
+  # -- person_identifier normalised on write (corvid#420 round 3) -----------
+
+  test "person_identifier is stripped before save" do
+    with_tenant(TENANT) do
+      row = record(person_identifier: "  #{PERSON_PAD}  ", evidence_token: "evtok_420_pad")
+      reloaded = Corvid::MedicaidExemptionRecord.find(row.id)
+      assert_equal PERSON_PAD, reloaded.person_identifier
+    end
+  end
+
+  test "status_for returns recorded for saved padded identifier and for padded lookups" do
+    with_tenant(TENANT) do
+      record(person_identifier: "  #{PERSON_PAD}  ", evidence_token: "evtok_420_pad_lu")
+
+      assert_equal :recorded, Corvid::MedicaidExemptionRecord.status_for(PERSON_PAD).reason
+      assert_equal :recorded, Corvid::MedicaidExemptionRecord.status_for(" #{PERSON_PAD} ").reason
+    end
+  end
+
+  test "whitespace-only person_identifier is refused on save" do
+    with_tenant(TENANT) do
+      row = build_record(person_identifier: "   ", evidence_token: "evtok_420_ws_only")
+      refute row.save
+      assert row.errors[:person_identifier].any?
+    end
+  end
+
+  test "the database rejects btrim-violating person_identifier" do
+    with_tenant(TENANT) do
+      assert_db_rejects { Corvid::MedicaidExemptionRecord.insert_all([ raw_row(person_identifier: " per_420_raw") ]) }
+      assert_db_rejects { Corvid::MedicaidExemptionRecord.insert_all([ raw_row(person_identifier: "") ]) }
+    end
+  end
+
+  # -- recorded_at zoned moment (same rules as ReferralContactAttempt#attempted_at) -
+
+  RECORDED_AT_REFUSED = [
+    Date.new(2026, 6, 1),
+    "2026-06-01",
+    "2026-06-01T09:00:00",
+    "06/01/2026 09:00",
+    "2026-02-30T09:00:00Z"
+  ].freeze
+
+  RECORDED_AT_REFUSED.each do |value|
+    test "refuses recorded_at #{value.inspect} with an error on recorded_at" do
+      with_tenant(TENANT) do
+        row = build_record(recorded_at: value, evidence_token: "evtok_420_rat_#{value.object_id}")
+        refute row.save, value.inspect
+        assert row.errors[:recorded_at].any?, value.inspect
+      end
+    end
+  end
+
+  test "accepts zoned ISO strings Time and TimeWithZone for recorded_at" do
+    with_tenant(TENANT) do
+      travel_to T0 + 1.day do
+        [
+          [ "2026-06-01T09:00:00Z", Time.utc(2026, 6, 1, 9, 0, 0) ],
+          [ "2026-06-01T04:00:00-05:00", Time.utc(2026, 6, 1, 9, 0, 0) ],
+          [ Time.utc(2026, 6, 1, 9, 0, 0), Time.utc(2026, 6, 1, 9, 0, 0) ],
+          [ Time.zone.local(2026, 6, 1, 4, 0, 0), Time.zone.local(2026, 6, 1, 4, 0, 0) ]
+        ].each do |input, expected|
+          row = record(recorded_at: input, evidence_token: "evtok_420_rat_ok_#{input.object_id}")
+          assert_equal expected.utc, Corvid::MedicaidExemptionRecord.find(row.id).recorded_at.utc
+        end
+      end
     end
   end
 end

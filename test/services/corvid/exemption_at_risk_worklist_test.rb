@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "pp"
 
 # corvid#420: worklist of exempt members the state nonetheless flagged for work
 # reporting or renewal; a missing record reads unknown, never not_exempt.
@@ -164,6 +165,39 @@ class Corvid::ExemptionAtRiskWorklistTest < ActiveSupport::TestCase
       assert_equal EARLY_ON, fac_a_only.first.earliest_flagged_on
 
       assert_empty Corvid::ExemptionAtRiskWorklist.entries(facility_identifier: "fac_420_missing")
+    end
+  end
+
+  test "lists exempt member once when flag person_identifier differs only by padding" do
+    with_tenant(TENANT) do
+      person = "per_420_ws"
+      exemption(person, status: "exempt", evidence: "evtok_420_ws")
+      Corvid::MedicaidStateFlag.create!(
+        person_identifier: " #{person} ",
+        flag_type: "work_reporting",
+        flagged_on: EARLY_ON,
+        source_token: "srctok_420_ws_pad",
+        recorded_by_identifier: STAFF,
+        facility_identifier: FAC_A
+      )
+
+      entries = Corvid::ExemptionAtRiskWorklist.entries
+      assert_equal 1, entries.size
+      assert_equal person, entries.first.person_identifier
+    end
+  end
+
+  test "entry pretty_print omits person_identifier and shows FILTERED" do
+    with_tenant(TENANT) do
+      person = "per_420_pp"
+      exemption(person, status: "exempt", evidence: "evtok_420_pp")
+      flag(person, flag_type: "work_reporting", flagged_on: EARLY_ON)
+
+      entry = Corvid::ExemptionAtRiskWorklist.entries.first
+      buf = +""
+      PP.pp(entry, buf)
+      refute_includes buf, person
+      assert_includes buf, "[FILTERED]"
     end
   end
 end

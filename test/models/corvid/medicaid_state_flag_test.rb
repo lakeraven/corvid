@@ -101,4 +101,28 @@ class Corvid::MedicaidStateFlagTest < ActiveSupport::TestCase
       assert_equal 0, Corvid::MedicaidStateFlag.count
     end
   end
+
+  # -- person_identifier normalised on write (corvid#420 round 3) -----------
+
+  test "person_identifier is stripped before save" do
+    with_tenant(TENANT) do
+      flag = record(person_identifier: " per_420_pad ", source_token: "srctok_420_pad")
+      assert_equal "per_420_pad", Corvid::MedicaidStateFlag.find(flag.id).person_identifier
+    end
+  end
+
+  test "whitespace-only person_identifier is refused on save" do
+    with_tenant(TENANT) do
+      bad = build_flag(person_identifier: "   ")
+      refute bad.save
+      assert bad.errors[:person_identifier].any?
+    end
+  end
+
+  test "the database rejects btrim-violating person_identifier" do
+    with_tenant(TENANT) do
+      assert_db_rejects { Corvid::MedicaidStateFlag.insert_all([ raw_row(person_identifier: " per_420_raw") ]) }
+      assert_db_rejects { Corvid::MedicaidStateFlag.insert_all([ raw_row(person_identifier: "") ]) }
+    end
+  end
 end
