@@ -15,7 +15,11 @@ module Corvid
       # valueUri, and reverse is valueBoolean.
       #
       # Duplicates, a second channel, a body that is not Parameters, a
-      # known parameter whose value is the wrong JSON type, and on GET
+      # Parameters body with a top-level key other than resourceType,
+      # parameter, id, meta, implicitRules, and language (such as a
+      # top-level "url" or "targetsystem", which is never read as a
+      # filter or as an absent filter), a known parameter whose value
+      # is the wrong JSON type, and on GET
       # a supported parameter given as a bare key with no "=" (such as
       # "&url" or "&targetsystem", which the query parser yields as
       # nil) are missing input: the translator's fixed message. A bare
@@ -42,11 +46,18 @@ module Corvid
 
         CODE_VALUE_KEYS = %w[valueCode valueString].freeze
 
+        # The only top-level keys a POST Parameters body may carry.
+        BODY_KEYS = %w[resourceType parameter id meta implicitRules language].freeze
+
         REFUSAL_OUTCOMES = %i[missing_input unsupported_parameter].freeze
 
         UNSUPPORTED_PARAMETER_MESSAGE = "The translation request includes an unsupported parameter."
 
         Refusal = Data.define(:result, :outcome, :message, :matches)
+
+        # The body's top-level keys are checked as sent; a wrapper key
+        # added by ParamsWrapper would be mistaken for one of them.
+        wrap_parameters false
 
         def translate
           outcome = translation
@@ -122,6 +133,7 @@ module Corvid
         def parameter_entries
           body = request.request_parameters
           return :malformed unless body.is_a?(Hash) && body["resourceType"] == "Parameters"
+          return :malformed unless (body.keys.map(&:to_s) - BODY_KEYS).empty?
 
           entries = body["parameter"]
           return nil if entries.nil?

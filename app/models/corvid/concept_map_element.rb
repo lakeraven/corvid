@@ -16,10 +16,14 @@ module Corvid
   # element's tenant is the map's tenant.
   #
   # Writes are fail closed on tenant, with the same guards as
-  # ConceptMap (Corvid::ConceptMap::TenantWrites): no context, or an
-  # assigned or stored tenant other than the current context, raises
+  # ConceptMap (Corvid::ConceptMap::TenantWrites), and the same
+  # exception: relation-level delete_all is not guarded. No context, or
+  # an assigned or stored tenant other than the current context, raises
   # Corvid::ConceptMap::TenantWriteError (MissingTenantContextError for
-  # no context) before any write. The database enforces the rest: a
+  # no context) before a guarded write. Bulk writes may not assign
+  # tenant_identifier or concept_map_id through update_only, and every
+  # row's concept_map_id, cast as the column casts it, must name a map
+  # of the current tenant. The database enforces the rest: a
   # composite foreign key on (concept_map_id, tenant_identifier) rejects
   # an element whose tenant differs from its map's tenant, so an element
   # of the current tenant can never point at another tenant's map.
@@ -58,6 +62,7 @@ module Corvid
     # it is refused here and the savepoint discards anything written.
     def self.guard_bulk_insert(relation, attributes, options, upsert:)
       tenant = Corvid::ConceptMap::TenantWrites.current_tenant!(self)
+      refuse_bulk_options!(options)
       rows = Corvid::ConceptMap::TenantWrites.rows(attributes)
       refuse_upsert_primary_key!(rows) if upsert
       refuse_scope_tenant!(relation, tenant)
@@ -72,9 +77,13 @@ module Corvid
       end
     end
 
+    # Map ids are cast as the insert casts them, so a String id of a
+    # current-tenant map is accepted and one of another tenant's map is
+    # not. A row with no map id is refused.
     def self.refuse_foreign_maps!(rows, relation)
       scoped_map_id = relation.scope_for_create["concept_map_id"]
-      map_ids = rows.map { |row| row.fetch("concept_map_id", scoped_map_id) }.uniq
+      map_id_type = type_for_attribute("concept_map_id")
+      map_ids = rows.map { |row| map_id_type.cast(row.fetch("concept_map_id", scoped_map_id)) }.uniq
       known = Corvid::ConceptMap.where(id: map_ids).lock("FOR SHARE").pluck(:id)
       return if (map_ids - known).empty?
 

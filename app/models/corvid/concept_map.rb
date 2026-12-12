@@ -22,9 +22,24 @@ module Corvid
   # Writes are fail closed on tenant. tenant_identifier must equal the
   # current tenant context; a row with another tenant is invalid. No
   # context, a different assigned tenant, or a different stored tenant
-  # raises before any write, including save(validate: false),
-  # update_columns, update_column, and touch. Bulk insert, upsert, and
-  # update_all on any relation of this model are refused the same way.
+  # raises before the write. The stored tenant is read from the
+  # database at the time of the write, not from the loaded attributes,
+  # and a row that is no longer stored is refused, never taken as
+  # permission. Guarded record writes: save and save! (including
+  # save(validate: false)), update_columns, update_column, touch,
+  # destroy, destroy!, and delete; destroy_all destroys each record and
+  # so passes the destroy guard. Guarded relation writes, on every
+  # relation class of this model and of its subclasses: insert_all,
+  # insert_all!, upsert_all (and insert, insert!, upsert), and
+  # update_all. Bulk upsert accepts only on_duplicate :skip, :raise, or
+  # :update, never raw SQL, and update_only may not name a locked
+  # column.
+  #
+  # Not guarded: relation-level delete_all (and Model.delete(id) or
+  # delete_by, which call it). Test cleanup relies on
+  # unscoped.delete_all. Raw SQL is outside the model; the composite
+  # foreign key on elements still holds there.
+  #
   # Absence of a tenant context is never permission to write.
   class ConceptMap < ::ActiveRecord::Base
     # A write that would store, move, or change a row outside the
@@ -43,8 +58,20 @@ module Corvid
       RELATION_CLASSES = [
         ::ActiveRecord::Relation,
         ::ActiveRecord::AssociationRelation,
-        ::ActiveRecord::Associations::CollectionProxy
-      ].freeze
+        ::ActiveRecord::Associations::CollectionProxy,
+        (::ActiveRecord::DisableJoinsAssociationRelation if defined?(::ActiveRecord::DisableJoinsAssociationRelation))
+      ].compact.freeze
+
+      # The only on_duplicate values a bulk write may carry. Raw SQL
+      # (Arel.sql or a String) could assign any column and is refused.
+      ON_DUPLICATE = %i[skip raise update].freeze
+
+      # Every relation delegate class of the model gets the bulk guards.
+      # Rails builds new delegate classes for each subclass, so this
+      # runs again from inherited.
+      def self.install_bulk_writes(model)
+        RELATION_CLASSES.each { |klass| model.relation_delegate_class(klass).prepend(BulkWrites) }
+      end
 
       # The current tenant, or MissingTenantContextError. A blank
       # tenant is no tenant.
@@ -72,7 +99,8 @@ module Corvid
       # `all`), so the guard sits on every relation class of the model:
       # Model.insert_all, Model.unscoped.update_all, and
       # map.elements.upsert_all all pass through it. insert, insert!,
-      # and upsert call the guarded *_all methods.
+      # and upsert call the guarded *_all methods. delete_all is not
+      # overridden here and is not guarded.
       module BulkWrites
         def insert_all(attributes, **options)
           model.guard_bulk_insert(self, attributes, options.merge(on_duplicate: :skip), upsert: false) { super }
@@ -95,18 +123,27 @@ module Corvid
       included do
         validate :tenant_identifier_matches_context
         before_save :refuse_save_outside_tenant!, prepend: true
+        # prepend: true so this runs before any dependent: :destroy
+        # callback removes children.
+        before_destroy :refuse_stored_tenant!, prepend: true
 
-        RELATION_CLASSES.each { |klass| relation_delegate_class(klass).prepend(BulkWrites) }
+        TenantWrites.install_bulk_writes(self)
       end
 
       class_methods do
+        def inherited(subclass)
+          super
+          TenantWrites.install_bulk_writes(subclass)
+        end
+
         # No row, as given or as the relation's scope will store it, may
         # carry another tenant. A caller's other tenant is refused,
         # never silently replaced by the scope. An upsert row
         # may not name the primary key, which would let ON CONFLICT
         # update another tenant's row.
-        def guard_bulk_insert(relation, attributes, _options, upsert:)
+        def guard_bulk_insert(relation, attributes, options, upsert:)
           tenant = TenantWrites.current_tenant!(self)
+          refuse_bulk_options!(options)
           rows = TenantWrites.rows(attributes)
           refuse_upsert_primary_key!(rows) if upsert
           refuse_scope_tenant!(relation, tenant)
@@ -132,6 +169,20 @@ module Corvid
         end
 
         private
+
+        # on_duplicate must be one of ON_DUPLICATE, compared by
+        # identity so a String "update" is not taken for :update.
+        # update_only may not name a locked column, as a Symbol or a
+        # String, alone or in an Array.
+        def refuse_bulk_options!(options)
+          on_duplicate = options[:on_duplicate]
+          unless ON_DUPLICATE.any? { |allowed| on_duplicate.equal?(allowed) }
+            raise TenantWriteError, "bulk write on_duplicate must be one of #{ON_DUPLICATE.join(', ')}"
+          end
+
+          locked = Array.wrap(options[:update_only]).map(&:to_s) & self::TENANT_LOCKED_COLUMNS
+          raise TenantWriteError, "bulk upsert update_only may not name #{locked.join(', ')}" if locked.any?
+        end
 
         def refuse_upsert_primary_key!(rows)
           return unless rows.any? { |row| row.key?(primary_key) }
@@ -169,6 +220,12 @@ module Corvid
         super
       end
 
+      # delete skips callbacks, so the stored-tenant check is here.
+      def delete
+        refuse_stored_tenant!
+        super
+      end
+
       private
 
       # Model hook for update_columns; no extra rule by default.
@@ -189,15 +246,21 @@ module Corvid
         raise TenantWriteError, "tenant_identifier does not match the current tenant"
       end
 
-      # Returns the current tenant. A persisted row must already be
-      # stored under it.
+      # Returns the current tenant. A persisted row must still be
+      # stored under it. The tenant is read from the database, not
+      # from the loaded attributes, which a caller can alter. A row
+      # that is no longer stored reads as nil and is refused.
       def refuse_stored_tenant!
         tenant = TenantWrites.current_tenant!(self.class)
-        if persisted? && attribute_in_database(:tenant_identifier) != tenant
+        if persisted? && stored_tenant_identifier != tenant
           raise TenantWriteError, "stored tenant_identifier does not match the current tenant"
         end
 
         tenant
+      end
+
+      def stored_tenant_identifier
+        self.class.unscoped.where(self.class.primary_key => id_in_database).pick(:tenant_identifier)
       end
     end
 
