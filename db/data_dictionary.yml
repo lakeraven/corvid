@@ -524,6 +524,42 @@ corvid_isdeaa_cost_entries:
     tenant_identifier: Tenant the entry belongs to.
     updated_at: Row last-update time.
 
+corvid_medicaid_exemption_records:
+  description: Append-only staff record of a Medicaid Indian exemption status taken from documentary evidence. The 42 CFR 447.51 determination is a separate decision. A missing row is unknown.
+  columns:
+    id: Primary key.
+    basis:
+      description: Documentary source the status was taken from (tribal_enrollment_document, ihs_eligibility_record, state_medicaid_record, other_documentary_evidence).
+      code: true
+    created_at: Row creation time.
+    evidence_token: Vault token for the documentary evidence staff cited.
+    facility_identifier: Facility where staff recorded the status, when known.
+    person_identifier: Opaque person token the status is about.
+    recorded_at: When staff recorded the status.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the status.
+    status:
+      description: Staff-stated status from the cited evidence (exempt, not_exempt, unknown).
+      code: true
+    tenant_identifier: Tenant the record belongs to.
+    updated_at: Row last-update time.
+
+corvid_medicaid_state_flags:
+  description: State Medicaid work-reporting or six-month renewal flag for a person. A null cleared_at means the flag is open. The flag does not set exemption status.
+  columns:
+    id: Primary key.
+    cleared_at: When the flag was cleared. Null while the flag is open.
+    created_at: Row creation time.
+    facility_identifier: Facility the flag was recorded for, when known.
+    flag_type:
+      description: Kind of state flag (work_reporting, six_month_renewal).
+      code: true
+    flagged_on: Date the state flag applies.
+    person_identifier: Opaque person token the flag is about.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the flag.
+    source_token: Vault token for the state source the flag was taken from, when cited.
+    tenant_identifier: Tenant the flag belongs to.
+    updated_at: Row last-update time.
+
 corvid_npi_ccn_crosswalks:
   description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
   columns:

@@ -504,6 +504,42 @@ Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means
 | tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_medicaid_exemption_records
+
+Append-only staff record of a Medicaid Indian exemption status taken from documentary evidence. The 42 CFR 447.51 determination is a separate decision. A missing row is unknown.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| basis | character varying | no |  | code | Documentary source the status was taken from (tribal_enrollment_document, ihs_eligibility_record, state_medicaid_record, other_documentary_evidence). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| evidence_token | character varying | no |  | token | Vault token for the documentary evidence staff cited. |
+| facility_identifier | character varying | yes |  | identifier | Facility where staff recorded the status, when known. |
+| person_identifier | character varying | no |  | identifier | Opaque person token the status is about. |
+| recorded_at | timestamp(6) without time zone | no |  | value | When staff recorded the status. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the status. |
+| status | character varying | no |  | code | Staff-stated status from the cited evidence (exempt, not_exempt, unknown). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the record belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_medicaid_state_flags
+
+State Medicaid work-reporting or six-month renewal flag for a person. A null cleared_at means the flag is open. The flag does not set exemption status.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| cleared_at | timestamp(6) without time zone | yes |  | value | When the flag was cleared. Null while the flag is open. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the flag was recorded for, when known. |
+| flag_type | character varying | no |  | code | Kind of state flag (work_reporting, six_month_renewal). |
+| flagged_on | date | no |  | value | Date the state flag applies. |
+| person_identifier | character varying | no |  | identifier | Opaque person token the flag is about. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the flag. |
+| source_token | character varying | yes |  | token | Vault token for the state source the flag was taken from, when cited. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the flag belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.

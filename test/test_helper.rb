@@ -46,6 +46,12 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:IsdeaaCostEntry, false)
     Corvid::IsdeaaCostEntry.unscoped.delete_all
   end
+  if Corvid.const_defined?(:MedicaidExemptionRecord, false)
+    Corvid::MedicaidExemptionRecord.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:MedicaidStateFlag, false)
+    Corvid::MedicaidStateFlag.unscoped.delete_all
+  end
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end
