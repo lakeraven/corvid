@@ -500,4 +500,86 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
 
     assert_get_missing_input_refusal("code=LOC-001&system=#{system_q}&url=", missing_msg)
   end
+
+  # corvid#434 round 2: a Parameters body may not carry inputs outside
+  # parameter[]. A top-level filter is never read as an absent filter.
+  def post_translate_json(json)
+    post TRANSLATE_PATH, params: json, headers: headers
+  end
+
+  def assert_post_missing_input_refusal(body, missing_msg)
+    post_translate_json(body.to_json)
+
+    assert_response :bad_request
+    params = parse_parameters
+    assert_equal false, parameter_named(params, "result")["valueBoolean"]
+    assert_equal missing_msg, parameter_named(params, "message")["valueString"]
+    assert_empty match_parts(params)
+  end
+
+  def code_and_system_parameters
+    [ { name: "code", valueCode: "LOC-001" }, { name: "system", valueUri: LOCAL_SYSTEM } ]
+  end
+
+  test "POST translate top-level url outside parameter is missing input, not an ignored filter" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+
+    assert_post_missing_input_refusal(
+      { resourceType: "Parameters", url: "http://example.org/nope", parameter: code_and_system_parameters },
+      missing_msg
+    )
+  end
+
+  test "POST translate top-level targetsystem outside parameter is missing input, not an ignored filter" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+
+    assert_post_missing_input_refusal(
+      { resourceType: "Parameters", targetsystem: OTHER_TARGET_SYSTEM, parameter: code_and_system_parameters },
+      missing_msg
+    )
+  end
+
+  test "POST translate unknown top-level key is missing input" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+
+    assert_post_missing_input_refusal(
+      { resourceType: "Parameters", foo: "bar", parameter: code_and_system_parameters },
+      missing_msg
+    )
+  end
+
+  test "POST translate body with only resourceType, id and parameter still translates" do
+    seed_mapping
+    post_translate_json(
+      { resourceType: "Parameters", id: "synthetic-request-1", parameter: code_and_system_parameters }.to_json
+    )
+
+    assert_response :success
+    params = parse_parameters
+    assert_equal true, parameter_named(params, "result")["valueBoolean"]
+    matches = match_parts(params)
+    assert_equal 1, matches.size
+    coding = matches.first.fetch("part").find { |p| p["name"] == "concept" }["valueCoding"]
+    assert_equal "STD-100", coding["code"]
+  end
+
+  test "POST translate body with the allowed resource metadata keys still translates" do
+    seed_mapping
+    post_translate_json(
+      {
+        resourceType: "Parameters",
+        id: "synthetic-request-2",
+        meta: { tag: [ { system: "http://example.org/fhir/tags", code: "synthetic" } ] },
+        implicitRules: "http://example.org/fhir/rules/synthetic",
+        language: "en",
+        parameter: code_and_system_parameters
+      }.to_json
+    )
+
+    assert_response :success
+    assert_equal true, parameter_named(parse_parameters, "result")["valueBoolean"]
+  end
 end
