@@ -295,4 +295,234 @@ class Corvid::ConceptMapElementTest < ActiveSupport::TestCase
       assert_equal map, element.concept_map
     end
   end
+
+  # -- tenant isolation on writes -------------------------------------------
+
+  def assert_element_absent_in_other(source_code)
+    with_tenant(OTHER_TENANT) do
+      assert_nil Corvid::ConceptMapElement.find_by(source_code: source_code)
+    end
+  end
+
+  def other_tenant_map
+    @other_tenant_map ||= begin
+      map = nil
+      with_tenant(OTHER_TENANT) { map = record_map(url: "#{MAP_URL}/other-tenant-map") }
+      map
+    end
+  end
+
+  test "create! with another tenant_identifier is refused and does not write under that tenant" do
+    source_code = "LOC-WRITE-CREATE"
+    map = nil
+    with_tenant(OTHER_TENANT) { map = record_map(url: "#{MAP_URL}/el-parent-create") }
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) do
+        Corvid::ConceptMapElement.create!(
+          concept_map_id: map.id,
+          source_code: source_code,
+          target_code: "STD-WRITE",
+          equivalence: "equal",
+          tenant_identifier: OTHER_TENANT
+        )
+      end
+    end
+    assert_element_absent_in_other(source_code)
+  end
+
+  test "save with validate false and another tenant_identifier is refused" do
+    source_code = "LOC-WRITE-SAVE-FALSE"
+    map = nil
+    with_tenant(OTHER_TENANT) { map = record_map(url: "#{MAP_URL}/el-parent-save-false") }
+
+    with_tenant(TENANT) do
+      element = Corvid::ConceptMapElement.new(
+        concept_map_id: map.id,
+        source_code: source_code,
+        target_code: "STD-WRITE",
+        equivalence: "equal",
+        tenant_identifier: OTHER_TENANT
+      )
+      assert_raises(StandardError) { element.save(validate: false) }
+    end
+    assert_element_absent_in_other(source_code)
+  end
+
+  test "update! to another tenant_identifier is refused and leaves the row unchanged" do
+    element = nil
+    with_tenant(OTHER_TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-update-bang-map")
+      element = record_element(map, source_code: "LOC-WRITE-UPD")
+    end
+
+    with_tenant(TENANT) do
+      loaded = Corvid::ConceptMapElement.unscoped.find(element.id)
+      assert_raises(StandardError) { loaded.update!(tenant_identifier: TENANT) }
+      assert_equal OTHER_TENANT, loaded.reload.tenant_identifier
+    end
+  end
+
+  test "update_column to another tenant_identifier is refused" do
+    element = nil
+    with_tenant(OTHER_TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-update-column-map")
+      element = record_element(map, source_code: "LOC-WRITE-UPD-COL")
+    end
+
+    with_tenant(TENANT) do
+      loaded = Corvid::ConceptMapElement.unscoped.find(element.id)
+      assert_raises(StandardError) { loaded.update_column(:tenant_identifier, TENANT) }
+      assert_equal OTHER_TENANT, loaded.reload.tenant_identifier
+    end
+  end
+
+  test "update_columns to another tenant_identifier is refused" do
+    element = nil
+    with_tenant(OTHER_TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-update-columns-map")
+      element = record_element(map, source_code: "LOC-WRITE-UPD-COLS")
+    end
+
+    with_tenant(TENANT) do
+      loaded = Corvid::ConceptMapElement.unscoped.find(element.id)
+      assert_raises(StandardError) { loaded.update_columns(tenant_identifier: TENANT) }
+      assert_equal OTHER_TENANT, loaded.reload.tenant_identifier
+    end
+  end
+
+  test "save with validate false cannot attach an element in the current tenant to another tenant map" do
+    source_code = "LOC-WRITE-CROSS-MAP"
+    with_tenant(TENANT) do
+      element = Corvid::ConceptMapElement.new(
+        concept_map_id: other_tenant_map.id,
+        source_code: source_code,
+        target_code: "STD-CROSS",
+        equivalence: "equal",
+        tenant_identifier: TENANT
+      )
+      assert_raises(StandardError) { element.save(validate: false) }
+      assert_nil Corvid::ConceptMapElement.find_by(source_code: source_code)
+    end
+    assert_element_absent_in_other(source_code)
+  end
+
+  test "update_columns concept_map_id to another tenant map is refused" do
+    element = nil
+    home_map = nil
+    with_tenant(TENANT) do
+      home_map = record_map(url: "#{MAP_URL}/el-home-map")
+      element = record_element(home_map, source_code: "LOC-WRITE-MOVE")
+    end
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) { element.update_columns(concept_map_id: other_tenant_map.id) }
+      assert_equal home_map.id, element.reload.concept_map_id
+    end
+  end
+
+  test "touch on a row whose stored tenant differs from current tenant context is refused" do
+    element = nil
+    with_tenant(OTHER_TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-touch-map")
+      element = record_element(map, source_code: "LOC-WRITE-TOUCH")
+    end
+
+    with_tenant(TENANT) do
+      loaded = Corvid::ConceptMapElement.unscoped.find(element.id)
+      assert_raises(StandardError) { loaded.touch }
+      assert_equal element.updated_at, loaded.reload.updated_at
+    end
+  end
+
+  test "create! without tenant context is refused even when tenant_identifier is assigned" do
+    source_code = "LOC-WRITE-NO-CTX"
+    map = nil
+    with_tenant(TENANT) { map = record_map(url: "#{MAP_URL}/el-no-ctx-map") }
+
+    Corvid::TenantContext.reset!
+    assert_raises(StandardError) do
+      Corvid::ConceptMapElement.create!(
+        concept_map_id: map.id,
+        source_code: source_code,
+        target_code: "STD-NO-CTX",
+        equivalence: "equal",
+        tenant_identifier: TENANT
+      )
+    end
+    with_tenant(TENANT) do
+      assert_nil Corvid::ConceptMapElement.find_by(source_code: source_code)
+    end
+  end
+
+  test "the database rejects an element tenant_identifier that differs from its concept map tenant" do
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-db-tenant-match")
+      assert_db_rejects do
+        Corvid::ConceptMapElement.insert_all([
+          raw_row(map, tenant_identifier: OTHER_TENANT, source_code: "LOC-DB-TENANT-MISMATCH")
+        ])
+      end
+      assert_nil Corvid::ConceptMapElement.find_by(source_code: "LOC-DB-TENANT-MISMATCH")
+    end
+    assert_element_absent_in_other("LOC-DB-TENANT-MISMATCH")
+  end
+
+  test "update_columns of a non-tenant column succeeds under the correct tenant" do
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-columns-ok-map")
+      element = record_element(map, source_code: "LOC-WRITE-COLS-OK", target_display: nil)
+      element.update_columns(target_display: "Pinned display")
+      assert_equal "Pinned display", element.reload.target_display
+      assert_equal TENANT, element.tenant_identifier
+    end
+  end
+
+  test "insert_all with another tenant_identifier is refused and writes nothing" do
+    source_code = "LOC-WRITE-INSERT"
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-insert-all-map")
+      before = Corvid::ConceptMapElement.count
+      assert_raises(StandardError) do
+        Corvid::ConceptMapElement.insert_all([
+          raw_row(map, tenant_identifier: OTHER_TENANT, source_code: source_code)
+        ])
+      end
+      assert_equal before, Corvid::ConceptMapElement.count
+    end
+    assert_element_absent_in_other(source_code)
+  end
+
+  test "upsert_all with another tenant_identifier is refused and writes nothing" do
+    source_code = "LOC-WRITE-UPSERT"
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-upsert-all-map")
+      before = Corvid::ConceptMapElement.count
+      assert_raises(StandardError) do
+        Corvid::ConceptMapElement.upsert_all(
+          [ raw_row(map, tenant_identifier: OTHER_TENANT, source_code: source_code) ],
+          unique_by: :idx_corvid_concept_map_elements_map_codes
+        )
+      end
+      assert_equal before, Corvid::ConceptMapElement.count
+    end
+    assert_element_absent_in_other(source_code)
+  end
+
+  test "update_all concept_map_id to another tenant map is refused" do
+    element = nil
+    home_map_id = nil
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/el-update-all-home")
+      element = record_element(map, source_code: "LOC-WRITE-UPDATE-ALL")
+      home_map_id = map.id
+    end
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) do
+        Corvid::ConceptMapElement.update_all(concept_map_id: other_tenant_map.id)
+      end
+      assert_equal home_map_id, element.reload.concept_map_id
+    end
+  end
 end

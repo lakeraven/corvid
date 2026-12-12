@@ -458,4 +458,46 @@ class Corvid::Api::V1::ConceptMapTranslateControllerTest < ActionDispatch::Integ
 
     assert_response :bad_request
   end
+
+  def assert_get_missing_input_refusal(query_string, missing_msg)
+    get_translate_raw_query(query_string)
+
+    assert_response :bad_request
+    params = parse_parameters
+    assert_equal false, parameter_named(params, "result")["valueBoolean"]
+    assert_equal missing_msg, parameter_named(params, "message")["valueString"]
+    assert_empty match_parts(params)
+  end
+
+  test "GET translate bare url key refuses missing input instead of ignoring the filter" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    system_q = CGI.escape(LOCAL_SYSTEM)
+
+    assert_get_missing_input_refusal("code=LOC-001&system=#{system_q}&url", missing_msg)
+  end
+
+  test "GET translate bare targetsystem key refuses missing input instead of ignoring the filter" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    system_q = CGI.escape(LOCAL_SYSTEM)
+
+    assert_get_missing_input_refusal("code=LOC-001&system=#{system_q}&targetsystem", missing_msg)
+  end
+
+  test "GET translate bare reverse key returns 400 with Parameters body" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    system_q = CGI.escape(LOCAL_SYSTEM)
+
+    assert_get_missing_input_refusal("code=LOC-001&system=#{system_q}&reverse", missing_msg)
+  end
+
+  test "GET translate empty url query value returns 400 with missing input message" do
+    seed_mapping
+    missing_msg = missing_input_message_via_get
+    system_q = CGI.escape(LOCAL_SYSTEM)
+
+    assert_get_missing_input_refusal("code=LOC-001&system=#{system_q}&url=", missing_msg)
+  end
 end

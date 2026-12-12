@@ -297,4 +297,159 @@ class Corvid::ConceptMapTest < ActiveSupport::TestCase
       assert_equal TENANT, Corvid::ConceptMap.first.tenant_identifier
     end
   end
+
+  # -- tenant isolation on writes -------------------------------------------
+
+  def assert_map_absent_in_other_tenant(url)
+    with_tenant(OTHER_TENANT) do
+      assert_nil Corvid::ConceptMap.find_by(url: url)
+    end
+  end
+
+  def cross_tenant_map_attrs(url_suffix)
+    {
+      url: "#{MAP_URL}/#{url_suffix}",
+      status: "active",
+      source_system: LOCAL_SYSTEM,
+      target_system: STD_SYSTEM,
+      tenant_identifier: OTHER_TENANT
+    }
+  end
+
+  test "create! with another tenant_identifier is refused and does not write under that tenant" do
+    url = "#{MAP_URL}/write-create-bang"
+    with_tenant(TENANT) do
+      assert_raises(StandardError) do
+        Corvid::ConceptMap.create!(cross_tenant_map_attrs("write-create-bang"))
+      end
+      assert_nil Corvid::ConceptMap.find_by(url: url)
+    end
+    assert_map_absent_in_other_tenant(url)
+  end
+
+  test "save with validate false and another tenant_identifier is refused" do
+    url = "#{MAP_URL}/write-save-false"
+    with_tenant(TENANT) do
+      map = build_map(url: url)
+      map.tenant_identifier = OTHER_TENANT
+      assert_raises(StandardError) { map.save(validate: false) }
+      assert_nil Corvid::ConceptMap.find_by(url: url)
+    end
+    assert_map_absent_in_other_tenant(url)
+  end
+
+  test "update! to another tenant_identifier is refused and leaves the row unchanged" do
+    map = nil
+    with_tenant(TENANT) { map = record_map(url: "#{MAP_URL}/write-update-bang") }
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) { map.update!(tenant_identifier: OTHER_TENANT) }
+      assert_equal TENANT, map.reload.tenant_identifier
+    end
+    assert_map_absent_in_other_tenant(map.url)
+  end
+
+  test "update_column to another tenant_identifier is refused" do
+    map = nil
+    with_tenant(TENANT) { map = record_map(url: "#{MAP_URL}/write-update-column") }
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) { map.update_column(:tenant_identifier, OTHER_TENANT) }
+      assert_equal TENANT, map.reload.tenant_identifier
+    end
+  end
+
+  test "update_columns to another tenant_identifier is refused" do
+    map = nil
+    with_tenant(TENANT) { map = record_map(url: "#{MAP_URL}/write-update-columns") }
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) { map.update_columns(tenant_identifier: OTHER_TENANT) }
+      assert_equal TENANT, map.reload.tenant_identifier
+    end
+  end
+
+  test "create! without tenant context is refused even when tenant_identifier is assigned" do
+    url = "#{MAP_URL}/write-no-context"
+    Corvid::TenantContext.reset!
+    assert_raises(StandardError) do
+      Corvid::ConceptMap.create!(
+        url: url,
+        status: "active",
+        source_system: LOCAL_SYSTEM,
+        target_system: STD_SYSTEM,
+        tenant_identifier: TENANT
+      )
+    end
+    Corvid::TenantContext.with_tenant(TENANT) do
+      assert_nil Corvid::ConceptMap.find_by(url: url)
+    end
+  end
+
+  test "valid? is false when tenant_identifier differs from current tenant context" do
+    with_tenant(TENANT) do
+      map = build_map(url: "#{MAP_URL}/write-valid-check")
+      map.tenant_identifier = OTHER_TENANT
+      refute map.valid?
+      assert map.errors[:tenant_identifier].any?
+      assert_equal 0, Corvid::ConceptMap.count
+    end
+  end
+
+  test "update_columns of a non-tenant column succeeds under the correct tenant" do
+    with_tenant(TENANT) do
+      map = record_map(url: "#{MAP_URL}/write-columns-ok", name: nil)
+      map.update_columns(name: "Synthetic pinned name")
+      assert_equal "Synthetic pinned name", map.reload.name
+      assert_equal TENANT, map.tenant_identifier
+    end
+  end
+
+  test "insert_all with another tenant_identifier is refused and writes nothing" do
+    url = "#{MAP_URL}/write-insert-all"
+    with_tenant(TENANT) do
+      before = Corvid::ConceptMap.count
+      assert_raises(StandardError) do
+        Corvid::ConceptMap.insert_all([ raw_row(tenant_identifier: OTHER_TENANT, url: url) ])
+      end
+      assert_equal before, Corvid::ConceptMap.count
+    end
+    assert_map_absent_in_other_tenant(url)
+  end
+
+  test "upsert_all with another tenant_identifier is refused and writes nothing" do
+    url = "#{MAP_URL}/write-upsert-all"
+    with_tenant(TENANT) do
+      before = Corvid::ConceptMap.count
+      assert_raises(StandardError) do
+        Corvid::ConceptMap.upsert_all(
+          [ raw_row(tenant_identifier: OTHER_TENANT, url: url) ],
+          unique_by: :idx_corvid_concept_maps_tenant_url_version
+        )
+      end
+      assert_equal before, Corvid::ConceptMap.count
+    end
+    assert_map_absent_in_other_tenant(url)
+  end
+
+  test "update_all to another tenant_identifier is refused and writes nothing" do
+    map = nil
+    with_tenant(TENANT) { map = record_map(url: "#{MAP_URL}/write-update-all") }
+
+    with_tenant(TENANT) do
+      assert_raises(StandardError) { Corvid::ConceptMap.update_all(tenant_identifier: OTHER_TENANT) }
+      assert_equal TENANT, map.reload.tenant_identifier
+    end
+  end
+
+  test "touch on a map whose stored tenant differs from current tenant context is refused" do
+    map = nil
+    with_tenant(OTHER_TENANT) { map = record_map(url: "#{MAP_URL}/write-touch") }
+
+    with_tenant(TENANT) do
+      loaded = Corvid::ConceptMap.unscoped.find(map.id)
+      assert_raises(StandardError) { loaded.touch }
+      assert_equal map.updated_at, loaded.reload.updated_at
+    end
+  end
 end
