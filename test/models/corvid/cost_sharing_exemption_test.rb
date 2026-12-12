@@ -1,0 +1,620 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# corvid#439 (slice 1): structured, effective-dated AI/AN cost-sharing exemption
+# status per person, distinct from PRC eligibility. Append-only, tenant-scoped.
+# "unknown" is never stored: it is the absence of a record effective on the day.
+class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
+  TENANT = "tnt_439"
+  OTHER_TENANT = "tnt_439_other"
+  FACILITY = "fac_439"
+  PERSON = "pt_439_a"
+  EVIDENCE = "evd_439_a"
+  RECORDER = "usr_439"
+  EFFECTIVE_ON = Date.new(2026, 1, 1)
+  EFFECTIVE_THROUGH = Date.new(2026, 12, 31)
+  RECORDED_AT = Time.utc(2026, 1, 5, 12, 0, 0)
+
+  def build_exemption(**attrs)
+    Corvid::CostSharingExemption.new(
+      {
+        facility_identifier: FACILITY,
+        person_identifier: PERSON,
+        status: "exempt",
+        effective_on: EFFECTIVE_ON,
+        effective_through: EFFECTIVE_THROUGH,
+        evidence_reference: EVIDENCE,
+        recorded_by_identifier: RECORDER,
+        recorded_at: RECORDED_AT
+      }.merge(attrs)
+    )
+  end
+
+  def record(**attrs)
+    build_exemption(**attrs).tap(&:save!)
+  end
+
+  def raw_row(overrides = {})
+    {
+      tenant_identifier: TENANT,
+      facility_identifier: FACILITY,
+      person_identifier: "pt_439_raw",
+      status: "exempt",
+      effective_on: EFFECTIVE_ON,
+      effective_through: EFFECTIVE_THROUGH,
+      evidence_reference: "evd_439_raw",
+      recorded_by_identifier: RECORDER,
+      recorded_at: RECORDED_AT
+    }.merge(overrides)
+  end
+
+  def assert_db_rejects(&block)
+    assert_raises(ActiveRecord::StatementInvalid) do
+      ActiveRecord::Base.transaction(requires_new: true, &block)
+    end
+  end
+
+  # True when the operation returned false or raised a refusal.
+  def refused?
+    result = yield
+    result == false
+  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError, Corvid::MissingTenantContextError
+    true
+  end
+
+  def stored_count
+    Corvid::CostSharingExemption.unscoped.count
+  end
+
+  def stored_attributes(id)
+    Corvid::CostSharingExemption.unscoped.find(id).attributes
+  end
+
+  def status_on(person = PERSON, on:)
+    Corvid::CostSharingExemption.status_on(person, on: on)
+  end
+
+  # -- constants and schema -------------------------------------------------
+
+  test "statuses are exactly exempt and not_exempt; unknown is not a stored status" do
+    assert_equal %w[exempt not_exempt], Corvid::CostSharingExemption::STATUSES
+  end
+
+  test "table is corvid_cost_sharing_exemptions with the pinned columns" do
+    assert_equal "corvid_cost_sharing_exemptions", Corvid::CostSharingExemption.table_name
+    expected = %w[
+      id tenant_identifier facility_identifier person_identifier status effective_on
+      effective_through evidence_reference recorded_by_identifier recorded_at
+      created_at updated_at
+    ]
+    assert_equal expected.sort, Corvid::CostSharingExemption.column_names.sort
+  end
+
+  # -- validations ----------------------------------------------------------
+
+  test "a valid record saves and reads back" do
+    with_tenant(TENANT) do
+      row = record
+      stored = Corvid::CostSharingExemption.find(row.id)
+
+      assert_equal TENANT, stored.tenant_identifier
+      assert_equal FACILITY, stored.facility_identifier
+      assert_equal PERSON, stored.person_identifier
+      assert_equal "exempt", stored.status
+      assert_equal EFFECTIVE_ON, stored.effective_on
+      assert_equal EFFECTIVE_THROUGH, stored.effective_through
+      assert_equal EVIDENCE, stored.evidence_reference
+      assert_equal RECORDER, stored.recorded_by_identifier
+      assert_equal RECORDED_AT, stored.recorded_at
+    end
+  end
+
+  test "not_exempt is a recordable finding" do
+    with_tenant(TENANT) do
+      assert build_exemption(status: "not_exempt").save
+    end
+  end
+
+  test "facility_identifier and effective_through may be nil" do
+    with_tenant(TENANT) do
+      row = build_exemption(facility_identifier: nil, effective_through: nil)
+
+      assert row.save, row.errors.full_messages.inspect
+    end
+  end
+
+  %i[status effective_on evidence_reference recorded_by_identifier recorded_at person_identifier].each do |field|
+    test "#{field} is required" do
+      with_tenant(TENANT) do
+        row = build_exemption(field => nil)
+
+        refute row.valid?, "nil #{field} should be invalid"
+        assert row.errors[field].any?, "expected an error on #{field}"
+        refute row.save
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
+  test "a status outside the set is invalid" do
+    with_tenant(TENANT) do
+      [ "unknown", "EXEMPT", "" ].each do |bad|
+        row = build_exemption(status: bad)
+
+        refute row.valid?, "status #{bad.inspect} should be invalid"
+        assert row.errors[:status].any?
+      end
+    end
+  end
+
+  test "an evidence_reference with no letter or digit is invalid" do
+    with_tenant(TENANT) do
+      [ "   ", "---", "" ].each do |bad|
+        row = build_exemption(evidence_reference: bad)
+
+        refute row.valid?, "evidence_reference #{bad.inspect} should be invalid"
+        assert row.errors[:evidence_reference].any?
+      end
+    end
+  end
+
+  test "effective_through before effective_on is invalid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_through: EFFECTIVE_ON - 1)
+
+      refute row.valid?
+      assert row.errors[:effective_through].any?
+    end
+  end
+
+  test "effective_through equal to effective_on is valid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_through: EFFECTIVE_ON)
+
+      assert row.save, row.errors.full_messages.inspect
+    end
+  end
+
+  # -- database constraints (raw inserts that skip the model) ----------------
+
+  test "control: a well-formed raw insert is accepted" do
+    with_tenant(TENANT) do
+      Corvid::CostSharingExemption.unscoped.insert_all([ raw_row ])
+
+      assert_equal 1, stored_count
+    end
+  end
+
+  test "database refuses a status outside the set" do
+    with_tenant(TENANT) do
+      [ "unknown", "EXEMPT", "" ].each do |bad|
+        assert_db_rejects { Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(status: bad) ]) }
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "database refuses effective_through before effective_on" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(effective_through: EFFECTIVE_ON - 1) ])
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "database accepts effective_through equal to effective_on and a nil effective_through" do
+    with_tenant(TENANT) do
+      Corvid::CostSharingExemption.unscoped.insert_all(
+        [
+          raw_row(effective_through: EFFECTIVE_ON),
+          raw_row(effective_through: nil)
+        ]
+      )
+
+      assert_equal 2, stored_count
+    end
+  end
+
+  test "database refuses an evidence_reference with no letter or digit" do
+    with_tenant(TENANT) do
+      [ "   ", "---", "" ].each do |bad|
+        assert_db_rejects do
+          Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(evidence_reference: bad) ])
+        end
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "database refuses nulls in the required columns" do
+    with_tenant(TENANT) do
+      %i[
+        tenant_identifier person_identifier status effective_on evidence_reference
+        recorded_by_identifier recorded_at
+      ].each do |column|
+        assert_db_rejects { Corvid::CostSharingExemption.unscoped.insert_all([ raw_row(column => nil) ]) }
+      end
+      assert_equal 0, stored_count
+    end
+  end
+
+  # -- tenant ---------------------------------------------------------------
+
+  test "tenant_identifier defaults from the tenant context" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      assert_nil row.tenant_identifier
+
+      row.save!
+
+      assert_equal TENANT, row.tenant_identifier
+      assert_equal TENANT, stored_attributes(row.id)["tenant_identifier"]
+    end
+  end
+
+  test "save refuses a record for another tenant" do
+    with_tenant(TENANT) do
+      row = build_exemption(tenant_identifier: OTHER_TENANT)
+
+      assert refused? { row.save }, "save should refuse a foreign tenant"
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "save without validation refuses a record for another tenant" do
+    with_tenant(TENANT) do
+      row = build_exemption(tenant_identifier: OTHER_TENANT)
+
+      assert refused? { row.save(validate: false) }, "save(validate: false) should refuse a foreign tenant"
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "write_attribute then save without validation refuses another tenant" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      row.write_attribute(:tenant_identifier, OTHER_TENANT)
+
+      assert refused? { row.save(validate: false) }, "write_attribute + save(validate: false) should be refused"
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "create is refused when no tenant context is set" do
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert refused? { build_exemption(tenant_identifier: TENANT).save }, "save without context should be refused"
+    assert refused? { build_exemption(tenant_identifier: TENANT).save(validate: false) }
+    assert refused? { build_exemption.save }
+    assert_equal 0, stored_count
+  end
+
+  test "reading without a tenant context raises" do
+    assert_raises(Corvid::MissingTenantContextError) { Corvid::CostSharingExemption.count }
+  end
+
+  # -- append-only ----------------------------------------------------------
+
+  APPEND_ONLY_OPERATIONS = {
+    "save after an attribute change" => ->(row) { row.status = "not_exempt"; row.save },
+    "save without validation" => ->(row) { row.status = "not_exempt"; row.save(validate: false) },
+    "update" => ->(row) { row.update(status: "not_exempt") },
+    "update of the effective period" => ->(row) { row.update(effective_through: Date.new(2030, 1, 1)) },
+    "update_column" => ->(row) { row.update_column(:status, "not_exempt") },
+    "update_columns" => ->(row) { row.update_columns(status: "not_exempt", evidence_reference: "evd_439_z") },
+    "touch" => ->(row) { row.touch },
+    "destroy" => ->(row) { row.destroy },
+    "delete" => ->(row) { row.delete }
+  }.freeze
+
+  APPEND_ONLY_OPERATIONS.each do |label, operation|
+    test "a persisted row refuses #{label} and is unchanged" do
+      with_tenant(TENANT) do
+        row = record
+        before = stored_attributes(row.id)
+
+        travel_to(Time.utc(2026, 6, 1, 9, 0, 0)) do
+          assert refused? { operation.call(row) }, "#{label} should be refused"
+        end
+
+        assert_equal 1, stored_count
+        assert_equal before, stored_attributes(row.id)
+      end
+    end
+  end
+
+  TENANT_MOVES = {
+    "update_column" => ->(row) { row.update_column(:tenant_identifier, OTHER_TENANT) },
+    "update_columns" => ->(row) { row.update_columns(tenant_identifier: OTHER_TENANT) },
+    "write_attribute then save without validation" => lambda { |row|
+      row.write_attribute(:tenant_identifier, OTHER_TENANT)
+      row.save(validate: false)
+    },
+    "update" => ->(row) { row.update(tenant_identifier: OTHER_TENANT) }
+  }.freeze
+
+  TENANT_MOVES.each do |label, operation|
+    test "a persisted row cannot be moved to another tenant by #{label}" do
+      with_tenant(TENANT) do
+        row = record
+        before = stored_attributes(row.id)
+
+        assert refused? { operation.call(row) }, "#{label} should be refused"
+
+        assert_equal TENANT, stored_attributes(row.id)["tenant_identifier"]
+        assert_equal before, stored_attributes(row.id)
+        assert_equal 0, Corvid::CostSharingExemption.unscoped.where(tenant_identifier: OTHER_TENANT).count
+      end
+    end
+  end
+
+  # -- identifiers kept out of inspect --------------------------------------
+
+  test "inspect omits the person_identifier and evidence_reference values" do
+    with_tenant(TENANT) do
+      [ build_exemption, record ].each do |row|
+        text = row.inspect
+
+        refute_includes text, PERSON
+        refute_includes text, EVIDENCE
+      end
+    end
+  end
+
+  # -- status_on ------------------------------------------------------------
+
+  test "status_on returns a frozen value object for a recorded exemption" do
+    with_tenant(TENANT) do
+      record
+
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert result.frozen?
+      assert_equal "exempt", result.value
+      assert_equal :recorded, result.reason
+      assert_equal true, result.exempt?
+    end
+  end
+
+  test "status_on reports a recorded not_exempt finding, and it is not exempt" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt")
+
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
+  test "no row for the person is unknown with reason no_record, never not_exempt" do
+    with_tenant(TENANT) do
+      record(person_identifier: "pt_439_b")
+
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "unknown", result.value
+      assert_equal :no_record, result.reason
+      assert_equal false, result.exempt?
+      assert result.frozen?
+    end
+  end
+
+  test "a date before effective_on is unknown with reason none_effective" do
+    with_tenant(TENANT) do
+      record
+
+      result = status_on(on: EFFECTIVE_ON - 1)
+
+      assert_equal "unknown", result.value
+      assert_equal :none_effective, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
+  test "a date after effective_through is unknown with reason none_effective" do
+    with_tenant(TENANT) do
+      record
+      record(status: "not_exempt", effective_on: Date.new(2025, 1, 1), effective_through: Date.new(2025, 6, 30))
+
+      result = status_on(on: EFFECTIVE_THROUGH + 1)
+
+      assert_equal "unknown", result.value
+      assert_equal :none_effective, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
+  test "effective_on is an inclusive boundary" do
+    with_tenant(TENANT) do
+      record
+
+      assert_equal "exempt", status_on(on: EFFECTIVE_ON).value
+      assert_equal :recorded, status_on(on: EFFECTIVE_ON).reason
+      assert_equal "unknown", status_on(on: EFFECTIVE_ON - 1).value
+    end
+  end
+
+  test "effective_through is an inclusive boundary" do
+    with_tenant(TENANT) do
+      record
+
+      assert_equal "exempt", status_on(on: EFFECTIVE_THROUGH).value
+      assert_equal :recorded, status_on(on: EFFECTIVE_THROUGH).reason
+      assert_equal "unknown", status_on(on: EFFECTIVE_THROUGH + 1).value
+    end
+  end
+
+  test "a single-day period is effective on that day only" do
+    with_tenant(TENANT) do
+      record(effective_through: EFFECTIVE_ON)
+
+      assert_equal "exempt", status_on(on: EFFECTIVE_ON).value
+      assert_equal "unknown", status_on(on: EFFECTIVE_ON + 1).value
+      assert_equal "unknown", status_on(on: EFFECTIVE_ON - 1).value
+    end
+  end
+
+  test "a nil effective_through is effective on every day from effective_on onward" do
+    with_tenant(TENANT) do
+      record(effective_through: nil)
+
+      assert_equal "exempt", status_on(on: EFFECTIVE_ON).value
+      assert_equal "exempt", status_on(on: Date.new(2040, 2, 29)).value
+      assert_equal "unknown", status_on(on: EFFECTIVE_ON - 1).value
+      assert_equal :none_effective, status_on(on: EFFECTIVE_ON - 1).reason
+    end
+  end
+
+  test "a later not_exempt supersedes an earlier exempt" do
+    with_tenant(TENANT) do
+      record(status: "exempt", recorded_at: RECORDED_AT)
+      record(status: "not_exempt", recorded_at: RECORDED_AT + 1.day, evidence_reference: "evd_439_b")
+
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
+  test "a later exempt supersedes an earlier not_exempt" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt", recorded_at: RECORDED_AT)
+      record(status: "exempt", recorded_at: RECORDED_AT + 1.day, evidence_reference: "evd_439_b")
+
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "exempt", result.value
+      assert_equal true, result.exempt?
+    end
+  end
+
+  test "latest recorded_at wins over a higher id" do
+    with_tenant(TENANT) do
+      newer = record(status: "not_exempt", recorded_at: RECORDED_AT + 1.day)
+      older = record(status: "exempt", recorded_at: RECORDED_AT, evidence_reference: "evd_439_b")
+      assert_operator older.id, :>, newer.id
+
+      assert_equal "not_exempt", status_on(on: Date.new(2026, 6, 15)).value
+    end
+  end
+
+  test "the highest id wins when recorded_at is the same" do
+    with_tenant(TENANT) do
+      record(status: "exempt", recorded_at: RECORDED_AT)
+      record(status: "not_exempt", recorded_at: RECORDED_AT, evidence_reference: "evd_439_b")
+
+      assert_equal "not_exempt", status_on(on: Date.new(2026, 6, 15)).value
+    end
+
+    clean_corvid_tables!
+
+    with_tenant(TENANT) do
+      record(status: "not_exempt", recorded_at: RECORDED_AT)
+      record(status: "exempt", recorded_at: RECORDED_AT, evidence_reference: "evd_439_b")
+
+      assert_equal "exempt", status_on(on: Date.new(2026, 6, 15)).value
+    end
+  end
+
+  test "a later row that is not effective on the date does not hide an earlier row that is" do
+    with_tenant(TENANT) do
+      record(status: "exempt", recorded_at: RECORDED_AT)
+      record(
+        status: "not_exempt",
+        effective_on: Date.new(2027, 1, 1),
+        effective_through: nil,
+        recorded_at: RECORDED_AT + 30.days,
+        evidence_reference: "evd_439_b"
+      )
+
+      on_2026 = status_on(on: Date.new(2026, 6, 15))
+      assert_equal "exempt", on_2026.value
+      assert_equal :recorded, on_2026.reason
+
+      assert_equal "not_exempt", status_on(on: Date.new(2027, 1, 1)).value
+    end
+  end
+
+  test "another person's rows are never used" do
+    with_tenant(TENANT) do
+      record(person_identifier: "pt_439_b", status: "exempt")
+      record(status: "not_exempt")
+
+      assert_equal "not_exempt", status_on(on: Date.new(2026, 6, 15)).value
+      assert_equal "exempt", status_on("pt_439_b", on: Date.new(2026, 6, 15)).value
+    end
+  end
+
+  test "rows in another tenant are never seen" do
+    with_tenant(OTHER_TENANT) { record(status: "exempt") }
+
+    with_tenant(TENANT) do
+      result = status_on(on: Date.new(2026, 6, 15))
+
+      assert_equal "unknown", result.value
+      assert_equal :no_record, result.reason
+      assert_equal false, result.exempt?
+    end
+  end
+
+  test "another tenant's later row does not supersede this tenant's row" do
+    with_tenant(TENANT) { record(status: "not_exempt", recorded_at: RECORDED_AT) }
+    with_tenant(OTHER_TENANT) { record(status: "exempt", recorded_at: RECORDED_AT + 1.day) }
+
+    with_tenant(TENANT) do
+      assert_equal "not_exempt", status_on(on: Date.new(2026, 6, 15)).value
+    end
+  end
+
+  test "status_on without a tenant context raises" do
+    assert_raises(Corvid::MissingTenantContextError) { status_on(on: Date.new(2026, 6, 15)) }
+  end
+
+  test "a blank or nil person_identifier raises ArgumentError" do
+    with_tenant(TENANT) do
+      record
+
+      [ nil, "", "   " ].each do |bad|
+        assert_raises(ArgumentError, "person_identifier #{bad.inspect} should raise") do
+          status_on(bad, on: Date.new(2026, 6, 15))
+        end
+      end
+    end
+  end
+
+  test "on must be a Date: a String, a Time, or nil raises ArgumentError" do
+    with_tenant(TENANT) do
+      record
+
+      [ "2026-06-15", Time.utc(2026, 6, 15, 12, 0, 0), nil ].each do |bad|
+        assert_raises(ArgumentError, "on: #{bad.inspect} should raise") { status_on(on: bad) }
+      end
+    end
+  end
+
+  test "on is a required keyword" do
+    with_tenant(TENANT) do
+      assert_raises(ArgumentError) { Corvid::CostSharingExemption.status_on(PERSON) }
+    end
+  end
+
+  test "the result's inspect and to_s do not contain the person_identifier" do
+    with_tenant(TENANT) do
+      record
+
+      [ status_on(on: Date.new(2026, 6, 15)), status_on(on: EFFECTIVE_ON - 1), status_on("pt_439_none", on: EFFECTIVE_ON) ].each do |result|
+        [ result.inspect, result.to_s ].each do |text|
+          refute_includes text, PERSON
+          refute_includes text, "pt_439_none"
+          refute_includes text, EVIDENCE
+        end
+      end
+    end
+  end
+end
