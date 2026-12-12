@@ -508,4 +508,34 @@ class Corvid::MedicaidExemptionRecordTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # Invisible format characters (Unicode Cf) are not whitespace, so they pass
+  # blank? and a White_Space-only check, yet cite nothing.
+  NO_ALNUM_EVIDENCE_TOKENS = {
+    "zero_width_space" => "\u200B",
+    "byte_order_mark" => "\uFEFF",
+    "word_joiner" => "\u2060",
+    "soft_hyphen" => "\u00AD",
+    "punctuation_only" => "-_.",
+    "zwsp_and_tab" => "\u200B\t\uFEFF"
+  }.freeze
+
+  NO_ALNUM_EVIDENCE_TOKENS.each do |label, token|
+    test "the database rejects evidence_token with no letter or digit #{label}" do
+      with_tenant(TENANT) do
+        assert_db_rejects do
+          Corvid::MedicaidExemptionRecord.insert_all([ raw_row(evidence_token: token) ])
+        end
+        assert_equal "unknown", Corvid::MedicaidExemptionRecord.status_for(PERSON_A).value
+      end
+    end
+
+    test "model save refuses evidence_token with no letter or digit #{label}" do
+      with_tenant(TENANT) do
+        row = build_record(evidence_token: token)
+        refute row.save
+        assert row.errors[:evidence_token].any?
+      end
+    end
+  end
 end
