@@ -1,6 +1,9 @@
 # 277 claim status category codes (STC01-1).
 #
-# Only F1 is paid (finalized_paid) and only F2 is denied (finalized_denied).
+# Only F1 is paid (finalized_paid) and only F2 is denied (finalized_denied),
+# and each only with a status code (STC01-2) present: F1 or F2 with no status
+# code is undetermined, because absence of a status code never confirms paid
+# or denied. Other codes read their category with or without a status code.
 # F0, F3, F3F, F3N, and F4 are finalized in the X12 sense, but the payment
 # outcome is not one Corvid will guess: they are undetermined, and a human
 # decides. E0 through E4 are errors on the status request, also undetermined,
@@ -16,8 +19,12 @@
 # stripped. A code that is not in this table is undetermined, never paid and
 # never denied. A status code (STC01-2) that is not canonical digits, or that
 # is listed in claim_status_conflicting_status_codes.yml against the category
-# a code maps to, makes that pair undetermined as well. A code listed twice
-# is refused when the table loads.
+# a code maps to, makes that pair undetermined as well. A code is trusted
+# only as a valid UTF-8 or US-ASCII string.
+#
+# When the table loads, it is refused if a code is listed twice, if a code is
+# blank, padded or holds an invisible character, or if the file uses merge
+# keys, anchors or aliases, or holds other than exactly one document.
 #
 # Each entry is one code, its category, and a short description of the X12
 # meaning.

@@ -22,7 +22,7 @@ module Corvid
     # `submit_claim` returns the immediate front-door acknowledgment and
     # records a later one. The immediate `received_at` is the first call to
     # the injected clock; the later `received_at` is a second call made after
-    # that. Each call must return a Time. Both acknowledgments, and both
+    # that. Each call must return a plain Time (not a subclass). Both acknowledgments, and both
     # clock readings, are computed before anything is recorded. A submit that
     # raises records nothing. `fetch_acknowledgments` returns those later
     # acknowledgments in submission order and does not read the clock. A
@@ -422,11 +422,12 @@ module Corvid
       end
 
       # Every reading of the injected clock goes through here (submit and
-      # claim-status checks). Each reading must be a Time; `submit_claim`
-      # takes both readings before it records anything.
+      # claim-status checks). Each reading must be a plain Time
+      # (`instance_of?`), never a subclass or an object that only claims to
+      # be one; `submit_claim` takes both readings before it records anything.
       def read_clock
         reading = @clock.call
-        return reading if reading.is_a?(Time)
+        return reading if reading.instance_of?(Time)
 
         raise ArgumentError, CLOCK_MUST_RETURN_TIME_MESSAGE
       end

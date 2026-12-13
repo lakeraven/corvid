@@ -75,7 +75,7 @@ module Corvid
       # This is not `submit_claim` and not `fetch_remittances`. The category on
       # the answer keeps a front-end rejection distinct from an adjudicated
       # denial. Only F1 is paid, and only F2 is a denial, and neither when the
-      # status code contradicts it or is not canonical digits. :not_found only
+      # status code is absent, contradicts it, or is not canonical digits. :not_found only
       # when the payer answered with no category code, no status code and no
       # payer control number. When the status cannot be determined — an
       # unmapped, conflicting or garbled code, A4, or no answer for that

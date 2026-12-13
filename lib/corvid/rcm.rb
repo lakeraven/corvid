@@ -54,13 +54,14 @@ module Corvid
   #               category :finalized_denied. See ClaimStatus.
   #
   # A status inquiry is neither of those documents. ClaimStatus reports one
-  # category. Only F1 is paid. A4, F0, F3, F3F, F3N, F4, and the E-codes are
-  # undetermined: a human decides. A category code that is not in the table is
+  # category. Only F1 is paid and only F2 is denied, each only with a status
+  # code present: without one they are undetermined. A4, F0, F3, F3F, F3N, F4,
+  # and the E-codes are undetermined: a human decides. A category code that is
+  # not in the table, or is not a valid UTF-8 or US-ASCII String, is
   # undetermined too, and so is a category code with a status code that
   # contradicts it (F1 with 585, F2 with 65) or is not canonical digits —
-  # never paid, never denied. No
-  # code means :not_found; it is only an answer with no codes and no payer
-  # control number.
+  # never paid, never denied. No code means :not_found; it is only an answer
+  # with no codes and no payer control number.
   module Rcm
   end
 end

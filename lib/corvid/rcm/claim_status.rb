@@ -22,22 +22,28 @@ module Corvid
     # String) makes the pair :undetermined, for every category code: a
     # garbled STC is never trusted. So does a status code the conflict table
     # lists against the mapped category (a paid code with a denied-charge
-    # status, a denied code with a paid status). Nothing maps to :not_found:
+    # status, a denied code with a paid status). A paid or denied code (F1,
+    # F2) with no status code is :undetermined too: absence of a status code
+    # never confirms paid or denied. A category code is trusted only as a
+    # valid UTF-8 or US-ASCII String. Nothing maps to :not_found:
     # it is valid only with a nil category code, a nil status code and a nil
     # payer control number, when the payer answered that the claim is not on
     # file.
     #
     # `claim_identifier` is a String that is not blank by `non_blank_string?`:
-    # something is left once Unicode whitespace, control, format, nonspacing
-    # and enclosing mark, default-ignorable and blank-looking characters are
-    # removed. `payer_control_number` and `raw_reference` are nil or a String
-    # that passes the same test. Strings are stored as frozen copies.
+    # something is left once Unicode whitespace, control, format, private-use,
+    # unassigned, nonspacing and enclosing mark, default-ignorable and
+    # blank-looking characters are removed. `payer_control_number` and
+    # `raw_reference` are nil or a String that passes the same test. Every
+    # String member must be a plain String (`instance_of?`), never a
+    # subclass, and `as_of` a plain Time. Each is copied first without
+    # calling its own methods (`String.new`, `Time.at`), the copy is what is
+    # validated, and the frozen copy is what is stored.
     #
     # Money and dates are exact. `paid_amount`, when present, is a finite,
     # non-negative (not negative zero) BigDecimal with at most two decimal
     # places, and only `:finalized_paid` may carry one. `paid_date` is a Date,
-    # and only `:finalized_paid` may carry one. `as_of` is nil or a Time,
-    # stored as a frozen copy. Each refusal is an ArgumentError with a fixed
+    # and only `:finalized_paid` may carry one. `as_of` is nil or a Time. Each refusal is an ArgumentError with a fixed
     # message that echoes no claim data.
     #
     # Members are passed as Symbol keywords. A String key or an unknown key is
@@ -80,13 +86,19 @@ module Corvid
       # mark, tags, ...), nonspacing and enclosing marks (variation selectors
       # among them), every other default-ignorable code point (combining
       # grapheme joiner, Khmer inherent vowels, ...), and the blank-looking
-      # characters U+2800, U+3164, U+115F, U+1160, U+FFA0 and U+1D159.
+      # characters U+2800, U+3164, U+115F, U+1160, U+FFA0, U+FFFC and U+1D159.
+      # Private-use and unassigned code points (noncharacters among them) are
+      # removed too: nothing says what they show.
       INVISIBLE_CHARACTERS =
-        /[[:space:]\p{Cc}\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}\u2800\u3164\u115F\u1160\uFFA0\u{1D159}]/
+        /[[:space:]\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}\u2800\u3164\u115F\u1160\uFFA0\uFFFC\u{1D159}]/
 
       # STC01-2 as a payer sends it: ASCII digits, no padding, no leading zero.
       CANONICAL_STATUS_CODE = /\A(?:0|[1-9][0-9]{0,3})\z/
-      STATUS_CODE_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
+      # The only encodings a category or status code is trusted in.
+      CODE_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
+      # Categories that need a status code present before a code reads as them.
+      FINAL_CATEGORIES = %i[finalized_paid finalized_denied].freeze
+      STRING_MEMBERS = %i[claim_identifier payer_control_number category_code status_code raw_reference].freeze
 
       INVALID_MEMBER_KEY = "claim status members must be known Symbol keywords"
       INVALID_CLAIM_IDENTIFIER = "claim_identifier must be a non-blank String"
@@ -117,35 +129,37 @@ module Corvid
 
       class << self
         # Exact match on the STC01-1 code and on the STC01-2 status code. No
-        # case folding and no stripping. Nil, a non-String, and any category
-        # code absent from the table are :undetermined. A status code that is
-        # neither nil nor canonical (`canonical_status_code?`) is
-        # :undetermined whatever the category code. A status code listed as
+        # case folding and no stripping. Nil, anything but a valid UTF-8 or
+        # US-ASCII plain String, and any category code absent from the table
+        # are :undetermined. A status code that is neither nil nor canonical
+        # (`canonical_status_code?`) is :undetermined whatever the category
+        # code. A final category (paid or denied) needs a status code present:
+        # without one it is :undetermined. A status code listed as
         # conflicting with the mapped category makes the pair :undetermined.
         # Never :not_found.
         def category_for(category_code, status_code = nil)
-          return :undetermined unless category_code.instance_of?(String)
+          return :undetermined unless trusted_code_string?(category_code)
           return :undetermined unless status_code.nil? || canonical_status_code?(status_code)
 
           category = category_table[category_code]
           return :undetermined if category.nil?
+          return :undetermined if status_code.nil? && FINAL_CATEGORIES.include?(category)
           return :undetermined if conflict_table.fetch(category, []).include?(status_code)
 
           category
         end
 
-        # A String with a valid UTF-8 or US-ASCII encoding that matches
+        # A plain String with a valid UTF-8 or US-ASCII encoding that matches
         # CANONICAL_STATUS_CODE exactly.
         def canonical_status_code?(value)
-          value.instance_of?(String) && value.valid_encoding? &&
-            STATUS_CODE_ENCODINGS.include?(value.encoding) && CANONICAL_STATUS_CODE.match?(value)
+          trusted_code_string?(value) && CANONICAL_STATUS_CODE.match?(value)
         end
 
         # The one blank test, for claim identifiers and for the payer control
         # number and raw reference. True for a String with a valid encoding
         # that still has a character once INVISIBLE_CHARACTERS are removed.
         def non_blank_string?(value)
-          return false unless value.is_a?(String) && value.valid_encoding?
+          return false unless value.instance_of?(String) && value.valid_encoding?
 
           !value.encode(Encoding::UTF_8).gsub(INVISIBLE_CHARACTERS, "").empty?
         rescue EncodingError
@@ -153,6 +167,10 @@ module Corvid
         end
 
         private
+
+        def trusted_code_string?(value)
+          value.instance_of?(String) && value.valid_encoding? && CODE_ENCODINGS.include?(value.encoding)
+        end
 
         def category_table
           load_tables! unless @category_table
@@ -179,10 +197,15 @@ module Corvid
           table.to_h { |code, name| [ table_code!(code), mapped_category!(name) ] }.freeze
         end
 
+        # A code key must be a trusted, non-blank String written exactly: no
+        # surrounding whitespace and no invisible character anywhere in it.
         def table_code!(code)
-          return code if code.is_a?(String) && !code.empty?
+          if trusted_code_string?(code) && non_blank_string?(code) &&
+             code == code.strip && !INVISIBLE_CHARACTERS.match?(code)
+            return code
+          end
 
-          raise ArgumentError, "claim status category code must be a non-blank String"
+          raise ArgumentError, "claim status category code must be a non-blank String written exactly"
         end
 
         def mapped_category!(name)
@@ -194,6 +217,7 @@ module Corvid
 
         def build_conflict_table(table)
           raise ArgumentError, "claim status conflict table must be a mapping" unless table.is_a?(Hash)
+          raise ArgumentError, "claim status conflict table must list at least one category" if table.empty?
 
           table.to_h { |name, codes| [ conflict_category!(name), conflict_codes!(codes) ] }.freeze
         end
@@ -214,7 +238,7 @@ module Corvid
         end
 
         def category_named(name)
-          return nil unless name.is_a?(String)
+          return nil unless name.instance_of?(String)
 
           CATEGORIES.find { |category| category.to_s == name }
         end
@@ -222,9 +246,9 @@ module Corvid
 
       def initialize(**members)
         refuse_unknown_keys!(members)
-        members = OPTIONAL_MEMBERS.merge(members)
+        members = copies(OPTIONAL_MEMBERS.merge(members))
         validate!(members)
-        super(**frozen_copies(members))
+        super(**members)
       end
 
       def paid?
@@ -358,15 +382,22 @@ module Corvid
         raise ArgumentError, PAID_DATE_NOT_ALLOWED
       end
 
-      # Strings and the as_of Time are frozen copies, so a caller changing its
-      # own object cannot change the status.
-      def frozen_copies(members)
-        members.transform_values do |value|
-          case value
-          when String then value.dup.freeze
-          when Time then value.dup.freeze
-          else value
-          end
+      # Plain Strings and the plain as_of Time are copied before anything is
+      # validated, without calling the caller's object's own methods (a
+      # singleton `dup` cannot swap the value), and the frozen copy is what is
+      # validated and stored. A subclass is left as given, so validation
+      # refuses it.
+      def copies(members)
+        members.to_h do |name, value|
+          copy =
+            if STRING_MEMBERS.include?(name) && value.instance_of?(String)
+              String.new(value).freeze
+            elsif name == :as_of && value.instance_of?(Time)
+              Time.at(value).freeze
+            else
+              value
+            end
+          [ name, copy ]
         end
       end
     end
