@@ -142,7 +142,11 @@ class FhirBoundaryTest < Minitest::Test
   def test_generic_path_and_registry_path_constants
     expected = [ "lib/corvid/adapters/base.rb", "lib/corvid/adapters/fhir_adapter.rb",
                 "lib/corvid/fhir_reference.rb", "lib/corvid/value_objects.rb",
-                "lib/corvid/adapter_error.rb" ]
+                "lib/corvid/adapter_error.rb",
+                "lib/corvid/adapters/ports.rb", "lib/corvid/adapters/ports/ehr.rb",
+                "lib/corvid/adapters/ports/vault.rb", "lib/corvid/adapters/ports/clearinghouse.rb",
+                "lib/corvid/adapters/ports/payments.rb", "lib/corvid/adapters/ports/budget.rb",
+                "lib/corvid/adapters/unsupported_operation.rb" ]
     assert_equal expected, FhirBoundary::GENERIC_PATH
     assert_predicate FhirBoundary::GENERIC_PATH, :frozen?
     assert_equal "config/fhir_boundary_exceptions.yml", FhirBoundary::REGISTRY_PATH
@@ -2306,5 +2310,97 @@ class FhirBoundaryTest < Minitest::Test
       inject(body)
       assert_clean check
     end
+  end
+
+  # --- round 5: the adapter contract split into ports (#1072) -----------------------------------
+  #
+  # The contract moved out of base.rb into five port modules and UnsupportedOperation. They are
+  # generic path: a vendor call added to a port default is as much vendor surface as one in the
+  # adapter. Base mixes the ports in, and Base and UnsupportedOperation each own a little state.
+
+  PORT_EHR = "lib/corvid/adapters/ports/ehr.rb"
+  PORT_VAULT = "lib/corvid/adapters/ports/vault.rb"
+  UNSUPPORTED = "lib/corvid/adapters/unsupported_operation.rb"
+
+  # Appends to a file that must be part of the scanned generic path (setup copies exactly that).
+  def append_scanned(rel, text)
+    assert_includes FhirBoundary::GENERIC_PATH, rel, "#{rel} must be scanned as generic path"
+    append(rel, text)
+  end
+
+  def prepend_scanned(rel, text)
+    assert_includes FhirBoundary::GENERIC_PATH, rel, "#{rel} must be scanned as generic path"
+    path = File.join(@root, rel)
+    File.write(path, text + File.read(path))
+  end
+
+  # (3) port files are scanned.
+  def test_r5_vendor_constant_in_a_port_default_is_constant
+    append_scanned(PORT_EHR, <<~RUBY)
+
+      module Corvid
+        module Adapters
+          module Ports
+            module Ehr
+              def vendor_lookup(id)
+                VendorSdk::Client.lookup(id)
+              end
+            end
+          end
+        end
+      end
+    RUBY
+    assert_findings check, { "vendor_lookup" => %i[constant] }, file: PORT_EHR
+  end
+
+  def test_r5_vendor_require_appended_to_a_port_file_is_require
+    append_scanned(PORT_VAULT, "\nrequire \"vendor_sdk\"\n")
+    assert_findings check, { "(top)" => %i[require] }, file: PORT_VAULT
+  end
+
+  def test_r5_vendor_require_prepended_to_a_port_file_is_require
+    prepend_scanned(PORT_VAULT, "require \"vendor_sdk\"\n")
+    assert_findings check, { "(top)" => %i[require] }, file: PORT_VAULT
+  end
+
+  # (4) mixins: only a constant that resolves to a module of the generic path may be mixed in.
+  # The clean case is the real base.rb, which includes the five ports (test_real_tree_is_clean).
+  def test_r5_include_of_a_vendor_module_in_base_is_dynamic_dispatch_and_constant
+    inject_base("include VendorSdk::Mixin\n")
+    assert_findings check, { "(top)" => %i[constant dynamic_dispatch] }, file: BASE
+  end
+
+  def test_r5_include_of_a_non_constant_in_base_is_dynamic_dispatch
+    inject_base("include(vendor_mixin)\n")
+    assert_findings check, { "(top)" => %i[dynamic_dispatch] }, file: BASE
+  end
+
+  # (5) ivars owned by other generic-path classes: @claimed_ports is written only by
+  # Base.claims_ports, @port and @operation only by UnsupportedOperation#initialize. Reading them,
+  # and UnsupportedOperation's attr_reader, is the clean real tree.
+  def test_r5_adapter_def_writing_claimed_ports_is_state
+    inject("def vendor_claim\n  @claimed_ports = []\nend\n")
+    assert_only_finding check, "vendor_claim", :state
+  end
+
+  def test_r5_base_class_def_other_than_claims_ports_writing_claimed_ports_is_state
+    inject_base("def self.vendor_claims\n  @claimed_ports = [ :ehr ]\nend\n")
+    assert_findings check, { "vendor_claims" => %i[state] }, file: BASE
+  end
+
+  def test_r5_unsupported_operation_def_other_than_initialize_writing_port_is_state
+    append_scanned(UNSUPPORTED, <<~RUBY)
+
+      module Corvid
+        module Adapters
+          class UnsupportedOperation
+            def vendor_port(port)
+              @port = port
+            end
+          end
+        end
+      end
+    RUBY
+    assert_findings check, { "vendor_port" => %i[state] }, file: UNSUPPORTED
   end
 end
