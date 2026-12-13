@@ -430,7 +430,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
 
     assert_match(/category/i, error.message)
 
-    not_found = valid_status(category: :not_found, category_code: nil, status_code: "21")
+    not_found = valid_status(category: :not_found, category_code: nil, status_code: nil)
 
     assert not_found.category == :not_found
     assert_nil not_found.category_code
@@ -543,7 +543,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
     assert_fixed_refusal(category_disagrees_message,
                          category: :not_found, category_code: "A4", status_code: "21")
 
-    not_found_nil = valid_status(category: :not_found, category_code: nil, status_code: "21")
+    not_found_nil = valid_status(category: :not_found, category_code: nil, status_code: nil)
 
     assert_equal :not_found, not_found_nil.category
     assert_nil not_found_nil.category_code
@@ -639,7 +639,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
         PAID_AMOUNT_NOT_ALLOWED_MESSAGE,
         category: category,
         category_code: category_code,
-        status_code: category == :not_found ? "21" : "20",
+        status_code: category == :not_found ? nil : "20",
         paid_amount: SYNTHETIC_PAID_AMOUNT
       )
     end
@@ -651,7 +651,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
         PAID_DATE_NOT_ALLOWED_MESSAGE,
         category: category,
         category_code: category_code,
-        status_code: category == :not_found ? "21" : "20",
+        status_code: category == :not_found ? nil : "20",
         paid_date: SYNTHETIC_PAID_DATE
       )
     end
@@ -728,6 +728,188 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
 
     assert system(RbConfig.ruby, "-I", lib, "-e", script),
            "Adapters::Base#check_claim_status must remain unimplemented on the adapter seam"
+  end
+
+  # == gate round 1 (#740) ===================================================
+
+  NON_CANONICAL_STATUS_CODES = {
+    "trailing_space" => "585 ",
+    "leading_space" => " 585",
+    "leading_zero" => "0585",
+    "empty_string" => "",
+    "trailing_newline" => "65\n",
+    "leading_tab" => "\t65",
+    "fullwidth_digits" => "\uFF15\uFF18\uFF15",
+    "utf_16le" => "585".encode("UTF-16LE"),
+    "five_digits" => "12345",
+    "letters" => "abc"
+  }.freeze
+
+  MORE_INVISIBLE_CLAIM_IDENTIFIERS = {
+    "nul" => "\u0000",
+    "c0_controls" => "\x01\x02",
+    "delete" => "\x7F",
+    "combining_grapheme_joiner" => "\u034F",
+    "variation_selector_16" => "\uFE0F",
+    "khmer_inherent_vowels" => "\u17B4\u17B5",
+    "musical_null_notehead" => "\u{1D159}",
+    "language_tag" => "\u{E0001}"
+  }.freeze
+
+  NON_STRING_OR_BLANK_REFERENCES = [ 42, [ "x" ], { a: 1 }, " ", "\u00A0" ].freeze
+
+  # -- 1. non-Symbol keys are refused ----------------------------------------
+
+  def test_string_keys_cannot_smuggle_a_paid_category_or_amount_past_validation
+    build = lambda do
+      Corvid::Rcm::ClaimStatus.new(claim_identifier: "CLM-X", category: :undetermined,
+                                   "category" => :finalized_paid, "paid_amount" => 1.0e9)
+    end
+    result = begin
+      build.call
+    rescue ArgumentError
+      nil
+    end
+
+    refute(result && result.category == :finalized_paid, "a String key must never yield a paid status")
+    refute(result && !result.paid_amount.nil?, "a String key must never yield a paid amount")
+    assert_raises(ArgumentError) { build.call }
+  end
+
+  def test_with_refuses_a_string_category_key
+    result = begin
+      valid_status.with("category" => :finalized_paid)
+    rescue ArgumentError
+      nil
+    end
+
+    refute(result && result.category == :finalized_paid, "with(String key) must never yield a paid status")
+    assert_raises(ArgumentError) { valid_status.with("category" => :finalized_paid) }
+  end
+
+  def test_with_refuses_a_string_paid_amount_key
+    result = begin
+      valid_status.with("paid_amount" => BigDecimal("1.00"))
+    rescue ArgumentError
+      nil
+    end
+
+    refute(result && !result.paid_amount.nil?, "with(String key) must never yield a paid amount")
+    assert_raises(ArgumentError) { valid_status.with("paid_amount" => BigDecimal("1.00")) }
+  end
+
+  # -- 2. a non-canonical status code makes the pair undetermined ------------
+
+  NON_CANONICAL_STATUS_CODES.each do |label, status_code|
+    %w[F1 F2].each do |category_code|
+      define_method("test_category_for_#{category_code}_with_#{label}_status_code_is_undetermined") do
+        assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for(category_code, status_code)
+      end
+    end
+  end
+
+  def test_canonical_or_absent_status_codes_keep_f1_paid
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "0")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "65")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "9999")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", nil)
+  end
+
+  def test_a_non_canonical_status_code_on_a_non_finalized_code_is_undetermined
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("P1", "45 ")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("A7", "021")
+    assert_equal :pending, Corvid::Rcm::ClaimStatus.category_for("P1", "45")
+  end
+
+  def test_finalized_paid_cannot_be_constructed_with_a_non_canonical_status_code
+    [ "", "585 " ].each do |status_code|
+      assert_fixed_refusal(category_disagrees_message,
+                           category: :finalized_paid, category_code: "F1", status_code: status_code,
+                           paid_amount: SYNTHETIC_PAID_AMOUNT)
+    end
+  end
+
+  def test_a_non_canonical_status_code_constructs_as_undetermined
+    [ "", "585 " ].each do |status_code|
+      status = valid_status(category: :undetermined, category_code: "F1", status_code: status_code)
+
+      assert_equal :undetermined, status.category
+      assert_equal status_code, status.status_code
+      assert_nil status.paid_amount
+      refute status.paid?
+    end
+  end
+
+  # -- 3. :not_found carries no codes and no payer control number ------------
+
+  def test_not_found_refuses_a_status_code
+    error = assert_raises(ArgumentError) do
+      valid_status(claim_identifier: "CLM-SYN-740", category: :not_found, category_code: nil, status_code: "65")
+    end
+
+    refute_includes error.message, "CLM-SYN-740"
+  end
+
+  def test_not_found_refuses_a_payer_control_number
+    error = assert_raises(ArgumentError) do
+      valid_status(claim_identifier: "CLM-SYN-740", category: :not_found, category_code: nil,
+                   status_code: nil, payer_control_number: "PCN-1")
+    end
+
+    refute_includes error.message, "CLM-SYN-740"
+    refute_includes error.message, "PCN-1"
+  end
+
+  # -- 6. as_of is stored as a frozen copy ------------------------------------
+
+  def test_as_of_is_stored_as_a_frozen_copy_and_the_callers_time_is_left_alone
+    time = Time.utc(2026, 9, 1)
+    status = valid_status(as_of: time)
+
+    assert status.as_of.frozen?, "as_of must be frozen"
+    refute time.frozen?, "the caller's Time must not be frozen"
+    assert_equal time, status.as_of
+  end
+
+  # -- 7. payer_control_number and raw_reference ------------------------------
+
+  %i[payer_control_number raw_reference].each do |member|
+    NON_STRING_OR_BLANK_REFERENCES.each_with_index do |bad, index|
+      define_method("test_#{member}_refuses_bad_value_#{index}_#{bad.class.name.downcase}") do
+        assert_raises(ArgumentError, "#{member}: #{bad.inspect}") { valid_status(member => bad) }
+      end
+    end
+
+    define_method("test_#{member}_may_be_nil_or_a_non_blank_string_stored_frozen") do
+      assert_nil valid_status(member => nil).public_send(member)
+
+      mine = +"REF-SYN-740"
+      status = valid_status(member => mine)
+      mine.replace("MUTATED")
+
+      assert_equal "REF-SYN-740", status.public_send(member)
+      assert status.public_send(member).frozen?
+    end
+  end
+
+  # -- 8. more invisible identifiers ------------------------------------------
+
+  MORE_INVISIBLE_CLAIM_IDENTIFIERS.each do |label, blank|
+    define_method("test_claim_identifier_made_only_of_#{label}_is_refused") do
+      error = assert_raises(ArgumentError) { valid_status(claim_identifier: blank) }
+
+      assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
+      refute_includes error.message, blank
+    end
+  end
+
+  # -- 9. negative zero --------------------------------------------------------
+
+  def test_finalized_paid_refuses_negative_zero
+    assert_raises(ArgumentError) do
+      valid_status(category: :finalized_paid, category_code: "F1", status_code: "65",
+                   paid_amount: BigDecimal("-0.00"))
+    end
   end
 
   private

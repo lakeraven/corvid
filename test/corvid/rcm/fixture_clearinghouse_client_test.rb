@@ -356,7 +356,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       SYN-740-NOT-FOUND-A4:
         category: not_found
         category_code: "A4"
-        status_code: "21"
+        status_code: null
         paid_amount: null
         paid_date: null
     YAML
@@ -2004,7 +2004,148 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_equal [ CANNED_DELAYED_CODE ], later.edits.map(&:code)
   end
 
+  # == gate round 1 (#740) ===================================================
+
+  MORE_INVISIBLE_CLAIM_IDENTIFIERS = {
+    "nul" => "\u0000",
+    "c0_controls" => "\x01\x02",
+    "delete" => "\x7F",
+    "combining_grapheme_joiner" => "\u034F",
+    "variation_selector_16" => "\uFE0F",
+    "khmer_inherent_vowels" => "\u17B4\u17B5",
+    "musical_null_notehead" => "\u{1D159}",
+    "language_tag" => "\u{E0001}"
+  }.freeze
+
+  # -- 2. a non-canonical status code is never trusted -----------------------
+
+  def test_fixture_loader_refuses_a_paid_row_with_a_non_canonical_status_code
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-PADDED:
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "585 "
+        paid_amount: "9.00"
+        paid_date: null
+    YAML
+      assert_fixture_load_refusal(category_disagrees_message, path, "SYN-740-PADDED")
+    end
+  end
+
+  # -- 3. a not_found row carries no codes and no payer control number -------
+
+  def test_fixture_loader_refuses_a_not_found_row_with_a_status_code
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-NF-STATUS:
+        category: not_found
+        category_code: null
+        status_code: "65"
+        paid_amount: null
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-NF-STATUS")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_not_found_row_with_a_payer_control_number
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-NF-PCN:
+        payer_control_number: "PCN-SYN-740"
+        category: not_found
+        category_code: null
+        status_code: null
+        paid_amount: null
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-NF-PCN")
+    end
+  end
+
+  # -- 4. duplicate YAML keys --------------------------------------------------
+
+  def test_fixture_loader_refuses_the_same_claim_identifier_twice
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-TWICE:
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_amount: null
+        paid_date: null
+      SYN-740-TWICE:
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "65"
+        paid_amount: "10.00"
+        paid_date: "2026-08-15"
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-TWICE")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_row_that_repeats_category
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-TWO-CATEGORIES:
+        category: finalized_denied
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "65"
+        paid_amount: "10.00"
+        paid_date: "2026-08-15"
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-TWO-CATEGORIES")
+    end
+  end
+
+  # -- 5. the clock reading must be a Time -------------------------------------
+
+  { "nil" => -> { nil }, "a_string" => -> { "2026-09-01" } }.each do |label, bad_clock|
+    %w[CLM-ST-PAID CLM-ST-NO-ROW-0001].each do |identifier|
+      name = "test_check_claim_status_for_#{identifier.gsub(/\W/, '_')}_refuses_a_clock_returning_#{label}"
+
+      define_method(name) do
+        client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: bad_clock)
+        error = assert_raises(ArgumentError) { client.check_claim_status(identifier) }
+
+        assert_equal "clock must return a Time", error.message
+      end
+    end
+  end
+
+  # -- 6. as_of is a frozen copy of the clock reading --------------------------
+
+  def test_check_claim_status_stores_a_frozen_copy_of_the_clock_reading
+    reading = Time.utc(2026, 9, 1, 12, 0, 0)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { reading })
+
+    %w[CLM-ST-PAID CLM-ST-NO-ROW-0001].each do |identifier|
+      status = client.check_claim_status(identifier)
+
+      assert status.as_of.frozen?, identifier
+      assert_equal reading, status.as_of
+    end
+    refute reading.frozen?, "the clock's own Time must not be frozen"
+  end
+
+  # -- 8. more invisible identifiers --------------------------------------------
+
+  MORE_INVISIBLE_CLAIM_IDENTIFIERS.each do |label, blank|
+    define_method("test_check_claim_status_refuses_an_identifier_made_only_of_#{label}") do
+      error = assert_raises(ArgumentError) { @client.check_claim_status(blank) }
+
+      assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
+      refute_includes error.message, blank
+    end
+  end
+
   private
+
+  def assert_fixture_load_raises(path, claim_identifier)
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::FixtureClearinghouseClient.new(claim_statuses: path, clock: FIXED_CLOCK)
+    end
+
+    refute_includes error.message, claim_identifier
+  end
 
   # Read lazily so a missing ClaimStatus fails each claim-status test, not the file load.
   def category_disagrees_message
