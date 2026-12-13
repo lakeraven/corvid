@@ -77,6 +77,26 @@ class Corvid::Rcm::ClaimStatusRulesTest < Minitest::Test
     assert_raises(ArgumentError) { status(paid: true) }
   end
 
+  def test_yaml_table_refuses_a_quoted_merge_key_an_anchor_and_a_bare_document_marker
+    [ "\"<<\": {F2: finalized_paid}\n", "a: &x {b: 1}\nc: *x\n", "---\n" ].each do |text|
+      Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+        file.write(text)
+        file.flush
+
+        assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
+      end
+    end
+  end
+
+  def test_as_of_keeps_its_offset_in_the_frozen_copy
+    reading = Time.new(2026, 9, 1, 12, 0, 0, "+05:00")
+
+    stored = status(as_of: reading).as_of
+    refute_same reading, stored
+    assert_equal reading, stored
+    assert_equal 18_000, stored.utc_offset
+  end
+
   def test_a_status_is_frozen
     assert status.frozen?
   end

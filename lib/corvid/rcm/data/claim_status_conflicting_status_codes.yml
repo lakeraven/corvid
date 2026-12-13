@@ -7,7 +7,8 @@
 # this file is only the data. It is loaded and validated with the category
 # table: keys must be mapped categories (not not_found or undetermined),
 # listed once, and each list must be non-empty quoted canonical status codes
-# (digits, no leading zero, at most four) with no repeats.
+# (digits, no leading zero, at most four) with no repeats. The table may not
+# be empty, and merge keys, anchors, aliases and extra documents are refused.
 # Matching is exact. Nothing is case-folded or stripped.
 
 # F1 (paid) with 585 (denied charge or non-covered charge).
