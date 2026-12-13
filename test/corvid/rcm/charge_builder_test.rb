@@ -2100,8 +2100,11 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_equal [ [ 1 ] ], pointer_lists(charge_set)
   end
 
-  def test_r5_e_partially_ranked_list_keeps_the_lowest_positive_rank_as_principal
+  # Amended in round 7 (brief item B): two unranked entries beside a ranked
+  # one are ambiguous. Was ..._partially_ranked_list_keeps_the_lowest_positive_rank_as_principal.
+  def test_r5_e_two_unranked_entries_beside_a_ranked_one_block_the_fallback
     enc = Factory.encounter(
+      id: "enc-r5e",
       diagnosis: [
         Factory.encounter_diagnosis_ref("c2"),
         Factory.encounter_diagnosis_ref("c3"),
@@ -2118,9 +2121,12 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       ]
     )
 
-    assert_empty charge_set.problems
-    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
-    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_rank_ambiguous, "Encounter/enc-r5e" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
   end
 
   # F: only the HL7 R4 location-physical-type codes state a place.
@@ -2843,6 +2849,269 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       [ :diagnosis_rank_invalid, "Condition/c1" ],
       [ :no_diagnosis, "Procedure/p1" ]
     ])
+  end
+
+  # -- issue #748 round 7 (amendment 4, brief items A–F; synthetic fixtures only)
+
+  # A: an Encounter.diagnosis entry the builder cannot read is named. It
+  # blocks the fallback and the encounter list imposes no claim order.
+
+  # Ranked a (F33.1) and b (F41.1), then `entry`.
+  def encounter_with_unreadable_diagnosis(entry)
+    Factory.encounter(
+      id: "enc-r7a",
+      diagnosis: [ Factory.encounter_diagnosis_ref("a", rank: 1), Factory.encounter_diagnosis_ref("b", rank: 2),
+                   entry ]
+    )
+  end
+
+  def unreadable_diagnosis_entries
+    {
+      "a Procedure reference" => { "condition" => { "reference" => "Procedure/px" }, "rank" => 3 },
+      "an absolute URL" => { "condition" => { "reference" => "https://ehr.example/fhir/Condition/c9" }, "rank" => 3 },
+      "a String entry" => "Condition/c9"
+    }
+  end
+
+  def conditions_a_and_b
+    [ Factory.condition(id: "a", icd10: "F33.1"), Factory.condition(id: "b", icd10: "F41.1") ]
+  end
+
+  def test_r7_a_unreadable_encounter_diagnosis_entry_is_named_and_imposes_no_claim_order
+    unreadable_diagnosis_entries.each do |label, entry|
+      enc = encounter_with_unreadable_diagnosis(entry)
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: %w[b a]) ],
+                         conditions: conditions_a_and_b)
+
+      assert_equal [ [ 1, "F41.1" ], [ 2, "F33.1" ] ], diagnosis_tuples(charge_set), label
+      assert_equal [ [ 1, 2 ] ], pointer_lists(charge_set), label
+      assert_equal [ [ :encounter_diagnosis_unreadable, "Encounter/enc-r7a" ] ], problem_tuples(charge_set), label
+    end
+  end
+
+  def test_r7_a_unreadable_encounter_diagnosis_entry_blocks_the_fallback
+    unreadable_diagnosis_entries.each do |label, entry|
+      enc = encounter_with_unreadable_diagnosis(entry)
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ],
+                         conditions: conditions_a_and_b)
+
+      assert_empty charge_set.lines, label
+      assert_empty charge_set.diagnoses, label
+      assert_equal [ [ :encounter_diagnosis_unreadable, "Encounter/enc-r7a" ], [ :no_diagnosis, "Procedure/p1" ] ],
+                   problem_tuples(charge_set), label
+    end
+  end
+
+  # B: two or more unranked entries are ambiguous even beside a ranked one.
+
+  def test_r7_b_two_unranked_entries_beside_a_ranked_one_impose_no_claim_order
+    enc = Factory.encounter(
+      id: "enc-r7b",
+      diagnosis: [ Factory.encounter_diagnosis_ref("b"), Factory.encounter_diagnosis_ref("c"),
+                   Factory.encounter_diagnosis_ref("a", rank: 1) ]
+    )
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: %w[c b]) ],
+                       conditions: conditions_a_and_b + [ Factory.condition(id: "c", icd10: "F43.10") ])
+
+    assert_diagnoses_exact(charge_set, [ [ 1, "F43.10" ], [ 2, "F41.1" ] ])
+    assert_equal [ [ 1, 2 ] ], pointer_lists(charge_set)
+    assert_problems_exact(charge_set, [ [ :diagnosis_rank_ambiguous, "Encounter/enc-r7b" ] ])
+  end
+
+  # C: a location status must be a FHIR EncounterLocationStatus code.
+
+  def unknown_location_statuses
+    [ "Active", "", "bogus", "in-progress" ]
+  end
+
+  def test_r7_c_unknown_location_status_with_amb_is_unknown
+    unknown_location_statuses.each do |status|
+      enc = Factory.encounter(class_code: "AMB",
+                              locations: [ Factory.location_entry(physical("ho"), status: status) ])
+
+      assert_modality_unknown(build_visit(enc), "AMB with location status #{status.inspect}")
+    end
+  end
+
+  def test_r7_c_unknown_location_status_beside_an_active_location_with_vr_is_unknown
+    unknown_location_statuses.each do |status|
+      enc = Factory.encounter(
+        class_code: "VR", video_type: true,
+        locations: [ Factory.location_entry(physical("ho"), status: status, id: "loc-synth-home"),
+                     Factory.location_entry(physical("bu"), status: "active", id: "loc-synth-bu") ]
+      )
+
+      assert_modality_unknown(build_visit(enc), "VR video with location status #{status.inspect}")
+    end
+  end
+
+  def test_r7_c_reserved_location_is_ignored_like_a_planned_one
+    enc = Factory.encounter(
+      class_code: "VR", video_type: true,
+      locations: [ Factory.location_entry(physical("ho"), status: "reserved", id: "loc-synth-home"),
+                   Factory.location_entry(physical("bu"), status: "active", id: "loc-synth-bu") ]
+    )
+
+    assert_single_line(build_visit(enc), modality: :telehealth_other, place_of_service: "02", modifiers: [ "95" ])
+  end
+
+  # D: Procedure.code follows the one coded-lookup rule, so a bare
+  # {system, code} on the concept is one coding.
+
+  def build_with_procedure_code(code)
+    enc = Factory.encounter
+    build(encounter: enc, procedures: [ visit_procedure(enc).merge("code" => code) ], conditions: [ f411 ])
+  end
+
+  def test_r7_d_bare_cpt_code_beside_a_different_cpt_coding_is_ambiguous
+    code = Factory.bare_procedure_code("90834", codings: [ Factory.coding(Factory::CPT, "90837") ])
+    charge_set = build_with_procedure_code(code)
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [ [ :procedure_code_ambiguous, "Procedure/p1" ] ])
+  end
+
+  def test_r7_d_bare_cpt_code_alone_bills
+    charge_set = build_with_procedure_code(Factory.bare_procedure_code("90837"))
+
+    assert_equal [ "90837" ], charge_set.lines.map(&:procedure_code)
+    assert_empty charge_set.problems
+  end
+
+  # E: a stated reasonCode is not silence, so it never falls back to the
+  # encounter's principal diagnosis.
+
+  def test_r7_e_reason_code_without_a_reason_reference_is_unresolved_and_never_falls_back
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    proc = visit_procedure(enc, reasons: []).merge("reasonCode" => [ Factory.reason_code("F33.1") ])
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ],
+                       price_list: refute_price_list_called)
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [ [ :diagnosis_unresolved, "Procedure/p1" ] ])
+  end
+
+  def test_r7_e_reason_reference_beside_a_reason_code_still_governs
+    enc = Factory.encounter
+    proc = visit_procedure(enc).merge("reasonCode" => [ Factory.reason_code("F33.1") ])
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+
+    assert_equal 1, charge_set.lines.length
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_empty charge_set.problems
+  end
+
+  # F: low items.
+
+  def ids_outside_the_fhir_grammar
+    [ "free text 1980-01-01", "enc_synth_1", "e" * 65 ]
+  end
+
+  def test_r7_f_encounter_id_outside_the_fhir_id_grammar_gives_no_encounter_reference
+    ids_outside_the_fhir_grammar.each do |id|
+      enc = Factory.encounter(id: id, status: "in-progress")
+      charge_set = build(encounter: enc, price_list: refute_price_list_called)
+
+      assert_nil charge_set.encounter_reference, id
+      assert_empty charge_set.lines, id
+      refute_includes charge_set.inspect, id
+    end
+  end
+
+  def test_r7_f_finished_encounter_with_an_unreadable_id_is_encounter_malformed
+    ids_outside_the_fhir_grammar.each do |id|
+      charge_set = build_visit(Factory.encounter(id: id), price_list: refute_price_list_called)
+
+      assert_nil charge_set.encounter_reference, id
+      assert_empty charge_set.lines, id
+      assert_empty charge_set.diagnoses, id
+      assert_equal [ [ :encounter_malformed, nil ] ], problem_tuples(charge_set), id
+      refute_includes charge_set.inspect, id
+    end
+  end
+
+  def test_r7_f_procedure_id_outside_the_fhir_id_grammar_is_procedure_missing_id
+    enc = Factory.encounter
+    [ "p 1", "p_1", "p" * 65 ].each do |id|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, id: id) ], conditions: [ f411 ],
+                         price_list: refute_price_list_called)
+
+      assert_empty charge_set.lines, id
+      assert_empty charge_set.diagnoses, id
+      assert_equal [ [ :procedure_missing_id, nil ] ], problem_tuples(charge_set), id
+      refute_includes charge_set.inspect, id
+    end
+  end
+
+  def test_r7_f_free_text_reason_reference_is_unresolved_on_the_procedure_and_never_echoed
+    enc = Factory.encounter
+    charge_set = build(encounter: enc,
+                       procedures: [ visit_procedure(enc, reasons: [ "pt reports anxiety" ]) ],
+                       conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [ [ :diagnosis_unresolved, "Procedure/p1" ] ])
+    refute_includes charge_set.inspect, "pt reports anxiety"
+  end
+
+  def test_r7_f_payer_identifier_that_is_not_an_identifier_is_coverage_payer_missing
+    [ "Subscriber Jordan Example", "PAYER_SYNTH_01", "P" * 81 ].each do |value|
+      charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(payer_identifier: value))
+
+      assert_equal 1, charge_set.lines.length, value
+      assert_nil charge_set.coverage.payer_identifier, value
+      assert_equal [ [ :coverage_payer_missing, "Coverage/cov-synth-1" ] ], problem_tuples(charge_set), value
+      refute_includes charge_set.inspect, value
+    end
+  end
+
+  def test_r7_f_well_formed_payer_identifier_still_copies
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(payer_identifier: "EXPAYER01"))
+
+    assert_equal "EXPAYER01", charge_set.coverage.payer_identifier
+    assert_empty charge_set.problems
+  end
+
+  def test_r7_f_logical_reference_performer_beside_a_practitioner_with_another_npi_is_unresolved
+    logical = Factory.untyped_identifier_performer(npi: Factory::SECOND_RENDERING_NPI)
+
+    assert_rendering_unresolved(build_performers([ logical, rendering_practitioner ]), "logical reference first")
+    assert_rendering_unresolved(build_performers([ rendering_practitioner, logical ]), "logical reference last")
+  end
+
+  SYNTHETIC_ICD10 = %w[
+    F32.0 F32.1 F32.9 F33.0 F33.1 F33.9 F40.10
+    F41.0 F41.1 F41.9 F43.10 F43.20 F43.21
+  ].freeze
+
+  # Four billable procedures naming the first `count` synthetic diagnoses,
+  # four to a line, each diagnosis once.
+  def build_with_claim_diagnoses(count)
+    enc = Factory.encounter
+    ids = Array.new(count) { |index| "dx#{index + 1}" }
+    conditions = ids.each_with_index.map { |id, index| Factory.condition(id: id, icd10: SYNTHETIC_ICD10.fetch(index)) }
+    procedures = ids.each_slice(4).zip(%w[90837 90834 90846 90847]).each_with_index.map do |(reasons, code), index|
+      visit_procedure(enc, id: "p#{index + 1}", code: code, reasons: reasons)
+    end
+    build(encounter: enc, procedures: procedures, conditions: conditions)
+  end
+
+  def test_r7_f_more_than_twelve_claim_diagnoses_is_too_many_claim_diagnoses
+    charge_set = build_with_claim_diagnoses(13)
+
+    assert_problems_exact(charge_set, [ [ :too_many_claim_diagnoses, nil ] ])
+    assert_operator charge_set.diagnoses.length, :<=, 12
+  end
+
+  def test_r7_f_twelve_claim_diagnoses_fit_on_the_claim
+    charge_set = build_with_claim_diagnoses(12)
+
+    assert_equal 3, charge_set.lines.length
+    assert_equal SYNTHETIC_ICD10.first(12), charge_set.diagnoses.map(&:code)
+    assert_empty charge_set.problems
   end
 
   # -- ADR 0003 ---------------------------------------------------------------
