@@ -250,6 +250,11 @@ PHONE = "PHONE"
     resource
   end
 
+  # One Coverage.extension entry carrying the audio-only modifier override.
+  def audio_only_extension(value, key: "valueCode")
+    { "url" => AUDIO_ONLY_MODIFIER_URL, key => value }
+  end
+
   def flat_price(amount = BigDecimal("150.00"))
     ->(_code, _modifiers) { amount }
   end
