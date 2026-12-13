@@ -1048,4 +1048,136 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert filtered.fetch(0).rejected?
     refute filtered.fetch(0).accepted?
   end
+
+  # -- #739 review round 3 (unmatchable and hidden acknowledgments) ----------
+  #
+  # An acknowledgment that cannot be matched to a submission must never read
+  # as accepted, and a later rejection must never be hidden from a poller
+  # that asks `since:` the immediate acknowledgment.
+
+  BLANK_CLAIM_IDENTIFIER_MESSAGE = "claim identifier must be a non-blank string"
+  CLOCK_WENT_BACKWARDS_MESSAGE = "clock went backwards between acknowledgments"
+  BLANK_CLAIM_IDENTIFIERS = [ nil, "", "   ", "\t\n" ].freeze
+  NON_STRING_CLAIM_IDENTIFIERS = [ 739, :"CLM-SYMBOL-739" ].freeze
+
+  # Counts its own readings, so a test can tell whether submit read it.
+  def counting_clock
+    readings = 0
+    clock = lambda do
+      readings += 1
+      Time.utc(2026, 9, 1, 12, 0, 0) + (readings * 60)
+    end
+    [ clock, -> { readings } ]
+  end
+
+  # Returns the given readings in order, then fails on any further read.
+  def sequence_clock(*readings)
+    index = 0
+    lambda do
+      reading = readings.fetch(index)
+      index += 1
+      reading
+    end
+  end
+
+  def assert_submit_refuses_identifier(identifier)
+    clock, readings = counting_clock
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: clock)
+
+    error = assert_raises(ArgumentError, "identifier #{identifier.inspect} must be refused") do
+      client.submit_claim(Factory.claim(identifier: identifier))
+    end
+    assert_equal BLANK_CLAIM_IDENTIFIER_MESSAGE, error.message
+    assert_empty client.submitted
+    assert_empty client.fetch_acknowledgments
+    assert_equal 0, readings.call, "a refused identifier must not read the clock"
+  end
+
+  def test_submit_claim_with_a_nil_or_blank_identifier_raises_with_fixed_message_and_records_nothing
+    BLANK_CLAIM_IDENTIFIERS.each { |identifier| assert_submit_refuses_identifier(identifier) }
+  end
+
+  def test_submit_claim_with_a_non_string_identifier_raises_with_fixed_message_and_records_nothing
+    NON_STRING_CLAIM_IDENTIFIERS.each { |identifier| assert_submit_refuses_identifier(identifier) }
+  end
+
+  def test_a_refused_blank_identifier_leaves_the_client_usable_and_the_trace_counter_untouched
+    client = client_with_advancing_clock
+
+    assert_raises(ArgumentError) { client.submit_claim(Factory.claim(identifier: "  ")) }
+    client.submit_claim(Factory.claim(identifier: "CLM-R3-AFTER-BLANK-739"))
+
+    later = client.fetch_acknowledgments
+
+    assert_equal [ "CLM-R3-AFTER-BLANK-739" ], client.submitted.map(&:identifier)
+    assert_equal [ "ACK-CLM-R3-AFTER-BLANK-739-LATER-1" ], later.map(&:trace_number)
+  end
+
+  def test_clock_going_backwards_between_acknowledgments_raises_with_fixed_message_and_records_nothing
+    first = Time.utc(2026, 9, 1, 12, 0, 0)
+
+    [ 60, ONE_NANOSECOND ].each do |step_back|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: sequence_clock(first, first - step_back))
+
+      error = assert_raises(ArgumentError, "a second reading #{step_back}s earlier must be refused") do
+        client.submit_claim(Factory.claim(identifier: "CLM-R3-BACKWARDS-739"))
+      end
+      assert_equal CLOCK_WENT_BACKWARDS_MESSAGE, error.message
+      assert_empty client.submitted
+      assert_empty client.fetch_acknowledgments
+      assert_empty client.fetch_acknowledgments(since: first)
+    end
+  end
+
+  # The fail-open this closes: the claim is accepted at the front door, the
+  # payer refuses it later, and a backwards second reading stamps that
+  # rejection before the immediate acknowledgment. A poller asking `since:`
+  # the immediate `received_at` would then never see the rejection.
+  def test_a_backwards_clock_cannot_hide_the_delayed_rejection_from_a_since_poller
+    first = Time.utc(2026, 9, 1, 12, 0, 0)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: sequence_clock(first, first - 1))
+
+    error = assert_raises(ArgumentError) do
+      client.submit_claim(Factory.claim(identifier: SUB_SECOND_DELAYED_CLAIM_ID))
+    end
+    assert_equal CLOCK_WENT_BACKWARDS_MESSAGE, error.message
+    refute_includes error.message, SUB_SECOND_DELAYED_CLAIM_ID
+    assert_empty client.submitted
+    assert_empty client.fetch_acknowledgments
+    assert_empty client.fetch_acknowledgments(since: first)
+  end
+
+  def test_a_backwards_clock_submit_leaves_the_client_usable_and_the_trace_counter_untouched
+    first = Time.utc(2026, 9, 1, 12, 0, 0)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(
+      clock: sequence_clock(first, first - 60, first + 60, first + 120)
+    )
+
+    assert_raises(ArgumentError) { client.submit_claim(Factory.claim(identifier: SUB_SECOND_DELAYED_CLAIM_ID)) }
+    immediate = client.submit_claim(Factory.claim(identifier: SUB_SECOND_DELAYED_CLAIM_ID))
+
+    later = client.fetch_acknowledgments(since: immediate.received_at)
+
+    assert immediate.accepted?
+    assert_equal [ "ACK-#{SUB_SECOND_DELAYED_CLAIM_ID}-LATER-1" ], later.map(&:trace_number)
+    assert later.fetch(0).rejected?
+    refute later.fetch(0).accepted?
+    assert_equal 1, client.submitted.length
+  end
+
+  # Guard for the boundary: equal readings are not "backwards".
+  def test_an_equal_second_clock_reading_is_allowed_and_returned_by_since_the_immediate_received_at
+    reading = Time.utc(2026, 9, 1, 12, 0, 0)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: sequence_clock(reading, reading))
+
+    immediate = client.submit_claim(Factory.claim(identifier: SUB_SECOND_DELAYED_CLAIM_ID))
+    later = client.fetch_acknowledgments(since: immediate.received_at)
+
+    assert immediate.accepted?
+    assert_equal reading, immediate.received_at
+    assert_equal [ SUB_SECOND_DELAYED_CLAIM_ID ], later.map(&:claim_identifier)
+    assert_equal immediate.received_at, later.fetch(0).received_at
+    assert later.fetch(0).rejected?
+    refute later.fetch(0).accepted?
+  end
 end
