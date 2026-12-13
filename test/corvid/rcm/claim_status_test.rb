@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "bigdecimal"
+require "tempfile"
 require "yaml"
 require "corvid/rcm"
 
@@ -125,7 +126,11 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
 
   CATEGORY_CODE_EXPECTATIONS.each do |code, expected|
     define_method("test_category_for_maps_#{code}_to_#{expected}") do
-      assert_equal expected, Corvid::Rcm::ClaimStatus.category_for(code)
+      # Amended (gate round 2): F1 and F2 only read paid/denied with a status
+      # code present, so those two are looked up with a neutral canonical one.
+      arguments = %w[F1 F2].include?(code) ? [ code, "20" ] : [ code ]
+
+      assert_equal expected, Corvid::Rcm::ClaimStatus.category_for(*arguments)
     end
   end
 
@@ -185,7 +190,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
       require "corvid/rcm"
       abort("ActiveRecord was loaded") if defined?(ActiveRecord::Base)
       abort("Rails was loaded") if defined?(Rails)
-      category = Corvid::Rcm::ClaimStatus.category_for("F1")
+      category = Corvid::Rcm::ClaimStatus.category_for("F1", "65")
       abort("expected finalized_paid, got \#{category.inspect}") unless category == :finalized_paid
     RUBY
 
@@ -200,8 +205,10 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
       abort("ActiveRecord was loaded") if defined?(ActiveRecord)
       abort("Rails was loaded") if defined?(Rails)
       answers = {
-        ["F1"] => :finalized_paid,
-        ["F2"] => :finalized_denied,
+        ["F1", "65"] => :finalized_paid,
+        ["F2", "585"] => :finalized_denied,
+        ["F1"] => :undetermined,
+        ["P1"] => :pending,
         ["A4"] => :undetermined,
         ["Z9"] => :undetermined,
         ["F1", "585"] => :undetermined
@@ -233,10 +240,8 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
   def test_agreeing_or_neutral_status_codes_keep_the_finalized_category
     assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "65")
     assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2", "585")
-    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1")
-    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", nil)
     assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "45")
-    assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2")
+    assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2", "45")
   end
 
   def test_f4_is_undetermined_whatever_the_status_code_and_never_denied
@@ -681,7 +686,8 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
     assert_equal "F1", status.category_code
     assert status.category_code.frozen?
     assert status.paid?
-    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for(status.category_code)
+    assert_equal :finalized_paid,
+                 Corvid::Rcm::ClaimStatus.category_for(status.category_code, status.status_code)
 
     assert_equal "CLM-SYN-FROZEN", status.claim_identifier
     assert status.claim_identifier.frozen?
@@ -808,11 +814,12 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
     end
   end
 
-  def test_canonical_or_absent_status_codes_keep_f1_paid
+  # Amended (gate round 2): an absent status code no longer keeps F1 paid.
+  def test_canonical_status_codes_keep_f1_paid_and_an_absent_one_does_not
     assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "0")
     assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "65")
     assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "9999")
-    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", nil)
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1", nil)
   end
 
   def test_a_non_canonical_status_code_on_a_non_finalized_code_is_undetermined
@@ -909,6 +916,229 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
     assert_raises(ArgumentError) do
       valid_status(category: :finalized_paid, category_code: "F1", status_code: "65",
                    paid_amount: BigDecimal("-0.00"))
+    end
+  end
+
+  # == gate round 2 (#740) ===================================================
+
+  STRING_SUBCLASS = Class.new(String)
+  TIME_SUBCLASS = Class.new(Time)
+
+  GATE_2_INVISIBLE_CLAIM_IDENTIFIERS = {
+    "private_use" => "\u{E000}",
+    "unassigned_code_point" => "͸",
+    "object_replacement_character" => "￼",
+    "noncharacter" => "￿"
+  }.freeze
+
+  # -- 1. absence of a status code never confirms paid or denied -------------
+
+  def test_f1_and_f2_without_a_status_code_are_undetermined
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1", nil)
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F2")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F2", nil)
+  end
+
+  def test_f1_and_f2_with_a_canonical_status_code_behave_as_before
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "65")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "0")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1", "45")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1", "585")
+    assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2", "585")
+    assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2", "0")
+    assert_equal :finalized_denied, Corvid::Rcm::ClaimStatus.category_for("F2", "45")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F2", "65")
+  end
+
+  def test_non_final_codes_keep_their_category_without_a_status_code
+    assert_equal :pending, Corvid::Rcm::ClaimStatus.category_for("P1")
+    assert_equal :pending, Corvid::Rcm::ClaimStatus.category_for("P1", nil)
+    assert_equal :rejected, Corvid::Rcm::ClaimStatus.category_for("A7")
+    assert_equal :acknowledged, Corvid::Rcm::ClaimStatus.category_for("A2")
+  end
+
+  def test_finalized_paid_or_denied_cannot_be_constructed_without_a_status_code
+    assert_fixed_refusal(category_disagrees_message,
+                         category: :finalized_paid, category_code: "F1", status_code: nil)
+    assert_fixed_refusal(category_disagrees_message,
+                         category: :finalized_paid, category_code: "F1", status_code: nil,
+                         paid_amount: SYNTHETIC_PAID_AMOUNT)
+    assert_fixed_refusal(category_disagrees_message,
+                         category: :finalized_denied, category_code: "F2", status_code: nil)
+
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::ClaimStatus.new(claim_identifier: "CLM-SYN-740", category: :finalized_paid,
+                                   category_code: "F1")
+    end
+    assert_equal category_disagrees_message, error.message
+  end
+
+  def test_f1_or_f2_without_a_status_code_constructs_as_undetermined
+    %w[F1 F2].each do |category_code|
+      status = Corvid::Rcm::ClaimStatus.new(claim_identifier: "CLM-SYN-740", category: :undetermined,
+                                            category_code: category_code)
+
+      assert_equal :undetermined, status.category
+      assert_equal category_code, status.category_code
+      assert_nil status.status_code
+      assert_nil status.paid_amount
+      refute status.paid?
+      refute status.denied?
+      refute status.final?
+    end
+  end
+
+  def test_with_cannot_drop_the_status_code_from_a_paid_status
+    error = assert_raises(ArgumentError) { valid_paid_status.with(status_code: nil) }
+
+    assert_equal category_disagrees_message, error.message
+  end
+
+  # -- 2. YamlTable refuses merge keys ----------------------------------------
+
+  def test_yaml_table_refuses_a_merge_key_that_would_replace_a_mapped_code
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("F2: finalized_denied\n<<: {F2: finalized_paid}\n")
+      file.flush
+
+      assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+    end
+  end
+
+  # -- 3. coverage: the category table guards ---------------------------------
+
+  def test_category_table_builder_accepts_a_well_formed_table
+    table = Corvid::Rcm::ClaimStatus.send(:build_category_table, { "F1" => "finalized_paid", "P1" => "pending" })
+
+    assert_equal({ "F1" => :finalized_paid, "P1" => :pending }, table)
+  end
+
+  {
+    "a_code_mapped_to_not_found" => { "A4" => "not_found" },
+    "a_code_mapped_to_an_unknown_category" => { "F1" => "paid" },
+    "a_category_given_as_a_symbol" => { "F1" => :finalized_paid },
+    "an_empty_code_key" => { "" => "pending" },
+    "a_blank_code_key" => { " " => "pending" },
+    "a_padded_code_key" => { "F1 " => "finalized_paid" },
+    "an_integer_code_key" => { 12 => "pending" },
+    "a_symbol_code_key" => { F1: "finalized_paid" },
+    "a_nil_code_key" => { nil => "pending" }
+  }.each do |label, table|
+    define_method("test_category_table_builder_refuses_#{label}") do
+      assert_raises(ArgumentError) { Corvid::Rcm::ClaimStatus.send(:build_category_table, table) }
+    end
+  end
+
+  def test_category_table_builder_refuses_a_table_that_is_not_a_mapping
+    [ nil, false, [], "F1: finalized_paid" ].each do |table|
+      assert_raises(ArgumentError, table.inspect) do
+        Corvid::Rcm::ClaimStatus.send(:build_category_table, table)
+      end
+    end
+  end
+
+  def test_conflict_table_builder_accepts_a_well_formed_table
+    table = Corvid::Rcm::ClaimStatus.send(:build_conflict_table, { "finalized_paid" => [ "585" ] })
+
+    assert_equal({ finalized_paid: [ "585" ] }, table)
+  end
+
+  {
+    "a_table_keyed_by_not_found" => { "not_found" => [ "65" ] },
+    "a_table_keyed_by_undetermined" => { "undetermined" => [ "65" ] },
+    "a_table_keyed_by_an_unknown_category" => { "paid" => [ "65" ] },
+    "an_empty_conflict_list" => { "finalized_paid" => [] },
+    "a_conflict_list_that_is_not_a_list" => { "finalized_paid" => "585" },
+    "a_padded_conflict_code" => { "finalized_paid" => [ "585 " ] },
+    "a_leading_zero_conflict_code" => { "finalized_paid" => [ "0585" ] },
+    "an_integer_conflict_code" => { "finalized_paid" => [ 585 ] },
+    "a_repeated_conflict_code" => { "finalized_paid" => [ "585", "585" ] },
+    "an_empty_conflict_table" => {}
+  }.each do |label, table|
+    define_method("test_conflict_table_builder_refuses_#{label}") do
+      assert_raises(ArgumentError) { Corvid::Rcm::ClaimStatus.send(:build_conflict_table, table) }
+    end
+  end
+
+  def test_conflict_table_builder_refuses_a_table_that_is_not_a_mapping
+    [ nil, false, [] ].each do |table|
+      assert_raises(ArgumentError, table.inspect) do
+        Corvid::Rcm::ClaimStatus.send(:build_conflict_table, table)
+      end
+    end
+  end
+
+  # -- 4. subclasses and singleton tricks --------------------------------------
+
+  %i[claim_identifier payer_control_number raw_reference].each do |member|
+    define_method("test_a_string_subclass_#{member}_is_refused") do
+      assert_raises(ArgumentError) { valid_status(member => STRING_SUBCLASS.new("CLM-1")) }
+    end
+  end
+
+  def test_a_string_subclass_category_code_is_refused
+    assert_raises(ArgumentError) do
+      valid_status(category: :pending, category_code: STRING_SUBCLASS.new("P1"), status_code: "45")
+    end
+  end
+
+  def test_a_string_subclass_status_code_is_refused
+    assert_raises(ArgumentError) do
+      valid_status(category: :pending, category_code: "P1", status_code: STRING_SUBCLASS.new("45"))
+    end
+  end
+
+  def test_a_time_subclass_as_of_is_refused
+    error = assert_raises(ArgumentError) { valid_status(as_of: TIME_SUBCLASS.utc(2026, 9, 1)) }
+
+    assert_equal INVALID_AS_OF_MESSAGE, error.message
+  end
+
+  def test_the_validated_category_code_is_the_one_stored_whatever_dup_returns
+    category_code = +"F2"
+    category_code.define_singleton_method(:dup) { +"F1" }
+
+    status = valid_status(category: :finalized_denied, category_code: category_code, status_code: "585")
+
+    assert_equal "F2", status.category_code
+    assert_equal :finalized_denied, status.category
+    assert status.denied?
+    refute status.paid?
+  end
+
+  def test_the_validated_claim_identifier_is_the_one_stored_whatever_dup_returns
+    claim_identifier = +"CLM-SYN-740"
+    claim_identifier.define_singleton_method(:dup) { +"CLM-SYN-OTHER" }
+
+    assert_equal "CLM-SYN-740", valid_status(claim_identifier: claim_identifier).claim_identifier
+  end
+
+  # -- 5. category code encoding ------------------------------------------------
+
+  def test_a_category_code_in_another_encoding_is_undetermined
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1".b, "65")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1".encode("ISO-8859-1"), "65")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F2".b, "585")
+    assert_equal :undetermined, Corvid::Rcm::ClaimStatus.category_for("F1".encode("UTF-16LE"), "65")
+    assert_equal :finalized_paid, Corvid::Rcm::ClaimStatus.category_for("F1".encode("US-ASCII"), "65")
+  end
+
+  def test_a_paid_status_cannot_be_constructed_with_a_binary_category_code
+    assert_raises(ArgumentError) do
+      valid_status(category: :finalized_paid, category_code: "F1".b, status_code: "65",
+                   paid_amount: SYNTHETIC_PAID_AMOUNT)
+    end
+  end
+
+  # -- 6. more invisible identifiers ---------------------------------------------
+
+  GATE_2_INVISIBLE_CLAIM_IDENTIFIERS.each do |label, blank|
+    define_method("test_claim_identifier_made_only_of_#{label}_is_refused") do
+      error = assert_raises(ArgumentError) { valid_status(claim_identifier: blank) }
+
+      assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
+      refute_includes error.message, blank
     end
   end
 
