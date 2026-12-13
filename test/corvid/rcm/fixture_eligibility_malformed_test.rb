@@ -196,6 +196,20 @@ class Corvid::Rcm::FixtureEligibilityMalformedTest < Minitest::Test
     assert_equal :undetermined, check(inactive_entry("plans" => [ OTHER_PAYER_LAPSED_PLAN ])).outcome
   end
 
+  # A plan with an unknown start has an unknown window, so it cannot show the
+  # date is not covered.
+  def test_inactive_whose_only_counting_plan_has_no_start_is_undetermined
+    {
+      "no coverage_start key" => { "payer_identifier" => "PAYER-SYN-COMM", "coverage_end" => "20251231" },
+      "blank coverage_start" => { "payer_identifier" => "PAYER-SYN-COMM", "coverage_start" => "",
+                                  "coverage_end" => "20251231" }
+    }.each do |label, plan|
+      response = check(inactive_entry("plans" => [ plan ]), service_date: Date.new(2026, 6, 15))
+
+      assert_equal :undetermined, response.outcome, "#{label}: an unknown window is not a no"
+    end
+  end
+
   # -- a table that is not a table -------------------------------------------
 
   def test_the_injected_document_replaces_the_shipped_table
