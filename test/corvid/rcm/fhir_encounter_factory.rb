@@ -141,6 +141,19 @@ PHONE = "PHONE"
     resource
   end
 
+  # A Procedure.code that states its code as a bare {system, code} on the
+  # concept itself, optionally beside `coding` entries.
+  def bare_procedure_code(code, system: CPT, codings: nil)
+    concept = { "system" => system, "code" => code }
+    concept["coding"] = codings unless codings.nil?
+    concept
+  end
+
+  # One Procedure.reasonCode entry: a diagnosis stated as a code, not a reference.
+  def reason_code(icd10)
+    { "coding" => [ { "system" => ICD10, "code" => icd10 } ] }
+  end
+
   def performer_actor(npi)
     actor = {
       "reference" => "Practitioner/pr-synth-1",
