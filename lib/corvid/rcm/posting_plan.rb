@@ -17,7 +17,8 @@ module Corvid
     # A claim the plan refused to post. `difference` is the exact amount the
     # remittance fails to explain, or nil when no meaningful number exists
     # (claim or amounts not determinable, claim not unique, status not
-    # postable, reversal sign ambiguous, negative amount outside a reversal).
+    # postable, reversal sign ambiguous, negative amount outside a reversal,
+    # related claim refused).
     UnbalancedClaim = Data.define(:claim_identifier, :payer_control_number, :reason, :difference)
 
     # Turns a Remittance into posting entries. Every amount on a balanced claim
@@ -25,6 +26,8 @@ module Corvid
     # entries at all and is reported in `unbalanced` instead. Nothing is
     # guessed: an amount that is not a finite BigDecimal is never coerced, and
     # a group code that is not an exact match is posted as :unclassified.
+    # Entries and refusals hold frozen copies of the caller's strings, so a
+    # later change to those strings does not change the plan.
     #
     # Reversals: a claim whose CLP02 status is exactly "22" arrives with its
     # amounts already negated by the payer (X12 005010X221A1). Those amounts
@@ -49,6 +52,19 @@ module Corvid
     #   :claim_does_not_balance            - billed - paid - all CAS != 0
     #   :service_line_does_not_balance     - a line's billed - paid - CAS != 0
     #   :service_lines_do_not_sum_to_claim - lines' billed != claim billed
+    #
+    # Hold rule, applied after every claim's own checks:
+    #   :related_claim_refused             - a claim that passed all of the
+    #     checks above shares its claim identifier with a claim refused for its
+    #     own reason (nil diff). Two CLP loops with one CLP01 belong together (a
+    #     reversal and its correction), so half of the pair is never posted.
+    #     Only a refused claim whose identifier is a present, validly encoded
+    #     String holds others, and only by exact String equality; a claim
+    #     refused for its own reason keeps that reason and difference.
+    #   `unbalanced` stays in claim order, one row per refused claim.
+    #
+    # A String whose bytes are not valid in its encoding is unreadable: the
+    # claim is :claim_not_determinable, and nothing raises.
     #
     # A remittance that is nil, has no `claims` Array, or holds anything but
     # RemittanceClaim values raises ArgumentError rather than yielding an
@@ -106,10 +122,14 @@ module Corvid
         # Counted once, over determinable claims only: an unreadable copy is
         # refused for what is wrong with it and makes no key ambiguous.
         key_counts = claims.select { |clm| claim_determinable?(clm) }.map { |clm| claim_key(clm) }.tally
+        own_refusals = claims.map { |clm| refusal_for(clm, key_counts) }
+        held = held_identifiers(claims, own_refusals)
         entries = []
         unbalanced = []
-        claims.each do |clm|
-          refusal = refusal_for(clm, key_counts)
+        claims.zip(own_refusals) do |clm, refusal|
+          # A claim with no refusal of its own is determinable, so its
+          # identifier is a present String.
+          refusal ||= refuse(clm, :related_claim_refused) if held.key?(clm.claim_identifier)
           if refusal
             unbalanced << refusal
           else
@@ -126,6 +146,21 @@ module Corvid
 
       private
 
+      # Identifiers of claims refused for their own reason, as Hash keys for
+      # exact String lookup. An identifier that is not a present, validly
+      # encoded String relates no claims.
+      def held_identifiers(claims, own_refusals)
+        claims.zip(own_refusals).each_with_object({}) do |(clm, refusal), held|
+          held[clm.claim_identifier] = true if refusal && present_string?(clm.claim_identifier)
+        end
+      end
+
+      # A frozen copy of a caller's String, so later mutation of the original
+      # cannot change the plan; any other value is kept as it is.
+      def frozen_copy(value)
+        value.is_a?(String) ? value.dup.freeze : value
+      end
+
       def reversal?(clm)
         clm.status_code == REVERSAL_STATUS
       end
@@ -141,8 +176,13 @@ module Corvid
           all_adjustments(clm).map(&:amount)
       end
 
+      # valid_encoding? comes first: match? raises on invalid bytes.
+      def readable_string?(value)
+        value.instance_of?(String) && value.valid_encoding?
+      end
+
       def present_string?(value)
-        value.instance_of?(String) && value.match?(/\S/)
+        readable_string?(value) && value.match?(/\S/)
       end
 
       def array_of?(value, klass)
@@ -160,7 +200,7 @@ module Corvid
       def claim_determinable?(clm)
         present_string?(clm.claim_identifier) &&
           present_string?(clm.payer_control_number) &&
-          clm.status_code.instance_of?(String) && clm.status_code.match?(STATUS_FORMAT) &&
+          readable_string?(clm.status_code) && clm.status_code.match?(STATUS_FORMAT) &&
           array_of?(clm.services, RemittanceService) &&
           adjustments_readable?(clm.adjustments) &&
           clm.services.all? { |svc| adjustments_readable?(svc.adjustments) }
@@ -215,18 +255,21 @@ module Corvid
 
       def refuse(clm, reason, difference = nil)
         UnbalancedClaim.new(
-          claim_identifier: clm.claim_identifier, payer_control_number: clm.payer_control_number,
+          claim_identifier: frozen_copy(clm.claim_identifier),
+          payer_control_number: frozen_copy(clm.payer_control_number),
           reason: reason, difference: difference
         )
       end
 
       def entries_for(clm)
         reversal = reversal?(clm)
+        identifier = frozen_copy(clm.claim_identifier)
+        control = frozen_copy(clm.payer_control_number)
         build = lambda do |kind, amount, adj = nil, line = nil|
           PostingEntry.new(
-            claim_identifier: clm.claim_identifier, payer_control_number: clm.payer_control_number,
+            claim_identifier: identifier, payer_control_number: control,
             kind: reversal ? :reversal : kind, amount: amount,
-            group_code: adj&.group_code, reason_code: adj&.reason_code, service_line: line
+            group_code: frozen_copy(adj&.group_code), reason_code: frozen_copy(adj&.reason_code), service_line: line
           )
         end
         adjustment_entry = lambda do |adj, line = nil|
@@ -236,7 +279,7 @@ module Corvid
         list = [ build.call(:payer_payment, clm.paid_amount) ]
         clm.adjustments.each { |adj| list << adjustment_entry.call(adj) }
         clm.services.each do |svc|
-          line = ServiceLine.new(procedure_code: svc.procedure_code, serviced_date: svc.serviced_date)
+          line = ServiceLine.new(procedure_code: frozen_copy(svc.procedure_code), serviced_date: svc.serviced_date)
           svc.adjustments.each { |adj| list << adjustment_entry.call(adj, line) }
         end
         list
