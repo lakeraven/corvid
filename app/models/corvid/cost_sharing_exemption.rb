@@ -7,9 +7,20 @@ module Corvid
   # through effective_through, both inclusive. Only an explicit nil
   # effective_through is open-ended: a value assigned to either date that
   # does not cast to a Date (an unparseable or blank string, an Integer, a
-  # Symbol) is refused at create, including under save(validate: false),
-  # and is never stored as open-ended. This records a staff finding from evidence; it does not
-  # decide who qualifies, and it is distinct from PRC eligibility.
+  # Symbol, an all-blank multiparameter date) is refused and is never
+  # stored as open-ended. This records a staff finding from evidence; it
+  # does not decide who qualifies, and it is distinct from PRC eligibility.
+  #
+  # The open end is stored. effective_through_open_ended is true exactly
+  # when effective_through is null, and the database refuses a null end
+  # without that marker (corvid_cost_sharing_exemptions_open_ended_check)
+  # on every write path, including save(validate: false), dup, Marshal and
+  # class-level bulk SQL. Only the effective_through writer raises the
+  # marker, and only for an explicit nil; any other value lowers it. The
+  # marker cannot be raised by assignment: assigning it true is ignored,
+  # assigning it false lowers it and keeps it lowered on this object, so
+  # no order of assignment can mark a bad date open-ended. A new row with
+  # no effective_through assigned is open-ended, as an explicit nil is.
   #
   # "unknown" is never stored. It is the absence of a row effective on the
   # day asked about, and it is never read as not_exempt. See status_on.
@@ -22,7 +33,8 @@ module Corvid
   # delete_all, class-level delete(id), update_counters) does not
   # instantiate records, so it bypasses these instance guards and the
   # tenant check below, as for the repo's other append-only models; the
-  # database constraints still apply to what it writes.
+  # database constraints still apply to what it writes, so it cannot store
+  # a null effective_through without the open-ended marker.
   #
   # Supersession. Among the rows effective on a day, the one entered last
   # (highest id) wins: a correction is a new row, and it wins over the rows
@@ -72,6 +84,16 @@ module Corvid
     # corvid_cost_sharing_exemptions_effective_through_finite_check).
     EFFECTIVE_DATES = %i[effective_on effective_through].freeze
     EFFECTIVE_DATE_RANGE = (::Date.new(2000, 1, 1)..::Date.new(9999, 12, 31)).freeze
+    EFFECTIVE_DATE_MESSAGE = "must be a valid date (YYYY-MM-DD), or nil for open-ended effective_through"
+
+    # Stored explicit-open-end marker; see the class comment. The model
+    # default is true so a new row with no effective_through assigned is
+    # open-ended, as before; the column default (false) applies to SQL
+    # that does not name it, which the database then refuses with a null
+    # end. Any assignment of effective_through recomputes it.
+    OPEN_ENDED_MARKER = "effective_through_open_ended"
+    MULTIPARAMETER_THROUGH_PREFIX = "effective_through("
+    attribute :effective_through_open_ended, :boolean, default: true
 
     # The days status_on and PointOfCareBadge accept as on:.
     LOOKUP_DATE_RANGE = (::Date.new(1, 1, 1)..::Date.new(9999, 12, 31)).freeze
@@ -105,6 +127,7 @@ module Corvid
     validate :effective_dates_are_dates, if: :new_record?
     validate :effective_dates_within_range
     validate :effective_through_not_before_effective_on
+    validate :open_ended_marker_matches_effective_through
     validate :tenant_matches_context, if: :new_record?
     validate :id_not_assigned_by_caller, if: :new_record?
 
@@ -153,9 +176,16 @@ module Corvid
     # PointOfCareBadge, whose lookups also start from unscoped.
     def self.lookup_tenant_identifier!
       tenant = Corvid::TenantContext.current_tenant_identifier
-      return tenant if tenant.instance_of?(::String) && !tenant.strip.empty?
+      return tenant if non_blank_string?(tenant)
 
       raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{name}"
+    end
+
+    # Exactly a String with something other than whitespace in it. The one
+    # test for a tenant identifier and a tenant context, at lookup and at
+    # write. blank? (not strip.empty?) so Unicode whitespace is blank too.
+    def self.non_blank_string?(value)
+      value.instance_of?(::String) && !value.blank?
     end
 
     # A plain calendar day: exactly a Date (not a DateTime or Time), on the
@@ -189,7 +219,67 @@ module Corvid
       super
     end
 
+    # Only an explicit nil marks the period open-ended; any other value,
+    # including one that fails to cast, lowers the marker.
+    def effective_through=(value)
+      super
+      write_open_ended_marker(value.nil?)
+    end
+
+    # The marker is never assignable to true; see lower_open_ended_marker.
+    def effective_through_open_ended=(value)
+      lower_open_ended_marker(value)
+    end
+
+    # write_attribute, [] = and _write_attribute route the marker and
+    # effective_through through the same rules as their setters.
+    def write_attribute(attr_name, value)
+      route_marker_write(attr_name, value) { super }
+    end
+
+    def _write_attribute(attr_name, value)
+      route_marker_write(attr_name, value) { super }
+    end
+
     private
+
+    def route_marker_write(attr_name, value)
+      case attr_name.to_s
+      when OPEN_ENDED_MARKER
+        lower_open_ended_marker(value)
+      when "effective_through"
+        yield.tap { write_open_ended_marker(value.nil?) }
+      else
+        yield
+      end
+    end
+
+    # Assigning the marker can only lower it. A falsy cast ("0", false)
+    # lowers it and keeps it lowered on this object, so a later nil through
+    # the effective_through writer does not raise it again. Assigning true
+    # is ignored: only an explicit nil effective_through raises it.
+    def lower_open_ended_marker(value)
+      return if ::ActiveModel::Type::Boolean.new.cast(value) == true
+
+      @open_ended_marker_lowered = true
+      write_open_ended_marker(false)
+    end
+
+    def write_open_ended_marker(open_ended)
+      @attributes.write_from_user(OPEN_ENDED_MARKER, open_ended && !@open_ended_marker_lowered)
+    end
+
+    # An all-blank multiparameter date (every part blank) is assigned to
+    # effective_through as nil. That is not an explicit nil, so the marker
+    # is lowered and the row is refused rather than stored open-ended.
+    def assign_multiparameter_attributes(pairs)
+      super
+    ensure
+      if pairs.keys.any? { |key| key.to_s.start_with?(MULTIPARAMETER_THROUGH_PREFIX) }
+        @open_ended_marker_lowered = true
+        write_open_ended_marker(false)
+      end
+    end
 
     def refuse_if_persisted!
       raise ::ActiveRecord::ReadOnlyRecord, "#{self.class.name} is append-only" if persisted?
@@ -225,7 +315,7 @@ module Corvid
     # Symbol is left uncast) is an error, never an open-ended period.
     def effective_dates_are_dates
       uncast_effective_dates.each do |field|
-        errors.add(field, "must be a valid date (YYYY-MM-DD), or nil for open-ended effective_through")
+        errors.add(field, EFFECTIVE_DATE_MESSAGE)
       end
     end
 
@@ -248,6 +338,16 @@ module Corvid
 
         errors.add(field, "must be within 2000-01-01..9999-12-31")
       end
+    end
+
+    # Mirrors corvid_cost_sharing_exemptions_open_ended_check, so a normal
+    # save gets a validation error; the database is the backstop for
+    # save(validate: false) and bulk SQL.
+    def open_ended_marker_matches_effective_through
+      return if effective_through.nil? == (effective_through_open_ended == true)
+      return if errors.added?(:effective_through, EFFECTIVE_DATE_MESSAGE)
+
+      errors.add(:effective_through, EFFECTIVE_DATE_MESSAGE)
     end
 
     def effective_through_not_before_effective_on
@@ -276,11 +376,12 @@ module Corvid
       throw(:abort) unless id.nil?
     end
 
-    # A blank tenant or a blank context is no match.
+    # A blank tenant or a blank context is no match. Same non-blank test as
+    # lookup_tenant_identifier!.
     def tenant_belongs_to_context?
       context = Corvid::TenantContext.current_tenant_identifier
-      tenant_identifier.instance_of?(::String) && !tenant_identifier.blank? &&
-        context.instance_of?(::String) && !context.blank? &&
+      self.class.non_blank_string?(tenant_identifier) &&
+        self.class.non_blank_string?(context) &&
         tenant_identifier == context
     end
   end

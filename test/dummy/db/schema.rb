@@ -275,12 +275,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000003) do
     t.string "status", null: false
     t.date "effective_on", null: false
     t.date "effective_through"
+    t.boolean "effective_through_open_ended", default: false, null: false
     t.string "evidence_reference", null: false
     t.string "recorded_by_identifier", null: false
     t.datetime "recorded_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "person_identifier", "effective_on"], name: "idx_corvid_cost_sharing_exemptions_tenant_person_effective"
+    t.check_constraint "(effective_through IS NULL) = effective_through_open_ended", name: "corvid_cost_sharing_exemptions_open_ended_check"
     t.check_constraint "btrim(person_identifier::text) <> ''::text", name: "corvid_cost_sharing_exemptions_person_identifier_check"
     t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_cost_sharing_exemptions_recorded_by_identifier_check"
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_cost_sharing_exemptions_tenant_identifier_check"

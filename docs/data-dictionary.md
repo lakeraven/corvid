@@ -295,7 +295,8 @@ Append-only AI/AN cost-sharing exemption finding per person for an effective per
 | id | bigint | no |  | identifier | Primary key. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | effective_on | date | no |  | value | First day the finding is effective, inclusive. Between 2000-01-01 and 9999-12-31. |
-| effective_through | date | yes |  | value | Last day the finding is effective, inclusive, at most 9999-12-31. Null means open-ended. |
+| effective_through | date | yes |  | value | Last day the finding is effective, inclusive, at most 9999-12-31. Null means open-ended only with effective_through_open_ended true; the database refuses a null end without it. |
+| effective_through_open_ended | boolean | no |  | value | True exactly when effective_through is null, an explicit open end. Set from an explicit nil effective_through only, never from a value that failed to parse; a check constraint keeps the two in step. |
 | evidence_reference | character varying | no |  | value | Opaque reference to the evidence the finding was recorded from. |
 | facility_identifier | character varying | yes |  | identifier | Facility the finding was recorded at. Null when not recorded against a facility. |
 | person_identifier | character varying | no |  | identifier | Opaque identifier of the person the finding is about. |

@@ -4,7 +4,9 @@
 # person. A row says that staff, from the evidence it references, recorded
 # the person as exempt or not_exempt for an effective period (effective_on
 # through effective_through, both inclusive; a null effective_through is
-# open-ended). It records a staff finding from evidence; it does not decide
+# open-ended only when effective_through_open_ended is true, and the
+# database refuses a null end without that marker on every write path,
+# bulk SQL included). It records a staff finding from evidence; it does not decide
 # who qualifies.
 #
 # "unknown" is never stored. It is the absence of a row effective on the day
@@ -22,6 +24,10 @@ class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
       t.string :status, null: false
       t.date :effective_on, null: false
       t.date :effective_through
+      # True exactly when effective_through is null: an explicit open end.
+      # The model sets it from an explicit nil only, never from a value that
+      # failed to parse.
+      t.boolean :effective_through_open_ended, null: false, default: false
       t.string :evidence_reference, null: false
       t.string :recorded_by_identifier, null: false
       t.datetime :recorded_at, null: false
@@ -39,6 +45,10 @@ class CreateCorvidCostSharingExemptions < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_cost_sharing_exemptions,
       "effective_through IS NULL OR effective_through >= effective_on",
       name: "corvid_cost_sharing_exemptions_effective_period_check"
+    # A null end is open-ended only when marked so; a marked end is null.
+    add_check_constraint :corvid_cost_sharing_exemptions,
+      "(effective_through IS NULL) = effective_through_open_ended",
+      name: "corvid_cost_sharing_exemptions_open_ended_check"
     add_check_constraint :corvid_cost_sharing_exemptions,
       "evidence_reference ~ '[A-Za-z0-9]'",
       name: "corvid_cost_sharing_exemptions_evidence_reference_check"
