@@ -119,8 +119,11 @@ module Corvid
     # encounter list is not a fallback.
     # The same positive rank on two diagnoses, or two or more diagnoses with
     # no rank (even beside ranked ones), is :diagnosis_rank_ambiguous and
-    # not a fallback; one unranked diagnosis is ranked last, and alone it is
-    # the principal. An encounter list that is not an array, or has an
+    # not a fallback; one unranked diagnosis is ranked last. A readable
+    # list with no invalid or ambiguous rank but no entry of rank 1 states
+    # no principal: :diagnosis_principal_missing (the Encounter reference),
+    # and not a fallback. Another rank is never promoted. An encounter
+    # list that is not an array, or has an
     # element that is not a Hash or whose condition is not a readable
     # Condition/<id>, is :encounter_diagnosis_unreadable (the Encounter
     # reference) and not a fallback either. When the list is not a
@@ -134,7 +137,7 @@ module Corvid
     # or free text included), is :diagnosis_unresolved on the Procedure,
     # and so is a reasonCode stated with no reasonReference: a code is not
     # a Condition this builder can resolve. With no reason at all the line points at the
-    # principal (lowest rank) only, and only when every encounter diagnosis
+    # principal (rank 1) only, and only when every encounter diagnosis
     # resolves to a billable code. That principal is the only fallback
     # diagnosis added to the claim. A later diagnosis is never promoted. One
     # ICD-10-CM code is one diagnosis, and a line cannot point at more than
@@ -176,7 +179,13 @@ module Corvid
     # is unresolved. Two distinct Practitioner NPIs on one procedure, on one
     # actor or across actors, are ambiguous. Coverage is the
     # reference Coverage/<id> and the FHIR status, never the member
-    # identifier. payor[0] supplies the payer identifier only when its
+    # identifier. It is used only when its status is "active". No status is
+    # :coverage_status_missing; cancelled, draft, or entered-in-error is
+    # :coverage_not_active; any other String is :coverage_status_invalid.
+    # Then the charge set has no coverage, that is the only coverage
+    # problem, and lines build as with no coverage. More than one payor is
+    # :coverage_payer_ambiguous: no payer identifier, nothing copied, and
+    # the first never wins. A single payor supplies the payer identifier only when its
     # reference is the relative Organization/<id>, or when it has no
     # reference and its type is "Organization". A Patient, RelatedPerson,
     # unreadable, or untyped payor
@@ -258,6 +267,10 @@ module Corvid
       VIRTUAL_CLASS = "VR"
       FINISHED_STATUS = "finished"
       COMPLETED_STATUS = "completed"
+      # FHIR R4 fm-status. Only active coverage is used; the other codes
+      # state it is not, and any other text is not a status.
+      ACTIVE_COVERAGE_STATUS = "active"
+      INACTIVE_COVERAGE_STATUSES = %w[cancelled draft entered-in-error].freeze
       # No status, active, or completed makes a location eligible to state
       # where the patient was, at home or elsewhere. planned and reserved are
       # ignored. Any other value is not an EncounterLocationStatus code and
@@ -847,7 +860,7 @@ module Corvid
         @conditions = conditions.is_a?(Array) ? conditions : []
         @price_list = price_list
         @problems = []
-        @coverage_payer_problem = nil
+        @coverage_problem = nil
         @audio_only_modifier_invalid = false
         @coverage = @malformed_input ? nil : read_coverage(coverage)
       end
@@ -931,18 +944,26 @@ module Corvid
       end
 
       # Problems that stop the encounter's diagnosis list from ordering the
-      # claim or being the fallback: invalid or ambiguous ranks, and an
-      # element the builder cannot read.
+      # claim or being the fallback: invalid or ambiguous ranks, an element
+      # the builder cannot read, and, only when none of those, a non-empty
+      # list with no rank 1.
       def encounter_list_problems
         problems = invalid_rank_problems
         unless readable_encounter_diagnoses?
           problems << problem(:encounter_diagnosis_unreadable, @encounter.reference("Encounter"))
         end
+        problems << problem(:diagnosis_principal_missing, @encounter.reference("Encounter")) if principal_missing?(problems)
         problems
       end
 
+      # A list that is otherwise usable but states no rank 1 has no principal.
+      def principal_missing?(problems)
+        entries = diagnosis_entries
+        problems.empty? && !entries.empty? && entries.none? { |entry, _index| entry["rank"] == 1 }
+      end
+
       # The encounter's diagnosis list orders the claim and is the fallback
-      # only when every element is readable and its ranks state one
+      # only when every element is readable and one entry has rank 1, the
       # principal. Otherwise it is neither: the fallback is blocked and the
       # claim follows first-use order across billed lines.
       def use_encounter_list(list_problems)
@@ -1498,10 +1519,19 @@ module Corvid
         positive_rank?(rank) ? [ 0, rank, index ] : [ 1, 0, index ]
       end
 
+      # Malformed shapes are caught earlier. A coverage that is not active,
+      # or whose status is absent or not an fm-status code, is not used: its
+      # status problem is the only coverage problem and nothing else is read.
       def read_coverage(raw)
         return nil unless raw.is_a?(Hash)
 
         fhir = FhirHash.new(raw)
+        status_problem = coverage_status_problem(raw["status"])
+        if status_problem
+          @coverage_problem = problem(status_problem, fhir.reference("Coverage"))
+          return nil
+        end
+
         Coverage.new(
           payer_identifier: payer_identifier_for(fhir),
           identifier: fhir.reference("Coverage"),
@@ -1511,7 +1541,16 @@ module Corvid
         )
       end
 
-      # payor[0] only. A relative Organization/<id> reference, or no
+      def coverage_status_problem(status)
+        return :coverage_status_missing if status.nil?
+        return nil if status == ACTIVE_COVERAGE_STATUS
+        return :coverage_not_active if INACTIVE_COVERAGE_STATUSES.include?(status)
+
+        :coverage_status_invalid
+      end
+
+      # More than one payor is :coverage_payer_ambiguous and nothing is
+      # copied. A single relative Organization/<id> reference, or no
       # reference with type Organization, may supply the identifier. Any
       # other payor, an unreadable one, or a payor element that is not an
       # array of Hashes, is :coverage_payer_not_organization and its
@@ -1519,18 +1558,24 @@ module Corvid
       # without exactly one identifier value in PAYER_IDENTIFIER_FORMAT is
       # :coverage_payer_missing, and nothing is copied.
       def payer_identifier_for(fhir)
+        stated = fhir.dig("payor")
+        if stated.is_a?(Array) && stated.length > 1
+          @coverage_problem = problem(:coverage_payer_ambiguous, fhir.reference("Coverage"))
+          return nil
+        end
+
         payors = fhir.list("payor")
         payor = payors == MALFORMED ? MALFORMED : payors.first
         return nil if payor.nil?
         return organization_payer_identifier(payor, fhir) if organization_payor?(payor)
 
-        @coverage_payer_problem = problem(:coverage_payer_not_organization, fhir.reference("Coverage"))
+        @coverage_problem = problem(:coverage_payer_not_organization, fhir.reference("Coverage"))
         nil
       end
 
       def organization_payer_identifier(payor, fhir)
         value = FhirHash.payer_identifier_value(payor["identifier"])
-        @coverage_payer_problem = problem(:coverage_payer_missing, fhir.reference("Coverage")) if value.nil?
+        @coverage_problem = problem(:coverage_payer_missing, fhir.reference("Coverage")) if value.nil?
         value
       end
 
@@ -1562,15 +1607,15 @@ module Corvid
           lines: lines,
           diagnoses: diagnoses,
           coverage: @coverage,
-          problems: problems + coverage_payer_problems,
+          problems: problems + coverage_problems,
           rendering_provider_npi: rendering_provider_npi
         )
       end
 
-      def coverage_payer_problems
-        return [] if @coverage_payer_problem.nil?
+      def coverage_problems
+        return [] if @coverage_problem.nil?
 
-        [ @coverage_payer_problem ]
+        [ @coverage_problem ]
       end
 
       def problem(code, reference = nil)
