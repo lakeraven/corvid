@@ -517,6 +517,68 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     YAML
   end
 
+  # -- a root key spelled through a tag (#738 round 4) -------------------------
+  #
+  # A tagged root key can load as `rejections` while the node walk, which
+  # compares scalar text, sees no `rejections` key and lists no claim: every
+  # canned rejection under it would validate clean. Absence in the node walk
+  # is not a determination when the loaded table disagrees. Any explicit tag
+  # on a root key refuses construction, and so does a loaded `rejections` key
+  # that the node walk cannot find as a plain key.
+
+  def test_a_binary_tagged_root_rejections_key_refuses_construction
+    encoded = [ "rejections" ].pack("m0")
+
+    assert_equal "cmVqZWN0aW9ucw==", encoded
+    assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
+      default_transaction_set: "277CA"
+      !!binary #{encoded}:
+        #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(4)}
+    YAML
+  end
+
+  def test_a_binary_tagged_root_rejections_key_as_the_only_root_key_refuses_construction
+    encoded = [ "rejections" ].pack("m0")
+
+    assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
+      !!binary #{encoded}:
+        #{AMBIGUOUS_KEY_A}: {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
+    YAML
+  end
+
+  def test_a_str_tagged_root_rejections_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      !!str rejections:
+        #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(4)}
+    YAML
+  end
+
+  def test_a_tagged_root_key_other_than_rejections_refuses_construction
+    tagged = "default_transaction_set"
+
+    assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ tagged ])
+      !!str #{tagged}: "277CA"
+      rejections:
+        #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(4)}
+    YAML
+  end
+
+  # The premise of the round: the loaded table does have a `rejections` key
+  # holding the claim, so "the node walk found none" cannot mean "none listed".
+  def test_a_binary_tagged_root_key_safe_loads_as_a_rejections_key
+    loaded = YAML.safe_load(<<~YAML)
+      !!binary #{[ 'rejections' ].pack('m0')}:
+        #{AMBIGUOUS_KEY_A}: {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
+    YAML
+
+    assert loaded.key?("rejections")
+    assert loaded.fetch("rejections").key?(AMBIGUOUS_KEY_A)
+  end
+
   # A table with no `rejections` key lists no claim. That is a determination,
   # not a broken table: the front-door rule still applies.
   def test_a_table_with_no_rejections_key_constructs_and_lists_no_claim
