@@ -2348,6 +2348,93 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     end
   end
 
+  # == gate round 3 (#740) ===================================================
+
+  # -- 1. explicit YAML tags in a canned-status table ---------------------------
+
+  def test_fixture_loader_refuses_a_binary_tagged_key_that_repeats_a_claim_identifier
+    with_claim_status_tempfile(<<~YAML) do |path|
+      CLM-A:
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_amount: null
+        paid_date: null
+      !binary "Q0xNLUE=":
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "65"
+        paid_amount: "999.00"
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "CLM-A")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_tagged_field_key_inside_a_row
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-TAGGED-FIELD:
+        !!str category: pending
+        category_code: "P1"
+        status_code: "45"
+        paid_amount: null
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-TAGGED-FIELD")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_tagged_field_value_inside_a_row
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-TAGGED-VALUE:
+        category: pending
+        category_code: !!str P1
+        status_code: "45"
+        paid_amount: null
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-TAGGED-VALUE")
+    end
+  end
+
+  # -- 2. submit_claim keeps main's clock rule -----------------------------------
+
+  def test_submit_claim_accepts_a_time_subclass_clock_while_check_claim_status_refuses_it
+    time_subclass = Class.new(Time)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { time_subclass.now })
+
+    acknowledgment = client.submit_claim(Factory.claim)
+
+    assert_kind_of Corvid::Rcm::Acknowledgment, acknowledgment
+    assert_equal 1, client.submitted.size
+    assert_equal 1, client.fetch_acknowledgments.size
+
+    error = assert_raises(ArgumentError) { client.check_claim_status("CLM-ST-PAID") }
+    assert_equal "clock must return a Time", error.message
+  end
+
+  # -- 3. the clock must be callable ----------------------------------------------
+
+  { "nil" => nil, "a_string" => "2026-09-01", "a_time" => Time.utc(2026, 9, 1), "an_object" => Object.new }
+    .each do |label, bad_clock|
+    define_method("test_a_clock_that_is_#{label}_is_refused_when_the_client_is_built") do
+      assert_raises(ArgumentError) { Corvid::Rcm::FixtureClearinghouseClient.new(clock: bad_clock) }
+    end
+  end
+
+  # -- 4. paid_date is a frozen copy per answer -------------------------------------
+
+  def test_two_paid_answers_do_not_share_one_date_object
+    first = @client.check_claim_status("CLM-ST-PAID")
+    second = @client.check_claim_status("CLM-ST-PAID")
+
+    assert_equal Date.new(2026, 8, 15), first.paid_date
+    assert_equal first.paid_date, second.paid_date
+    assert first.paid_date.frozen?
+    assert second.paid_date.frozen?
+    refute_same first.paid_date, second.paid_date
+  end
+
   private
 
   def assert_fixture_load_raises(path, claim_identifier)
