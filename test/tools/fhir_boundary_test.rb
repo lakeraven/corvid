@@ -2403,4 +2403,70 @@ class FhirBoundaryTest < Minitest::Test
     RUBY
     assert_findings check, { "vendor_port" => %i[state] }, file: UNSUPPORTED
   end
+
+  # --- review (#1070): statement boundaries and DELETE -----------------------------------------
+
+  DOT_SEGMENT_RETURN = "return true if forbidden_next_path?(raw) || forbidden_next_path?(decoded)"
+
+  # A meaningful newline is a statement boundary: splitting after `return` makes the def return nil
+  # unconditionally, so the fingerprint must change although only a line break was added.
+  def test_r6_newline_after_return_in_dot_segment_path_is_plumbing
+    substitute(ADAPTER, DOT_SEGMENT_RETURN,
+               "return\n        true if forbidden_next_path?(raw) || forbidden_next_path?(decoded)")
+    assert_findings check, { "dot_segment_path?" => %i[plumbing] }
+  end
+
+  def test_r6_fingerprint_changes_when_a_statement_is_split
+    before = FhirBoundary.fingerprints(root: @root)
+    substitute(ADAPTER, DOT_SEGMENT_RETURN,
+               "return\n        true if forbidden_next_path?(raw) || forbidden_next_path?(decoded)")
+    after = FhirBoundary.fingerprints(root: @root)
+    assert_equal [ "dot_segment_path?" ], (before.keys | after.keys).reject { |name| before[name] == after[name] }
+  end
+
+  # A line break inside an expression (an ignored newline) is still formatting only.
+  def test_r6_line_break_inside_an_expression_is_not_a_finding
+    substitute(ADAPTER, DOT_SEGMENT_RETURN,
+               "return true if forbidden_next_path?(raw) ||\n          forbidden_next_path?(decoded)")
+    assert_clean check
+  end
+
+  def test_r6_blank_lines_between_statements_are_not_a_finding
+    substitute(ADAPTER, DOT_SEGMENT_RETURN, "\n\n        #{DOT_SEGMENT_RETURN}\n\n")
+    assert_clean check
+  end
+
+  DELETE_CALLS = {
+    "delete_on_a_client" => "client.delete(\"/api/vendor/flowsheets\")",
+    "request_delete_on_a_client" => "client.request_delete(\"/api/vendor/flowsheets\")",
+    "receiverless_delete" => "delete(\"/api/vendor/flowsheets\")",
+    "block_pass_delete" => "[ client ].map(&:delete)",
+    "block_pass_request_delete" => "[ client ].map(&:request_delete)",
+    "delete_as_a_write_target" => "client.delete ||= 1",
+    "string_delete_outside_the_pinned_call" => "client.to_s.delete(\"/\")"
+  }.freeze
+
+  DELETE_CALLS.each do |name, call|
+    define_method("test_r6_#{name}_is_transport") do
+      inject("def vendor_delete(client)\n  #{call}\nend\n")
+      assert_findings check, { "vendor_delete" => %i[transport] }
+    end
+  end
+
+  def test_r6_http_verbs_include_delete_and_request_delete
+    assert_includes FhirBoundary::HTTP_VERBS, :delete
+    assert_includes FhirBoundary::HTTP_VERBS, :request_delete
+  end
+
+  # The one String#delete the real tree makes stays clean in require_path_qualified_base_url!, but
+  # the same shape in another adapter def is a request.
+  def test_r6_pinned_string_delete_shape_elsewhere_is_transport
+    inject("def vendor_delete(uri)\n  uri.path.to_s.delete(\"/\").empty?\nend\n")
+    assert_findings check, { "vendor_delete" => %i[transport] }
+  end
+
+  def test_r6_net_http_delete_in_execute_http_is_transport
+    substitute(ADAPTER, "Net::HTTP::Put", "Net::HTTP::Delete")
+    assert_finding_kind check, :transport
+  end
 end
