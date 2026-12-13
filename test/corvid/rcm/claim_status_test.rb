@@ -1142,7 +1142,130 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
     end
   end
 
+  # == gate round 3 (#740) ===================================================
+
+  # -- 1. explicit YAML tags are refused anywhere -----------------------------
+
+  {
+    "a_binary_tagged_key_repeating_a_code" => "F1: finalized_paid\n!binary \"RjE=\": finalized_denied\n",
+    "a_shorthand_binary_tagged_key_repeating_a_code" => "F4: undetermined\n!!binary RjQ=: finalized_paid\n",
+    "a_str_tagged_key" => "!!str F1: finalized_paid\n",
+    "a_str_tagged_value" => "F1: !!str finalized_paid\n",
+    "a_tagged_root_mapping" => "--- !!map\nF1: finalized_paid\n",
+    "a_tagged_nested_mapping" => "finalized_paid: !!map {a: b}\n",
+    "a_tagged_sequence" => "finalized_paid: !!seq [\"585\"]\n",
+    "a_tagged_sequence_item" => "finalized_paid: [!!str \"585\"]\n",
+    "a_local_tag" => "F1: !paid finalized_paid\n"
+  }.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}") do
+      Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+        file.write(text)
+        file.flush
+
+        error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+        refute_includes error.message, "finalized"
+      end
+    end
+  end
+
+  def test_yaml_table_still_loads_an_untagged_table_with_quoted_and_plain_scalars
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("F1: finalized_paid\n\"F2\": 'finalized_denied'\nlist:\n  - \"585\"\n")
+      file.flush
+
+      assert_equal({ "F1" => "finalized_paid", "F2" => "finalized_denied", "list" => [ "585" ] },
+                   Corvid::Rcm::YamlTable.load_file(file.path))
+    end
+  end
+
+  # -- 4. paid_date is stored as a frozen copy ---------------------------------
+
+  def test_paid_date_is_stored_as_a_frozen_copy_and_the_callers_date_is_left_alone
+    date = Date.new(2026, 8, 15)
+    status = valid_paid_status(paid_date: date)
+
+    assert status.paid_date.frozen?, "paid_date must be frozen"
+    assert_equal date, status.paid_date
+    assert_instance_of Date, status.paid_date
+    refute date.frozen?, "the caller's Date must not be frozen"
+    refute status.paid_date.equal?(date), "paid_date must be a copy, not the caller's object"
+  end
+
+  def test_a_datetime_paid_date_is_refused
+    assert_fixed_refusal("paid_date must be nil or a Date",
+                         category: :finalized_paid, category_code: "F1", status_code: "65",
+                         paid_amount: SYNTHETIC_PAID_AMOUNT, paid_date: DateTime.new(2026, 8, 15))
+  end
+
+  def test_with_keeps_paid_date_a_frozen_copy
+    date = Date.new(2026, 8, 16)
+    updated = valid_paid_status.with(paid_date: date)
+
+    assert updated.paid_date.frozen?
+    assert_equal date, updated.paid_date
+    refute updated.paid_date.equal?(date)
+    refute date.frozen?
+  end
+
+  # -- 5. type checks cannot be spoofed by the value ---------------------------
+
+  def test_an_object_that_claims_to_be_a_bigdecimal_is_refused_as_paid_amount
+    spoof = lying_about_its_class
+    spoof.define_singleton_method(:finite?) { true }
+    spoof.define_singleton_method(:>=) { |_other| true }
+    spoof.define_singleton_method(:scale) { 2 }
+    spoof.define_singleton_method(:sign) { BigDecimal::SIGN_POSITIVE_FINITE }
+
+    assert_raises(ArgumentError) do
+      valid_status(category: :finalized_paid, category_code: "F1", status_code: "65", paid_amount: spoof)
+    end
+  end
+
+  def test_an_object_that_claims_to_be_nil_is_refused_as_paid_amount_on_a_denial
+    assert_raises(ArgumentError) do
+      valid_status(category: :finalized_denied, category_code: "F2", status_code: "585",
+                   paid_amount: claiming_to_be_nil)
+    end
+  end
+
+  def test_an_object_that_claims_to_be_nil_is_refused_as_status_code_on_not_found
+    assert_raises(ArgumentError) do
+      valid_status(category: :not_found, category_code: nil, status_code: claiming_to_be_nil)
+    end
+  end
+
+  def test_an_object_that_claims_to_be_a_date_is_refused_as_paid_date
+    assert_raises(ArgumentError) do
+      valid_status(category: :finalized_paid, category_code: "F1", status_code: "65",
+                   paid_amount: SYNTHETIC_PAID_AMOUNT, paid_date: lying_about_its_class)
+    end
+  end
+
+  def test_an_object_that_claims_to_be_a_time_is_refused_as_as_of
+    assert_raises(ArgumentError) { valid_status(as_of: lying_about_its_class) }
+  end
+
+  def test_an_object_that_claims_to_be_nil_is_refused_for_every_optional_member
+    %i[payer_control_number category_code paid_date as_of raw_reference].each do |member|
+      assert_raises(ArgumentError, member.to_s) { valid_status(member => claiming_to_be_nil) }
+    end
+  end
+
   private
+
+  # A value whose own `instance_of?`/`is_a?` answer true for every class.
+  def lying_about_its_class
+    spoof = Object.new
+    %i[instance_of? is_a? kind_of?].each { |name| spoof.define_singleton_method(name) { |_klass| true } }
+    spoof
+  end
+
+  # A value whose own `nil?` answers true.
+  def claiming_to_be_nil
+    spoof = Object.new
+    spoof.define_singleton_method(:nil?) { true }
+    spoof
+  end
 
   # Read lazily so a missing ClaimStatus fails each test, not the file load.
   def category_disagrees_message
