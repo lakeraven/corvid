@@ -37,7 +37,10 @@ module Corvid
     # code, description, element, and level are frozen strings copied from
     # that table, so neither an immediate nor a later acknowledgment shares a
     # mutable string with it. `submitted` returns a frozen copy of the log,
-    # and the later trace suffix comes from an internal counter.
+    # and the later trace suffix comes from an internal counter. A claim
+    # identifier that is not a non-blank string is refused before the clock
+    # is read, and a later `received_at` earlier than the immediate one is
+    # refused before anything is recorded; both fail closed.
     class FixtureClearinghouseClient < ClearinghouseClient
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
@@ -76,6 +79,14 @@ module Corvid
       # Fixed text. A clock reading that is not a Time must not be stored.
       CLOCK_MUST_RETURN_TIME_MESSAGE = "clock must return a Time"
 
+      # Fixed text. An identifier that cannot be matched to a table row must
+      # never read as accepted, so it is refused before anything else runs.
+      BLANK_CLAIM_IDENTIFIER_MESSAGE = "claim identifier must be a non-blank string"
+
+      # Fixed text. A later acknowledgment stamped before the immediate one
+      # could hide a later rejection from a `since:` poller, so it is refused.
+      CLOCK_WENT_BACKWARDS_MESSAGE = "clock went backwards between acknowledgments"
+
       # Fixed text. A non-string rejections key must not be echoed; YAML
       # reads an unquoted number as an Integer.
       REJECTIONS_KEYS_MUST_BE_STRINGS_MESSAGE = "rejections keys must be strings"
@@ -105,9 +116,11 @@ module Corvid
       # acknowledgments, and both clock readings finish before the log or
       # the later list changes. A submit that raises records nothing.
       def submit_claim(claim)
+        assert_identifier_is_usable!(claim)
         assert_listed_rejection_has_usable_edits!(claim)
         immediate = immediate_acknowledgment(claim)
         later = later_acknowledgment(claim, immediate)
+        assert_clock_did_not_go_backwards!(immediate, later)
         @submitted << claim
         @later_acknowledgments << later
         @later_trace_count += 1
@@ -169,6 +182,18 @@ module Corvid
         return if usable_edits?(raw_edits(claim))
 
         raise ArgumentError, rejection_edit_message(claim)
+      end
+
+      def assert_identifier_is_usable!(claim)
+        return if non_blank_string?(claim.identifier)
+
+        raise ArgumentError, BLANK_CLAIM_IDENTIFIER_MESSAGE
+      end
+
+      def assert_clock_did_not_go_backwards!(immediate, later)
+        return unless later.received_at < immediate.received_at
+
+        raise ArgumentError, CLOCK_WENT_BACKWARDS_MESSAGE
       end
 
       def rejection_edit_message(claim)
