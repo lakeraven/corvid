@@ -51,11 +51,22 @@ module Corvid
     # coding). None is absent, one distinct code is that code, and two or
     # more distinct codes are ambiguous. The first coding never wins.
     #
-    # Present in the wrong shape is never absent: an element FHIR defines as
-    # an array (type, location, diagnosis, coding, reasonReference,
-    # performer, payor, extension) that is present as anything else is
-    # malformed and fails closed with a named problem. References are read
-    # only as the relative "<type>/<id>"; an absolute URL is no reference.
+    # Present in the wrong shape is never absent, at every level the builder
+    # reads. An element FHIR defines as an array (type, location, diagnosis,
+    # coding, reasonReference, performer, payor, extension, identifier) that
+    # is present as anything else, or that holds any element that is not a
+    # Hash, is malformed. A CodeableConcept that is not a Hash, a coding
+    # whose system is not a String, or a coding in the required system
+    # whose code is not a non-empty String is ambiguous. A location status
+    # that is not a String makes the place unknown. Each fails closed with
+    # a named problem; no bad element is skipped. References are read only
+    # as the relative "<type>/<id>"; an absolute URL, a versioned
+    # reference, "", or a non-String is unreadable, never absent. Top-level
+    # inputs follow the same rule: an encounter that is not a Hash is
+    # :encounter_malformed, procedures that are not an Array (nil included)
+    # are :procedures_malformed, and a coverage present but not a Hash, or
+    # whose id or status is present but not a non-empty String, is
+    # :coverage_malformed. Each is the only problem and no line is built.
     #
     # Only Encounter.status "finished" produces lines. An unknown,
     # ambiguous, or contradictory modality stops the build with
@@ -98,10 +109,15 @@ module Corvid
     # first use them. Pointers follow that numbering. A procedure that does
     # not bill adds none. Encounter diagnoses
     # are listed in positive-integer rank order. A missing rank sorts last;
-    # any other rank is invalid and the encounter list is not a fallback.
+    # any other rank (a Float or String included) is invalid and the
+    # encounter list is not a fallback.
     # The same positive rank on two diagnoses, or two or more diagnoses with
     # no rank at all, is :diagnosis_rank_ambiguous and not a fallback; one
-    # unranked diagnosis alone is the principal. Procedure.reasonReference,
+    # unranked diagnosis alone is the principal. An encounter list with an
+    # element that is not a Hash, or whose condition is not a readable
+    # Condition/<id>, is not a fallback either. When the list is not a
+    # fallback it imposes no claim order: claim diagnoses follow first-use
+    # order across billed lines. Procedure.reasonReference,
     # in that order, supplies
     # the line's diagnosis pointers, and only when every reference resolves.
     # A procedure that names its own reasons never falls back to the
@@ -111,38 +127,47 @@ module Corvid
     # resolves to a billable code. That principal is the only fallback
     # diagnosis added to the claim. A later diagnosis is never promoted. One
     # ICD-10-CM code is one diagnosis, and a line cannot point at more than
-    # four. A condition with two distinct ICD-10-CM codes, or a Condition id
-    # given twice, is :diagnosis_not_billable.
+    # four. A condition with two distinct ICD-10-CM codes, a code that is
+    # not shaped like an ICD-10-CM code (ICD10_CM_FORMAT), or a Condition id
+    # given twice, is :diagnosis_not_billable and never on the claim.
     # verificationStatus is billable when it is absent, or when every coding
-    # is in condition-ver-status and the code is confirmed, provisional, or
-    # differential. Any other code, or a coding from another system, is not
-    # billable.
+    # (a bare {system, code} on the concept included) is in
+    # condition-ver-status and the code is confirmed, provisional, or
+    # differential. Any other code, a coding from another system, or a
+    # concept in the wrong shape is not billable.
     #
-    # The serviced date is the calendar date written on performedDateTime, or
-    # on performedPeriod.start when performedDateTime is absent. The period
-    # end is never the service date. A malformed date or dateTime is missing.
-    # Hour 24 is missing: Time.iso8601 would roll it to the next midnight.
-    # A present performedDateTime that does not parse does not fall through
-    # to the period. Units stay 1; performedPeriod length is
+    # performed[x] is a choice: two performed[x] elements at once are a
+    # missing serviced date, whether or not they agree. The serviced date is
+    # the calendar date written on performedDateTime, or on
+    # performedPeriod.start when that is the element present. The period
+    # end is never the service date. A malformed date or dateTime is
+    # missing, and so is one that Time.iso8601 would roll forward: hour 24,
+    # minute or second 60, or an impossible calendar date such as
+    # 2026-02-30. A present performedDateTime that does not parse does not
+    # fall through to the period. Units stay 1; performedPeriod length is
     # documented_minutes, not units, and only when performedDateTime is
     # absent, both ends are full dateTimes with an offset that pass the
-    # serviced-date checks, the end is after the start, and the span is at
-    # most 1440 minutes (whole minutes, floored); otherwise it is nil.
+    # serviced-date checks, and the span is at least one and at most 1440
+    # minutes (whole minutes, floored); otherwise it is nil.
     # Rendering provider is a Practitioner
     # NPI in the US NPI system that is ten digits and passes the NPI check
-    # digit (Corvid::Rcm::Npi). A malformed value is no NPI on that line and
-    # is not copied. An actor counts when its reference starts
-    # with "Practitioner/", or when it has no reference and its type is
-    # "Practitioner". A reference to another resource does not count, even
-    # if the type says Practitioner. An identifier or display alone does not
-    # count, and an identifier in another system is not an NPI. Every
-    # Practitioner performer must resolve to a valid NPI, or the line's NPI
+    # digit (Corvid::Rcm::Npi). A malformed, blank, or missing value in that
+    # system is no NPI on that line and is not copied. An actor counts when
+    # its reference is the relative Practitioner/<id>, or when it has no
+    # reference and its type is "Practitioner". A readable reference to
+    # another resource does not count, even if the type says Practitioner.
+    # An identifier or display alone does not count, and an identifier in
+    # another system is not an NPI. A performer the builder cannot classify
+    # (not a Hash, no actor Hash, an unreadable reference, or a type that is
+    # not a String) makes the line's NPI unresolved. Every Practitioner
+    # performer must resolve to a valid NPI, or the line's NPI
     # is unresolved. Two distinct Practitioner NPIs on one procedure, on one
     # actor or across actors, are ambiguous. Coverage is the
     # reference Coverage/<id> and the FHIR status, never the member
     # identifier. payor[0] supplies the payer identifier only when its
-    # reference starts with "Organization/", or when it has no reference and
-    # its type is "Organization". A Patient, RelatedPerson, or untyped payor
+    # reference is the relative Organization/<id>, or when it has no
+    # reference and its type is "Organization". A Patient, RelatedPerson,
+    # unreadable, or untyped payor
     # leaves the payer identifier nil, records
     # :coverage_payer_not_organization, and its identifier is not copied.
     # Audio-only uses modifier 93 unless the coverage names one distinct
@@ -174,6 +199,10 @@ module Corvid
       # be in condition-ver-status and use one of those codes. Any other
       # code, or a coding from another system, is not billable.
       BILLABLE_VERIFICATION = %w[confirmed provisional differential].freeze
+      # The shape of an ICD-10-CM code: a letter, a digit, a digit or
+      # letter, and an optional dot with one to four more. Free text, a
+      # lowercase code, or any other text is not billable.
+      ICD10_CM_FORMAT = /\A[A-Z][0-9][0-9A-Z](\.[0-9A-Z]{1,4})?\z/
       MAX_DIAGNOSIS_POINTERS = 4
 
       PROCEDURE_CODE_SYSTEMS = [ CPT_SYSTEM, HCPCS_SYSTEM ].freeze
@@ -257,17 +286,30 @@ module Corvid
           self.class.dig_at(@hash, *keys)
         end
 
-        # A FHIR element whose cardinality is 0..*. Absent is [], an Array is
-        # itself, and anything else present is MALFORMED: present in the
-        # wrong shape is never read as absent.
+        # A FHIR element whose cardinality is 0..*. Every such element the
+        # builder reads holds complex types (Coding, Identifier, Reference,
+        # BackboneElement), so absent is [], an Array of Hashes is itself,
+        # and anything else present, an Array holding any non-Hash element
+        # included, is MALFORMED: present in the wrong shape is never read
+        # as absent, and a bad element is never skipped.
         def list(*keys)
           self.class.list_value(dig(*keys))
         end
 
         def self.list_value(value)
           return [] if value.nil?
+          return MALFORMED unless value.is_a?(Array) && value.all? { |item| item.is_a?(Hash) }
 
-          value.is_a?(Array) ? value : MALFORMED
+          value
+        end
+
+        # The keys of a FHIR choice element [x] that carry a value, such as
+        # performedDateTime and performedPeriod for "performed".
+        def choice_keys(prefix)
+          @hash.keys.select do |key|
+            key.is_a?(String) && key.start_with?(prefix) && key.length > prefix.length &&
+              key[prefix.length].match?(/[A-Z]/) && !@hash[key].nil?
+          end
         end
 
         def string_at(*keys)
@@ -290,70 +332,124 @@ module Corvid
 
         # The one coded-lookup rule. Every coding of one CodeableConcept in
         # `system` counts; a bare {system, code} hash is one coding. nil when
-        # there is none, the code when there is one distinct code, and
-        # AMBIGUOUS when there are two or more, or when `coding` is present
-        # but not an array. The first never wins.
+        # the concept is absent or has none, the code when there is one
+        # distinct code, and AMBIGUOUS when there are two or more, or when
+        # the concept is present in the wrong shape: not a Hash, a `coding`
+        # that is not an array of Hashes, a system that is not a String, or
+        # a coding in `system` whose code is not a non-empty String. The
+        # first never wins.
         def self.coded(node, system)
-          return AMBIGUOUS if node.is_a?(Hash) && list_value(node["coding"]) == MALFORMED
+          return nil if node.nil?
 
           found = codes_in(node, system)
+          return AMBIGUOUS if found == MALFORMED
           return nil if found.empty?
 
           found.length == 1 ? found.first : AMBIGUOUS
         end
 
         def self.codes_in(node, system)
-          concept_codings(node).filter_map do |coding|
-            coding["code"] if matching_code?(coding, system)
-          end.uniq
+          codings = concept_codings(node)
+          return MALFORMED if codings == MALFORMED
+
+          system_codes(codings, [ system ])
         end
         private_class_method :codes_in
 
-        def self.concept_codings(node)
-          return [] unless node.is_a?(Hash)
-
-          listed = node["coding"]
-          listed = listed.is_a?(Array) ? listed.select { |coding| coding.is_a?(Hash) } : []
-          [ node ] + listed
+        # Distinct codes in `systems` across `codings`, or MALFORMED when any
+        # coding's system is not a String or a coding in one of `systems`
+        # has a code that is not a non-empty String.
+        def self.system_codes(codings, systems)
+          codes = codings.flat_map { |coding| systems.map { |system| system_code(coding, system) } }.compact
+          codes.include?(MALFORMED) ? MALFORMED : codes.uniq
         end
-        private_class_method :concept_codings
+        private_class_method :system_codes
 
-        # Distinct CPT and HCPCS codes on Procedure.code.coding. A coding in
-        # one of those systems whose code is not a non-empty String counts as
-        # MALFORMED, a value distinct from every code, and a `coding` that is
-        # present but not an array is [MALFORMED].
-        def self.procedure_codes(code)
-          codings = list_value(dig_at(code, "coding"))
-          return [ MALFORMED ] if codings == MALFORMED
-
-          codings.filter_map { |coding| charge_system_code(coding) }.uniq
-        end
-
-        def self.charge_system_code(coding)
-          return nil unless coding.is_a?(Hash)
-          return nil unless PROCEDURE_CODE_SYSTEMS.include?(coding["system"])
+        def self.system_code(coding, system)
+          stated = coding["system"]
+          return MALFORMED unless stated.nil? || stated.is_a?(String)
+          return nil unless stated == system
 
           matching_code_text?(coding["code"]) ? coding["code"] : MALFORMED
         end
-        private_class_method :charge_system_code
+        private_class_method :system_code
 
-        # The id of a relative reference written exactly "<type>/<id>". An
-        # absolute URL, a versioned reference, or another type is no id: a
-        # resource on another server is not the one held in memory.
-        def self.reference_id(reference, type)
-          return nil unless reference.is_a?(String)
+        # The codings of one CodeableConcept: the node itself when it states
+        # a system or code (a bare Coding), then every element of `coding`.
+        # MALFORMED when the node is not a Hash or `coding` is malformed.
+        def self.concept_codings(node)
+          return MALFORMED unless node.is_a?(Hash)
 
-          marker = "#{type}/"
-          return nil unless reference.start_with?(marker)
+          listed = list_value(node["coding"])
+          return MALFORMED if listed == MALFORMED
 
-          id = reference.delete_prefix(marker)
-          return nil if id.empty? || id.include?("/")
-
-          id
+          bare = node.key?("system") || node.key?("code") ? [ node ] : []
+          bare + listed
         end
 
+        # Distinct CPT and HCPCS codes on Procedure.code.coding. Any coding
+        # the coded-lookup rule reads as malformed, a Procedure.code that is
+        # present but not a Hash, or a `coding` that is not an array of
+        # Hashes is [MALFORMED], a value distinct from every code.
+        def self.procedure_codes(code)
+          return [ MALFORMED ] unless code.nil? || code.is_a?(Hash)
+
+          codings = list_value(dig_at(code, "coding"))
+          return [ MALFORMED ] if codings == MALFORMED
+
+          codes = system_codes(codings, PROCEDURE_CODE_SYSTEMS)
+          codes == MALFORMED ? [ MALFORMED ] : codes
+        end
+
+        # "<Type>/<id>": a capitalised resource type and one path segment.
+        RELATIVE_REFERENCE = %r{\A([A-Z][A-Za-z]*)/([^/]+)\z}
+
+        # [type, id] of a relative reference written exactly "<type>/<id>",
+        # nil when absent, and MALFORMED when present any other way: an
+        # absolute URL, a versioned reference, "", or a non-String. A
+        # resource on another server is not the one held in memory.
+        def self.relative_reference(value)
+          return nil if value.nil?
+
+          match = value.is_a?(String) ? RELATIVE_REFERENCE.match(value) : nil
+          match ? [ match[1], match[2] ] : MALFORMED
+        end
+
+        # The id of a relative reference to `type`, or nil.
+        def self.reference_id(reference, type)
+          parts = relative_reference(reference)
+          parts.is_a?(Array) && parts.first == type ? parts.last : nil
+        end
+
+        # How a Reference names `type`: :match, :other, or :unreadable. The
+        # reference wins over type. :unreadable when the node is not a Hash,
+        # its reference is present but not a relative "<type>/<id>", or it
+        # has no reference and its type is present but not a String. No
+        # reference and no type is :other: an identifier alone does not
+        # count.
+        def self.reference_kind(node, type)
+          return :unreadable unless node.is_a?(Hash)
+
+          parts = relative_reference(node["reference"])
+          return :unreadable if parts == MALFORMED
+          return parts.first == type ? :match : :other if parts
+
+          stated_type_kind(node["type"], type)
+        end
+
+        def self.stated_type_kind(stated, type)
+          return :other if stated.nil?
+          return :unreadable unless stated.is_a?(String)
+
+          stated == type ? :match : :other
+        end
+        private_class_method :stated_type_kind
+
         def self.identifier_value(identifier)
-          identifier_items(identifier).each do |item|
+          items = identifier_items(identifier)
+          return nil if items == MALFORMED
+
+          items.each do |item|
             value = item["value"]
             return value if value.is_a?(String) && !value.empty?
           end
@@ -362,25 +458,31 @@ module Corvid
 
         # Only the HL7 US NPI system counts. A staff id on the same
         # Practitioner is not an NPI, whichever identifier comes first. Every
-        # value in that system counts: each must be ten digits with a valid
-        # check digit, or there is no NPI and nothing is copied. One distinct
-        # value is the NPI; two distinct valid values are AMBIGUOUS.
+        # identifier in that system counts, a blank or missing value
+        # included: each must be ten digits with a valid check digit, or
+        # there is no NPI and nothing is copied. An identifier element that
+        # is malformed, or a system that is not a String, is no NPI. One
+        # distinct value is the NPI; two distinct valid values are AMBIGUOUS.
         def self.npi(identifier)
           values = npi_values(identifier)
-          return nil if values.empty? || !values.all? { |value| Npi.valid?(value) }
+          return nil if values == MALFORMED || values.empty? || !values.all? { |value| Npi.valid?(value) }
 
           distinct = values.uniq
           distinct.length == 1 ? distinct.first : AMBIGUOUS
         end
 
         def self.npi_values(identifier)
-          identifier_items(identifier).filter_map do |item|
-            value = item["value"]
-            next unless item["system"] == NPI_SYSTEM
-            next if value.nil? || value == ""
+          items = identifier_items(identifier)
+          return MALFORMED if items == MALFORMED
 
-            value
+          values = []
+          items.each do |item|
+            system = item["system"]
+            return MALFORMED unless system.nil? || system.is_a?(String)
+
+            values << item["value"] if system == NPI_SYSTEM
           end
+          values
         end
         private_class_method :npi_values
 
@@ -398,14 +500,15 @@ module Corvid
 
         # Whole minutes from start to end, floored. Both must be full
         # dateTimes with an offset or Z that pass the serviced-date checks
-        # (no hour 24, no zone-less time, no malformed offset), the end must
-        # be after the start, and the span at most MAX_DOCUMENTED_MINUTES.
-        # Anything else is nil.
+        # (a real calendar date, hour 00-23, minute and second 00-59, no
+        # zone-less time, no malformed offset), the span must be at least
+        # one minute and at most MAX_DOCUMENTED_MINUTES. Anything else is
+        # nil.
         def self.minutes_between(start_value, end_value)
           return nil unless date_time?(start_value) && date_time?(end_value)
 
           elapsed = parsed_time(end_value) - parsed_time(start_value)
-          return nil unless elapsed.positive? && elapsed <= MAX_DOCUMENTED_MINUTES * 60
+          return nil unless elapsed >= 60 && elapsed <= MAX_DOCUMENTED_MINUTES * 60
 
           (elapsed / 60).floor
         end
@@ -425,7 +528,7 @@ module Corvid
         end
 
         def extension_value(extension, url)
-          return nil unless extension.is_a?(Hash) && extension["url"] == url
+          return nil unless extension["url"] == url
           return MALFORMED if extension.keys.any? { |key| other_value_key?(key) }
 
           text = extension["valueCode"]
@@ -438,19 +541,11 @@ module Corvid
           key.is_a?(String) && key.start_with?("value") && key != "valueCode"
         end
 
+        # One Identifier, or a list of them read by the list rule.
         def self.identifier_items(identifier)
-          case identifier
-          when Hash then [ identifier ]
-          when Array then identifier.select { |item| item.is_a?(Hash) }
-          else []
-          end
+          identifier.is_a?(Hash) ? [ identifier ] : list_value(identifier)
         end
         private_class_method :identifier_items
-
-        def self.matching_code?(node, system)
-          node["system"] == system && matching_code_text?(node["code"])
-        end
-        private_class_method :matching_code?
 
         def self.matching_code_text?(code)
           code.is_a?(String) && !code.empty?
@@ -467,18 +562,25 @@ module Corvid
 
         def self.date_time?(value)
           return false unless value.is_a?(String) && DATE_TIME.match?(value)
-          return false unless valid_clock_hour?(value)
+          return false unless valid_clock?(value) && valid_calendar_date?(value)
 
           !parsed_time(value).nil?
         end
         private_class_method :date_time?
 
-        # Hour 24 matches the shape regex and Time.iso8601 rolls it forward.
-        # The hour written on the resource has to be 00 through 23.
-        def self.valid_clock_hour?(value)
-          value[11, 2].to_i < 24
+        # Hour 24, second 60, and 2026-02-30 match the shape regex, and
+        # Time.iso8601 rolls each forward. What is written on the resource
+        # has to be a real calendar date, hour 00-23, minute and second
+        # 00-59.
+        def self.valid_clock?(value)
+          value[11, 2].to_i < 24 && value[14, 2].to_i < 60 && value[17, 2].to_i < 60
         end
-        private_class_method :valid_clock_hour?
+        private_class_method :valid_clock?
+
+        def self.valid_calendar_date?(value)
+          Date.valid_date?(value[0, 4].to_i, value[5, 2].to_i, value[8, 2].to_i)
+        end
+        private_class_method :valid_calendar_date?
 
         def self.parsed_time(value)
           return nil unless value.is_a?(String)
@@ -617,6 +719,7 @@ module Corvid
           code = icd10_code(condition)
           return :diagnosis_unresolved if code.nil?
           return :diagnosis_not_billable if code == AMBIGUOUS
+          return :diagnosis_not_billable unless ICD10_CM_FORMAT.match?(code)
           return :diagnosis_not_billable unless billable?(condition)
 
           code
@@ -635,8 +738,9 @@ module Corvid
 
         # Absent verificationStatus may be billed. When it is present, every
         # coding must be condition-ver-status and confirmed, provisional, or
-        # differential. Order does not matter. One coding from another system
-        # is enough to refuse the condition.
+        # differential, a bare {system, code} on the concept included. Order
+        # does not matter. One coding from another system, or a concept in
+        # the wrong shape, is enough to refuse the condition.
         def billable?(condition)
           return false unless condition.is_a?(Hash)
 
@@ -647,23 +751,13 @@ module Corvid
         end
 
         def verification_billable?(node)
-          codings = verification_codings(node)
-          return false if codings.empty?
+          codings = FhirHash.concept_codings(node)
+          return false if codings == MALFORMED || codings.empty?
 
           codings.all? { |coding| billable_verification_coding?(coding) }
         end
 
-        def verification_codings(node)
-          return [] unless node.is_a?(Hash)
-
-          listed = node["coding"]
-          return listed if listed.is_a?(Array)
-
-          [ node ]
-        end
-
         def billable_verification_coding?(coding)
-          return false unless coding.is_a?(Hash)
           return false unless coding["system"] == CONDITION_VER_STATUS_SYSTEM
 
           BILLABLE_VERIFICATION.include?(coding["code"])
@@ -704,17 +798,19 @@ module Corvid
       end
 
       def initialize(encounter:, procedures:, conditions:, coverage:, price_list:)
+        @malformed_input = malformed_input(encounter, procedures, coverage)
         @encounter = FhirHash.new(encounter)
-        @procedures = procedures.is_a?(Array) ? procedures : []
+        @procedures = procedures
         @conditions = conditions.is_a?(Array) ? conditions : []
         @price_list = price_list
         @problems = []
         @coverage_payer_problem = nil
         @audio_only_modifier_invalid = false
-        @coverage = read_coverage(coverage)
+        @coverage = @malformed_input ? nil : read_coverage(coverage)
       end
 
       def build
+        return result(problems: [ problem(@malformed_input) ]) if @malformed_input
         return unfinished_result unless finished?
         return unknown_modality_result if (@modality = resolve_modality).nil?
         return invalid_audio_modifier_result if invalid_audio_modifier?
@@ -723,6 +819,29 @@ module Corvid
       end
 
       private
+
+      # A top-level input in the wrong shape is a named problem, never an
+      # empty input: an encounter that is not a Hash, procedures that are
+      # not an Array (nil included), or a coverage that is present but not
+      # a Hash or whose id or status is present but not a non-empty String.
+      # No coverage at all is allowed. Conditions that are not an Array
+      # resolve nothing, which already fails closed per diagnosis.
+      def malformed_input(encounter, procedures, coverage)
+        return :encounter_malformed unless encounter.is_a?(Hash)
+        return :procedures_malformed unless procedures.is_a?(Array)
+
+        :coverage_malformed if malformed_coverage?(coverage)
+      end
+
+      def malformed_coverage?(coverage)
+        return false if coverage.nil?
+        return true unless coverage.is_a?(Hash)
+
+        %w[id status].any? do |key|
+          value = coverage[key]
+          !value.nil? && !(value.is_a?(String) && !value.empty?)
+        end
+      end
 
       def unfinished_result
         result(problems: [ problem(:encounter_not_finished) ])
@@ -743,8 +862,7 @@ module Corvid
       def assemble
         @diagnoses = DiagnosisList.new(@conditions)
         ranks = invalid_rank_problems
-        @diagnoses.block_fallback if ranks.any? || @encounter.list("diagnosis") == MALFORMED
-        @diagnoses.use_encounter(ranked_condition_references)
+        use_encounter_list(ranks)
         collect_lines
         rendering, extra = rendering_outcome
         result(
@@ -753,6 +871,18 @@ module Corvid
           problems: @diagnoses.problems + ranks + @problems + extra,
           rendering_provider_npi: rendering
         )
+      end
+
+      # The encounter's diagnosis list orders the claim and is the fallback
+      # only when every element is readable and its ranks state one
+      # principal. Otherwise it is neither: the fallback is blocked and the
+      # claim follows first-use order across billed lines.
+      def use_encounter_list(rank_problems)
+        if rank_problems.empty? && readable_encounter_diagnoses?
+          @diagnoses.use_encounter(ranked_condition_references)
+        else
+          @diagnoses.block_fallback
+        end
       end
 
       def collect_lines
@@ -903,7 +1033,7 @@ module Corvid
         return MALFORMED if refs == MALFORMED
         return nil if refs.empty?
 
-        refs.map { |item| item.is_a?(Hash) ? item["reference"] : nil }
+        refs.map { |item| item["reference"] }
       end
 
       # No CPT or HCPCS coding is :procedure_code_missing (could not
@@ -926,11 +1056,15 @@ module Corvid
         nil
       end
 
-      # performedDateTime when that element is present, otherwise
-      # performedPeriod.start. The period end is never the service date.
-      # A present value is kept even when it is not a date, so a malformed
-      # performedDateTime does not fall through to the period.
+      # performed[x] is a choice. performedDateTime when that is the one
+      # element present, otherwise performedPeriod.start. Two performed[x]
+      # elements at once state no service date, whether or not they agree.
+      # The period end is never the service date. A present value is kept
+      # even when it is not a date, so a malformed performedDateTime does
+      # not fall through to the period.
       def serviced_date(procedure)
+        return nil if procedure.choice_keys("performed").length > 1
+
         FhirHash.written_date(serviced_instant(procedure))
       end
 
@@ -967,14 +1101,17 @@ module Corvid
         end
       end
 
-      # Practitioner NPIs only. An actor counts when its reference starts with
-      # Practitioner/, or when it has no reference and its type is Practitioner.
-      # The reference wins over type. An identifier or display alone does not
-      # count. Every Practitioner performer must resolve to one valid NPI: if
-      # any does not, or `performer` is not an array, the line's NPI is
-      # unresolved. Two different NPIs on one procedure, on one actor or
-      # across actors, are ambiguous. Either way the line is built and the
-      # NPI is nil.
+      # Practitioner NPIs only. An actor counts when its reference is the
+      # relative Practitioner/<id>, or when it has no reference and its type
+      # is Practitioner. The reference wins over type. An identifier or
+      # display alone does not count, and a readable reference to another
+      # resource is ignored. Every Practitioner performer must resolve to one
+      # valid NPI: if any does not, if `performer` is not an array of Hashes,
+      # or if any performer cannot be classified (its actor is not a Hash,
+      # its reference is present but not a relative <type>/<id>, or its type
+      # is not a String), the line's NPI is unresolved. Two different NPIs on
+      # one procedure, on one actor or across actors, are ambiguous. Either
+      # way the line is built and the NPI is nil.
       def line_npi(procedure)
         outcomes = practitioner_outcomes(procedure)
         unresolved = outcomes.include?(nil)
@@ -984,33 +1121,20 @@ module Corvid
         unresolved || conflict ? nil : distinct.first
       end
 
-      # One entry per Practitioner performer: its NPI, nil when it has no
-      # valid NPI, or AMBIGUOUS. [nil] when `performer` is malformed.
+      # One entry per Practitioner or unclassifiable performer: its NPI, nil
+      # when it has no valid NPI or cannot be classified, or AMBIGUOUS.
+      # [nil] when `performer` is malformed.
       def practitioner_outcomes(procedure)
         performers = procedure.list("performer")
         return [ nil ] if performers == MALFORMED
 
-        practitioners = performers.filter_map do |performer|
-          actor = actor_hash(performer)
-          actor if actor && practitioner_actor?(actor)
+        performers.each_with_object([]) do |performer, outcomes|
+          actor = performer["actor"]
+          case FhirHash.reference_kind(actor, "Practitioner")
+          when :match then outcomes << FhirHash.npi(actor["identifier"])
+          when :unreadable then outcomes << nil
+          end
         end
-        practitioners.map { |actor| FhirHash.npi(actor["identifier"]) }
-      end
-
-      def actor_hash(performer)
-        return nil unless performer.is_a?(Hash)
-
-        actor = performer["actor"]
-        actor.is_a?(Hash) ? actor : nil
-      end
-
-      def practitioner_actor?(actor)
-        reference = actor["reference"]
-        if reference.is_a?(String) && !reference.empty?
-          return reference.start_with?("Practitioner/")
-        end
-
-        reference.nil? && actor["type"] == "Practitioner"
       end
 
       def rendering_outcome
@@ -1170,12 +1294,14 @@ module Corvid
       end
 
       # :home, :other, nil when no eligible location states a place, or
-      # :unknown when `location` is not an array, an eligible location's
-      # place is unknown, or eligible locations state both home and another
-      # place. Only the HL7 location-physical-type system counts.
+      # :unknown when `location` is not an array of Hashes, a location's
+      # status is present but not a String, an eligible location's place is
+      # unknown, or eligible locations state both home and another place.
+      # Only the HL7 location-physical-type system counts.
       def stated_place
         locations = @encounter.list("location")
         return :unknown if locations == MALFORMED
+        return :unknown unless locations.all? { |location| readable_status?(location["status"]) }
 
         places = eligible_locations(locations).filter_map { |location| location_place(location) }.uniq
         return :unknown if places.include?(:unknown) || places.length > 1
@@ -1183,8 +1309,13 @@ module Corvid
         places.first
       end
 
+      def readable_status?(status)
+        status.nil? || status.is_a?(String)
+      end
+
       # nil when the location states no physical type in the HL7 system,
-      # :unknown when that type is ambiguous or not an R4 code.
+      # :unknown when that type is ambiguous, in the wrong shape, or not an
+      # R4 code.
       def location_place(location)
         code = FhirHash.coded(location["physicalType"], LOCATION_PHYSICAL_TYPE_SYSTEM)
         return nil if code.nil?
@@ -1194,22 +1325,25 @@ module Corvid
       end
 
       def eligible_locations(locations)
-        locations.select do |location|
-          location.is_a?(Hash) && eligible_location_status?(location["status"])
-        end
+        locations.select { |location| eligible_location_status?(location["status"]) }
       end
 
       def eligible_location_status?(status)
         status.nil? || ELIGIBLE_LOCATION_STATUSES.include?(status)
       end
 
+      # Called only when no rank is invalid or ambiguous.
       def ranked_condition_references
-        usable_diagnosis_entries.sort_by { |entry, index| rank_key(entry, index) }
-                                .map { |entry, _index| condition_reference(entry) }
+        diagnosis_entries.sort_by { |entry, index| rank_key(entry, index) }
+                         .map { |entry, _index| condition_reference(entry) }
       end
 
-      def usable_diagnosis_entries
-        diagnosis_entries.reject { |entry, _index| invalid_rank?(entry) }
+      # Encounter.diagnosis is an array of Hashes, each naming a readable
+      # relative Condition/<id>. A String element, an absolute URL, another
+      # resource type, or a condition that is not a Hash is not skipped.
+      def readable_encounter_diagnoses?
+        entries = @encounter.list("diagnosis")
+        entries != MALFORMED && entries.all? { |entry| condition_reference_for(entry) }
       end
 
       def invalid_rank_problems
@@ -1266,15 +1400,13 @@ module Corvid
         "Condition/#{id}"
       end
 
-      # Encounter.diagnosis present but not an array has no entries; the
-      # caller blocks the fallback.
+      # Encounter.diagnosis that is malformed has no entries; the caller
+      # blocks the fallback.
       def diagnosis_entries
         entries = @encounter.list("diagnosis")
         return [] if entries == MALFORMED
 
-        entries.each_with_index.filter_map do |entry, index|
-          [ entry, index ] if entry.is_a?(Hash)
-        end
+        entries.each_with_index.to_a
       end
 
       def rank_key(entry, index)
@@ -1295,10 +1427,11 @@ module Corvid
         )
       end
 
-      # payor[0] only. An Organization reference, or no reference with type
-      # Organization, may supply the identifier. Any other payor, or a payor
-      # element that is not an array, is a problem and its identifier is not
-      # copied onto the charge set.
+      # payor[0] only. A relative Organization/<id> reference, or no
+      # reference with type Organization, may supply the identifier. Any
+      # other payor, an unreadable one, or a payor element that is not an
+      # array of Hashes, is a problem and its identifier is not copied onto
+      # the charge set.
       def payer_identifier_for(fhir)
         payors = fhir.list("payor")
         payor = payors == MALFORMED ? MALFORMED : payors.first
@@ -1314,14 +1447,7 @@ module Corvid
       end
 
       def organization_payor?(payor)
-        return false unless payor.is_a?(Hash)
-
-        reference = payor["reference"]
-        if reference.is_a?(String) && !reference.empty?
-          return reference.start_with?("Organization/")
-        end
-
-        reference.nil? && payor["type"] == "Organization"
+        FhirHash.reference_kind(payor, "Organization") == :match
       end
 
       # A blank extension is no override. One distinct valueCode of exactly
