@@ -1549,8 +1549,8 @@ module Corvid
         :coverage_status_invalid
       end
 
-      # More than one payor is :coverage_payer_ambiguous and nothing is
-      # copied. A single relative Organization/<id> reference, or no
+      # A payor array with more than one element, whatever its elements,
+      # is :coverage_payer_ambiguous and nothing is copied. A single relative Organization/<id> reference, or no
       # reference with type Organization, may supply the identifier. Any
       # other payor, an unreadable one, or a payor element that is not an
       # array of Hashes, is :coverage_payer_not_organization and its
