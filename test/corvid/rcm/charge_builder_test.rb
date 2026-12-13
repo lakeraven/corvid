@@ -70,6 +70,29 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     ->(_code, _modifiers) { flunk("price_list must not be called") }
   end
 
+  # One completed 90837 "p1" whose reason is condition "c1" (F41.1).
+  def build_visit(enc, **options)
+    proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90837",
+                             reason_condition_ids: [ "c1" ])
+    build(encounter: enc, procedures: [ proc ],
+          conditions: [ Factory.condition(id: "c1", icd10: "F41.1") ], **options)
+  end
+
+  def assert_modality_unknown(charge_set, label = nil)
+    assert_empty charge_set.lines, "expected no line: #{label}"
+    assert_empty charge_set.diagnoses, "expected no diagnosis: #{label}"
+    assert_equal [ [ :encounter_modality_unknown, nil ] ], problem_tuples(charge_set), label
+  end
+
+  def assert_single_line(charge_set, modality:, place_of_service:, modifiers:)
+    assert_equal 1, charge_set.lines.length, charge_set.problems.inspect
+    line = charge_set.lines.first
+    assert_equal modality, line.encounter_modality
+    assert_equal place_of_service, line.place_of_service
+    assert_equal modifiers, line.modifiers
+    assert_empty charge_set.problems
+  end
+
   # -- value object contracts -------------------------------------------------
 
   def test_charge_set_charge_problem_and_nested_collections_are_frozen
@@ -179,7 +202,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
   end
 
   def test_telehealth_video_90837_at_home_acceptance_scenario
-    enc = Factory.encounter(class_code: "VR", at_home: true)
+    enc = Factory.encounter(class_code: "VR", at_home: true, video_type: true)
     cond = Factory.condition(id: "c1", icd10: "F41.1")
     proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90837",
                              reason_condition_ids: [ "c1" ])
@@ -194,7 +217,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
   end
 
   def test_telehealth_video_not_at_home_uses_pos_02
-    enc = Factory.encounter(class_code: "VR", at_home: false)
+    enc = Factory.encounter(class_code: "VR", video_type: true, location_physical_type: "ro")
     cond = Factory.condition(id: "c1", icd10: "F41.1")
     proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90837",
                              reason_condition_ids: [ "c1" ])
@@ -351,13 +374,18 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_single_problem(charge_set, :no_price, reference: "Procedure/p1")
   end
 
-  def test_invalid_price_types_yield_invalid_price_without_a_line
+  # Chair decision (#748): an unusable price is :no_price, never :invalid_price
+  # and never a line billed at 0.
+  def test_invalid_price_types_yield_no_price_without_a_line
     enc = Factory.encounter
     cond = Factory.condition(id: "c1", icd10: "F41.1")
     proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90834",
                              reason_condition_ids: [ "c1" ])
 
-    [ 150.0, -BigDecimal("1"), BigDecimal("NaN"), "150.00" ].each do |bad_amount|
+    [
+      150.0, -BigDecimal("1"), BigDecimal("NaN"), "150.00",
+      BigDecimal("0"), 0, BigDecimal("Infinity")
+    ].each do |bad_amount|
       charge_set = build(
         encounter: enc,
         procedures: [ proc ],
@@ -365,12 +393,32 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
         price_list: ->(_code, _modifiers) { bad_amount }
       )
       assert_empty charge_set.lines, "expected no line for #{bad_amount.inspect}"
-      assert_includes problem_codes(charge_set), :invalid_price
+      assert_empty charge_set.diagnoses, "expected no diagnosis for #{bad_amount.inspect}"
+      assert_equal [ [ :no_price, "Procedure/p1" ] ], problem_tuples(charge_set),
+                   "expected only :no_price for #{bad_amount.inspect}"
     end
   end
 
+  def test_positive_bigdecimal_price_builds_the_exact_amount
+    enc = Factory.encounter
+    cond = Factory.condition(id: "c1", icd10: "F41.1")
+    proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90834",
+                             reason_condition_ids: [ "c1" ])
+    charge_set = build(
+      encounter: enc,
+      procedures: [ proc ],
+      conditions: [ cond ],
+      price_list: ->(_code, _modifiers) { BigDecimal("150.00") }
+    )
+
+    assert_equal 1, charge_set.lines.length
+    assert_kind_of BigDecimal, charge_set.lines.first.billed_amount
+    assert_equal BigDecimal("150.00"), charge_set.lines.first.billed_amount
+    assert_empty charge_set.problems
+  end
+
   def test_price_list_receives_procedure_code_and_line_modifiers
-    enc = Factory.encounter(class_code: "VR", at_home: true)
+    enc = Factory.encounter(class_code: "VR", at_home: true, video_type: true)
     cond = Factory.condition(id: "c1", icd10: "F41.1")
     proc = Factory.procedure(id: "p1", encounter_id: enc.fetch("id"), code: "90837",
                              reason_condition_ids: [ "c1" ])
@@ -762,7 +810,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_equal "10", home_line.place_of_service
     assert_equal [ "93" ], home_line.modifiers
 
-    enc_away = Factory.encounter(class_code: "VR", at_home: false, audio_only_type: true)
+    enc_away = Factory.encounter(class_code: "VR", location_physical_type: "ro", audio_only_type: true)
     away_default = build(
       encounter: enc_away,
       procedures: [ Factory.procedure(id: "p-audio-away", encounter_id: enc_away.fetch("id"), code: "90837",
@@ -782,7 +830,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     )
     assert_equal [ "93" ], blank_override.lines.first.modifiers
 
-    enc_room = Factory.encounter(class_code: "VR", location_physical_type: "ro")
+    enc_room = Factory.encounter(class_code: "VR", video_type: true, location_physical_type: "ro")
     video_room = build(
       encounter: enc_room,
       procedures: [ Factory.procedure(id: "p-video-room", encounter_id: enc_room.fetch("id"), code: "90837",
@@ -1116,10 +1164,32 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
   def test_e6_encounter_modality_terminology_systems_are_strict
     c1 = Factory.condition(id: "c1", icd10: "F41.1")
 
+    other_physical_system = "http://example.org/not-location-physical-type"
+
+    # "ho" in another system says nothing about the place, so a video visit
+    # whose only location carries it has no known place of service.
+    enc_only_wrong_home = Factory.encounter(
+      class_code: "VR",
+      video_type: true,
+      location_physical_type: "ho",
+      location_physical_system: other_physical_system
+    )
+    only_wrong_home = build(
+      encounter: enc_only_wrong_home,
+      procedures: [ Factory.procedure(id: "p-vr-only-ho", encounter_id: enc_only_wrong_home.fetch("id"),
+                                      code: "90837", reason_condition_ids: [ "c1" ]) ],
+      conditions: [ c1 ]
+    )
+    assert_modality_unknown(only_wrong_home, "ho only in another system")
+
+    # Beside a location the HL7 system places in a room, it still is not home.
     enc_wrong_home = Factory.encounter(
       class_code: "VR",
-      location_physical_type: "ho",
-      location_physical_system: "http://example.org/not-location-physical-type"
+      video_type: true,
+      locations: [
+        Factory.location_entry(Factory.coding(other_physical_system, "ho"), id: "loc-synth-other"),
+        Factory.location_entry(Factory.coding(Factory::LOCATION_PHYSICAL, "ro"))
+      ]
     )
     wrong_home = build(
       encounter: enc_wrong_home,
@@ -1138,6 +1208,23 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       class_code: "VR",
       at_home: true,
       audio_only_type: true,
+      telephone_type_system: "http://example.org/not-snomed"
+    )
+    # The telephone code in another system says neither audio-only nor video.
+    only_wrong_phone = build(
+      encounter: enc_wrong_phone,
+      procedures: [ Factory.procedure(id: "p-vr-only-type", encounter_id: enc_wrong_phone.fetch("id"),
+                                      code: "90837", reason_condition_ids: [ "c1" ]) ],
+      conditions: [ c1 ]
+    )
+    assert_modality_unknown(only_wrong_phone, "telephone code only in another system")
+
+    # Beside a VIDEOCONF type it does not turn the visit into audio-only.
+    enc_wrong_phone = Factory.encounter(
+      class_code: "VR",
+      at_home: true,
+      audio_only_type: true,
+      video_type: true,
       telephone_type_system: "http://example.org/not-snomed"
     )
     wrong_phone = build(
@@ -1338,6 +1425,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
   def test_g7_home_location_requires_absent_active_or_completed_status
     enc = Factory.encounter(
       class_code: "VR",
+      video_type: true,
       locations: [
         {
           "status" => "planned",
@@ -1476,6 +1564,246 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       [ :diagnosis_not_billable, "Condition/c-r-then-c" ],
       [ :no_diagnosis, "Procedure/p-c-r-then-c" ]
     ])
+  end
+
+  # -- issue #748 rules H1–H4 (round 4 findings and chair decisions; synthetic fixtures only) --
+
+  # H1: every coding in the required system counts. Two distinct codes in one
+  # CodeableConcept are ambiguous and fail closed; the first one never wins.
+
+  def test_h1_two_distinct_snomed_codes_in_one_type_concept_with_amb_is_unknown
+    [
+      [ Factory::CONSULTATION_ENCOUNTER, Factory::TELEPHONE_ENCOUNTER ],
+      [ Factory::TELEPHONE_ENCOUNTER, Factory::CONSULTATION_ENCOUNTER ]
+    ].each do |codes|
+      concept = Factory.type_concept(*codes.map { |code| Factory.coding(Factory::SNOMED, code) })
+      enc = Factory.encounter(class_code: "AMB", type_concepts: [ concept ])
+
+      assert_modality_unknown(build_visit(enc), "AMB with SNOMED #{codes.inspect} in one type concept")
+    end
+  end
+
+  def test_h1_two_distinct_snomed_codes_in_one_type_concept_with_vr_at_home_is_unknown
+    [
+      [ Factory::CONSULTATION_ENCOUNTER, Factory::TELEPHONE_ENCOUNTER ],
+      [ Factory::TELEPHONE_ENCOUNTER, Factory::CONSULTATION_ENCOUNTER ]
+    ].each do |codes|
+      concept = Factory.type_concept(*codes.map { |code| Factory.coding(Factory::SNOMED, code) })
+      enc = Factory.encounter(class_code: "VR", at_home: true, type_concepts: [ concept ])
+
+      assert_modality_unknown(build_visit(enc), "VR at home with SNOMED #{codes.inspect} in one type concept")
+    end
+  end
+
+  # The ambiguous concept is not read as absent: a VIDEOCONF type beside it
+  # does not make the visit a clean video visit.
+  def test_h1_ambiguous_type_concept_beside_a_videoconf_type_is_still_unknown
+    concept = Factory.type_concept(
+      Factory.coding(Factory::SNOMED, Factory::CONSULTATION_ENCOUNTER),
+      Factory.coding(Factory::SNOMED, Factory::TELEPHONE_ENCOUNTER)
+    )
+    enc = Factory.encounter(class_code: "VR", at_home: true, video_type: true, type_concepts: [ concept ])
+
+    assert_modality_unknown(build_visit(enc), "VIDEOCONF beside an ambiguous SNOMED type concept")
+  end
+
+  def test_h1_separate_unambiguous_type_concepts_with_a_telephone_concept_bill_audio_only
+    enc = Factory.encounter(
+      class_code: "VR",
+      at_home: true,
+      type_concepts: [
+        Factory.type_concept(Factory.coding(Factory::SNOMED, Factory::TELEPHONE_ENCOUNTER)),
+        Factory.type_concept(Factory.coding(Factory::SNOMED, Factory::CONSULTATION_ENCOUNTER))
+      ]
+    )
+
+    assert_single_line(build_visit(enc), modality: :audio_only, place_of_service: "10", modifiers: [ "93" ])
+  end
+
+  def test_h1_ambiguous_location_physical_type_with_vr_is_unknown
+    [ %w[ro ho], %w[ho ro] ].each do |codes|
+      enc = Factory.encounter(
+        class_code: "VR",
+        video_type: true,
+        location_physical_codings: codes.map { |code| Factory.coding(Factory::LOCATION_PHYSICAL, code) }
+      )
+
+      assert_modality_unknown(build_visit(enc), "VR video with physical type #{codes.inspect}")
+    end
+  end
+
+  def test_h1_ambiguous_location_physical_type_with_amb_is_unknown
+    [ %w[ro ho], %w[ho ro] ].each do |codes|
+      enc = Factory.encounter(
+        class_code: "AMB",
+        location_physical_codings: codes.map { |code| Factory.coding(Factory::LOCATION_PHYSICAL, code) }
+      )
+
+      assert_modality_unknown(build_visit(enc), "AMB with physical type #{codes.inspect}")
+    end
+  end
+
+  def test_h1_other_system_physical_type_coding_is_ignored_and_ho_counts_as_home
+    codings = [
+      Factory.coding("http://example.org/not-location-physical-type", "x"),
+      Factory.coding(Factory::LOCATION_PHYSICAL, "ho")
+    ]
+
+    video = Factory.encounter(class_code: "VR", video_type: true, location_physical_codings: codings)
+    assert_single_line(build_visit(video), modality: :telehealth_patient_home, place_of_service: "10",
+                                           modifiers: [ "95" ])
+
+    ambulatory = Factory.encounter(class_code: "AMB", location_physical_codings: codings)
+    assert_modality_unknown(build_visit(ambulatory), "AMB at a home location")
+  end
+
+  def test_h1_condition_with_two_distinct_icd10_codes_is_not_billable
+    enc = Factory.encounter
+    [ %w[F41.1 F32.9], %w[F32.9 F41.1] ].each do |codes|
+      cond = Factory.condition(
+        id: "c-two-codes",
+        code_codings: codes.map { |code| Factory.coding(Factory::ICD10, code) }
+      )
+      proc = Factory.procedure(id: "p-two-codes", encounter_id: enc.fetch("id"), code: "90834",
+                               reason_condition_ids: [ "c-two-codes" ])
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ cond ])
+
+      assert_empty charge_set.lines, "expected no line for ICD-10-CM #{codes.inspect}"
+      assert_empty charge_set.diagnoses, "expected no diagnosis for ICD-10-CM #{codes.inspect}"
+      assert_problems_include(charge_set, :no_diagnosis, reference: "Procedure/p-two-codes")
+    end
+  end
+
+  def test_h1_condition_with_the_same_icd10_code_twice_bills
+    enc = Factory.encounter
+    cond = Factory.condition(
+      id: "c-same-code",
+      code_codings: [ Factory.coding(Factory::ICD10, "F41.1"), Factory.coding(Factory::ICD10, "F41.1") ]
+    )
+    proc = Factory.procedure(id: "p-same-code", encounter_id: enc.fetch("id"), code: "90834",
+                             reason_condition_ids: [ "c-same-code" ])
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ cond ])
+
+    assert_equal 1, charge_set.lines.length
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_empty charge_set.problems
+  end
+
+  # H2: a virtual visit must say video or audio-only, and home or not. Nothing
+  # is guessed from what the encounter leaves out.
+
+  def test_h2_vr_without_a_video_or_audio_type_is_unknown
+    at_home = Factory.encounter(class_code: "VR", at_home: true)
+    assert_modality_unknown(build_visit(at_home), "VR at home with no type")
+
+    in_room = Factory.encounter(class_code: "VR", location_physical_type: "ro")
+    assert_modality_unknown(build_visit(in_room), "VR in a room with no type")
+  end
+
+  def test_h2_vr_video_without_a_location_is_unknown
+    enc = Factory.encounter(class_code: "VR", video_type: true)
+
+    assert_modality_unknown(build_visit(enc), "VR video with no location")
+  end
+
+  def test_h2_vr_video_without_a_usable_location_physical_type_is_unknown
+    hl7 = Factory::LOCATION_PHYSICAL
+    {
+      "a location with no physical type" => [ Factory.location_entry ],
+      "only a planned room" => [ Factory.location_entry(Factory.coding(hl7, "ro"), status: "planned") ],
+      "only a planned home" => [ Factory.location_entry(Factory.coding(hl7, "ho"), status: "planned") ]
+    }.each do |label, locations|
+      enc = Factory.encounter(class_code: "VR", video_type: true, locations: locations)
+
+      assert_modality_unknown(build_visit(enc), "VR video with #{label}")
+    end
+  end
+
+  def test_h2_vr_audio_only_without_a_location_is_unknown
+    snomed = Factory.encounter(class_code: "VR", audio_only_type: true)
+    assert_modality_unknown(build_visit(snomed), "VR SNOMED telephone with no location")
+
+    phone = Factory.encounter(class_code: "VR", phone_mode_type: true)
+    assert_modality_unknown(build_visit(phone), "VR PHONE with no location")
+  end
+
+  def test_h2_vr_saying_both_video_and_audio_only_is_unknown
+    video_and_phone = Factory.encounter(class_code: "VR", at_home: true, video_type: true, phone_mode_type: true)
+    assert_modality_unknown(build_visit(video_and_phone), "VIDEOCONF and PHONE type concepts")
+
+    video_and_telephone = Factory.encounter(class_code: "VR", at_home: true, video_type: true,
+                                            audio_only_type: true)
+    assert_modality_unknown(build_visit(video_and_telephone), "VIDEOCONF and SNOMED telephone type concepts")
+
+    one_concept = Factory.type_concept(
+      Factory.coding(Factory::PARTICIPATION_MODE, Factory::VIDEOCONF),
+      Factory.coding(Factory::PARTICIPATION_MODE, Factory::PHONE)
+    )
+    both_in_one = Factory.encounter(class_code: "VR", at_home: true, type_concepts: [ one_concept ])
+    assert_modality_unknown(build_visit(both_in_one), "VIDEOCONF and PHONE in one type concept")
+  end
+
+  def test_h2_vr_phone_participation_mode_is_audio_only
+    at_home = Factory.encounter(class_code: "VR", at_home: true, phone_mode_type: true)
+    assert_single_line(build_visit(at_home), modality: :audio_only, place_of_service: "10", modifiers: [ "93" ])
+
+    in_room = Factory.encounter(class_code: "VR", location_physical_type: "ro", phone_mode_type: true)
+    assert_single_line(build_visit(in_room), modality: :audio_only, place_of_service: "02", modifiers: [ "93" ])
+  end
+
+  def test_h2_videoconf_outside_the_participation_mode_system_does_not_say_video
+    concept = Factory.type_concept(Factory.coding("http://example.org/not-participation-mode", Factory::VIDEOCONF))
+    enc = Factory.encounter(class_code: "VR", at_home: true, type_concepts: [ concept ])
+
+    assert_modality_unknown(build_visit(enc), "VIDEOCONF in another system")
+  end
+
+  def test_h2_amb_with_a_remote_participation_type_is_unknown
+    video = Factory.encounter(class_code: "AMB", video_type: true)
+    assert_modality_unknown(build_visit(video), "AMB with a VIDEOCONF type")
+
+    phone = Factory.encounter(class_code: "AMB", phone_mode_type: true)
+    assert_modality_unknown(build_visit(phone), "AMB with a PHONE type")
+  end
+
+  def test_h2_amb_without_type_or_location_still_bills_in_person
+    enc = Factory.encounter(class_code: "AMB")
+
+    assert_single_line(build_visit(enc), modality: :in_person, place_of_service: "11", modifiers: [])
+  end
+
+  # H4: an identifier in the NPI system that is not a well-formed NPI does not
+  # render. The line still builds, as it does for any missing rendering NPI.
+
+  def test_h4_malformed_or_check_digit_failing_npi_does_not_render
+    enc = Factory.encounter
+    c1 = Factory.condition(id: "c1", icd10: "F41.1")
+
+    [ "12345", "199999999X", "1999999993", "SYNTH-PROVIDER-NAME" ].each_with_index do |bad_npi, index|
+      proc = Factory.procedure(id: "p-npi-#{index}", encounter_id: enc.fetch("id"), code: "90834",
+                               npi: bad_npi, reason_condition_ids: [ "c1" ])
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ c1 ])
+
+      assert_equal 1, charge_set.lines.length, bad_npi
+      assert_nil charge_set.rendering_provider_npi, "expected no rendering NPI for #{bad_npi.inspect}"
+      assert_equal [ [ :rendering_provider_missing, "Procedure/p-npi-#{index}" ] ], problem_tuples(charge_set),
+                   bad_npi
+      refute_includes charge_set.inspect, bad_npi
+    end
+  end
+
+  def test_h4_valid_factory_npis_still_render
+    enc = Factory.encounter
+    c1 = Factory.condition(id: "c1", icd10: "F41.1")
+
+    [ Factory::RENDERING_NPI, Factory::SECOND_RENDERING_NPI ].each do |npi|
+      proc = Factory.procedure(id: "p-valid-npi", encounter_id: enc.fetch("id"), code: "90834",
+                               npi: npi, reason_condition_ids: [ "c1" ])
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ c1 ])
+
+      assert_equal npi, charge_set.rendering_provider_npi
+      assert_empty charge_set.problems
+    end
   end
 
   # -- ADR 0003 ---------------------------------------------------------------
