@@ -80,6 +80,8 @@ class Corvid::Rcm::ChargeBuilderShapeTest < Minitest::Test
     {
       "an Integer status" => Factory.coverage(status: 1),
       "an empty status" => Factory.coverage(status: ""),
+      "an Array status" => Factory.coverage(status: [ "active" ]),
+      "a Hash status" => Factory.coverage(status: { "code" => "active" }),
       "an Array id" => Factory.coverage(id: [ "cov-synth-1" ]),
       "an empty id" => Factory.coverage(id: "")
     }.each do |label, coverage|
@@ -91,12 +93,15 @@ class Corvid::Rcm::ChargeBuilderShapeTest < Minitest::Test
     end
   end
 
-  def test_coverage_without_a_status_still_builds
+  # Amended in round 8 (continue): a coverage with no status is not used.
+  # The line still builds. Was test_coverage_without_a_status_still_builds.
+  def test_coverage_without_a_status_is_coverage_status_missing
     coverage = Factory.coverage.except("status")
     charge_set = build_visit(Factory.encounter, coverage: coverage)
 
     assert_equal 1, charge_set.lines.length
-    assert_nil charge_set.coverage.status
+    assert_nil charge_set.coverage
+    assert_equal [ [ :coverage_status_missing, "Coverage/cov-synth-1" ] ], problem_tuples(charge_set)
   end
 
   # Coded lookups: a system that is not a String cannot be ruled out.

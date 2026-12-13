@@ -902,6 +902,8 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_problems_include(charge_set, :duplicate_procedure, reference: "Procedure/p-dup")
   end
 
+  # Amended in round 8 (continue): only active coverage is used. This carried
+  # "cancelled", which test_r8_c_coverage_that_is_not_active_is_not_used now covers.
   def test_d11_coverage_status_and_reference_without_member_identifier_in_inspect
     enc = Factory.encounter
     c1 = Factory.condition(id: "c1", icd10: "F41.1")
@@ -912,12 +914,12 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       encounter: enc,
       procedures: [ proc ],
       conditions: [ c1 ],
-      coverage: Factory.coverage(id: "cov-synth-1", status: "cancelled", member_id: member_id)
+      coverage: Factory.coverage(id: "cov-synth-1", status: "active", member_id: member_id)
     )
 
     cov = charge_set.coverage
     refute_nil cov
-    assert_equal "cancelled", cov.status
+    assert_equal "active", cov.status
     assert_equal "Coverage/cov-synth-1", cov.identifier
     refute_includes charge_set.inspect, member_id
   end
@@ -2091,13 +2093,18 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     ])
   end
 
-  def test_r5_e_one_unranked_encounter_diagnosis_still_bills
-    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1") ])
+  # Amended in round 8 (continue): no stated rank 1 is no principal.
+  # Was test_r5_e_one_unranked_encounter_diagnosis_still_bills.
+  def test_r5_e_one_unranked_encounter_diagnosis_no_longer_bills
+    enc = Factory.encounter(id: "enc-r5e", diagnosis: [ Factory.encounter_diagnosis_ref("c1") ])
     charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ], conditions: [ f411 ])
 
-    assert_empty charge_set.problems
-    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
-    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_principal_missing, "Encounter/enc-r5e" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
   end
 
   # Amended in round 7 (brief item B): two unranked entries beside a ranked
@@ -3127,5 +3134,208 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     refute_includes rendered, Factory::PHI_TRAP_NOTE
     refute_match(/SYNTH-SUB-GIVEN/, rendered)
     refute_match(/SYNTH-SUB-FAMILY/, rendered)
+  end
+
+  # -- round 8 (continue): payors, principal, coverage status --
+  #
+  # Absence of data is never verification. Synthetic fixtures only.
+
+  # A: more than one Coverage.payor is ambiguous. The first never wins.
+
+  def organization_payor(id, identifier)
+    { "reference" => "Organization/#{id}", "identifier" => { "value" => identifier } }
+  end
+
+  # The line still bills; the coverage names no payer and copies no identifier.
+  def assert_payer_ambiguous(charge_set, coverage_id, identifiers)
+    assert_equal 1, charge_set.lines.length, charge_set.problems.inspect
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    refute_nil charge_set.coverage
+    assert_nil charge_set.coverage.payer_identifier
+    assert_problems_exact(charge_set, [ [ :coverage_payer_ambiguous, "Coverage/#{coverage_id}" ] ])
+    identifiers.each { |identifier| refute_includes charge_set.inspect, identifier }
+  end
+
+  def test_r8_a_two_organization_payors_with_different_identifiers_are_ambiguous
+    payors = [ organization_payor("org-payer-synth-2", "PAYER-SYNTH-02"),
+               organization_payor("org-payer-synth-3", "PAYER-SYNTH-03") ]
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: "cov-r8a", payor: payors))
+
+    assert_payer_ambiguous(charge_set, "cov-r8a", %w[PAYER-SYNTH-02 PAYER-SYNTH-03])
+  end
+
+  def test_r8_a_two_organization_payors_with_the_same_identifier_are_ambiguous
+    payors = [ organization_payor("org-payer-synth-2", "PAYER-SYNTH-02"),
+               organization_payor("org-payer-synth-3", "PAYER-SYNTH-02") ]
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: "cov-r8a", payor: payors))
+
+    assert_payer_ambiguous(charge_set, "cov-r8a", %w[PAYER-SYNTH-02])
+  end
+
+  def test_r8_a_organization_payor_followed_by_a_patient_payor_is_ambiguous
+    payors = [ organization_payor("org-payer-synth-2", "PAYER-SYNTH-02"),
+               { "reference" => "Patient/pat-synth-selfpay", "identifier" => { "value" => "MRN-SYNTH-R8A" } } ]
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: "cov-r8a", payor: payors))
+
+    assert_payer_ambiguous(charge_set, "cov-r8a", %w[PAYER-SYNTH-02 MRN-SYNTH-R8A])
+    refute_problems_include(charge_set, :coverage_payer_not_organization)
+  end
+
+  def test_r8_a_patient_payor_followed_by_an_organization_payor_is_ambiguous
+    payors = [ { "reference" => "Patient/pat-synth-selfpay", "identifier" => { "value" => "MRN-SYNTH-R8A" } },
+               organization_payor("org-payer-synth-2", "PAYER-SYNTH-02") ]
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: "cov-r8a", payor: payors))
+
+    assert_payer_ambiguous(charge_set, "cov-r8a", %w[PAYER-SYNTH-02 MRN-SYNTH-R8A])
+    refute_problems_include(charge_set, :coverage_payer_not_organization)
+  end
+
+  # B: no stated rank 1 means no principal. Another rank is never promoted.
+  # build_fallback_visit: c1 is F41.1 and c2 is F32.1, encounter enc-synth-1.
+
+  def assert_no_principal_blocks_the_fallback(charge_set)
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_principal_missing, "Encounter/enc-synth-1" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+  end
+
+  def test_r8_b_unranked_entry_beside_rank_2_states_no_principal
+    charge_set = build_fallback_visit(
+      [ Factory.encounter_diagnosis_ref("c1"), Factory.encounter_diagnosis_ref("c2", rank: 2) ]
+    )
+
+    assert_no_principal_blocks_the_fallback(charge_set)
+  end
+
+  def test_r8_b_ranks_2_and_3_state_no_principal
+    charge_set = build_fallback_visit(
+      [ Factory.encounter_diagnosis_ref("c1", rank: 2), Factory.encounter_diagnosis_ref("c2", rank: 3) ]
+    )
+
+    assert_no_principal_blocks_the_fallback(charge_set)
+  end
+
+  # build_cross_reasoned_visit: p1 names c2 (F41.1), then p2 names c1 (F32.1).
+  def test_r8_b_list_without_a_principal_imposes_no_claim_order_on_reasoned_lines
+    charge_set = build_cross_reasoned_visit(
+      [ Factory.encounter_diagnosis_ref("c1", rank: 2), Factory.encounter_diagnosis_ref("c2", rank: 3) ]
+    )
+
+    assert_equal 2, charge_set.lines.length
+    assert_first_use_order(charge_set, "ranks 2 and 3")
+    assert_problems_exact(charge_set, [ [ :diagnosis_principal_missing, "Encounter/enc-r6f" ] ])
+  end
+
+  def test_r8_b_rank_1_with_a_gap_still_bills_the_fallback
+    charge_set = build_fallback_visit(
+      [ Factory.encounter_diagnosis_ref("c1", rank: 1), Factory.encounter_diagnosis_ref("c2", rank: 3) ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  def test_r8_b_rank_1_after_one_unranked_entry_still_bills_the_fallback
+    charge_set = build_fallback_visit(
+      [ Factory.encounter_diagnosis_ref("c1"), Factory.encounter_diagnosis_ref("c2", rank: 1) ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F32.1" ] ])
+    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  def test_r8_b_another_list_problem_is_not_also_principal_missing
+    ambiguous = build_fallback_visit(
+      [ Factory.encounter_diagnosis_ref("c1"), Factory.encounter_diagnosis_ref("c2") ]
+    )
+    assert_empty ambiguous.lines
+    assert_problems_exact(ambiguous, [
+      [ :diagnosis_rank_ambiguous, "Encounter/enc-synth-1" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+
+    invalid = build_fallback_visit([ Factory.encounter_diagnosis_ref("c1", rank: "1") ])
+    assert_empty invalid.lines
+    assert_problems_exact(invalid, [
+      [ :diagnosis_rank_invalid, "Condition/c1" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+  end
+
+  # C: Coverage.status is a FHIR R4 fm-status code, and only active coverage
+  # is used. A status in the wrong shape (not a String, or empty) stays
+  # :coverage_malformed; the shape tests pin that. Each coverage below also carries a Patient payor and an invalid
+  # audio-only modifier: a coverage that is not used reports neither.
+
+  R8_NO_STATUS_KEY = Object.new.freeze
+
+  def unused_coverage(status)
+    coverage = Factory.coverage(
+      id: "cov-r8c",
+      payor: [ { "reference" => "Patient/pat-synth-selfpay", "identifier" => { "value" => "MRN-SYNTH-R8C" } } ],
+      audio_only_modifier: "bad!"
+    )
+    status.equal?(R8_NO_STATUS_KEY) ? coverage.except("status") : coverage.merge("status" => status)
+  end
+
+  # Lines build as they would with no coverage: in person, and audio-only
+  # with the default modifier 93.
+  def assert_coverage_not_used(status, code, label)
+    in_person = build_visit(Factory.encounter, coverage: unused_coverage(status))
+    audio = build_visit(Factory.encounter(class_code: "VR", at_home: true, audio_only_type: true),
+                        coverage: unused_coverage(status))
+
+    [ in_person, audio ].each do |charge_set|
+      assert_nil charge_set.coverage, label
+      assert_equal [ [ code, "Coverage/cov-r8c" ] ], problem_tuples(charge_set), label
+      assert_equal 1, charge_set.lines.length, label
+      assert_equal [ [ 1, "F41.1" ] ], diagnosis_tuples(charge_set), label
+      refute_includes charge_set.inspect, "MRN-SYNTH-R8C", label
+      refute_includes charge_set.inspect, "bad!", label
+    end
+    assert_equal :in_person, in_person.lines.first.encounter_modality, label
+    assert_equal :audio_only, audio.lines.first.encounter_modality, label
+    assert_equal [ "93" ], audio.lines.first.modifiers, label
+    [ in_person, audio ]
+  end
+
+  def test_r8_c_active_coverage_is_built_as_today
+    charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: "cov-r8c", status: "active"))
+
+    assert_equal 1, charge_set.lines.length
+    assert_empty charge_set.problems
+    assert_equal "active", charge_set.coverage.status
+    assert_equal "Coverage/cov-r8c", charge_set.coverage.identifier
+    assert_equal "PAYER-SYNTH-01", charge_set.coverage.payer_identifier
+  end
+
+  def test_r8_c_coverage_without_a_status_is_coverage_status_missing
+    { "no status key" => R8_NO_STATUS_KEY, "a nil status" => nil }.each do |label, status|
+      assert_coverage_not_used(status, :coverage_status_missing, label)
+    end
+  end
+
+  def test_r8_c_coverage_that_is_not_active_is_not_used
+    %w[cancelled draft entered-in-error].each do |status|
+      assert_coverage_not_used(status, :coverage_not_active, status)
+    end
+  end
+
+  def test_r8_c_coverage_status_outside_the_fhir_codes_is_coverage_status_invalid
+    {
+      "capitalised" => "Active",
+      "a leading space" => " active",
+      "inactive" => "inactive",
+      "suspended" => "suspended",
+      "free text" => "SYNTH-FREE-TEXT-NOTE"
+    }.each do |label, status|
+      charge_sets = assert_coverage_not_used(status, :coverage_status_invalid, label)
+      charge_sets.each { |charge_set| refute_includes charge_set.inspect, status, label }
+    end
   end
 end
