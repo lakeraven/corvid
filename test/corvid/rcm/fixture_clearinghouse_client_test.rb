@@ -228,7 +228,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       error = assert_raises(ArgumentError) { @client.check_claim_status(blank) }
 
       assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
-      refute_includes error.message, blank unless blank.empty?
+      refute_includes error.message, blank unless blank.delete(" ").empty?
     end
   end
 
