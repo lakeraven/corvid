@@ -325,6 +325,67 @@ class Corvid::Rcm::FixtureEligibilityTest < Minitest::Test
     end
   end
 
+  # -- inactive is only "after the end" --------------------------------------
+
+  def test_inactive_before_the_plans_start_is_undetermined
+    response = check("MBR-INACTIVE-0002", service_date: Date.new(2019, 1, 1))
+
+    assert_undetermined response, "a plan that lapsed in 2025 says nothing about 2019"
+  end
+
+  # -- a response shares nothing mutable with the table ----------------------
+
+  def response_strings(response)
+    plan_strings = response.plans.flat_map do |plan|
+      [ plan.payer_identifier, plan.plan_name, plan.group_number ] +
+        plan.benefits.flat_map { |benefit| [ benefit.service_type_code, benefit.code, benefit.coverage_level ] }
+    end
+    error_strings = response.errors.flat_map { |error| [ error.code, error.description, error.followup_action ] }
+
+    ([ response.raw_reference ] + plan_strings + error_strings).compact
+  end
+
+  def test_every_string_in_a_response_is_frozen
+    {
+      "MBR-ACTIVE-0001" => "PAYER-SYN-COMM", "MBR-INACTIVE-0002" => "PAYER-SYN-COMM",
+      "MBR-MEDICAID-0003" => "PAYER-SYN-MCD", "MBR-AAA72-0004" => "PAYER-SYN-COMM",
+      "MBR-AAA42-0005" => "PAYER-SYN-COMM"
+    }.each do |member, payer|
+      strings = response_strings(check(member, payer_identifier: payer))
+
+      refute_empty strings, member
+      strings.each do |string|
+        assert_kind_of String, string
+        assert_predicate string, :frozen?, "#{member}: #{string.inspect} can be rewritten by a caller"
+      end
+    end
+  end
+
+  def test_a_returned_plans_payer_cannot_be_rewritten
+    response = check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-COMM")
+
+    assert_equal :active, response.outcome
+    assert_raises(FrozenError) { response.plans.first.payer_identifier.replace("PAYER-SYN-MCD") }
+    assert_undetermined check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-MCD")
+    assert_equal :active, check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-COMM").outcome
+  end
+
+  # The harm itself, whether or not the write raises: one caller's response
+  # must not move a member's coverage to another payer on the same client.
+  def test_rewriting_a_response_does_not_change_the_clients_later_answers
+    response = check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-COMM")
+
+    begin
+      response.plans.first.payer_identifier.replace("PAYER-SYN-MCD")
+    rescue FrozenError
+      nil
+    end
+
+    assert_undetermined check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-MCD"),
+                        "a rewritten response must not confer coverage with another payer"
+    assert_equal :active, check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-COMM").outcome
+  end
+
   # -- no regression on the existing seam ------------------------------------
 
   def test_the_fixture_client_is_still_a_clearinghouse_client

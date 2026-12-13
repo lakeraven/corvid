@@ -210,6 +210,101 @@ class Corvid::Rcm::FixtureEligibilityMalformedTest < Minitest::Test
     end
   end
 
+  # -- inactive is only "after the end" --------------------------------------
+
+  def test_inactive_before_the_plans_start_is_undetermined
+    assert_equal :undetermined, check(inactive_entry, service_date: Date.new(2019, 1, 1)).outcome
+    assert_equal :undetermined, check(inactive_entry, service_date: Date.new(2024, 12, 31)).outcome
+  end
+
+  def test_inactive_after_the_plans_end_is_inactive
+    assert_equal :inactive, check(inactive_entry, service_date: Date.new(2026, 1, 1)).outcome
+    assert_equal :inactive, check(inactive_entry, service_date: Date.new(2030, 1, 1)).outcome
+  end
+
+  def test_inactive_with_an_open_ended_plan_is_never_a_no
+    {
+      "starts after the date" => "20270101",
+      "starts before the date" => "20200101"
+    }.each do |label, start|
+      open_ended = IN_WINDOW_PLAN.merge("coverage_start" => start, "coverage_end" => "99991231")
+      response = check(inactive_entry("plans" => [ open_ended ]))
+
+      assert_equal :undetermined, response.outcome, "#{label}: coverage with no end has not ended"
+    end
+  end
+
+  def test_inactive_needs_the_date_after_the_latest_counting_plans_end
+    earlier = IN_WINDOW_PLAN.merge("coverage_start" => "20230101", "coverage_end" => "20231231")
+    later = IN_WINDOW_PLAN.merge("coverage_start" => "20270101", "coverage_end" => "20271231")
+
+    [ [ earlier, later ], [ later, earlier ] ].each do |plans|
+      entry = inactive_entry("plans" => plans)
+
+      assert_equal :undetermined, check(entry).outcome, "between two plans is not after the last one"
+      assert_equal :inactive, check(entry, service_date: Date.new(2028, 1, 1)).outcome
+    end
+  end
+
+  def test_another_payers_later_plan_does_not_hold_back_an_inactive_answer
+    other_later = OTHER_PAYER_LAPSED_PLAN.merge("coverage_start" => "20270101", "coverage_end" => "99991231")
+
+    assert_equal :inactive, check(inactive_entry("plans" => [ inactive_entry["plans"].first, other_later ])).outcome
+  end
+
+  # -- a window that runs backwards is unreadable ----------------------------
+
+  def test_a_plan_whose_start_is_after_its_end_is_unreadable
+    [ %w[20261231 20260101], %w[20270101 20250101] ].each do |start, finish|
+      inverted = IN_WINDOW_PLAN.merge("coverage_start" => start, "coverage_end" => finish)
+
+      [ active_entry("plans" => [ inverted ]), inactive_entry("plans" => [ inverted ]),
+        active_entry("plans" => [ IN_WINDOW_PLAN, inverted ]) ].each do |entry|
+        response = check(entry)
+
+        assert_equal :undetermined, response.outcome, "#{entry['coverage']} #{start}..#{finish}"
+        assert_empty response.plans, "#{entry['coverage']} #{start}..#{finish}"
+      end
+    end
+  end
+
+  def test_a_one_day_window_is_readable
+    one_day = IN_WINDOW_PLAN.merge("coverage_start" => "20260615", "coverage_end" => "20260615")
+
+    assert_equal :active, check(active_entry("plans" => [ one_day ])).outcome
+  end
+
+  # -- a response shares nothing mutable with the table ----------------------
+
+  # Built with String.new so nothing here is frozen by the file's magic comment.
+  def test_every_string_in_a_response_from_an_unfrozen_table_is_frozen
+    text = ->(value) { String.new(value) }
+    plan = {
+      "payer_identifier" => text.call("PAYER-SYN-COMM"), "plan_name" => text.call("Synthetic Plan"),
+      "group_number" => text.call("GRP-SYN-0099"), "coverage_start" => text.call("20260101"),
+      "coverage_end" => text.call("20261231"),
+      "benefits" => [ { "service_type_code" => text.call("30"), "code" => text.call("1"),
+                        "coverage_level" => text.call("IND") } ]
+    }
+    answered = check({ "coverage" => "active", "raw_reference" => text.call("fixture-271-syn-x"), "plans" => [ plan ] })
+    refused = check({ "raw_reference" => text.call("fixture-271-syn-y"),
+                      "aaa_errors" => [ { "code" => text.call("42"), "description" => text.call("Synthetic"),
+                                          "followup_action" => text.call("R") } ] })
+
+    answered_plan = answered.plans.first
+    benefit = answered_plan.benefits.first
+    error = refused.errors.first
+    strings = [ answered.raw_reference, answered_plan.payer_identifier, answered_plan.plan_name,
+                answered_plan.group_number, benefit.service_type_code, benefit.code, benefit.coverage_level,
+                refused.raw_reference, error.code, error.description, error.followup_action ]
+
+    assert_equal :active, answered.outcome
+    strings.each do |string|
+      assert_kind_of String, string
+      assert_predicate string, :frozen?, "#{string.inspect} can be rewritten by a caller"
+    end
+  end
+
   # -- a table that is not a table -------------------------------------------
 
   def test_the_injected_document_replaces_the_shipped_table
