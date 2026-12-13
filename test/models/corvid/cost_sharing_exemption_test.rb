@@ -104,7 +104,7 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     expected = %w[
       id tenant_identifier facility_identifier person_identifier status effective_on
       effective_through evidence_reference recorded_by_identifier recorded_at
-      created_at updated_at
+      created_at updated_at effective_through_open_ended
     ]
     assert_equal expected.sort, Corvid::CostSharingExemption.column_names.sort
   end
@@ -348,8 +348,8 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       Corvid::CostSharingExemption.unscoped.insert_all(
         [
-          raw_row(effective_through: EFFECTIVE_ON),
-          raw_row(effective_through: nil)
+          raw_row(effective_through: EFFECTIVE_ON, effective_through_open_ended: false),
+          raw_row(effective_through: nil, effective_through_open_ended: true)
         ]
       )
 
@@ -1430,6 +1430,428 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       assert row.errors[:effective_on].any?
       assert refused? { build_exemption(effective_on: :garbage).save(validate: false) }
       assert_equal 0, stored_count
+    end
+  end
+
+  # -- round 6: the raw value is not the record of an open end -----------------
+  #
+  # Open-ended is an explicit nil only (product-owner decision on #439). The
+  # round 5 guard reads the value before type cast, and ActiveRecord drops
+  # that value on dup, Marshal, changes_applied, clear_changes_information,
+  # clear_attribute_changes, an attributes round trip and a blank
+  # multiparameter date; class-level inserts never had it. Each of those
+  # stored an unparseable or blank effective_through as NULL, an exempt row
+  # with no end. None may store a row, and none may read exempt afterwards.
+
+  FAR_DAY = Date.new(2099, 1, 1)
+  OPEN_ENDED_MARKER = "effective_through_open_ended"
+
+  ROUND_6_BAD_THROUGH = {
+    "a non-date word" => "garbage",
+    "an empty string" => "",
+    "an impossible ISO day" => "2026-02-30"
+  }.freeze
+
+  BLANK_MULTIPARAMETER_THROUGH = {
+    "an all-blank multiparameter date" => {
+      "effective_through(1i)" => "", "effective_through(2i)" => "", "effective_through(3i)" => ""
+    },
+    "a blank year-only multiparameter date" => { "effective_through(1i)" => "" }
+  }.freeze
+
+  DROPS_RAW_VALUE = {
+    "changes_applied" => ->(row) { row.changes_applied },
+    "clear_changes_information" => ->(row) { row.clear_changes_information },
+    "clear_attribute_changes" => ->(row) { row.clear_attribute_changes([ :effective_through ]) }
+  }.freeze
+
+  CLASS_LEVEL_WRITES = {
+    "insert" => ->(row) { Corvid::CostSharingExemption.unscoped.insert(row) },
+    "insert_all" => ->(row) { Corvid::CostSharingExemption.unscoped.insert_all([ row ]) },
+    "upsert" => ->(row) { Corvid::CostSharingExemption.unscoped.upsert(row) }
+  }.freeze
+
+  # Form-style attributes with no effective_through key at all.
+  def attrs_without_through
+    {
+      "facility_identifier" => FACILITY,
+      "person_identifier" => PERSON,
+      "status" => "exempt",
+      "effective_on" => "2026-01-01",
+      "evidence_reference" => EVIDENCE,
+      "recorded_by_identifier" => RECORDER,
+      "recorded_at" => "2026-01-05T12:00:00Z"
+    }
+  end
+
+  # Runs a write that should be refused. A false return and a raised refusal
+  # are both acceptable; the savepoint keeps a database refusal from
+  # poisoning the test transaction. What matters is asserted afterwards.
+  def attempt_write(&block)
+    ActiveRecord::Base.transaction(requires_new: true, &block)
+  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
+    false
+  end
+
+  # As attempt_write, for writes that touch the open-ended marker: the
+  # build may also make the marker unassignable.
+  def attempt_marker_write(&block)
+    attempt_write(&block)
+  rescue NoMethodError, ActiveModel::ForbiddenAttributesError
+    false
+  end
+
+  def rows_for(person)
+    Corvid::CostSharingExemption.unscoped.where(person_identifier: person)
+  end
+
+  def assert_nothing_stored_and_never_exempt(person = PERSON, via:)
+    assert_equal 0, rows_for(person).count, "#{via}: a row was stored"
+    stored_open_ended = rows_for(person).where(effective_through: nil).count
+    assert_equal 0, stored_open_ended, "#{via}: stored as open-ended"
+    refute_equal "exempt", status_on(person, on: FAR_DAY).value, "#{via}: reads exempt on #{FAR_DAY}"
+  end
+
+  def assert_marker_column_exists
+    Corvid::CostSharingExemption.reset_column_information
+    assert_includes Corvid::CostSharingExemption.column_names, OPEN_ENDED_MARKER,
+      "expected a stored #{OPEN_ENDED_MARKER} column"
+  end
+
+  # The one row for the person is open-ended and reads exempt far ahead.
+  def assert_open_ended_and_exempt(person = PERSON)
+    stored = rows_for(person).to_a
+    assert_equal 1, stored.size
+    assert_nil stored.first.effective_through
+    if Corvid::CostSharingExemption.column_names.include?(OPEN_ENDED_MARKER)
+      assert_equal true, stored.first[OPEN_ENDED_MARKER]
+    end
+    assert_equal "exempt", status_on(person, on: FAR_DAY).value
+  end
+
+  ROUND_6_BAD_THROUGH.each do |label, bad|
+    test "round 6: a dup of a row built with effective_through #{label} is not stored" do
+      with_tenant(TENANT) do
+        attempt_write { build_exemption(effective_through: bad).dup.save }
+        assert_nothing_stored_and_never_exempt(via: "dup.save")
+
+        attempt_write { build_exemption(effective_through: bad).dup.save! }
+        assert_nothing_stored_and_never_exempt(via: "dup.save!")
+
+        attempt_write { build_exemption(effective_through: bad).dup.save(validate: false) }
+        assert_nothing_stored_and_never_exempt(via: "dup.save(validate: false)")
+      end
+    end
+
+    test "round 6: a Marshal round trip of a row built with effective_through #{label} is not stored" do
+      with_tenant(TENANT) do
+        attempt_write { Marshal.load(Marshal.dump(build_exemption(effective_through: bad))).save }
+        assert_nothing_stored_and_never_exempt(via: "Marshal round trip, save")
+
+        attempt_write { Marshal.load(Marshal.dump(build_exemption(effective_through: bad))).save(validate: false) }
+        assert_nothing_stored_and_never_exempt(via: "Marshal round trip, save(validate: false)")
+      end
+    end
+
+    DROPS_RAW_VALUE.each do |name, drop|
+      test "round 6: effective_through #{label} is not stored after #{name}" do
+        with_tenant(TENANT) do
+          attempt_write do
+            row = build_exemption(effective_through: bad)
+            drop.call(row)
+            row.save(validate: false)
+          end
+          assert_nothing_stored_and_never_exempt(via: "#{name}, save(validate: false)")
+
+          attempt_write do
+            row = build_exemption(effective_through: bad)
+            drop.call(row)
+            row.save
+          end
+          assert_nothing_stored_and_never_exempt(via: "#{name}, save")
+        end
+      end
+    end
+
+    test "round 6: a row rebuilt from the attributes of one with effective_through #{label} is not stored" do
+      with_tenant(TENANT) do
+        attempt_write do
+          copied = build_exemption(effective_through: bad).attributes.except("id")
+          Corvid::CostSharingExemption.new(copied).save
+        end
+        assert_nothing_stored_and_never_exempt(via: "attributes round trip, save")
+
+        attempt_write do
+          copied = build_exemption(effective_through: bad).attributes.except("id")
+          Corvid::CostSharingExemption.new(copied).save(validate: false)
+        end
+        assert_nothing_stored_and_never_exempt(via: "attributes round trip, save(validate: false)")
+      end
+    end
+
+    CLASS_LEVEL_WRITES.each do |name, write|
+      test "round 6: database refuses a class-level #{name} with effective_through #{label}" do
+        with_tenant(TENANT) do
+          assert_db_rejects { write.call(raw_row(effective_through: bad)) }
+          assert_nothing_stored_and_never_exempt("pt_439_raw", via: name)
+        end
+      end
+    end
+  end
+
+  BLANK_MULTIPARAMETER_THROUGH.each do |label, blank_parts|
+    test "round 6: #{label} for effective_through is not stored as open-ended" do
+      with_tenant(TENANT) do
+        attempt_write { Corvid::CostSharingExemption.new(attrs_without_through.merge(blank_parts)).save }
+        assert_nothing_stored_and_never_exempt(via: "new, save")
+
+        attempt_write do
+          Corvid::CostSharingExemption.new(attrs_without_through.merge(blank_parts)).save(validate: false)
+        end
+        assert_nothing_stored_and_never_exempt(via: "new, save(validate: false)")
+
+        attempt_write do
+          row = Corvid::CostSharingExemption.new(attrs_without_through)
+          row.assign_attributes(blank_parts)
+          row.save
+        end
+        assert_nothing_stored_and_never_exempt(via: "assign_attributes, save")
+      end
+    end
+
+    test "round 6: #{label} for effective_through through permitted parameters is not stored as open-ended" do
+      require "action_controller"
+
+      with_tenant(TENANT) do
+        attempt_write do
+          params = ActionController::Parameters.new(attrs_without_through.merge(blank_parts)).permit!
+          Corvid::CostSharingExemption.new(params).save
+        end
+        assert_nothing_stored_and_never_exempt(via: "permitted parameters, save")
+
+        attempt_write do
+          params = ActionController::Parameters.new(attrs_without_through.merge(blank_parts)).permit!
+          Corvid::CostSharingExemption.new(params).save(validate: false)
+        end
+        assert_nothing_stored_and_never_exempt(via: "permitted parameters, save(validate: false)")
+      end
+    end
+  end
+
+  # -- round 6: the open end is stored, and the database checks it -------------
+
+  test "round 6: database refuses a nil effective_through that is not marked open-ended" do
+    assert_marker_column_exists
+
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::CostSharingExemption.unscoped.insert_all(
+          [ raw_row(effective_through: nil, OPEN_ENDED_MARKER.to_sym => false) ]
+        )
+      end
+      assert_db_rejects { raw_sql_insert(effective_through: nil, OPEN_ENDED_MARKER.to_sym => false) }
+      assert_db_rejects { raw_sql_insert(effective_through: nil) }
+      assert_nothing_stored_and_never_exempt("pt_439_raw", via: "raw insert")
+    end
+  end
+
+  test "round 6: database refuses a dated effective_through that is marked open-ended" do
+    assert_marker_column_exists
+
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::CostSharingExemption.unscoped.insert_all(
+          [ raw_row(effective_through: EFFECTIVE_THROUGH, OPEN_ENDED_MARKER.to_sym => true) ]
+        )
+      end
+      assert_db_rejects { raw_sql_insert(effective_through: EFFECTIVE_THROUGH, OPEN_ENDED_MARKER.to_sym => true) }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "round 6: database refuses a null open-ended marker" do
+    assert_marker_column_exists
+
+    with_tenant(TENANT) do
+      assert_db_rejects { raw_sql_insert(effective_through: nil, OPEN_ENDED_MARKER.to_sym => nil) }
+      assert_db_rejects { raw_sql_insert(effective_through: EFFECTIVE_THROUGH, OPEN_ENDED_MARKER.to_sym => nil) }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "round 6: database accepts a marked open end and an unmarked dated end" do
+    assert_marker_column_exists
+
+    with_tenant(TENANT) do
+      raw_sql_insert(effective_through: nil, OPEN_ENDED_MARKER.to_sym => true)
+      raw_sql_insert(effective_through: EFFECTIVE_THROUGH, OPEN_ENDED_MARKER.to_sym => false)
+      raw_sql_insert(effective_through: EFFECTIVE_THROUGH)
+
+      assert_equal 3, stored_count
+      assert_equal "exempt", status_on("pt_439_raw", on: FAR_DAY).value
+    end
+  end
+
+  test "round 6: the open-ended marker is stored true for an explicit nil and false for a date" do
+    assert_marker_column_exists
+
+    with_tenant(TENANT) do
+      open_ended = record(effective_through: nil)
+      dated = record(person_identifier: "pt_439_b")
+
+      assert_equal true, stored_attributes(open_ended.id).fetch(OPEN_ENDED_MARKER)
+      assert_equal false, stored_attributes(dated.id).fetch(OPEN_ENDED_MARKER)
+    end
+  end
+
+  # -- round 6: the marker cannot make a bad date open-ended -------------------
+
+  ROUND_6_BAD_THROUGH.each do |label, bad|
+    test "round 6: marking effective_through #{label} as open-ended in new is refused" do
+      assert_marker_column_exists
+
+      with_tenant(TENANT) do
+        attempt_marker_write { build_exemption(effective_through: bad, OPEN_ENDED_MARKER.to_sym => true).save }
+        assert_nothing_stored_and_never_exempt(via: "new with the marker, save")
+
+        attempt_marker_write do
+          build_exemption(effective_through: bad, OPEN_ENDED_MARKER.to_sym => true).save(validate: false)
+        end
+        assert_nothing_stored_and_never_exempt(via: "new with the marker, save(validate: false)")
+      end
+    end
+
+    test "round 6: marking open-ended first and then assigning effective_through #{label} is refused" do
+      assert_marker_column_exists
+
+      with_tenant(TENANT) do
+        [ {}, { validate: false } ].each do |options|
+          attempt_marker_write do
+            row = Corvid::CostSharingExemption.new(attrs_without_through)
+            row[OPEN_ENDED_MARKER] = true
+            row.effective_through = bad
+            row.save(**options)
+          end
+          assert_nothing_stored_and_never_exempt(via: "marker then value, save(#{options})")
+        end
+      end
+    end
+
+    test "round 6: assigning effective_through #{label} and then marking open-ended is refused" do
+      assert_marker_column_exists
+
+      with_tenant(TENANT) do
+        [ {}, { validate: false } ].each do |options|
+          attempt_marker_write do
+            row = Corvid::CostSharingExemption.new(attrs_without_through)
+            row.effective_through = bad
+            row[OPEN_ENDED_MARKER] = true
+            row.save(**options)
+          end
+          assert_nothing_stored_and_never_exempt(via: "value then marker, save(#{options})")
+
+          attempt_marker_write do
+            row = build_exemption(effective_through: bad)
+            row.write_attribute(OPEN_ENDED_MARKER, true)
+            row.save(**options)
+          end
+          assert_nothing_stored_and_never_exempt(via: "value then write_attribute marker, save(#{options})")
+        end
+      end
+    end
+  end
+
+  # -- round 6 controls: an explicit nil is still the open end -----------------
+
+  test "round 6 control: an explicit nil effective_through in new is open-ended and exempt in 2099" do
+    with_tenant(TENANT) do
+      assert build_exemption(effective_through: nil).save
+
+      assert_open_ended_and_exempt
+    end
+  end
+
+  test "round 6 control: an explicit nil effective_through in create! is open-ended and exempt in 2099" do
+    with_tenant(TENANT) do
+      Corvid::CostSharingExemption.create!(
+        attrs_without_through.merge("effective_through" => nil)
+      )
+
+      assert_open_ended_and_exempt
+    end
+  end
+
+  test "round 6 control: an explicit nil effective_through assigned after build is open-ended and exempt in 2099" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      row.effective_through = nil
+      assert row.save
+
+      assert_open_ended_and_exempt
+    end
+  end
+
+  test "round 6 control: a dup of a row built with an explicit nil is open-ended once saved" do
+    with_tenant(TENANT) do
+      assert build_exemption(effective_through: nil).dup.save
+
+      assert_open_ended_and_exempt
+    end
+  end
+
+  test "round 6 control: a row rebuilt from the attributes of an open-ended row is open-ended" do
+    with_tenant(TENANT) do
+      unsaved = build_exemption(effective_through: nil)
+      assert Corvid::CostSharingExemption.new(unsaved.attributes.except("id")).save
+
+      assert_open_ended_and_exempt
+    end
+  end
+
+  test "round 6 control: a row rebuilt from the attributes of a persisted open-ended row is open-ended" do
+    with_tenant(TENANT) do
+      persisted = record(effective_through: nil)
+      copied = persisted.attributes.except("id").merge("person_identifier" => "pt_439_b")
+      assert Corvid::CostSharingExemption.new(copied).save
+
+      assert_open_ended_and_exempt("pt_439_b")
+    end
+  end
+
+  test "round 6 control: a dup of a row built with a valid date keeps that date" do
+    with_tenant(TENANT) do
+      copy = build_exemption.dup
+      assert copy.save
+
+      assert_equal EFFECTIVE_THROUGH, stored_attributes(copy.id).fetch("effective_through")
+      assert_equal "exempt", status_on(on: EFFECTIVE_THROUGH).value
+      assert_equal "unknown", status_on(on: FAR_DAY).value
+    end
+  end
+
+  test "round 6 control: a full multiparameter effective_through stores that date and is not open-ended" do
+    with_tenant(TENANT) do
+      row = Corvid::CostSharingExemption.new(
+        attrs_without_through.merge(
+          "effective_through(1i)" => "2026", "effective_through(2i)" => "12", "effective_through(3i)" => "31"
+        )
+      )
+      assert row.save, row.errors.full_messages.to_sentence
+
+      assert_equal EFFECTIVE_THROUGH, stored_attributes(row.id).fetch("effective_through")
+      assert_equal "exempt", status_on(on: EFFECTIVE_THROUGH).value
+      assert_equal "unknown", status_on(on: FAR_DAY).value
+    end
+  end
+
+  test "round 6 control: a persisted open-ended row loaded from the database still reads exempt" do
+    with_tenant(TENANT) do
+      row = record(effective_through: nil)
+      loaded = Corvid::CostSharingExemption.find(row.id)
+
+      assert_nil loaded.effective_through
+      assert loaded.readonly?
+      assert_open_ended_and_exempt
     end
   end
 end
