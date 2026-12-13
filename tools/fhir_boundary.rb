@@ -74,11 +74,13 @@ module FhirBoundary
 
   # Instance defs of the adapter that build, route or send requests. Each is pinned by fingerprint
   # in PLUMBING_PATH; a def with one of these names anywhere else is a finding.
+  # read_medication and the medication_* helpers validate the id that ID_LOCALS trusts.
   PLUMBING = %w[
     fhir_read fhir_search collect_search_pages fetch_bundle_page next_search_url next_link_href
     resolve_search_url same_origin_url? path_under_base? dot_segment_path? forbidden_next_path?
     fhir_create fhir_update http_get http_post http_put execute_http build_http
     require_credential_scope! require_secure_transport! resolve_bearer_token initialize
+    read_medication medication_id_from_reference medication_reference_prefix medication_id_token?
   ].freeze
 
   # The only classes and modules the generic path may define (recorded from the real tree).
