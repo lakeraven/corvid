@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_13_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -669,6 +669,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["tenant_identifier", "status"], name: "index_corvid_prc_referrals_on_tenant_identifier_and_status"
     t.check_constraint "priority_system IS NULL OR priority_system::text = 'corvid_v1'::text", name: "corvid_prc_referrals_priority_system_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'submitted'::character varying, 'eligibility_review'::character varying, 'management_approval'::character varying, 'alternate_resource_review'::character varying, 'priority_assignment'::character varying, 'committee_review'::character varying, 'exception_review'::character varying, 'authorized'::character varying, 'denied'::character varying, 'deferred'::character varying, 'cancelled'::character varying]::text[])", name: "corvid_prc_referrals_status_check"
+  end
+
+  create_table "corvid_program_share_rules", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "program_identifier", null: false
+    t.integer "state_share_basis_points", null: false
+    t.integer "local_share_basis_points", null: false
+    t.date "effective_on", null: false
+    t.date "effective_until", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "program_identifier", "effective_on"], name: "idx_corvid_program_share_rules_tenant_program_effective"
+    t.check_constraint "(state_share_basis_points + local_share_basis_points) = 10000", name: "corvid_program_share_rules_basis_points_sum_check"
+    t.check_constraint "btrim(program_identifier::text) <> ''::text", name: "corvid_program_share_rules_program_identifier_present_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_program_share_rules_tenant_identifier_present_check"
+    t.check_constraint "effective_until >= effective_on", name: "corvid_program_share_rules_effective_window_check"
+    t.check_constraint "local_share_basis_points >= 0 AND local_share_basis_points <= 10000", name: "corvid_program_share_rules_local_basis_points_check"
+    t.check_constraint "state_share_basis_points >= 0 AND state_share_basis_points <= 10000", name: "corvid_program_share_rules_state_basis_points_check"
   end
 
   create_table "corvid_referral_contact_attempts", force: :cascade do |t|
