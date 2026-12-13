@@ -5,8 +5,9 @@
 # and the status code is in its list, the pair is undetermined — never paid,
 # never denied — and a human decides. The rule is in ClaimStatus.category_for;
 # this file is only the data. It is loaded and validated with the category
-# table: keys must be mapped categories (not not_found or undetermined), and
-# each list must be non-empty, non-blank, quoted strings with no repeats.
+# table: keys must be mapped categories (not not_found or undetermined),
+# listed once, and each list must be non-empty quoted canonical status codes
+# (digits, no leading zero, at most four) with no repeats.
 # Matching is exact. Nothing is case-folded or stripped.
 
 # F1 (paid) with 585 (denied charge or non-covered charge).
