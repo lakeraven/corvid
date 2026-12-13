@@ -1,16 +1,21 @@
 # Pinned fingerprints of the generic FHIR adapter's request plumbing (tools/fhir_boundary.rb, #551).
 #
-# Each value is the SHA256 of one plumbing def's lexer tokens in lib/corvid/adapters/fhir_adapter.rb
-# (comments, newlines and whitespace dropped), so a comment or formatting edit does not change it
-# and any other edit does. Changing plumbing is a reviewed act: a def whose fingerprint differs
-# fails the boundary check (kind `plumbing`). After the change is reviewed, regenerate this file
-# with `ruby tools/fhir_boundary.rb --fingerprints` (it prints YAML to stdout and writes nothing)
-# and review the diff of this file in the same PR.
+# Each key is a name the boundary check pins: the plumbing defs of the adapter (FhirBoundary::PLUMBING),
+# every adapter def they call (transitively), and every adapter or Base constant any of those reads.
+# Each value is the SHA256 of that def's lexer tokens (or of the constant's write tokens) in
+# lib/corvid, with comments, newlines and whitespace dropped, so a comment or formatting edit does
+# not change it and any other edit does. Changing pinned code is a reviewed act: a def or constant
+# whose fingerprint differs fails the boundary check (kind `plumbing`), and a key that is not in
+# the pinned set, or a pinned name without a key, is an error. After the change is reviewed,
+# regenerate this file with `ruby tools/fhir_boundary.rb --fingerprints` (it prints YAML to stdout
+# and writes nothing) and review the diff of this file in the same PR.
 ---
 plumbing:
   fhir_read: 965fed19fa2d65b770acd00c5352588692a5d727e2e71249e86d560777011fe5
   fhir_search: 7dac5a3739e08402fd24fca40993dc20222e0e1116fc0c3b94f73b5bfc251e67
   collect_search_pages: 19c784489fd0fbee02b93c7682408f4e50797166fadb6b4b44b2d776ff715217
+  MAX_SEARCH_PAGES: 388a62a49e02da2d549d4dbdc0c54558c9da590445aaf81931a57905f43226b3
+  SEARCH_REJECTED: cdcb13b7d4eb624a8b5964d2fd88d9a3993e7c0708502cd6708f49c3b5861744
   fetch_bundle_page: 498f1c68d4c073bba81b25a4ebaa12960fad064726744218a52b45fe09ce879b
   next_search_url: 60cc0bd9edf554f1181e99033c386b361e4f9da1e0d819447fb89ce31edc273f
   next_link_href: 4dd07d768e98c75714c28cf2720fc37422cee7240779dddce048f4625a83726f
@@ -34,3 +39,35 @@ plumbing:
   medication_id_from_reference: 3dcf7425e50922823029cc00a075aadd351478ec25dc017bfb8a788a0379af5a
   medication_reference_prefix: bba80ba598bc1bd001b29f4eb7dae4f6a4ed4ac522f318c34a5fdf0e54052eee
   medication_id_token?: 64004b5c3eeba4b4308e8591a50d69bc2b7be2ce11eac0e7142ffd4bfbd39f60
+  unreadable_medication_id?: 80e58855b34b43fa68ef9a47190825fbb53ba32a618e1ecb5011e7018847b3a8
+  parse_success_json: 35179711539947302964faa7db609d8a580bb50101fcf10bacbadfa83878d09d
+  merge_search_pages: 8e72ed15cc60ca0da7bf0be6295b7a0b6cf7f80698ddcab929e84d0ee0d43685
+  acceptable_entries?: 4760454cfbd19b7a27434d8a81e376620c1486e8bfa18c789e48ea0bb035709f
+  same_bundle_type?: 762e297b110b2770459f94a35b049605573decebdbb35866da0d97e03cebe9b5
+  parse_search_bundle: a2fb586245a99b238159189f1aab2c73a3175387b0e2b888b111a503ee16cc0d
+  bundle_links: f28281c7affa6fe5f4aed24ef7de004946ca14272dd838fdb81a40c3b3ba23ff
+  invalid_link_encoding?: 8e3667039c58930d8e6bba03fa94275062e526f94036f1de67bf2bdb17046a34
+  inexact_next_relation?: 3ae311c0c7fa55af9d770d3dda22a4a9b8ffc397429b6dc1d1f0dd5816e14cf5
+  next_relation?: 127dc5c5b410f6509d066691a56a39cb792c6c3c83c59671547b105dcc4ca70a
+  credentialed?: 5c6148184c62158f4fe40931a498ba007b950b69098ce9bb9f6a02dcb908a77f
+  loopback_peer?: ad0a99f284ad4c001bda8d86fc40bed58569edbf6a1c5fc6b0e02d708fa86f99
+  insecure_opt_out_detail: fa5966275d978313cebec70f7d3a768bfcfab1fa5243f005501ca5794293af26
+  describe_token: 02d23451303497b8d9fb3269fd773a18ada84e889b0077bee21314f2b1fb35e3
+  strict_boolean!: 39d264c3a553feb517c0b3f887fccc1c56be533ec7345386b4b568e9b3267146
+  build_proxy_uri: f4fd70670aa738719de3ecf8e3d020ea2f1262af8de8aa56618dbeedce6cfb59
+  require_path_qualified_base_url!: 74781dfded284f9726ec172292a526d182033cc86cd4402a609dff28c63941ad
+  preset_authorization_header?: f7e9448d5ead4b5fb218ee94a58eaca1413234a7e75c76839c798648dde22690
+  medication_resource?: 700302d92d02ed4bdb62ceed62673b58e4940223861c2ef850c609ef43f07739
+  fhir_id?: 608d8d72c9173b2643109c0854cd45b1ef58cd2dfebc9dbf9060abee1051a229
+  FHIR_ID: 1013b5f07a72d9f8420d9e970f4461c521418a8789e49c7de3f6efd5b42ed4c8
+  empty_response?: f9f39916aceaa6224e9c0cbe31205a7998419052646f0bd3e496cafa82b5609e
+  page_entries: aa1a8a4a7b1977cd6a6dcb94486df2a1cfea0314d49d277553b23b6b4e6d3732
+  total_mismatch?: ed2ddbc7914ff6d99ada279ae93dd1a36e0b3f36de76dcfdbf8b9b816baec2dc
+  duplicate_match_entries?: ef647c79e0f996a8c18e0bd33c5471de9ae126f74ff178bd1929c86a9f61d524
+  strip_next_links: ba5e7dcc1ad7a1c354bfad6afcfce522157f4acaed9afcc45b44f2d5b2f4271c
+  loopback_host?: be9749a0db9aef88d1de4db9444920d8739b4b888197dec9a4f0aea88f609225
+  LOOPBACK_NAME: 54abce66217ab632a3e7f23e86b840ca2f8e4f4996398d3c512ddd3c6510b244
+  LOOPBACK_NAME_SUFFIX: 57385cdeacfee3c1002485dfa390a21d6f9d66f6860d71f97ed812be06b788b0
+  parse_base_url!: fe62f2f2c3cf4716d77b9bf71df6e732f7cb91e8b901248c632828be7227f9c7
+  search_match_entry?: 42b243002b9eaf971afeb2edff3f7a99a9b7e83fcb1e1b31b988605ea6db0d42
+  match_resource_key: d4b95f5564bde36add497ad6e5fae98a2e70a69aef1cb850d819eb68d594d151
