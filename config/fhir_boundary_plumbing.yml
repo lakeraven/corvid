@@ -1,10 +1,14 @@
 # Pinned fingerprints of the generic FHIR adapter's request plumbing (tools/fhir_boundary.rb, #551).
 #
-# Each key is a name the boundary check pins: the plumbing defs of the adapter (FhirBoundary::PLUMBING),
-# every adapter def they call (transitively), and every adapter or Base constant any of those reads.
+# Each key is a name the boundary check pins: the plumbing defs of the adapter
+# (FhirBoundary::PLUMBING), every adapter def they call (transitively), and every adapter or Base
+# constant any of those reads.
 # Each value is the SHA256 of that def's lexer tokens (or of the constant's write tokens) in
-# lib/corvid, with comments and whitespace dropped (a line break inside an expression too, but a meaningful
-# statement-boundary newline counts), so a comment or formatting edit does not change it and any
+# lib/corvid, joined with one space. A token counts by its value, except the whitespace-sensitive
+# types (FhirBoundary::WHITESPACE_SENSITIVE_TOKENS, such as the `(` of `f (x)`), which count as
+# TYPE:value. A newline or `;` between statements counts as one statement separator (a run is one,
+# and one next to an opener or closer is dropped). Comments, whitespace and line breaks that
+# separate no statements are dropped. So a comment or formatting edit does not change it and any
 # other edit does. Changing pinned code is a reviewed act: a def or constant
 # whose fingerprint differs fails the boundary check (kind `plumbing`), and a key that is not in
 # the pinned set, or a pinned name without a key, is an error. After the change is reviewed,
@@ -12,63 +16,63 @@
 # and writes nothing) and review the diff of this file in the same PR.
 ---
 plumbing:
-  fhir_read: e5618dd1cf60481624ffbffb65234542f4ea2182c8cfed75fffe3a9dad7d2c86
-  fhir_search: b84778227bc86efbb57bbb67badefdcdd8137b7d97a76b7a8e92434f25410b21
-  collect_search_pages: 3601b850df7eda212e53ebbd480433409a3f06f993bfbdf30d6cc4413e32c00f
+  fhir_read: 7a50a82be84b1e84ff86e27a8c84974b20c2042e25467c4c93cceb0c8b193243
+  fhir_search: 77c55a9c0d311f39bd88036e524fd81b1236bf7f42af136f2d3443b09eeb3522
+  collect_search_pages: a7a5e19d2cd92a04af656a1b2ce193e90f9e46fd82b3942b92cd42f73a80888e
   MAX_SEARCH_PAGES: 388a62a49e02da2d549d4dbdc0c54558c9da590445aaf81931a57905f43226b3
-  SEARCH_REJECTED: cdcb13b7d4eb624a8b5964d2fd88d9a3993e7c0708502cd6708f49c3b5861744
-  fetch_bundle_page: 066b592cedaaff1f01218237c82383b864a7696ab69b09899b46c1ab150b62d7
-  next_search_url: b20b0c41cd51fd4c5b5e274c1a95795ac5b61b303ba5824a4c8b23b818d113e1
-  next_link_href: aa6b6ecb58b30180e18a549e1a091b0654449df3e628d5094b81704b6f17a00b
-  resolve_search_url: 14e9cb0e79d4cf09c976ce5727afeb3a086165c98c31f71d997fa4f82c5741c7
-  same_origin_url?: d1f5b01dad3c4010d85aa9eb45455ab4e4b7219eb5f506e95b302a09f2a167e9
-  path_under_base?: 56817bef828b4eb4863c0216b69ec33ebaaa43a6440d0e07944afceaf614169d
-  dot_segment_path?: b018ff0c03f89150c6406d3fdf23a31ee2084ee04b463090746deb33090f1e0c
-  forbidden_next_path?: f478c2b4f66200104d908259ed121be99e0db6d393eb7d9ee4d185d5b5e72b5b
-  fhir_create: a4e94e55b6212b102ffa2728cb696ea41008df19f3115e9fae5c31f62173851e
-  fhir_update: 96be0623e7ee11fa96303bd3e2aa10772dcbfd0554fc842272033f03bf209f2d
-  http_get: 0fc65078fec266155f4238ed95b9ed992b3ae99635a2d561c7f87382bea57e36
-  http_post: 4a709d890cb5b77d9595d4c80d2b6fcf36e2a439f9a5975bb06ccb15ba027b4b
-  http_put: 8e55d8016544c8c38b53e843a9d1e0eb7fac897045d3583de14a8b8147fc2a32
-  execute_http: 4d8c8f45d941e842ed8a8b4476ec69bea17281b26c9283d7a1353d9bf7853170
-  build_http: '08eb3f5a7face6cab89bb89eddd235318675b7d155aaf2586e8b702a41982ee5'
-  require_credential_scope!: a395a248b2f67c976b501e3618024206791c3c52c794031baa9b171afd98766e
-  require_secure_transport!: a4d8488265861cea8f69310bb30572168b150893c901ecd14a4bedd8ad03dab5
-  resolve_bearer_token: 2c786ce3fbc58b8b1071cd7f1cfbb174346b5daa7ad77c4f818f419fddde7f85
-  initialize: a69e87c7852cb1ff99330795f898e5fbd364dcdeb85f9c8c947062daf5edec12
-  read_medication: 5943c48ade494d15bc5b9998737d6df66db8175bf18efc693949d74779486928
-  medication_id_from_reference: 74eae0fbbc31eb47b611b1d1187dcf055c8457aa387b4cd57ea0dd9ac4efa998
-  medication_reference_prefix: 5758fe7e38ca89dae5b87dc3038f0c532e9de46212af3483414b3568d5081b1d
-  medication_id_token?: 1aa538f0fe8b321a4b2c212b059c47c4e122ddbf8be253ac93555322a782dbe3
-  unreadable_medication_id?: 5fea93c140c87baf89b1a26b9c277f95a657ae1e6093f0f668c006f7399c708c
-  parse_success_json: e0de02d93ef3de255170cd638aa5c00937a6fc2bcbb170af78218dec4d0ebef6
-  merge_search_pages: 24a1f1a2a47b9b66b0b3e10d95aca5dc67a4d8f01549af38d586656a5adc3fda
-  acceptable_entries?: f5096b70358bbc0b2589bcec76e49fa8eb39a9413c432c00fb75ace63b24a914
-  same_bundle_type?: a01723195667d844928e4ceb049afdd78bb2618729afc111e32f4db535abbb60
-  parse_search_bundle: 4ae02f1f71cd55862d1620faa23c8464d0bba8bd89973601890cd9d79a082429
-  bundle_links: 6a8f904b944cfba031e821e8dbd922356431ff2a0bbccf1d2c54b1e801b7ac9c
-  invalid_link_encoding?: 4255967c2309f84d09546201452e63ea9b54c1c38e48a069b16a83c2564d1f56
-  inexact_next_relation?: e44b0cd71089c0509dfeff38b753ced56b5603f620e28a7d461ab099db06cff5
-  next_relation?: eaba94545001355651f92810645fc175f25878756bd477cdab84a1b088687494
-  credentialed?: c2b8639895e3dbdadb439874c653bb0b5e5ad3959d60ad322edce758dd49d481
-  loopback_peer?: 2dc5286f8370456685d8ecd8453621226ae7d5f52c0dd0eb8d77c50a41abbdef
-  insecure_opt_out_detail: 2888e182b3e80096c200812e881fee194fa5b5c2b5a3220d7318609ea1e01e50
-  describe_token: 5b50f26e60684a1abe3641f7c6c2f0633f0a21fcedde6a4b9eafc650c5805814
-  strict_boolean!: b8e71d6c9c36aeff690d70e2f8c223b814631e9d1804491b4cf5f2441b4d6154
-  build_proxy_uri: 62e864ad3548b82ad3e2064833102a0c72bc5f66398457b486a52a3530b742c3
-  require_path_qualified_base_url!: 247bad702fadae74c9b577d1db071948a3c07f3dcaf3b1941e9cc3b4c8b04575
-  preset_authorization_header?: ea54caab7b18f9793ddd678f064d74bb0487601c7f608439bd3ac47cb2f22970
-  medication_resource?: 782cfb31eff75142f82dcd37eb2b26acbeae00d818ad447c30186508a477ebf7
-  fhir_id?: 81e0f54d53b7f5b7ae602d33bacd3810e55eda335d9cf8ea416d8c92235a7635
-  FHIR_ID: 1013b5f07a72d9f8420d9e970f4461c521418a8789e49c7de3f6efd5b42ed4c8
-  empty_response?: b59fc728b66b1ebe549eb5ebe0fae1d4895944e3fdd702be1799c62390419bae
-  page_entries: 31d1a0ce189279ec03ff9a1b91223cb53b74e159d2a373489eb87b4f36f1964a
-  total_mismatch?: ecaaaba72e959b471f969c26ff851f2f410416114fdb05cc78c6fb54b35c1eba
-  duplicate_match_entries?: dc6783e5f162bcf62c5eb3590614e2dc573e1c2130b1bf97d09f547825e32229
-  strip_next_links: 575281306abc71075f2f2d97a95691116011744ce8a5edd3c8d87fa331fdfbc9
-  loopback_host?: '08238902a661aa5677d2f58e88b33b946327fa2b87cf6265cd2e8f5b0ba6ad0e'
+  SEARCH_REJECTED: '0251790d6d41a8240ac6b16418c9466b3d58d2e37c54c8b6fba762bc60a59879'
+  fetch_bundle_page: 7187b0090df9b00f6932cf127b205b0a87d012c84879ee54ff86bf2550b7f4d7
+  next_search_url: 7c25866f60d2d3af467dd6fe71d3535630acc3be24db26fe47194e8985754323
+  next_link_href: 5dde915d20b771d841050f91545233d9ed37a2929bb2e6c6d50af058c6d6a931
+  resolve_search_url: defb58330ce4e9443c0c3f3b2e3aa8be49906a64be7632ff8248a802a683272a
+  same_origin_url?: 953df7a56c7e758e449dd2cac012f466bf389f2dbaf44d85207b705aa87703a2
+  path_under_base?: 77af16dd45b596ca2ae15a3b5cd2e86d381b272ace31dc19b5f5c215f3095a8a
+  dot_segment_path?: 68207d5e1d545759d81c1e1a0dd087d5f2b58ce87d5d18915d36bcfd9e087046
+  forbidden_next_path?: 282a30b2e5f3c66ba325243a572655a32c51f72a4da44df49977a05b9a909869
+  fhir_create: ec751f734fb82f10dc781ece8d69b9607b6a66407ef4293697e1baa71ce79104
+  fhir_update: e35f075e1beb96c6b71191469eaef3a1df4dd74ff9825b8de1ed95061409e69d
+  http_get: b6dee05d9c4eeb950b46c3fe7ec24be9de0275c8d598427b258fc3aabe9dab23
+  http_post: 66d839cb8fcc1a326c31bdfd47eb57afbf8349473b4ff0476f51bcec77b2f180
+  http_put: b0898b3f630b09a083f82953a04f69ce68ed3188d5ad92906dbed762b8d8e803
+  execute_http: e569a111e46c65be8656a63fa5a406cb14d2d6934fce3870a0d98ef8f81ed368
+  build_http: d10cd784b66c18fed95b1dd9c81efec38615ab50cf6b11e84cd7f6523c8b14f9
+  require_credential_scope!: 93d918f8f2f64881a8938bc82d5438269c397b179078c75e513a8d3f8f7a6f06
+  require_secure_transport!: 6f84090550d8e80aeb36f295a0fbe7961f31d96c8d96c825005cb7852a5dc724
+  resolve_bearer_token: d8be67c204e0210d011571f19705f85405c3aa2d1bcbb1fb7c25cfaec31dbbec
+  initialize: e75f81ace431997870ba24a4dbfe0e873c51154f5cdc952e58dc420e5e55768b
+  read_medication: 32da03b1309be6e5a31b1f797b14fd58903b95503700d26a241b4e85944e5010
+  medication_id_from_reference: b051dad97ffedec2e232f534251b13d33ab2a46b2b65a1194e279108c2e25e2f
+  medication_reference_prefix: 1af0a7a2f71723f4628b84f2fdeb32356fa81b5660aaf0054590bbdcbe867347
+  medication_id_token?: 64004b5c3eeba4b4308e8591a50d69bc2b7be2ce11eac0e7142ffd4bfbd39f60
+  unreadable_medication_id?: 80e58855b34b43fa68ef9a47190825fbb53ba32a618e1ecb5011e7018847b3a8
+  parse_success_json: c52bce8c43d1eb46e77f617bdbd51ccb2b8245fa731fcfe8aae07e2262692b6a
+  merge_search_pages: 02bb8b216f0f3ff1e481747b1fc8400444375032ba8487785772cfb56d8762ab
+  acceptable_entries?: 3831c8d7375d03e381c2fc3f7f91e08f624959f0ac53766eaa24ac8713267b7c
+  same_bundle_type?: 762e297b110b2770459f94a35b049605573decebdbb35866da0d97e03cebe9b5
+  parse_search_bundle: 35e627cca22a35b16f447b18fd16ac549ef55d5f853a76648adce91a09e18ad3
+  bundle_links: b3e065f3ba85665830a7c539c00dd276f95a8f30cf1239629fb227d2ad230cd2
+  invalid_link_encoding?: ca8d29fea9b57f3a1a6077d1a6694a989112f4457909d3fd40fc8087488ff001
+  inexact_next_relation?: deda265ddaadd506a8df0547a2c936a4fe31389cbd4f33e90618d8f3c01f7c1e
+  next_relation?: 127dc5c5b410f6509d066691a56a39cb792c6c3c83c59671547b105dcc4ca70a
+  credentialed?: 8e7b57aebeb4bbd2d40b3c52603670c24c80d9bf88ce7485ba008b18bbad1b06
+  loopback_peer?: 14c5fa7d39bdc12db94b9b6624ed33eb628f02bf49662114595bad8279e66aee
+  insecure_opt_out_detail: 5e4177894ede7b9f9ffc3d45a7698ccb2a36749abb4618e3c36d5a8b211b961e
+  describe_token: 0107b25f38787e5a3aa2ad7dc2b337692613b46405db6f88679d8b2198904366
+  strict_boolean!: 4f16eb8b631a7e06ff343eab0b3192e45c71252f6b6548cb7eb14e8164132dcc
+  build_proxy_uri: 452f273ff1b659ddf556f0bf1d7774cab5d48fb4921114978a09c40c40efb90a
+  require_path_qualified_base_url!: e06a9647d9e537f7e1ac04ddf24683506bf2121c8fb1f7c9aca324f15fd72e0d
+  preset_authorization_header?: f1bd4732039bb9beb8507eeb95273b113296b4201eb31447448170205276b48a
+  medication_resource?: 700302d92d02ed4bdb62ceed62673b58e4940223861c2ef850c609ef43f07739
+  fhir_id?: 608d8d72c9173b2643109c0854cd45b1ef58cd2dfebc9dbf9060abee1051a229
+  FHIR_ID: 6cbea54e737a95cb5d2f4d9f6e38f556c2c0cfc316bb22cf9c4bf7c76855d28b
+  empty_response?: fbdce5545db3b88d42e853b224e907dde2ac52c322d787f7f41b4f358da34c9f
+  page_entries: e1bd4d928e5ee3d467cb4fcf4f0d882409beaa874bb490917458f279eee6915a
+  total_mismatch?: b27e4404ac9d8799a4a473e05655f827d586b3c8a351c82d7908ff130cb9d108
+  duplicate_match_entries?: 214cb8abe1ce5ff9b3a08b7199cdece6f4b015f6695b0aa6cd3aa6ad4d213219
+  strip_next_links: f4e0703c75145ecb627f62795812e7acbfb1a7ac471cbfd285225810a970fdc6
+  loopback_host?: 12b309e7e8d1cce34d6ee9caede8fce6a94e4cf642abbba8312d8aa5105f311f
   LOOPBACK_NAME: 54abce66217ab632a3e7f23e86b840ca2f8e4f4996398d3c512ddd3c6510b244
   LOOPBACK_NAME_SUFFIX: 57385cdeacfee3c1002485dfa390a21d6f9d66f6860d71f97ed812be06b788b0
-  parse_base_url!: 2f66af2da1e73cd3d68924d11c3ce9e8e5abbd438ffa9452251bb08bbb2bbea5
-  search_match_entry?: 52a51677ab5a7bed74946564ac0333e9622619b3dff26374369effe53598a285
-  match_resource_key: 7ffc6c2e4796b496d4a59286c9fdf93e6d6d268cd84b6ebf4d60776ad414fa0e
+  parse_base_url!: a3d3603d8ce83dc79b3bea7770990c0cd1db113570700ae3b5660fde5ea6b629
+  search_match_entry?: 8a018e71aff7740cf7b468451fc3810522e4e0eeb105e2cee139f9b173ea44c9
+  match_resource_key: a7a929246b20eb8b57ccdce5af1bb41460377350c343f324c9ffc83e96bdfd1a

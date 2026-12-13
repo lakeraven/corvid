@@ -227,11 +227,30 @@ module FhirBoundary
   # Calls that change a local's value in place, besides any method ending in `!`.
   MUTATING_CALLS = %i[<< concat insert prepend replace clear].freeze
   ATTR_CALLS = %i[attr attr_reader attr_writer attr_accessor].freeze
-  # Lexer tokens that carry no meaning, dropped before a def is fingerprinted. A NEWLINE token is a
-  # meaningful statement boundary (`return\n x` is not `return x`) and counts; IGNORED_NEWLINE is a
-  # line break inside an expression and does not.
+  # Lexer tokens that carry no meaning, dropped before a def is fingerprinted: comments, embedded
+  # documents, line breaks inside an expression (IGNORED_NEWLINE) and the end marker. NEWLINE and
+  # SEMICOLON are not ignored: they are the one statement separator (see STATEMENT_SEPARATORS).
   IGNORED_TOKENS = %i[COMMENT IGNORED_NEWLINE EMBDOC_BEGIN EMBDOC_LINE EMBDOC_END EOF
                       __END__].freeze
+  # A newline and a `;` both separate statements (`return\n x` is not `return x`); a run of them is one.
+  STATEMENT_SEPARATORS = %i[NEWLINE SEMICOLON].freeze
+  # A separator right before one of these, or right after an OPENERS token, separates no statements
+  # (Prism lexes a line break before a closer as NEWLINE), so it is dropped.
+  CLOSERS = %i[PARENTHESIS_RIGHT BRACKET_RIGHT BRACE_RIGHT EMBEXPR_END KEYWORD_END COLON].freeze
+  OPENERS = %i[PARENTHESIS_LEFT PARENTHESIS_LEFT_PARENTHESES BRACKET_LEFT BRACKET_LEFT_ARRAY BRACE_LEFT
+               EMBEXPR_BEGIN LAMBDA_BEGIN KEYWORD_DO KEYWORD_DO_LOOP KEYWORD_BEGIN KEYWORD_THEN].freeze
+  SEPARATOR_MARK = "\n"
+  # Token types that share their value with another type only because of the whitespace (or context)
+  # around them: `f (x)` and `f(x)`, `a -1` and `a - 1`, `f [1]` and `f[1]`, `f /x/` and `f / x`,
+  # `x if y` and `if y then x end`. These are hashed as "TYPE:value" so the whitespace that changes
+  # the meaning changes the fingerprint; every other token is hashed by its value alone.
+  WHITESPACE_SENSITIVE_TOKENS = %i[
+    PARENTHESIS_LEFT_PARENTHESES PARENTHESIS_LEFT_GROUPING BRACKET_LEFT_ARRAY LAMBDA_BEGIN BRACE_LEFT_HASH
+    UMINUS UMINUS_NUM UPLUS USTAR USTAR_STAR UAMPERSAND UCOLON_COLON UDOT_DOT UDOT_DOT_DOT
+    REGEXP_BEGIN SYMBOL_BEGIN KEYWORD_DO_LAMBDA KEYWORD_DO_LOOP
+    KEYWORD_IF_MODIFIER KEYWORD_UNLESS_MODIFIER KEYWORD_WHILE_MODIFIER KEYWORD_UNTIL_MODIFIER
+    KEYWORD_RESCUE_MODIFIER
+  ].freeze
 
   OPERATION_MARK = /\$|%24/
   OPERATION_SUFFIX = %r{\A/\$(?:#{STANDARD_OPERATIONS.join('|')})\z}
@@ -688,16 +707,41 @@ module FhirBoundary
     [ parsed, Inventory.new.tap { |inventory| parsed.each { |file, (program, _)| inventory.add(file, program) } } ]
   end
 
-  # SHA256 of a def's lexer token values (comments, whitespace and line breaks inside an expression
-  # dropped; each statement-boundary newline kept, as "\n"), joined with one space.
+  # SHA256 of a def's lexer tokens joined with one space. Each token counts by its value, except a
+  # WHITESPACE_SENSITIVE_TOKENS type, which counts as "TYPE:value". Comments, whitespace and line
+  # breaks that separate no statements are dropped; NEWLINE and SEMICOLON count as one statement
+  # separator, a run of them is one, and one next to an opener or closer is dropped.
   def self.fingerprint(tokens, node)
     range = node.location.start_offset...node.location.end_offset
-    values = tokens.filter_map do |token, _state|
+    kept = tokens.filter_map do |token, _state|
       next unless range.cover?(token.location.start_offset) && !IGNORED_TOKENS.include?(token.type)
 
-      token.type == :NEWLINE ? "\n" : token.value
+      [ token_type(token), token_text(token) ]
     end
-    Digest::SHA256.hexdigest(values.join(" "))
+    Digest::SHA256.hexdigest(drop_formatting_separators(kept).map(&:last).join(" "))
+  end
+
+  def self.token_type(token)
+    STATEMENT_SEPARATORS.include?(token.type) ? :SEPARATOR : token.type
+  end
+
+  def self.token_text(token)
+    return SEPARATOR_MARK if STATEMENT_SEPARATORS.include?(token.type)
+
+    WHITESPACE_SENSITIVE_TOKENS.include?(token.type) ? "#{token.type}:#{token.value}" : token.value
+  end
+
+  # Collapses runs of separators and drops those that follow an opener or precede a closer.
+  def self.drop_formatting_separators(kept)
+    out = []
+    kept.each_with_index do |(type, text), index|
+      if type == :SEPARATOR
+        next if out.empty? || out.last.first == :SEPARATOR || OPENERS.include?(out.last.first)
+        next if CLOSERS.include?(kept[index + 1..].find { |t, _| t != :SEPARATOR }&.first)
+      end
+      out << [ type, text ]
+    end
+    out
   end
 
   def self.failure(errors, registry)
