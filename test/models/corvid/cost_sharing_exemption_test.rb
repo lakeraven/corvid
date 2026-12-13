@@ -1044,4 +1044,330 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # -- round 5: an unparseable effective date is refused, never open-ended ----
+  #
+  # Open-ended is an explicit nil only. A value ActiveRecord would cast to
+  # nil (or cannot cast at all) is refused at write, with and without
+  # validation, so it can never read as exempt indefinitely.
+
+  UNPARSEABLE_DATE_STRINGS = {
+    "a US-style string" => "12/31/2026",
+    "an impossible ISO day" => "2026-02-30",
+    "a non-date word" => "garbage"
+  }.freeze
+
+  BLANK_DATE_STRINGS = { "an empty string" => "", "a whitespace-only string" => "   " }.freeze
+
+  NON_DATE_RAW_VALUES = { "an Integer" => 20_261_231, "a Symbol" => :"2026-12-31" }.freeze
+
+  UNPARSEABLE_DATE_STRINGS.merge(BLANK_DATE_STRINGS).each do |label, bad|
+    test "effective_through given #{label} is invalid, not open-ended" do
+      with_tenant(TENANT) do
+        row = build_exemption(effective_through: bad)
+
+        refute row.valid?, "effective_through #{bad.inspect} should be invalid"
+        assert row.errors[:effective_through].any?, "expected an error on effective_through"
+        refute row.save
+        assert_raises(ActiveRecord::RecordInvalid) { build_exemption(effective_through: bad).save! }
+        assert_equal 0, stored_count
+      end
+    end
+
+    test "effective_through given #{label} is not stored under save without validation" do
+      with_tenant(TENANT) do
+        assert refused? { build_exemption(effective_through: bad).save(validate: false) },
+          "effective_through #{bad.inspect} should be refused without validation"
+        assert_equal 0, stored_count
+      end
+    end
+
+    test "effective_through given #{label} never reads as exempt afterwards" do
+      with_tenant(TENANT) do
+        refused? { build_exemption(effective_through: bad).save }
+        refused? { build_exemption(effective_through: bad).save(validate: false) }
+
+        result = status_on(on: Date.new(2030, 1, 1))
+
+        assert_equal "unknown", result.value
+        assert_equal :no_record, result.reason
+      end
+    end
+  end
+
+  NON_DATE_RAW_VALUES.each do |label, bad|
+    test "effective_through given #{label} is a validation error, not an exception" do
+      with_tenant(TENANT) do
+        row = build_exemption(effective_through: bad)
+
+        valid = assert_nothing_raised { row.valid? }
+        refute valid, "effective_through #{bad.inspect} should be invalid"
+        assert row.errors[:effective_through].any?, "expected an error on effective_through"
+        assert_equal false, assert_nothing_raised { row.save }
+        assert_raises(ActiveRecord::RecordInvalid) { build_exemption(effective_through: bad).save! }
+        assert_equal 0, stored_count
+      end
+    end
+
+    test "effective_through given #{label} is not stored under save without validation" do
+      with_tenant(TENANT) do
+        assert refused? { build_exemption(effective_through: bad).save(validate: false) },
+          "effective_through #{bad.inspect} should be refused without validation"
+        assert_equal 0, stored_count
+      end
+    end
+
+    test "effective_on given #{label} is a validation error, not an exception" do
+      with_tenant(TENANT) do
+        row = build_exemption(effective_on: bad)
+
+        valid = assert_nothing_raised { row.valid? }
+        refute valid, "effective_on #{bad.inspect} should be invalid"
+        assert row.errors[:effective_on].any?, "expected an error on effective_on"
+        assert_equal false, assert_nothing_raised { row.save }
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
+  UNPARSEABLE_DATE_STRINGS.merge(BLANK_DATE_STRINGS).each do |label, bad|
+    test "effective_on given #{label} is invalid with the error on effective_on" do
+      with_tenant(TENANT) do
+        row = build_exemption(effective_on: bad)
+
+        refute row.valid?, "effective_on #{bad.inspect} should be invalid"
+        assert row.errors[:effective_on].any?, "expected an error on effective_on"
+        refute row.save
+        assert_raises(ActiveRecord::RecordInvalid) { build_exemption(effective_on: bad).save! }
+        assert refused? { build_exemption(effective_on: bad).save(validate: false) }
+        assert_equal 0, stored_count
+      end
+    end
+  end
+
+  test "an unparseable effective_through assigned after build is refused too" do
+    with_tenant(TENANT) do
+      row = build_exemption
+      row.effective_through = "12/31/2026"
+
+      refute row.valid?
+      assert row.errors[:effective_through].any?
+      assert refused? { row.save(validate: false) }
+      assert_equal 0, stored_count
+    end
+  end
+
+  test "control: an explicit nil effective_through is still open-ended" do
+    with_tenant(TENANT) do
+      row = record(effective_through: nil)
+
+      assert_nil Corvid::CostSharingExemption.find(row.id).effective_through
+      assert_equal "exempt", status_on(on: Date.new(2030, 1, 1)).value
+    end
+  end
+
+  test "control: a valid ISO string and a Date are still accepted for both effective dates" do
+    with_tenant(TENANT) do
+      from_strings = record(effective_on: "2026-01-01", effective_through: "2026-12-31")
+      from_dates = record(effective_on: Date.new(2026, 1, 1), effective_through: Date.new(2026, 12, 31))
+
+      [ from_strings, from_dates ].each do |row|
+        stored = Corvid::CostSharingExemption.find(row.id)
+        assert_equal EFFECTIVE_ON, stored.effective_on
+        assert_equal EFFECTIVE_THROUGH, stored.effective_through
+      end
+      assert_equal "unknown", status_on(on: Date.new(2027, 1, 1)).value
+    end
+  end
+
+  # -- round 5: status_on ignores any scope the caller chained ----------------
+  #
+  # status_on builds its own tenant-scoped query. A narrowed relation, a
+  # scoping block or unscoped cannot hide a not_exempt correction or an
+  # exempt row, and cannot widen the read past the current tenant.
+
+  LOOKUP_DAY = Date.new(2026, 6, 15)
+
+  def exemptions
+    Corvid::CostSharingExemption
+  end
+
+  test "status_on chained on where(status: exempt) still sees a later not_exempt correction" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+      record(status: "not_exempt")
+
+      result = exemptions.where(status: "exempt").status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+    end
+  end
+
+  test "status_on chained on where(status: not_exempt) still sees the only, exempt row" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+
+      result = exemptions.where(status: "not_exempt").status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "exempt", result.value
+      assert_equal :recorded, result.reason
+    end
+  end
+
+  test "status_on chained on for_facility still sees the person's rows from any facility" do
+    with_tenant(TENANT) do
+      record(facility_identifier: FACILITY, status: "exempt")
+
+      assert_equal "exempt", exemptions.for_facility("fac_other").status_on(PERSON, on: LOOKUP_DAY).value
+    end
+
+    clean_corvid_tables!
+
+    with_tenant(TENANT) do
+      record(facility_identifier: "fac_other", status: "exempt")
+      record(facility_identifier: FACILITY, status: "not_exempt")
+
+      assert_equal "not_exempt", exemptions.for_facility("fac_other").status_on(PERSON, on: LOOKUP_DAY).value
+    end
+  end
+
+  test "status_on chained on where(effective_through: nil) still sees a bounded correction" do
+    with_tenant(TENANT) do
+      record(status: "exempt", effective_through: nil)
+      record(status: "not_exempt", effective_through: EFFECTIVE_THROUGH)
+
+      assert_equal "not_exempt", exemptions.where(effective_through: nil).status_on(PERSON, on: LOOKUP_DAY).value
+    end
+  end
+
+  test "status_on chained on limit(0) does not turn a recorded finding into unknown" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+
+      result = exemptions.limit(0).status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "exempt", result.value
+      assert_equal :recorded, result.reason
+    end
+  end
+
+  test "status_on chained on none does not turn a recorded finding into unknown" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt")
+
+      result = exemptions.none.status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "not_exempt", result.value
+      assert_equal :recorded, result.reason
+    end
+  end
+
+  test "status_on chained on order(id: :asc) still lets the last-entered row win" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+      record(status: "not_exempt")
+
+      assert_equal "not_exempt", exemptions.order(id: :asc).status_on(PERSON, on: LOOKUP_DAY).value
+    end
+  end
+
+  test "status_on chained on where(person_identifier: another person) still reads the person asked about" do
+    with_tenant(TENANT) do
+      record(status: "not_exempt")
+      record(person_identifier: "pt_439_b", status: "exempt")
+
+      result = exemptions.where(person_identifier: "pt_439_b").status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "not_exempt", result.value
+    end
+  end
+
+  test "status_on inside a where(status: exempt).scoping block still sees a later not_exempt correction" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+      record(status: "not_exempt")
+
+      result = exemptions.where(status: "exempt").scoping { exemptions.status_on(PERSON, on: LOOKUP_DAY) }
+
+      assert_equal "not_exempt", result.value
+    end
+  end
+
+  test "status_on inside a where(status: not_exempt).scoping block still sees the only, exempt row" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+
+      result = exemptions.where(status: "not_exempt").scoping { exemptions.status_on(PERSON, on: LOOKUP_DAY) }
+
+      assert_equal "exempt", result.value
+    end
+  end
+
+  test "status_on inside unscoped does not read another tenant's row for the same person" do
+    with_tenant(OTHER_TENANT) { record(status: "exempt") }
+
+    with_tenant(TENANT) do
+      result = exemptions.unscoped { exemptions.status_on(PERSON, on: LOOKUP_DAY) }
+
+      assert_equal "unknown", result.value
+      assert_equal :no_record, result.reason
+    end
+  end
+
+  test "status_on inside unscoped is not superseded by another tenant's later row" do
+    with_tenant(TENANT) { record(status: "not_exempt") }
+    with_tenant(OTHER_TENANT) { record(status: "exempt") }
+
+    with_tenant(TENANT) do
+      assert_equal "not_exempt", exemptions.unscoped { exemptions.status_on(PERSON, on: LOOKUP_DAY) }.value
+    end
+
+    clean_corvid_tables!
+
+    with_tenant(TENANT) { record(status: "exempt") }
+    with_tenant(OTHER_TENANT) { record(status: "not_exempt") }
+
+    with_tenant(TENANT) do
+      assert_equal "exempt", exemptions.unscoped { exemptions.status_on(PERSON, on: LOOKUP_DAY) }.value
+    end
+  end
+
+  test "status_on chained on unscoped does not read another tenant's row for the same person" do
+    with_tenant(OTHER_TENANT) { record(status: "exempt") }
+
+    with_tenant(TENANT) do
+      result = exemptions.unscoped.status_on(PERSON, on: LOOKUP_DAY)
+
+      assert_equal "unknown", result.value
+      assert_equal :no_record, result.reason
+    end
+  end
+
+  test "status_on inside unscoped without a tenant context raises MissingTenantContextError" do
+    with_tenant(TENANT) { record }
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) do
+      exemptions.unscoped { exemptions.status_on(PERSON, on: LOOKUP_DAY) }
+    end
+  end
+
+  test "status_on chained on unscoped without a tenant context raises MissingTenantContextError" do
+    with_tenant(TENANT) { record }
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) do
+      exemptions.unscoped.status_on(PERSON, on: LOOKUP_DAY)
+    end
+  end
+
+  test "status_on chained on a relation without a tenant context raises MissingTenantContextError" do
+    with_tenant(TENANT) { record }
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) do
+      exemptions.where(status: "exempt").status_on(PERSON, on: LOOKUP_DAY)
+    end
+  end
 end

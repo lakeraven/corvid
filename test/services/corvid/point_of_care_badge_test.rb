@@ -868,4 +868,189 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       assert_raises(ArgumentError) { Corvid::PointOfCareBadge.for(PERSON, on: ON) }
     end
   end
+
+  # -- round 5: the badge ignores any scope the caller is inside --------------
+  #
+  # PointOfCareBadge.for builds its own tenant-scoped queries. A scoping
+  # block on either model cannot hide or invent a reading, and unscoped
+  # cannot widen the read past the current tenant.
+
+  def exemptions
+    Corvid::CostSharingExemption
+  end
+
+  def decisions
+    Corvid::PrcEligibilityDecision
+  end
+
+  test "inside CostSharingExemption.where(status: exempt).scoping a later not_exempt correction still shows" do
+    with_tenant(TENANT) do
+      record_exemption(status: "exempt")
+      record_exemption(status: "not_exempt")
+      record_decision
+
+      plain = badge
+      scoped = exemptions.where(status: "exempt").scoping { badge }
+
+      assert_equal :inactive, plain.cost_sharing_exemption
+      assert_equal plain, scoped
+    end
+  end
+
+  test "inside CostSharingExemption.where(status: not_exempt).scoping an exempt row still shows" do
+    with_tenant(TENANT) do
+      record_exemption(status: "exempt")
+
+      scoped = exemptions.where(status: "not_exempt").scoping { badge }
+
+      assert_equal :active, scoped.cost_sharing_exemption
+    end
+  end
+
+  test "inside PrcEligibilityDecision.where(eligible: true).scoping a newer ineligible decision still shows" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      plain = badge
+      scoped = decisions.where(eligible: true).scoping { badge }
+
+      assert_equal :inactive, plain.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), plain.prc_eligibility_checked_on
+      assert_equal plain, scoped
+    end
+  end
+
+  test "inside PrcEligibilityDecision.where(eligible: true).scoping a could-not-determine decision still reads unknown" do
+    with_tenant(TENANT) do
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(eligible: false, reason_codes: [ COULD_NOT_DETERMINE ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      scoped = decisions.where(eligible: true).scoping { badge }
+
+      assert_equal :unknown, scoped.prc_eligibility
+      assert_equal Date.new(2026, 6, 10), scoped.prc_eligibility_checked_on
+    end
+  end
+
+  test "inside PrcEligibilityDecision.where(facility_identifier: another).scoping the requested facility's decision still shows" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      plain = badge
+      scoped = decisions.where(facility_identifier: "fac_other").scoping { badge }
+
+      assert_equal :inactive, plain.prc_eligibility
+      assert_equal plain, scoped
+    end
+  end
+
+  test "inside both scoping blocks at once the badge is the same as without" do
+    with_tenant(TENANT) do
+      record_exemption(status: "not_exempt")
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ])
+
+      plain = badge
+      scoped = exemptions.where(status: "exempt").scoping do
+        decisions.where(eligible: true).scoping { badge }
+      end
+
+      assert_equal :inactive, plain.cost_sharing_exemption
+      assert_equal :inactive, plain.prc_eligibility
+      assert_equal plain, scoped
+    end
+  end
+
+  test "inside CostSharingExemption.unscoped another tenant's exemption is not read" do
+    with_tenant(OTHER_TENANT) { record_exemption(status: "exempt") }
+
+    with_tenant(TENANT) do
+      result = exemptions.unscoped { badge }
+
+      assert_equal :unknown, result.cost_sharing_exemption
+    end
+  end
+
+  test "inside CostSharingExemption.unscoped another tenant's later exemption does not supersede this tenant's finding" do
+    with_tenant(TENANT) { record_exemption(status: "not_exempt") }
+    with_tenant(OTHER_TENANT) { record_exemption(status: "exempt") }
+
+    with_tenant(TENANT) do
+      assert_equal :inactive, exemptions.unscoped { badge }.cost_sharing_exemption
+    end
+  end
+
+  test "inside PrcEligibilityDecision.unscoped another tenant's decision is not read" do
+    with_tenant(OTHER_TENANT) { record_decision(eligible: true) }
+
+    with_tenant(TENANT) do
+      result = decisions.unscoped { badge }
+
+      assert_equal :unknown, result.prc_eligibility
+      assert_nil result.prc_eligibility_checked_on
+    end
+  end
+
+  test "inside PrcEligibilityDecision.unscoped another tenant's newer decision does not outrank this tenant's" do
+    with_tenant(TENANT) do
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+    end
+    with_tenant(OTHER_TENANT) { record_decision(eligible: true, decided_at: Time.utc(2026, 6, 10, 9, 0, 0)) }
+
+    with_tenant(TENANT) do
+      result = decisions.unscoped { badge }
+
+      assert_equal :inactive, result.prc_eligibility
+      assert_equal Date.new(2026, 6, 1), result.prc_eligibility_checked_on
+    end
+  end
+
+  test "inside both unscoped blocks another tenant's exemption and decision are not read" do
+    with_tenant(OTHER_TENANT) do
+      record_exemption
+      record_decision
+    end
+
+    with_tenant(TENANT) do
+      result = exemptions.unscoped { decisions.unscoped { badge } }
+
+      assert_equal(
+        { cost_sharing_exemption: :unknown, prc_eligibility: :unknown, prc_eligibility_checked_on: nil },
+        result.to_h
+      )
+    end
+  end
+
+  test "inside CostSharingExemption.unscoped without a tenant context the badge raises MissingTenantContextError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+    end
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) { exemptions.unscoped { badge } }
+  end
+
+  test "inside PrcEligibilityDecision.unscoped without a tenant context the badge raises MissingTenantContextError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+    end
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) { decisions.unscoped { badge } }
+  end
+
+  test "inside both unscoped blocks without a tenant context the badge raises MissingTenantContextError" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+    end
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_raises(Corvid::MissingTenantContextError) do
+      exemptions.unscoped { decisions.unscoped { badge } }
+    end
+  end
 end
