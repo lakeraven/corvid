@@ -7,15 +7,23 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
 
   # -- helpers ---------------------------------------------------------------
 
-  def build_referral(emergency: false, notification_date: nil, status: "draft")
+  # notified_after: the notification came this long after the care began
+  # (#503 decision: lateness is notification_date - service_start, not the age
+  # of the notification). The notification itself is an hour old.
+  def build_referral(emergency: false, notification_date: nil, notified_after: nil, status: "draft")
+    timing = { notification_date: notification_date }
+    if notified_after
+      notified_at = 1.hour.ago.change(usec: 0)
+      timing = { service_start: notified_at - notified_after, notification_date: notified_at }
+    end
     with_tenant(TEST_TENANT) do
       kase = Corvid::Case.create!(patient_identifier: "pt_notif_001")
       Corvid::PrcReferral.create!(
         case: kase,
         referral_identifier: "SR#{SecureRandom.hex(4)}",
         emergency_flag: emergency,
-        notification_date: notification_date,
-        status: status
+        status: status,
+        **timing
       )
     end
   end
@@ -43,19 +51,19 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   # ==========================================================================
 
   test "notification_status returns timely when within 72 hours" do
-    with_referral(emergency: true, notification_date: 48.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 48.hours) do |ref|
       assert_equal "timely", ref.notification_status
     end
   end
 
   test "notification_status returns timely at exactly 72 hours" do
-    with_referral(emergency: true, notification_date: 72.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 72.hours) do |ref|
       assert_equal "timely", ref.notification_status
     end
   end
 
   test "notification_status returns late after 72 hours" do
-    with_referral(emergency: true, notification_date: 73.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 73.hours) do |ref|
       assert_equal "late", ref.notification_status
     end
   end
@@ -77,7 +85,7 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   # ==========================================================================
 
   test "uses adapter-configured grace period" do
-    with_referral(emergency: true, notification_date: 80.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 80.hours) do |ref|
       mock_adapter_with(grace_period: 96) do
         assert_equal "timely", ref.notification_status
       end
@@ -85,14 +93,14 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   end
 
   test "uses default 72-hour grace period when not configured" do
-    with_referral(emergency: true, notification_date: 73.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 73.hours) do |ref|
       assert_equal "late", ref.notification_status
       assert_equal 72, ref.notification_grace_period
     end
   end
 
   test "shorter grace period makes timely notification late" do
-    with_referral(emergency: true, notification_date: 60.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 60.hours) do |ref|
       mock_adapter_with(grace_period: 48) do
         assert_equal "late", ref.notification_status
       end
@@ -120,7 +128,7 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   # ==========================================================================
 
   test "requires_exception_review? is true for late notifications" do
-    with_referral(emergency: true, notification_date: 100.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 100.hours) do |ref|
       assert ref.requires_exception_review?
     end
   end
@@ -132,7 +140,7 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   end
 
   test "requires_exception_review? is false for timely notifications" do
-    with_referral(emergency: true, notification_date: 24.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 24.hours) do |ref|
       refute ref.requires_exception_review?
     end
   end
@@ -248,13 +256,13 @@ class Corvid::PrcReferralNotificationTest < ActiveSupport::TestCase
   # ==========================================================================
 
   test "notification_within_72_hours? returns true when timely" do
-    with_referral(emergency: true, notification_date: 48.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 48.hours) do |ref|
       assert ref.notification_within_72_hours?
     end
   end
 
   test "notification_within_72_hours? returns false when late" do
-    with_referral(emergency: true, notification_date: 100.hours.ago) do |ref|
+    with_referral(emergency: true, notified_after: 100.hours) do |ref|
       refute ref.notification_within_72_hours?
     end
   end

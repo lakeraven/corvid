@@ -20,7 +20,12 @@ module Corvid
       with_tenant(TENANT, &block)
     end
 
-    def build_referral(status: "eligibility_review", emergency: true, notification_date: 100.hours.ago, **attrs)
+    # Lateness is the notification measured against the care (#503 decision):
+    # by default the care began 180 hours ago and the notification came 80
+    # hours after it, 100 hours ago. That is late by 8 hours over the grace
+    # period whenever the referral is worked.
+    def build_referral(status: "eligibility_review", emergency: true,
+                       service_start: 180.hours.ago, notification_date: 100.hours.ago, **attrs)
       kase = Case.create!(
         patient_identifier: "pt_exc_state_#{SecureRandom.hex(3)}",
         facility_identifier: FACILITY
@@ -30,10 +35,16 @@ module Corvid
         referral_identifier: "rf_exc_state_#{SecureRandom.hex(3)}",
         facility_identifier: FACILITY,
         emergency_flag: emergency,
+        service_start: service_start,
         notification_date: notification_date,
         status: status,
         **attrs
       )
+    end
+
+    # Notified 10 hours after the care began, and worked 10 hours after that.
+    def build_timely_referral(**attrs)
+      build_referral(service_start: 20.hours.ago, notification_date: 10.hours.ago, **attrs)
     end
 
     # Isolates the exception-review guard from the checklist guard: the
@@ -52,7 +63,8 @@ module Corvid
     test "late emergency referral in eligibility_review may begin exception review and lands in exception_review" do
       in_tenant do
         referral = build_referral
-        assert referral.requires_exception_review?, "setup: 100h-old emergency must require exception review"
+        assert referral.requires_exception_review?, "setup: an emergency notified 80h after care must require exception review"
+        assert_equal "late", referral.notification_status, "setup: late by delay, not by a missing value"
 
         assert referral.may_begin_exception_review?
         assert referral.begin_exception_review!
@@ -84,7 +96,8 @@ module Corvid
 
     test "begin_exception_review is refused for a timely emergency referral" do
       in_tenant do
-        referral = build_referral(notification_date: 10.hours.ago)
+        referral = build_timely_referral
+        assert_equal "timely", referral.notification_status, "setup: notified 10h after care"
 
         refute referral.may_begin_exception_review?
         refute referral.begin_exception_review!
@@ -118,7 +131,7 @@ module Corvid
     test "ReferralWorkflow knows begin_exception_review and complete_exception_review" do
       in_tenant do
         late = build_referral
-        timely = build_referral(notification_date: 10.hours.ago)
+        timely = build_timely_referral
 
         assert_includes ReferralWorkflow::EVENTS, :begin_exception_review
         assert_includes ReferralWorkflow::EVENTS, :complete_exception_review

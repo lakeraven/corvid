@@ -10,8 +10,23 @@ Given("the referral is not flagged as emergency") do
   @referral.update!(emergency_flag: false)
 end
 
+# The care began N hours ago and the facility is notified now, so the
+# notification delay is exactly N hours. Both instants come from one reading
+# of the clock.
 Given("the emergency occurred {string} hours ago") do |hours|
-  @referral.update!(notification_date: hours.to_i.hours.ago)
+  now = Time.current.change(usec: 0)
+  @referral.update!(service_start: now - hours.to_i.hours, notification_date: now)
+end
+
+# The care began N hours ago and the notification came M hours after it; the
+# referral is worked now, N - M hours after the notification.
+Given("the care began {string} hours ago and the notification came {string} hours after it") do |began, delay|
+  service_start = Time.current.change(usec: 0) - began.to_i.hours
+  @referral.update!(service_start: service_start, notification_date: service_start + delay.to_i.hours)
+end
+
+Given("the notification was received {string} hours ago and the referral has no service start") do |hours|
+  @referral.update!(service_start: nil, notification_date: hours.to_i.hours.ago)
 end
 
 Given("the referral has no notification date") do
@@ -76,7 +91,21 @@ Then("the referral should require exception review") do
 end
 
 Then("the late notification hours should be {string}") do |hours|
-  assert_equal hours.to_i, @referral.hours_since_notification.to_i
+  assert_equal hours.to_i, @referral.notification_delay_hours.round
+end
+
+Then("the notification should be {int} hours old") do |hours|
+  assert_equal hours, @referral.hours_since_notification
+end
+
+Then("the notification delay should be unknown") do
+  assert_nil @referral.notification_delay_hours
+end
+
+Then("no task should be created for exception review") do
+  @referral.reload
+  task = @referral.tasks.find_by("description ILIKE ?", "%exception%")
+  assert_nil task, "Expected no exception review task but found: #{@referral.tasks.pluck(:description)}"
 end
 
 Then("a task should be created for exception review") do
