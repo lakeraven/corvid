@@ -1070,7 +1070,7 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     end
 
     %w[refuted entered-in-error unconfirmed bogus-status].each do |status|
-      cid = "c-bad-#{status.tr('-', '_')}"
+      cid = "c-bad-#{status}"
       cond = Factory.condition(id: cid, icd10: "F41.1", verification_status: status)
       charge_set = build(
         encounter: enc,
