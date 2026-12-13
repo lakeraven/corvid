@@ -40,7 +40,10 @@ module Corvid
     # and the later trace suffix comes from an internal counter. A claim
     # identifier that is not a non-blank string is refused before the clock
     # is read, and a later `received_at` earlier than the immediate one is
-    # refused before anything is recorded; both fail closed.
+    # refused before anything is recorded; both fail closed. The identifier
+    # is copied and frozen once at the start of `submit_claim`, and that copy
+    # drives every lookup, trace number, and acknowledgment in the submit, so
+    # a caller changing its own String cannot rewrite what was recorded.
     class FixtureClearinghouseClient < ClearinghouseClient
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
@@ -91,6 +94,11 @@ module Corvid
       # reads an unquoted number as an Integer.
       REJECTIONS_KEYS_MUST_BE_STRINGS_MESSAGE = "rejections keys must be strings"
 
+      # What one submit reads from the caller's claim: a frozen identifier
+      # copy and the billing NPI, taken once.
+      ClaimSnapshot = Data.define(:identifier, :billing_provider_npi)
+      private_constant :ClaimSnapshot
+
       def initialize(scenarios: SCENARIOS, fixture_dir: FIXTURE_DIR,
                      acknowledgment_table: ACKNOWLEDGMENT_TABLE, clock: -> { Time.now.utc })
         @scenarios = Array(scenarios)
@@ -115,13 +123,17 @@ module Corvid
       # one for `fetch_acknowledgments`. The listed-rejection check, both
       # acknowledgments, and both clock readings finish before the log or
       # the later list changes. A submit that raises records nothing.
-      def submit_claim(claim)
-        assert_identifier_is_usable!(claim)
+      def submit_claim(submitted_claim)
+        assert_identifier_is_usable!(submitted_claim)
+        claim = ClaimSnapshot.new(
+          identifier: submitted_claim.identifier.dup.freeze,
+          billing_provider_npi: submitted_claim.billing_provider_npi
+        )
         assert_listed_rejection_has_usable_edits!(claim)
         immediate = immediate_acknowledgment(claim)
         later = later_acknowledgment(claim, immediate)
         assert_clock_did_not_go_backwards!(immediate, later)
-        @submitted << claim
+        @submitted << submitted_claim
         @later_acknowledgments << later
         @later_trace_count += 1
         immediate

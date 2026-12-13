@@ -47,6 +47,12 @@ module Corvid
     #
     # `edits` is stored as a frozen copy of the given list, so the caller's
     # array and this acknowledgment do not share a list either side can clear.
+    # The identity strings (`claim_identifier`, `trace_number`,
+    # `transaction_set`, `raw_reference`) are stored the same way: a frozen
+    # copy, so a caller changing its own String cannot rewrite what was
+    # recorded, and nobody holding the acknowledgment can change it either.
+    # The caller's own String is never frozen. A non-String (such as nil)
+    # passes through unchanged.
     Acknowledgment = Data.define(
       :claim_identifier,
       :trace_number,
@@ -64,13 +70,13 @@ module Corvid
         end
 
         super(
-          claim_identifier: claim_identifier,
-          trace_number: trace_number,
+          claim_identifier: owned_string(claim_identifier),
+          trace_number: owned_string(trace_number),
           outcome: outcome,
-          transaction_set: transaction_set,
+          transaction_set: owned_string(transaction_set),
           received_at: received_at,
           edits: Array(edits).dup.freeze,
-          raw_reference: raw_reference
+          raw_reference: owned_string(raw_reference)
         )
       end
 
@@ -96,6 +102,12 @@ module Corvid
 
       def reasons
         Array(edits).map(&:to_s)
+      end
+
+      private
+
+      def owned_string(value)
+        value.is_a?(String) ? value.dup.freeze : value
       end
     end
   end
