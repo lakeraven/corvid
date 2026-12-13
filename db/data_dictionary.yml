@@ -102,6 +102,23 @@ corvid_asc_hcpcs_rates:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_billing_system_settings:
+  description: Which system bills a facility, Corvid or the EHR, over a dated range, for every visit or one visit type; ranges for one tenant, facility and visit type cannot overlap.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the setting belongs to.
+    facility_identifier: Facility the setting covers.
+    visit_type:
+      description: Visit type the setting covers; null covers every visit.
+      code: true
+    system_of_record:
+      description: Billing system of record (corvid or ehr).
+      code: true
+    effective_on: First date of service the setting covers (inclusive).
+    expires_on: Last date of service the setting covers (inclusive); null runs open-ended.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_billing_transactions:
   description: Audit log of clearinghouse and EDI interactions (eligibility, claims, claim status, remittance, payment); payloads are vault tokens.
   columns:

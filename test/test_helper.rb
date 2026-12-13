@@ -7,6 +7,7 @@ require "rails/test_help"
 require "active_job"
 require "active_job/test_helper"
 require_relative "../features/support/alternate_resource_exhaustion_helper"
+require_relative "../features/support/billing_system_of_record_helper"
 
 # FK-correct table cleanup. Mirrors features/support/env.rb so minitest
 # and cucumber share the same deletion order.
@@ -23,6 +24,9 @@ def clean_corvid_tables!
   Corvid::ZipLocality.unscoped.delete_all
   if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
     Corvid::ZipCbsaCrosswalk.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:BillingSystemSetting, false)
+    Corvid::BillingSystemSetting.unscoped.delete_all
   end
   Corvid::LocalityLookup.clear_cache!
   Corvid::ApiCallLog.unscoped.delete_all
@@ -60,6 +64,8 @@ end
 # Reset state between tests
 module ActiveSupport
   class TestCase
+    include BillingSystemOfRecordHelper
+
     setup do
       ActiveJob::Base.queue_adapter = :test
       Corvid::TenantContext.reset!

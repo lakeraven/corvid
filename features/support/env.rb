@@ -10,10 +10,12 @@ require "active_job"
 require "active_job/test_helper"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
+require_relative "billing_system_of_record_helper"
 
 World(Minitest::Assertions)
 World(ActiveSupport::Testing::TimeHelpers)
 World(ActiveJob::TestHelper)
+World(BillingSystemOfRecordHelper)
 
 def assertions
   @assertions ||= 0
@@ -39,6 +41,9 @@ def clean_corvid_tables!
   Corvid::ZipLocality.unscoped.delete_all
   if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
     Corvid::ZipCbsaCrosswalk.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:BillingSystemSetting, false)
+    Corvid::BillingSystemSetting.unscoped.delete_all
   end
   Corvid::LocalityLookup.clear_cache!
   Corvid::ApiCallLog.unscoped.delete_all

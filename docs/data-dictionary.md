@@ -101,6 +101,22 @@ CMS ASC payment weight per HCPCS code by calendar year; reference data for ASC r
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_billing_system_settings
+
+Which system bills a facility, Corvid or the EHR, over a dated range, for every visit or one visit type; ranges for one tenant, facility and visit type cannot overlap.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First date of service the setting covers (inclusive). |
+| expires_on | date | yes |  | value | Last date of service the setting covers (inclusive); null runs open-ended. |
+| facility_identifier | character varying | no |  | identifier | Facility the setting covers. |
+| system_of_record | character varying | no |  | code | Billing system of record (corvid or ehr). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the setting belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| visit_type | character varying | yes |  | code | Visit type the setting covers; null covers every visit. |
+
 ## corvid_billing_transactions
 
 Audit log of clearinghouse and EDI interactions (eligibility, claims, claim status, remittance, payment); payloads are vault tokens.
