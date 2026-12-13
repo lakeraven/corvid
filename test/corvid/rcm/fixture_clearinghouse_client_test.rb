@@ -214,7 +214,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       default_transaction_set: "277CA"
       rejections:
         CLM-RJ-0001:
-          transaction_set: "277CA"
+          transaction_set: "#{PLANTED_TABLE_TEXT}"
           edits:
             - code: "A7:562"
               element: "NM1*85 billing provider"
@@ -228,10 +228,20 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     )
     claim = Factory.claim(identifier: "CLM-RJ-0001")
 
-    error = assert_raises(StandardError) { client.validate_claim(claim) }
-
-    refute_instance_of Corvid::Rcm::ClaimValidation, error
+    # Validation that cannot be completed answers "not valid" with a named
+    # reason: never "valid", never an exception.
+    assert_validation_incomplete(client.validate_claim(claim), claim)
     assert_empty client.submitted
+
+    # Submission is unchanged: a missing `description` key still raises.
+    submit_client = Corvid::Rcm::FixtureClearinghouseClient.new(
+      acknowledgment_table: table.path,
+      clock: FIXED_CLOCK
+    )
+    submit_error = assert_raises(KeyError) { submit_client.submit_claim(claim) }
+
+    refute_instance_of Corvid::Rcm::ClaimValidation, submit_error
+    assert_empty submit_client.submitted
   ensure
     table&.unlink
   end
@@ -423,12 +433,22 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
 
   CLM_RJ_0001_ENTRY_BODY_INDENT = "          "
 
+  # A distinctive value planted in each broken table. It must never reach a
+  # validation edit, and neither may the text of the exception that the
+  # broken table causes.
+  PLANTED_TABLE_TEXT = "SYN-PLANTED-TABLE-738"
+  LEAKED_FAILURE_TEXT = [
+    PLANTED_TABLE_TEXT,
+    "canned rejection has no usable edit",
+    "key not found"
+  ].freeze
+
   def assert_broken_clm_rj_0001_rejection_table_fails_closed(rejection_body)
     indented_body = indent_clm_rj_0001_entry_body(rejection_body)
 
     table = Tempfile.new([ "broken_ack_table", ".yml" ])
     table.write(<<~YAML)
-      default_transaction_set: "277CA"
+      default_transaction_set: "#{PLANTED_TABLE_TEXT}"
       rejections:
         CLM-RJ-0001:
     YAML
@@ -453,11 +473,12 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       acknowledgment_table: table.path,
       clock: FIXED_CLOCK
     )
-    validation_error = assert_raises(ArgumentError) { validate_client.validate_claim(claim) }
-
-    refute_instance_of Corvid::Rcm::ClaimValidation, validation_error
-    refute_includes validation_error.message, "CLM-RJ-0001"
+    # Validation that cannot be completed answers "not valid" with a named
+    # reason: never "valid", never an exception.
+    assert_validation_incomplete(validate_client.validate_claim(claim), claim)
     assert_empty validate_client.submitted
+
+    # Submission is unchanged: the same broken table still raises.
 
     submit_client = Corvid::Rcm::FixtureClearinghouseClient.new(
       acknowledgment_table: table.path,
@@ -470,6 +491,38 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_empty submit_client.submitted
   ensure
     table&.unlink
+  end
+
+  # The answer for a claim whose edits could not be computed: "could not
+  # determine", told apart from "determined no" by `incomplete?`. The one
+  # edit is fixed text, so it repeats neither the claim identifier nor
+  # anything from the failure (the exception message, the broken table).
+  def assert_validation_incomplete(validation, claim)
+    incomplete_edit = Corvid::Rcm::ClaimValidation::INCOMPLETE_EDIT
+
+    assert_instance_of Corvid::Rcm::ClaimValidation, validation
+    assert_equal false, validation.valid
+    refute validation.valid?
+    assert_equal claim.identifier, validation.claim_identifier
+    assert_equal [ incomplete_edit ], validation.edits
+    assert validation.incomplete?, "a validation that could not be completed must say so"
+
+    validation.edits.each do |incomplete|
+      assert_equal "corvid:validation_incomplete", incomplete.code
+      refute_includes incomplete.description, claim.identifier
+
+      [ incomplete.code, incomplete.description, incomplete.element ].compact.each do |text|
+        LEAKED_FAILURE_TEXT.each { |leak| refute_includes text, leak }
+      end
+    end
+
+    ack = validation.to_acknowledgment
+
+    assert ack.rejected?
+    assert_equal :fix_and_resubmit, ack.disposition
+    assert_equal :claim_rework, ack.work_queue
+    assert_equal "validation", ack.transaction_set
+    assert_equal [ incomplete_edit ], ack.edits
   end
 
   def indent_clm_rj_0001_entry_body(rejection_body)

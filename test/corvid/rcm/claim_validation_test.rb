@@ -174,6 +174,56 @@ class Corvid::Rcm::ClaimValidationTest < Minitest::Test
     assert_raises(ArgumentError) { passing_validation.to_acknowledgment }
   end
 
+  # -- incomplete (could not determine, as opposed to determined no) ---------
+
+  def test_incomplete_edit_is_a_fixed_corvid_internal_claim_level_edit
+    incomplete = Validation::INCOMPLETE_EDIT
+
+    assert_instance_of Edit, incomplete
+    assert_equal "corvid:validation_incomplete", incomplete.code
+    assert_equal "claim", incomplete.level
+    assert_nil incomplete.element
+    refute Corvid::Rcm::Blank.blank?(incomplete.description)
+    assert_match(/could not be completed/i, incomplete.description)
+    assert_match(/not checked/i, incomplete.description)
+  end
+
+  def test_incomplete_is_true_when_any_edit_carries_the_incomplete_code
+    alone = failing_validation(edits: [ Validation::INCOMPLETE_EDIT ])
+    among_others = failing_validation(edits: [ sample_edit, Validation::INCOMPLETE_EDIT ])
+    same_code = failing_validation(
+      edits: [ Edit.new(code: "corvid:validation_incomplete", description: "synthetic", level: "claim") ]
+    )
+
+    assert alone.incomplete?
+    assert among_others.incomplete?
+    assert same_code.incomplete?
+    refute alone.valid?
+  end
+
+  def test_incomplete_is_false_for_a_passing_and_for_an_ordinary_failing_validation
+    missing_npi = failing_validation(
+      edits: [ Corvid::Rcm::FixtureClearinghouseClient::MISSING_BILLING_NPI_EDIT ]
+    )
+
+    assert_equal false, passing_validation.incomplete?
+    assert_equal false, failing_validation.incomplete?
+    assert_equal false, missing_npi.incomplete?
+  end
+
+  def test_an_incomplete_validation_becomes_a_rejected_validation_acknowledgment
+    validation = failing_validation(claim_identifier: "CLM-2001", edits: [ Validation::INCOMPLETE_EDIT ])
+    ack = validation.to_acknowledgment
+
+    assert ack.rejected?
+    refute ack.accepted?
+    assert_equal :fix_and_resubmit, ack.disposition
+    assert_equal :claim_rework, ack.work_queue
+    assert_equal "validation", ack.transaction_set
+    assert_equal [ Validation::INCOMPLETE_EDIT ], ack.edits
+    assert_equal "CLM-2001", ack.claim_identifier
+  end
+
   # -- clearinghouse seam ----------------------------------------------------
 
   def test_the_base_clearinghouse_client_does_not_validate_yet
