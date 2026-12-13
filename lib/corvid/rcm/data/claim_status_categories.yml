@@ -24,7 +24,8 @@
 #
 # When the table loads, it is refused if a code is listed twice, if a code is
 # blank, padded or holds an invisible character, or if the file uses merge
-# keys, anchors or aliases, or holds other than exactly one document.
+# keys, explicit tags (!!str, !binary, ...), anchors or aliases, or holds
+# other than exactly one document.
 #
 # Each entry is one code, its category, and a short description of the X12
 # meaning.
