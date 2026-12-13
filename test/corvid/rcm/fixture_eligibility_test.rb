@@ -138,12 +138,25 @@ class Corvid::Rcm::FixtureEligibilityTest < Minitest::Test
     assert_equal Date.new(2025, 12, 31), plan.coverage_end
   end
 
-  def test_inactive_stays_inactive_for_any_service_date
-    [ Date.new(2025, 6, 15), Date.new(2026, 6, 15), Date.new(2030, 1, 1), nil ].each do |service_date|
+  # The plan on file runs 2025-01-01..2025-12-31. "Inactive" is a no only for
+  # a date that plan does not cover.
+  def test_inactive_is_inactive_only_outside_the_plans_own_window
+    [ Date.new(2026, 6, 15), Date.new(2030, 1, 1) ].each do |service_date|
       response = check("MBR-INACTIVE-0002", service_date: service_date)
 
       assert_equal :inactive, response.outcome, "service date #{service_date.inspect}"
     end
+  end
+
+  def test_inactive_contradicted_by_its_own_plan_window_is_undetermined
+    response = check("MBR-INACTIVE-0002", service_date: Date.new(2025, 6, 15))
+
+    assert_undetermined response, "an inactive flag next to a plan covering the date is not a no"
+    assert_equal 1, response.plans.size
+  end
+
+  def test_inactive_with_no_service_date_is_undetermined
+    assert_undetermined check("MBR-INACTIVE-0002", service_date: nil), "a no with no date is not a no"
   end
 
   # -- active Medicaid, open-ended -------------------------------------------
@@ -161,13 +174,13 @@ class Corvid::Rcm::FixtureEligibilityTest < Minitest::Test
   end
 
   def test_open_ended_coverage_is_active_far_in_the_future
-    response = check("MBR-MEDICAID-0003", service_date: Date.new(2040, 1, 1))
+    response = check("MBR-MEDICAID-0003", payer_identifier: "PAYER-SYN-MCD", service_date: Date.new(2040, 1, 1))
 
     assert_equal :active, response.outcome
   end
 
   def test_open_ended_coverage_still_has_a_start
-    response = check("MBR-MEDICAID-0003", service_date: Date.new(2025, 12, 31))
+    response = check("MBR-MEDICAID-0003", payer_identifier: "PAYER-SYN-MCD", service_date: Date.new(2025, 12, 31))
 
     assert_undetermined response, "before the start of open-ended coverage"
   end
@@ -282,6 +295,34 @@ class Corvid::Rcm::FixtureEligibilityTest < Minitest::Test
 
   def test_no_service_date_is_undetermined
     assert_undetermined check("MBR-ACTIVE-0001", service_date: nil)
+  end
+
+  # -- the payer asked about (fail closed) -----------------------------------
+
+  def test_active_coverage_with_another_payer_is_undetermined
+    response = check("MBR-ACTIVE-0001", payer_identifier: "PAYER-SYN-MCD")
+
+    assert_undetermined response, "another payer's plan must not answer for the payer asked about"
+    assert_equal [ "PAYER-SYN-COMM" ], response.plans.map(&:payer_identifier), "the plans are still returned"
+  end
+
+  def test_inactive_coverage_with_another_payer_is_undetermined
+    response = check("MBR-INACTIVE-0002", payer_identifier: "PAYER-SYN-MCD")
+
+    assert_undetermined response, "another payer's lapsed plan is not a no from the payer asked about"
+    assert_equal [ "PAYER-SYN-COMM" ], response.plans.map(&:payer_identifier), "the plans are still returned"
+  end
+
+  # -- a service date is a Date, not a moment --------------------------------
+
+  def test_a_date_time_or_time_is_not_a_service_date
+    [
+      DateTime.new(2025, 12, 31, 23, 0, 0, "-05:00"),
+      DateTime.new(2026, 6, 15, 12, 0, 0),
+      Time.utc(2026, 6, 15)
+    ].each do |moment|
+      assert_undetermined check("MBR-ACTIVE-0001", service_date: moment), "#{moment.class} #{moment.inspect}"
+    end
   end
 
   # -- no regression on the existing seam ------------------------------------
