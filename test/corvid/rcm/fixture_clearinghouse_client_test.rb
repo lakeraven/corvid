@@ -213,7 +213,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     table.write(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        CLM-RJ-0001:
+        "CLM-RJ-0001":
           transaction_set: "#{PLANTED_TABLE_TEXT}"
           edits:
             - code: "A7:562"
@@ -230,7 +230,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
 
     # Validation that cannot be completed answers "not valid" with a named
     # reason: never "valid", never an exception.
-    assert_validation_incomplete(client.validate_claim(claim), claim)
+    assert_validation_incomplete(client.validate_claim(claim), claim, client)
     assert_empty client.submitted
 
     # Submission is unchanged: a missing `description` key still raises.
@@ -283,12 +283,23 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     YAML
   end
 
-  def test_rejection_table_integer_yaml_key_matches_string_claim_identifier
+  # -- rejection keys are quoted strings (#738 round 5) ------------------------
+  #
+  # A `rejections:` key names a claim by the string a single- or double-quoted
+  # scalar denotes. An unquoted key, however ordinary it looks, is refused when
+  # the client is built: nothing is paired by position and nothing is re-read
+  # from the text YAML would have typed into a number, a boolean or nil.
+
+  def test_unquoted_integer_rejection_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(literal_key_table_yaml("2001"), key_texts: [ "2001" ])
+  end
+
+  def test_rejection_table_quoted_integer_key_matches_string_claim_identifier
     table = Tempfile.new([ "integer_key_ack_table", ".yml" ])
     table.write(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        2001:
+        "2001":
           transaction_set: "277CA"
           edits:
             - code: "SYN:2001"
@@ -330,11 +341,8 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     table&.unlink
   end
 
-  # -- rejection keys match by their literal YAML text (#738 round 2) ---------
-  #
-  # A `rejections:` key names a claim by the text written in the file, never
-  # by the value YAML types that text into. Each key below is unquoted in the
-  # table; the comment is what Psych would turn it into.
+  # Each key below, written unquoted, is what the comment says Psych would
+  # turn it into, so unquoted it is refused. Quoted, it is the string itself.
   LITERAL_TEXT_REJECTION_KEYS = [
     "0012345", # octal integer 5349
     "12_345",  # integer 12345
@@ -345,14 +353,21 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
   LITERAL_KEY_EDIT_DESCRIPTION = "Synthetic canned rejection for a literal-text YAML rejection key."
 
   LITERAL_TEXT_REJECTION_KEYS.each do |key|
-    define_method("test_unquoted_rejection_key_#{key}_matches_claim_identifier_by_literal_text") do
-      with_literal_key_rejection_table(key) do |path|
+    define_method("test_unquoted_rejection_key_#{key}_refuses_construction") do
+      # `NO` is too short a text to look for in a message; the others are not.
+      texts = key == "NO" ? [] : [ key ]
+
+      assert_ambiguous_table_refuses_construction(literal_key_table_yaml(key), key_texts: texts)
+    end
+
+    define_method("test_quoted_rejection_key_#{key}_matches_claim_identifier_by_literal_text") do
+      with_literal_key_rejection_table(%("#{key}")) do |path|
         claim = Factory.claim(identifier: key)
 
         validate_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
         validation = validate_client.validate_claim(claim)
 
-        refute validation.valid?, "claim #{key.inspect} is listed under the unquoted key #{key}; it must not validate clean"
+        refute validation.valid?, "claim #{key.inspect} is listed under the quoted key #{key}; it must not validate clean"
         assert_equal [ literal_key_edit ], validation.edits
         assert_equal key, validation.claim_identifier
         assert_empty validate_client.submitted
@@ -360,28 +375,87 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
         submit_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
         ack = submit_client.submit_claim(claim)
 
-        assert ack.rejected?, "claim #{key.inspect} is listed under the unquoted key #{key}; it must not be accepted"
+        assert ack.rejected?, "claim #{key.inspect} is listed under the quoted key #{key}; it must not be accepted"
         assert_equal [ literal_key_edit ], ack.edits
         assert_equal key, ack.claim_identifier
       end
     end
   end
 
-  def test_unquoted_octal_looking_rejection_key_does_not_match_its_yaml_integer_value
-    assert_claim_clean_against_literal_key_table("0012345", "5349")
+  def test_quoted_octal_looking_rejection_key_does_not_match_its_yaml_integer_value
+    assert_claim_clean_against_literal_key_table('"0012345"', "5349")
   end
 
-  def test_unquoted_decimal_rejection_key_does_not_match_its_yaml_float_value
-    assert_claim_clean_against_literal_key_table("1.50", "1.5")
+  def test_quoted_decimal_rejection_key_does_not_match_its_yaml_float_value
+    assert_claim_clean_against_literal_key_table('"1.50"', "1.5")
   end
 
-  def test_unquoted_tilde_rejection_key_matches_only_the_literal_tilde_identifier
-    with_literal_key_rejection_table("~") do |path|
+  def test_quoted_underscore_rejection_key_does_not_match_its_yaml_integer_value
+    assert_claim_clean_against_literal_key_table('"12_345"', "12345")
+  end
+
+  def test_quoted_hexadecimal_rejection_key_does_not_match_its_yaml_integer_value
+    assert_claim_clean_against_literal_key_table('"0x1F"', "31")
+  end
+
+  def test_quoted_boolean_looking_rejection_key_does_not_match_its_yaml_boolean_value
+    assert_claim_clean_against_literal_key_table('"NO"', "false")
+  end
+
+  def test_single_quoted_integer_rejection_key_matches_only_that_identifier
+    with_literal_key_rejection_table("'2001'") do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+
+      listed = client.validate_claim(Factory.claim(identifier: "2001"))
+
+      refute listed.valid?
+      assert_equal [ literal_key_edit ], listed.edits
+      assert_equal "2001", listed.claim_identifier
+
+      other = client.validate_claim(Factory.claim(identifier: "CLM-2001"))
+
+      assert other.valid?
+      assert_empty other.edits
+      assert_empty client.submitted
+    end
+  end
+
+  # A double-quoted key is the string it denotes, escapes resolved.
+  def test_double_quoted_escape_in_a_rejection_key_matches_the_string_it_denotes
+    with_literal_key_rejection_table('"CLM\x2DSYN-0001"') do |path|
+      assert_includes File.read(path), 'CLM\x2DSYN-0001', "the table must hold the escape, not the hyphen"
+
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+      claim = Factory.claim(identifier: "CLM-SYN-0001")
+      validation = client.validate_claim(claim)
+
+      refute validation.valid?
+      assert_equal [ literal_key_edit ], validation.edits
+      assert_equal "CLM-SYN-0001", validation.claim_identifier
+      assert_empty client.submitted
+
+      ack = client.submit_claim(claim)
+
+      assert ack.rejected?
+      assert_equal [ literal_key_edit ], ack.edits
+
+      spelled = client.validate_claim(Factory.claim(identifier: 'CLM\x2DSYN-0001'))
+
+      assert spelled.valid?, "the escape text itself is not the identifier the key denotes"
+    end
+  end
+
+  def test_unquoted_tilde_rejection_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(literal_key_table_yaml("~"), key_texts: [])
+  end
+
+  def test_quoted_tilde_rejection_key_matches_only_the_literal_tilde_identifier
+    with_literal_key_rejection_table('"~"') do |path|
       client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
 
       tilde = client.validate_claim(Factory.claim(identifier: "~"))
 
-      refute tilde.valid?, "the key is the literal text ~, so claim \"~\" is listed"
+      refute tilde.valid?, "the key is the quoted text ~, so claim \"~\" is listed"
       assert_equal [ literal_key_edit ], tilde.edits
       assert_equal "~", tilde.claim_identifier
 
@@ -413,7 +487,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
   end
 
   def test_validate_claim_raises_for_a_blank_identifier_even_when_the_table_has_a_tilde_key
-    with_literal_key_rejection_table("~") do |path|
+    with_literal_key_rejection_table('"~"') do |path|
       client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
 
       [ nil, "", "   " ].each do |identifier|
@@ -426,6 +500,234 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       end
       assert_empty client.submitted
     end
+  end
+
+  # -- tables that fail to load (#738 round 5) ---------------------------------
+  #
+  # A table whose rejections cannot be read as "quoted string key => entry"
+  # builds no client: ArgumentError, with a fixed message that repeats no key
+  # text, and never a Psych exception class. Claim keys below are quoted unless
+  # the unquoted key is the case, so each table is refused for its own reason.
+
+  SYN_KEY = "CLM-SYN-0001"
+  SYN_KEY_B = "CLM-SYN-0002"
+  SYN_ENTRY = %({edits: [{code: "SYN:KEY", description: "#{LITERAL_KEY_EDIT_DESCRIPTION}"}]}).freeze
+  TABLE_HEAD = %(default_transaction_set: "277CA"\n)
+  BINARY_SYN_KEY = [ SYN_KEY ].pack("m0").freeze
+
+  REFUSED_TABLES = {
+    # The document root is not an untagged mapping.
+    "the_root_is_a_sequence" => %(- "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "the_root_is_a_scalar" => %("#{SYN_KEY}"\n),
+    "the_file_is_empty" => "",
+    "the_file_holds_only_a_comment" => "# no table here\n",
+    "the_root_mapping_is_tagged_hash_with_ivars" =>
+      %(--- !ruby/hash-with-ivars\n"elements":\n  "rejections":\n    "#{SYN_KEY}": #{SYN_ENTRY}\n"ivars": {}\n),
+    "the_root_mapping_is_tagged_map" => %(--- !!map\n#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+
+    # `rejections` is present but is not an untagged mapping.
+    "rejections_is_a_sequence" => %(#{TABLE_HEAD}rejections: []\n),
+    "rejections_is_a_sequence_of_entries" => %(#{TABLE_HEAD}rejections:\n  - "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "rejections_is_a_string" => %(#{TABLE_HEAD}rejections: "x"\n),
+    "rejections_is_a_tilde" => %(#{TABLE_HEAD}rejections: ~\n),
+    "rejections_has_no_value" => %(#{TABLE_HEAD}rejections:\n),
+    "rejections_is_tagged_hash_with_ivars_with_quoted_keys" =>
+      %(#{TABLE_HEAD}rejections: !ruby/hash-with-ivars\n  "elements":\n    "#{SYN_KEY}": #{SYN_ENTRY}\n  "ivars": {}\n),
+    "rejections_is_tagged_map" => %(#{TABLE_HEAD}rejections: !!map\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "rejections_is_tagged_ruby_hash" => %(#{TABLE_HEAD}rejections: !ruby/hash:Hash\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+
+    # A key under `rejections` is not a single- or double-quoted scalar.
+    "a_rejection_key_is_a_plain_scalar" => %(#{TABLE_HEAD}rejections:\n  #{SYN_KEY}: #{SYN_ENTRY}\n),
+    "one_rejection_key_of_two_is_a_plain_scalar" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n  #{SYN_KEY_B}: #{SYN_ENTRY}\n),
+    "a_rejection_key_is_a_literal_block_scalar" =>
+      %(#{TABLE_HEAD}rejections:\n  ? |-\n    #{SYN_KEY}\n  : #{SYN_ENTRY}\n),
+    "a_rejection_key_is_a_folded_block_scalar" =>
+      %(#{TABLE_HEAD}rejections:\n  ? >-\n    #{SYN_KEY}\n  : #{SYN_ENTRY}\n),
+    "a_rejection_key_is_a_sequence" => %(#{TABLE_HEAD}rejections:\n  ["#{SYN_KEY}"]: #{SYN_ENTRY}\n),
+    "a_rejection_key_is_a_mapping" => %(#{TABLE_HEAD}rejections:\n  {"#{SYN_KEY}": "x"}: #{SYN_ENTRY}\n),
+    "a_rejection_key_is_an_alias" =>
+      %(default_transaction_set: &key "#{SYN_KEY}"\nrejections:\n  *key : #{SYN_ENTRY}\n),
+    "a_rejection_key_is_a_plain_merge_key" =>
+      %(#{TABLE_HEAD}rejections:\n  <<: {"#{SYN_KEY}": #{SYN_ENTRY}}\n),
+    "a_rejection_key_is_a_single_quoted_merge_key" =>
+      %(#{TABLE_HEAD}rejections:\n  '<<': {"#{SYN_KEY}": #{SYN_ENTRY}}\n),
+    "a_rejection_key_is_a_double_quoted_merge_key" =>
+      %(#{TABLE_HEAD}rejections:\n  "<<": {"#{SYN_KEY}": #{SYN_ENTRY}}\n),
+    "a_rejection_key_is_a_quoted_merge_key_with_a_usable_entry" =>
+      %(#{TABLE_HEAD}rejections:\n  "<<": #{SYN_ENTRY}\n),
+
+    # A key under `rejections` carries a tag, even when quoted.
+    "a_quoted_rejection_key_is_tagged_str" => %(#{TABLE_HEAD}rejections:\n  !!str "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "a_quoted_rejection_key_is_tagged_binary" =>
+      %(#{TABLE_HEAD}rejections:\n  !!binary "#{BINARY_SYN_KEY}": #{SYN_ENTRY}\n),
+    "a_quoted_rejection_key_has_a_local_tag" => %(#{TABLE_HEAD}rejections:\n  !claim "#{SYN_KEY}": #{SYN_ENTRY}\n),
+
+    # Two keys under `rejections` denote the same string.
+    "double_and_single_quoted_keys_denote_the_same_string" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n  '#{SYN_KEY}': #{SYN_ENTRY}\n),
+    "an_escaped_key_and_a_plain_spelled_key_denote_the_same_string" =>
+      %(#{TABLE_HEAD}rejections:\n  "CLM\\x2DSYN-0001": #{SYN_ENTRY}\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "the_same_double_quoted_key_is_written_twice" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+
+    # Aliases anywhere in the table (the safe loader runs with aliases off).
+    "an_entry_is_an_alias_of_another_entry" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": &entry #{SYN_ENTRY}\n  "#{SYN_KEY_B}": *entry\n),
+    "an_entry_value_is_an_alias_of_a_root_value" =>
+      %(default_transaction_set: &set "277CA"\nrejections:\n  "#{SYN_KEY}":\n    transaction_set: *set\n) +
+      %(    edits: [{code: "SYN:KEY", description: "#{LITERAL_KEY_EDIT_DESCRIPTION}"}]\n),
+    "an_alias_outside_rejections" =>
+      %(default_transaction_set: &set "277CA"\ndefault_outcome: *set\nrejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+
+    # Object tags anywhere in the table, and values the safe loader refuses.
+    "a_ruby_object_tag_on_a_root_value" =>
+      %(#{TABLE_HEAD}default_outcome: !ruby/object:Object {}\nrejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n),
+    "a_ruby_object_tag_on_an_entry" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": !ruby/object:Object #{SYN_ENTRY}\n),
+    "a_ruby_object_tag_inside_an_edit" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": {edits: [{code: "SYN:KEY", description: !ruby/object:Object {}}]}\n),
+    "a_ruby_object_tag_on_a_claim_that_is_never_looked_up" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": #{SYN_ENTRY}\n  "#{SYN_KEY_B}": !ruby/object:Object {}\n),
+    "a_symbol_value_the_safe_loader_refuses" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}":\n    edits:\n) +
+      %(      - code: "SYN:KEY"\n        description: "synthetic"\n        level: :claim\n),
+
+    # A table that is not YAML at all.
+    "the_table_has_a_syntax_error" => %(#{TABLE_HEAD}rejections:\n  "#{SYN_KEY}": {edits: [\n)
+  }.freeze
+
+  REFUSED_TABLES.each do |name, yaml|
+    define_method("test_construction_refuses_a_table_where_#{name}") do
+      assert_ambiguous_table_refuses_construction(
+        yaml,
+        key_texts: [ SYN_KEY, SYN_KEY_B, BINARY_SYN_KEY, 'CLM\x2DSYN-0001' ]
+      )
+    end
+  end
+
+  # The table reported against the head (H1): tagged `rejections` made
+  # positional pairing hand `CLM-1` a clean answer and claim `elements`
+  # CLM-1's edits. It must not load, and the message names neither.
+  def test_a_hash_with_ivars_tagged_rejections_mapping_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: %w[CLM-1 CLM-2 elements])
+      default_transaction_set: "277CA"
+      rejections: !ruby/hash-with-ivars
+        elements:
+          CLM-1: {edits: [{code: "A3:21", description: "synthetic"}]}
+          CLM-2: {edits: [{code: "A3:99", description: "synthetic"}]}
+        ivars: {}
+    YAML
+  end
+
+  # No Psych exception class may escape construction, whatever the table.
+  def test_construction_never_raises_a_psych_exception_class
+    REFUSED_TABLES.each do |name, yaml|
+      table = Tempfile.new([ "refused_ack_table", ".yml" ])
+      table.write(yaml)
+      table.close
+
+      begin
+        Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: table.path, clock: FIXED_CLOCK)
+      rescue Psych::Exception => e
+        flunk "#{name}: construction raised #{e.class}, a Psych exception class"
+      rescue ArgumentError
+        nil
+      ensure
+        table.unlink
+      end
+    end
+  end
+
+  # `rejections: {}` lists no claim. That is a determination, like a table
+  # with no `rejections` key: the front-door rule still applies.
+  def test_an_empty_rejections_mapping_constructs_and_lists_no_claim
+    table = Tempfile.new([ "empty_rejections_ack_table", ".yml" ])
+    table.write(%(default_transaction_set: "277CA"\nrejections: {}\n))
+    table.close
+
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: table.path, clock: FIXED_CLOCK)
+    result = client.validate_claim(Factory.claim(identifier: "CLM-2001"))
+
+    assert result.valid?
+    assert_empty result.edits
+    refute result.incomplete?
+    assert_empty client.submitted
+
+    missing = client.validate_claim(Factory.claim(identifier: "CLM-2001", billing_provider_npi: nil))
+
+    refute missing.valid?
+    assert_equal [ Corvid::Rcm::FixtureClearinghouseClient::MISSING_BILLING_NPI_EDIT ], missing.edits
+  ensure
+    table&.unlink
+  end
+
+  # -- the shipped table --------------------------------------------------------
+
+  def test_the_shipped_table_quotes_every_rejection_key
+    root = Psych.parse_file(Corvid::Rcm::FixtureClearinghouseClient::ACKNOWLEDGMENT_TABLE).root
+
+    assert_instance_of Psych::Nodes::Mapping, root
+    assert_nil root.tag
+    pairs = root.children.each_slice(2).select do |key, _|
+      key.is_a?(Psych::Nodes::Scalar) && key.value == "rejections"
+    end
+
+    assert_equal 1, pairs.length
+    rejections = pairs.first.last
+
+    assert_instance_of Psych::Nodes::Mapping, rejections
+    assert_nil rejections.tag
+    keys = rejections.children.each_slice(2).map(&:first)
+    quoted_styles = [ Psych::Nodes::Scalar::SINGLE_QUOTED, Psych::Nodes::Scalar::DOUBLE_QUOTED ]
+
+    keys.each do |key|
+      assert_instance_of Psych::Nodes::Scalar, key
+      assert_includes quoted_styles, key.style, "shipped rejection key #{key.value} must be quoted"
+      assert_nil key.tag, "shipped rejection key #{key.value} must carry no tag"
+      assert_nil key.anchor
+    end
+    assert_equal %w[CLM-RJ-0001 CLM-RJ-0002 CLM-RJ-0003], keys.map(&:value)
+  end
+
+  # -- submit_claim records nothing when the acknowledgment cannot be built ----
+
+  def test_submit_claim_records_nothing_when_the_clock_raises_for_an_accepted_claim
+    assert_submit_records_nothing_when_the_clock_raises(Factory.claim)
+  end
+
+  def test_submit_claim_records_nothing_when_the_clock_raises_for_a_rejected_claim
+    assert_submit_records_nothing_when_the_clock_raises(Factory.claim(identifier: "CLM-RJ-0001"))
+  end
+
+  # -- an incomplete validation goes to rework, never out and never a denial ---
+
+  def test_an_incomplete_validation_routes_to_claim_rework_and_is_never_submitted_or_a_denial
+    table = Tempfile.new([ "incomplete_ack_table", ".yml" ])
+    table.write(%(default_transaction_set: "277CA"\nrejections:\n  "#{SYN_KEY}":\n    edits: []\n))
+    table.close
+
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: table.path, clock: FIXED_CLOCK)
+    claim = Factory.claim(identifier: SYN_KEY)
+    validation = client.validate_claim(claim)
+
+    refute validation.valid?
+    assert validation.incomplete?
+    assert_empty client.submitted
+    assert_validation_incomplete(validation, claim, client)
+
+    ack = validation.to_acknowledgment
+
+    assert ack.rejected?
+    refute ack.accepted?
+    assert_equal :fix_and_resubmit, ack.disposition
+    assert_equal :claim_rework, ack.work_queue
+    assert_equal "validation", ack.transaction_set
+    refute_respond_to ack, :denied?
+    refute_respond_to validation, :denied?
+    assert_empty client.submitted
+  ensure
+    table&.unlink
   end
 
   # -- a table that cannot be indexed unambiguously (#738 round 3) -------------
@@ -441,9 +743,9 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       default_transaction_set: "277CA"
       rejections:
         <<:
-          #{AMBIGUOUS_KEY_A}:
+          "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(10)}
-        #{AMBIGUOUS_KEY_B}:
+        "#{AMBIGUOUS_KEY_B}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -453,9 +755,9 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       default_transaction_set: "277CA"
       rejections:
         <<:
-          - #{AMBIGUOUS_KEY_A}:
+          - "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(14)}
-        #{AMBIGUOUS_KEY_B}:
+        "#{AMBIGUOUS_KEY_B}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -465,9 +767,9 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       default_transaction_set: "277CA"
       rejections:
         "<<":
-          #{AMBIGUOUS_KEY_A}:
+          "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(10)}
-        #{AMBIGUOUS_KEY_B}:
+        "#{AMBIGUOUS_KEY_B}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -478,7 +780,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
       default_transaction_set: "277CA"
       rejections:
-        !!binary #{encoded}:
+        !!binary "#{encoded}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -487,7 +789,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        !!str #{AMBIGUOUS_KEY_A}:
+        !!str "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -496,10 +798,10 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        #{AMBIGUOUS_KEY_A}:
+        "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(8)}
       rejections:
-        #{AMBIGUOUS_KEY_B}:
+        "#{AMBIGUOUS_KEY_B}":
       #{ambiguous_entry(8)}
     YAML
   end
@@ -508,11 +810,11 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        #{AMBIGUOUS_KEY_B}:
+        "#{AMBIGUOUS_KEY_B}":
       #{ambiguous_entry(8)}
       <<:
         rejections:
-          #{AMBIGUOUS_KEY_A}:
+          "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(10)}
     YAML
   end
@@ -533,7 +835,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
       default_transaction_set: "277CA"
       !!binary #{encoded}:
-        #{AMBIGUOUS_KEY_A}:
+        "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(4)}
     YAML
   end
@@ -543,7 +845,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
 
     assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
       !!binary #{encoded}:
-        #{AMBIGUOUS_KEY_A}: {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
+        "#{AMBIGUOUS_KEY_A}": {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
     YAML
   end
 
@@ -551,7 +853,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML)
       default_transaction_set: "277CA"
       !!str rejections:
-        #{AMBIGUOUS_KEY_A}:
+        "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(4)}
     YAML
   end
@@ -562,7 +864,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ tagged ])
       !!str #{tagged}: "277CA"
       rejections:
-        #{AMBIGUOUS_KEY_A}:
+        "#{AMBIGUOUS_KEY_A}":
       #{ambiguous_entry(4)}
     YAML
   end
@@ -572,7 +874,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
   def test_a_binary_tagged_root_key_safe_loads_as_a_rejections_key
     loaded = YAML.safe_load(<<~YAML)
       !!binary #{[ 'rejections' ].pack('m0')}:
-        #{AMBIGUOUS_KEY_A}: {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
+        "#{AMBIGUOUS_KEY_A}": {edits: [{code: "SYN:AMB", description: "Synthetic ambiguous-table edit."}]}
     YAML
 
     assert loaded.key?("rejections")
@@ -608,7 +910,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     table.write(<<~YAML)
       default_transaction_set: "277CA"
       rejections:
-        CLM-RJ-0002:
+        "CLM-RJ-0002":
           transaction_set: "999"
           edits:
             - code: "IK403:I12"
@@ -723,7 +1025,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     table.write(<<~YAML)
       default_transaction_set: "#{PLANTED_TABLE_TEXT}"
       rejections:
-        CLM-RJ-0001:
+        "CLM-RJ-0001":
     YAML
     table.write(indented_body)
     table.close
@@ -748,7 +1050,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     )
     # Validation that cannot be completed answers "not valid" with a named
     # reason: never "valid", never an exception.
-    assert_validation_incomplete(validate_client.validate_claim(claim), claim)
+    assert_validation_incomplete(validate_client.validate_claim(claim), claim, validate_client)
     assert_empty validate_client.submitted
 
     # Submission is unchanged: the same broken table still raises.
@@ -770,7 +1072,10 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
   # determine", told apart from "determined no" by `incomplete?`. The one
   # edit is fixed text, so it repeats neither the claim identifier nor
   # anything from the failure (the exception message, the broken table).
-  def assert_validation_incomplete(validation, claim)
+  #
+  # It routes like any other rejection: to rework, fix and resubmit. It is
+  # never submitted and never a denial.
+  def assert_validation_incomplete(validation, claim, client)
     incomplete_edit = Corvid::Rcm::ClaimValidation::INCOMPLETE_EDIT
 
     assert_instance_of Corvid::Rcm::ClaimValidation, validation
@@ -779,6 +1084,8 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_equal claim.identifier, validation.claim_identifier
     assert_equal [ incomplete_edit ], validation.edits
     assert validation.incomplete?, "a validation that could not be completed must say so"
+    assert_empty client.submitted, "a claim whose validation is incomplete is never submitted"
+    refute_includes client.submitted, claim
 
     validation.edits.each do |incomplete|
       assert_equal "corvid:validation_incomplete", incomplete.code
@@ -786,6 +1093,7 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
 
       [ incomplete.code, incomplete.description, incomplete.element ].compact.each do |text|
         LEAKED_FAILURE_TEXT.each { |leak| refute_includes text, leak }
+        refute_match(/denied|denial/i, text, "an incomplete validation is never worded as a denial")
       end
     end
 
@@ -796,6 +1104,10 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_equal :claim_rework, ack.work_queue
     assert_equal "validation", ack.transaction_set
     assert_equal [ incomplete_edit ], ack.edits
+    refute ack.accepted?
+    refute_respond_to ack, :denied?, "an incomplete validation must never answer a denial question"
+    ack.reasons.each { |reason| refute_match(/denied|denial/i, reason) }
+    assert_empty client.submitted, "routing an incomplete validation submits nothing"
   end
 
   AMBIGUOUS_KEY_A = "CLM-AMB-0001"
@@ -841,14 +1153,14 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     end.join
   end
 
-  # Writes a table whose only rejection is listed under `key`, written
-  # unquoted, and yields its path.
-  def with_literal_key_rejection_table(key)
-    table = Tempfile.new([ "literal_key_ack_table", ".yml" ])
-    table.write(<<~YAML)
+  # A table whose only rejection is listed under the key written as
+  # `key_source`: YAML source text, quotes included (`'"2001"'`, `"'2001'"`),
+  # or unquoted for a table that must be refused.
+  def literal_key_table_yaml(key_source)
+    <<~YAML
       default_transaction_set: "277CA"
       rejections:
-        #{key}:
+        #{key_source}:
           transaction_set: "277CA"
           edits:
             - code: "SYN:KEY"
@@ -856,6 +1168,12 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
               element: "NM1*85 billing provider"
               level: claim
     YAML
+  end
+
+  # Writes `literal_key_table_yaml(key_source)` and yields its path.
+  def with_literal_key_rejection_table(key_source)
+    table = Tempfile.new([ "literal_key_ack_table", ".yml" ])
+    table.write(literal_key_table_yaml(key_source))
     table.close
     yield table.path
   ensure
@@ -866,15 +1184,15 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     edit("SYN:KEY", LITERAL_KEY_EDIT_DESCRIPTION, "NM1*85 billing provider", "claim")
   end
 
-  def assert_claim_clean_against_literal_key_table(key, identifier)
-    with_literal_key_rejection_table(key) do |path|
+  def assert_claim_clean_against_literal_key_table(key_source, identifier)
+    with_literal_key_rejection_table(key_source) do |path|
       client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
       claim = Factory.claim(identifier: identifier)
 
       refute_nil claim.billing_provider_npi
       validation = client.validate_claim(claim)
 
-      assert validation.valid?, "key #{key} is not the text #{identifier.inspect}; that claim is not listed"
+      assert validation.valid?, "key #{key_source} is not the text #{identifier.inspect}; that claim is not listed"
       assert_empty validation.edits
       assert_equal identifier, validation.claim_identifier
       assert_empty client.submitted
@@ -884,6 +1202,20 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       assert ack.accepted?
       assert_empty ack.edits
     end
+  end
+
+  # A client whose clock raises cannot build an acknowledgment: `submit_claim`
+  # re-raises the clock's error and the claim is not recorded as submitted.
+  def assert_submit_records_nothing_when_the_clock_raises(claim)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { raise "synthetic clock failure" })
+    ack = nil
+
+    error = assert_raises(RuntimeError) { ack = client.submit_claim(claim) }
+
+    assert_instance_of RuntimeError, error
+    assert_equal "synthetic clock failure", error.message
+    assert_nil ack
+    assert_empty client.submitted, "a claim with no acknowledgment was not submitted"
   end
 
   def edit(code, description, element, level)
