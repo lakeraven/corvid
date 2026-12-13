@@ -8,7 +8,8 @@ require "digest"
 
 # Static check for the stock-FHIR boundary (#551, first slice).
 #
-# The generic adapter path (GENERIC_PATH) may reach only the certified-API surface: FHIR R4
+# The generic adapter path (GENERIC_PATH: the adapter, Base, the port modules Base includes, and
+# their helpers) may reach only the certified-API surface: FHIR R4
 # resources, standard operations, and the adapter's own HTTP plumbing. Anything else is a
 # finding, and a finding fails the check unless the exception registry
 # (config/fhir_boundary_exceptions.yml) declares it with a justification and a sunset date.
@@ -20,6 +21,27 @@ require "digest"
 # defs it calls and the constants it reads are pinned by fingerprint
 # (config/fhir_boundary_plumbing.yml), so editing any of them is a reviewed act.
 # The per-source conformance matrix is a later slice.
+#
+# Threat model: accidental vendor coupling in the generic path by contributors working in good
+# faith. The check catches direct vendor surface (resource types, operations, endpoints,
+# transports, constants, requires, state) and ids passed through locals and pinned helpers.
+# Deliberate evasion by someone with commit access is out of scope: review catches that.
+#
+# Known limits (accepted residuals, not closed by design):
+# - Forwarders outside the adapter's instance defs: id provenance is followed only through
+#   FhirAdapter instance defs, so a def in Base, a port module, a singleton or top-level def, or a
+#   def inside a block that forwards a built id to fhir_read is not followed. Out of scope because
+#   wrapping an id in a def outside the adapter to reach a vendor path is a deliberate act.
+# - In-place mutation of an id outside the listed mutators (`id[i, 0] = ...`, a mutating helper
+#   without `!`, `tap { |s| s.replace(...) }`, a default that reassigns the id). Out of scope
+#   because nobody builds a FHIR path by accident through these shapes; ordinary assignment, `<<`,
+#   `concat` and `!` methods are caught.
+# - A second adapter on another base URL built in class-factory form (a receiverless
+#   `new(base_url: ...)` inside `def self.x` or `class << self`). Out of scope because pointing
+#   the adapter at a second server from inside its own class is a design decision made in review.
+# - Reopening FhirAdapter (or another generic namespace) from a file outside GENERIC_PATH is never
+#   scanned. Out of scope because the check scans the generic path by file, and code that patches
+#   the adapter from elsewhere is a deliberate cross-file change that review sees.
 module FhirBoundary
   GENERIC_PATH = %w[
     lib/corvid/adapters/base.rb
@@ -27,6 +49,13 @@ module FhirBoundary
     lib/corvid/fhir_reference.rb
     lib/corvid/value_objects.rb
     lib/corvid/adapter_error.rb
+    lib/corvid/adapters/ports.rb
+    lib/corvid/adapters/ports/ehr.rb
+    lib/corvid/adapters/ports/vault.rb
+    lib/corvid/adapters/ports/clearinghouse.rb
+    lib/corvid/adapters/ports/payments.rb
+    lib/corvid/adapters/ports/budget.rb
+    lib/corvid/adapters/unsupported_operation.rb
   ].freeze
 
   REGISTRY_PATH = "config/fhir_boundary_exceptions.yml"
@@ -98,6 +127,27 @@ module FhirBoundary
     Corvid::AdapterError::Transient Corvid::AdapterError::Permanent
   ].freeze
 
+  PORT_PREFIX = "Corvid::Adapters::Ports"
+
+  # The ports and the error they raise, defined by the rest of the generic path (a mixin may name only these).
+  PORT_NAMESPACES = %w[
+    Corvid::Adapters::Ports Corvid::Adapters::Ports::Ehr Corvid::Adapters::Ports::Vault
+    Corvid::Adapters::Ports::Clearinghouse Corvid::Adapters::Ports::Payments Corvid::Adapters::Ports::Budget
+    Corvid::Adapters::UnsupportedOperation
+  ].freeze
+
+  # The one `local::CONST` read the real tree makes, recorded by def: [qualified def, constant name].
+  LOCAL_CONSTANT_READS = [
+    [ "Corvid::Adapters::Ports.operations", "OPERATIONS" ], [ "Corvid::Adapters::Ports.port_for", "OPERATIONS" ]
+  ].freeze
+
+  # Instance variables of other generic-path classes: readable anywhere, written only in the one def.
+  OWNED_IVARS = {
+    :@claimed_ports => "Corvid::Adapters::Base.claims_ports",
+    :@port => "Corvid::Adapters::UnsupportedOperation#initialize",
+    :@operation => "Corvid::Adapters::UnsupportedOperation#initialize"
+  }.freeze
+
   # Every constant the real generic path references from outside itself (recorded allowlist).
   # A constant defined inside the generic path files resolves by its full name instead.
   EXTERNAL_CONSTANTS = %w[
@@ -159,7 +209,10 @@ module FhirBoundary
   }.freeze
   SENSITIVE_SYMBOLS = (REQUEST_SINKS + FHIR_WRAPPERS).map(&:to_s).freeze
   REQUIRE_ALLOWLIST = %w[net/http json uri ipaddr date time bigdecimal openssl zlib corvid/adapters/base
-                         corvid/value_objects corvid/fhir_reference corvid/adapter_error].freeze
+                         corvid/value_objects corvid/fhir_reference corvid/adapter_error
+                         corvid/adapters/ports corvid/adapters/ports/ehr corvid/adapters/ports/vault
+                         corvid/adapters/ports/clearinghouse corvid/adapters/ports/payments
+                         corvid/adapters/ports/budget corvid/adapters/unsupported_operation].freeze
   DYNAMIC_CALLS = %i[send public_send __send__ eval instance_eval class_eval module_eval instance_exec
                      define_method const_get const_set const_source_location constantize
                      safe_constantize method alias_method instance_method public_instance_method
@@ -452,7 +505,7 @@ module FhirBoundary
     end
 
     def visit_def_node(node)
-      record_def(node) if node.receiver.nil? && @opaque.zero? && PINNED_OWNERS.include?(@scopes.last)
+      record_def(node) if node.receiver.nil? && @opaque.zero? && PINNED_OWNERS.include?(def_owner)
       super
     end
 
@@ -488,7 +541,9 @@ module FhirBoundary
 
     # Defs after the first of the same name, per class (Base or the adapter), across all files.
     def repeated_defs
-      @defs.group_by { |record| [ record.owner, record.name ] }.values.flat_map { |records| records.drop(1) }
+      @defs.group_by { |record| [ record.owner, record.name ] }.values.flat_map do |records|
+        records.partition { |record| record.scopes.last.start_with?("#{PORT_PREFIX}::") }.flatten.drop(1)
+      end
     end
 
     # Constant writes of the adapter or Base after the first of the same name.
@@ -541,10 +596,15 @@ module FhirBoundary
       record_write(node, owner, segment) if owner
     end
 
+    # A port module's defs are Base's (it includes them): redefining one in Base is a repeat.
+    def def_owner
+      @scopes.last&.start_with?("#{PORT_PREFIX}::") ? BASE_CLASS : @scopes.last
+    end
+
     def record_def(node)
       calls = BodyCalls.new.tap { |walker| walker.visit(node.body) }.calls
       reads = ConstantReads.new.tap { |walker| walker.visit(node.body) }.reads
-      @defs << DefRecord.new(@file, @scopes.last, node.name.to_s, node, calls, reads, @scopes.dup)
+      @defs << DefRecord.new(@file, def_owner, node.name.to_s, node, calls, reads, @scopes.dup)
     end
 
     def adapter_defs
@@ -969,7 +1029,7 @@ module FhirBoundary
 
       # Protects the namespace: a forward-declared or mis-nested class could capture later references.
       def check_namespace(node, name)
-        return if name && NAMESPACES.include?(name)
+        return if name && (NAMESPACES + PORT_NAMESPACES).include?(name)
 
         detail = name ? "#{name} is not a namespace the generic path may define" : "dynamic class or module name"
         add(node, :constant, detail)
@@ -1246,6 +1306,11 @@ module FhirBoundary
 
       # Protects the adapter's state: only the listed ivars exist, written in initialize, used as recorded.
       def check_ivar(node, write:)
+        if OWNED_IVARS.key?(node.name)
+          return unless write && @defs.last&.qualified != OWNED_IVARS[node.name]
+
+          return add(node, :state, "#{node.name} written outside #{OWNED_IVARS[node.name]}")
+        end
         unless INSTANCE_VARIABLES.include?(node.name)
           return add(node, :state, "instance variable #{node.name} is not one of the adapter's")
         end
@@ -1299,7 +1364,8 @@ module FhirBoundary
       end
 
       def listed_reader?(arg)
-        arg.is_a?(Prism::SymbolNode) && INSTANCE_VARIABLES.include?(:"@#{arg.unescaped}")
+        arg.is_a?(Prism::SymbolNode) &&
+          (INSTANCE_VARIABLES + OWNED_IVARS.keys).include?(:"@#{arg.unescaped}")
       end
     end
 
@@ -1310,9 +1376,19 @@ module FhirBoundary
       def check_dispatch_call(node)
         name = node.name
         add(node, :dynamic_dispatch, "dynamic dispatch via #{name}") if DYNAMIC_CALLS.include?(name)
-        add(node, :dynamic_dispatch, "#{name} with an argument") if MIXIN_CALLS.include?(name) && args(node).any?
+        add(node, :dynamic_dispatch, "#{name} with an argument") if MIXIN_CALLS.include?(name) && !plain_include?(node)
         add(node, :endpoint, "instance_variable_set can repoint @base_url") if name == :instance_variable_set
         add(node, :dynamic_dispatch, "#{name} with a String") if VISIBILITY_CALLS.include?(name) && string_argument?(node)
+      end
+
+      # `include` of generic-path modules, in a class or module body, is the port mixin; the rest stays a finding.
+      def plain_include?(node)
+        return args(node).empty? unless node.name == :include && node.receiver.nil? && @scopes.any? && @defs.empty?
+
+        args(node).all? do |arg|
+          path = const_path(arg)
+          path && PORT_NAMESPACES.include?(resolve(path.first.join("::"), path.last, @scopes, @defined))
+        end
       end
 
       def string_argument?(node)
@@ -1457,9 +1533,15 @@ module FhirBoundary
     def visit_constant_path_node(node)
       path = const_path(node)
       return check_constant(node, *path) if path
+      return super if local_constant_read?(node)
 
       add(node, :constant, "dynamic constant path (cannot determine what it names)")
       super
+    end
+
+    def local_constant_read?(node)
+      node.parent.is_a?(Prism::LocalVariableReadNode) &&
+        LOCAL_CONSTANT_READS.include?([ @defs.last&.qualified, path_segment(node) ])
     end
 
     # --- literals ---
