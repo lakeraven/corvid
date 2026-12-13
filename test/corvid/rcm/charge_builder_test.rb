@@ -1929,11 +1929,25 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_nil period_minutes(start: "2026-08-15", finish: "2026-08-15T15:00:00-07:00")
   end
 
-  def test_r5_b_performed_date_time_beside_a_period_gives_no_documented_minutes
-    minutes = period_minutes(finish: "2026-08-15T15:00:00-07:00",
-                             performed_date_time: "2026-08-15T14:00:00-07:00")
+  # Amended in round 6 (item G): performed[x] is a choice, so a procedure that
+  # carries both states no service date. performedDateTime no longer wins.
+  def test_r5_b_performed_date_time_beside_a_period_is_serviced_date_missing
+    {
+      "the same instant as the period start" => "2026-08-15T14:00:00-07:00",
+      "the same date as the period start" => "2026-08-15",
+      "another date than the period start" => "2026-08-14T14:00:00-07:00"
+    }.each do |label, performed_date_time|
+      enc = Factory.encounter
+      proc = visit_procedure(enc, performed_at: "2026-08-15T14:00:00-07:00",
+                                  performed_end: "2026-08-15T15:00:00-07:00",
+                                  performed_date_time: performed_date_time)
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
 
-    assert_nil minutes
+      assert_empty charge_set.lines, "performedDateTime at #{label}"
+      assert_empty charge_set.diagnoses, "performedDateTime at #{label}"
+      assert_equal [ [ :serviced_date_missing, "Procedure/p1" ] ], problem_tuples(charge_set),
+                   "performedDateTime at #{label}"
+    end
   end
 
   def test_r5_b_normal_period_gives_whole_minutes_floored
@@ -2418,6 +2432,417 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
     assert_equal 2, charge_set.lines.length
     assert_nil charge_set.rendering_provider_npi
     assert_problems_exact(charge_set, [ [ :rendering_provider_missing, "Procedure/p2" ] ])
+  end
+
+  # -- issue #748 round 6 (brief items A–G; synthetic fixtures only) ----------
+  #
+  # A fact that is present in the wrong shape is never absent, one level below
+  # the container as well: an array element that is not a Hash, a reference
+  # that is not a readable relative reference, a code that is not a non-empty
+  # String, a status that is not a String.
+
+  # A: a performer the builder cannot classify leaves the line's NPI unresolved.
+
+  def rendering_practitioner
+    practitioner("Practitioner/a", Factory::RENDERING_NPI)
+  end
+
+  def assert_rendering_unresolved(charge_set, label)
+    assert_equal 1, charge_set.lines.length, label
+    assert_nil charge_set.rendering_provider_npi, label
+    assert_equal [ [ :rendering_provider_missing, "Procedure/p1" ] ], problem_tuples(charge_set), label
+  end
+
+  def test_r6_a_absolute_practitioner_reference_beside_a_practitioner_is_unresolved
+    absolute = practitioner("https://ehr.example/fhir/Practitioner/z", Factory::SECOND_RENDERING_NPI)
+    {
+      "absolute reference first" => [ absolute, rendering_practitioner ],
+      "absolute reference last" => [ rendering_practitioner, absolute ]
+    }.each do |label, performers|
+      assert_rendering_unresolved(build_performers(performers), label)
+    end
+  end
+
+  def test_r6_a_blank_or_non_string_actor_reference_beside_a_practitioner_is_unresolved
+    [ "", 42, [ "Practitioner/z" ] ].each do |reference|
+      unreadable = practitioner(reference, Factory::SECOND_RENDERING_NPI)
+      charge_set = build_performers([ unreadable, rendering_practitioner ])
+
+      assert_rendering_unresolved(charge_set, "actor reference #{reference.inspect}")
+    end
+  end
+
+  def test_r6_a_performer_entry_that_is_not_a_hash_beside_a_practitioner_is_unresolved
+    [ "Practitioner/z", 7, nil, [ rendering_practitioner ] ].each do |entry|
+      assert_rendering_unresolved(build_performers([ entry, rendering_practitioner ]),
+                                  "performer entry #{entry.class}")
+      assert_rendering_unresolved(build_performers([ rendering_practitioner, entry ]),
+                                  "performer entry #{entry.class} last")
+    end
+  end
+
+  def test_r6_a_performer_actor_that_is_not_a_hash_beside_a_practitioner_is_unresolved
+    actor = Factory.performer_actor(Factory::SECOND_RENDERING_NPI)
+    [ "Practitioner/z", 7, [ actor ] ].each do |wrong_shape|
+      charge_set = build_performers([ { "actor" => wrong_shape }, rendering_practitioner ])
+
+      assert_rendering_unresolved(charge_set, "actor as #{wrong_shape.class}")
+    end
+  end
+
+  def test_r6_a_readable_non_practitioner_reference_is_still_ignored
+    organization = {
+      "actor" => {
+        "reference" => "Organization/o1",
+        "identifier" => [ npi_identifier(Factory::SECOND_RENDERING_NPI) ]
+      }
+    }
+    [ [ organization, rendering_practitioner ], [ rendering_practitioner, organization ] ].each do |performers|
+      charge_set = build_performers(performers)
+
+      assert_equal Factory::RENDERING_NPI, charge_set.rendering_provider_npi
+      assert_empty charge_set.problems
+    end
+  end
+
+  # B: an Encounter.diagnosis element the builder cannot read blocks the
+  # fallback. It is not skipped to promote the next entry.
+
+  # One 90837 "p1" with no reasonReference, so only the encounter list can
+  # supply its diagnosis. c1 is F41.1 and c2 is F32.1.
+  def build_fallback_visit(diagnosis)
+    enc = Factory.encounter(diagnosis: diagnosis)
+    build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ],
+          conditions: [ f411, Factory.condition(id: "c2", icd10: "F32.1") ])
+  end
+
+  def assert_fallback_blocked(charge_set, label)
+    assert_empty charge_set.lines, label
+    assert_empty charge_set.diagnoses, label
+    assert_problems_include(charge_set, :no_diagnosis, reference: "Procedure/p1")
+  end
+
+  def test_r6_b_non_hash_encounter_diagnosis_element_blocks_the_fallback
+    c2 = Factory.encounter_diagnosis_ref("c2")
+    {
+      "a String before the entry" => [ "Condition/c1", c2 ],
+      "a String after the entry" => [ c2, "Condition/c1" ],
+      "nil and an Integer before a ranked entry" => [ nil, 7, Factory.encounter_diagnosis_ref("c2", rank: 3) ],
+      "an Array wrapping an entry" => [ [ Factory.encounter_diagnosis_ref("c1", rank: 2) ],
+                                        Factory.encounter_diagnosis_ref("c2", rank: 1) ]
+    }.each do |label, diagnosis|
+      assert_fallback_blocked(build_fallback_visit(diagnosis), label)
+    end
+  end
+
+  def test_r6_b_unreadable_encounter_diagnosis_condition_reference_blocks_the_fallback
+    principal = Factory.encounter_diagnosis_ref("c2", rank: 1)
+    {
+      "an absolute URL" => { "reference" => "https://ehr.example/fhir/Condition/c1" },
+      "an empty String" => { "reference" => "" },
+      "an Integer" => { "reference" => 42 },
+      "another resource type" => { "reference" => "Observation/o1" },
+      "condition as a String" => "Condition/c1"
+    }.each do |label, condition|
+      charge_set = build_fallback_visit([ principal, { "condition" => condition, "rank" => 2 } ])
+
+      assert_fallback_blocked(charge_set, "condition reference as #{label}")
+    end
+  end
+
+  # C: one rule for every coded lookup. A coding in the required system whose
+  # code is not a non-empty String, or a non-Hash element of `coding`, makes
+  # the concept ambiguous.
+
+  def malformed_mode_type_concepts
+    mode = Factory::PARTICIPATION_MODE
+    {
+      "a String type element" => Factory::VIDEOCONF,
+      "a String coding element" => { "coding" => [ Factory::VIDEOCONF ] },
+      "an Integer code" => Factory.type_concept(Factory.coding(mode, 123)),
+      "a coding with no code" => Factory.type_concept({ "system" => mode }),
+      "an Array code" => Factory.type_concept(Factory.coding(mode, [ Factory::VIDEOCONF ]))
+    }
+  end
+
+  def test_r6_c_malformed_encounter_type_with_amb_is_unknown
+    malformed_mode_type_concepts.each do |label, concept|
+      enc = Factory.encounter(class_code: "AMB", type_concepts: [ concept ])
+
+      assert_modality_unknown(build_visit(enc), "AMB with #{label}")
+    end
+  end
+
+  def test_r6_c_malformed_second_encounter_type_beside_videoconf_with_vr_at_home_is_unknown
+    malformed_mode_type_concepts.each do |label, concept|
+      enc = Factory.encounter(class_code: "VR", at_home: true, video_type: true, type_concepts: [ concept ])
+
+      assert_modality_unknown(build_visit(enc), "VR VIDEOCONF at home with #{label}")
+    end
+  end
+
+  def test_r6_c_malformed_icd10_coding_beside_a_code_is_not_billable
+    icd = Factory::ICD10
+    good = Factory.coding(icd, "F41.1")
+    {
+      "an Integer code first" => [ Factory.coding(icd, 41), good ],
+      "an Integer code last" => [ good, Factory.coding(icd, 41) ],
+      "a coding with no code" => [ good, { "system" => icd } ],
+      "an empty code" => [ good, Factory.coding(icd, "") ],
+      "a String coding element" => [ "F41.1", good ]
+    }.each do |label, codings|
+      enc = Factory.encounter
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc) ],
+                         conditions: [ Factory.condition(id: "c1", code_codings: codings) ])
+
+      assert_empty charge_set.lines, label
+      assert_empty charge_set.diagnoses, label
+      assert_equal [ [ :diagnosis_not_billable, "Condition/c1" ], [ :no_diagnosis, "Procedure/p1" ] ],
+                   problem_tuples(charge_set), label
+    end
+  end
+
+  # D: an Encounter.location element the builder cannot read makes the place
+  # unknown.
+
+  def test_r6_d_malformed_encounter_location_with_amb_is_unknown
+    {
+      "a String location element" => [ "home" ],
+      "physicalType as an Array" => [ { "physicalType" => [ { "coding" => [ physical("ho") ] } ] } ],
+      "a non-String status" => [ Factory.location_entry(physical("ho"), status: 123) ],
+      "a nil physical type code" => [ Factory.location_entry(physical(nil)) ],
+      "a String physical type coding element" => [ { "physicalType" => { "coding" => [ "ho" ] } } ]
+    }.each do |label, locations|
+      enc = Factory.encounter(class_code: "AMB", locations: locations)
+
+      assert_modality_unknown(build_visit(enc), "AMB with #{label}")
+    end
+  end
+
+  def test_r6_d_non_string_physical_type_code_beside_a_home_location_with_vr_is_unknown
+    other = Factory.location_entry(physical(42), id: "loc-synth-other")
+    [ [ home_location, other ], [ other, home_location ] ].each do |locations|
+      enc = Factory.encounter(class_code: "VR", video_type: true, locations: locations)
+
+      assert_modality_unknown(build_visit(enc), "VR video at home beside an Integer physical type code")
+    end
+  end
+
+  def test_r6_d_string_physical_type_beside_a_room_location_with_vr_is_unknown
+    building = { "location" => { "reference" => "Location/loc-synth-bu" }, "physicalType" => "bu" }
+    room = Factory.location_entry(physical("ro"))
+    [ [ building, room ], [ room, building ] ].each do |locations|
+      enc = Factory.encounter(class_code: "VR", video_type: true, locations: locations)
+
+      assert_modality_unknown(build_visit(enc), "VR video in a room beside a String physicalType")
+    end
+  end
+
+  # E: a top-level input in the wrong shape is a named problem, not an empty
+  # input.
+
+  def test_r6_e_procedures_that_are_not_an_array_are_procedures_malformed
+    enc = Factory.encounter
+    { "a single Procedure Hash" => visit_procedure(enc), "nil" => nil }.each do |label, procedures|
+      charge_set = build(encounter: enc, procedures: procedures, conditions: [ f411 ],
+                         price_list: refute_price_list_called)
+
+      assert_empty charge_set.lines, "procedures as #{label}"
+      assert_empty charge_set.diagnoses, "procedures as #{label}"
+      assert_equal [ [ :procedures_malformed, nil ] ], problem_tuples(charge_set), "procedures as #{label}"
+    end
+  end
+
+  def test_r6_e_empty_procedures_array_stays_an_empty_set_without_a_problem
+    charge_set = build(encounter: Factory.encounter, procedures: [], conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_empty charge_set.problems
+  end
+
+  def test_r6_e_coverage_that_is_not_a_hash_is_coverage_malformed
+    {
+      "an Array wrapping a Coverage" => [ Factory.coverage ],
+      "a String" => "Coverage/cov-synth-1"
+    }.each do |label, coverage|
+      charge_set = build_visit(Factory.encounter, coverage: coverage)
+
+      assert_empty charge_set.lines, "coverage as #{label}"
+      assert_empty charge_set.diagnoses, "coverage as #{label}"
+      assert_equal [ [ :coverage_malformed, nil ] ], problem_tuples(charge_set), "coverage as #{label}"
+      refute_includes charge_set.inspect, "MEMBER-SYNTH-999"
+    end
+  end
+
+  def test_r6_e_conditions_that_are_not_an_array_stay_fail_closed
+    enc = Factory.encounter
+    { "a single Condition Hash" => f411, "nil" => nil }.each do |label, conditions|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc) ], conditions: conditions)
+
+      assert_empty charge_set.lines, "conditions as #{label}"
+      assert_empty charge_set.diagnoses, "conditions as #{label}"
+      assert_equal [ [ :diagnosis_unresolved, "Condition/c1" ], [ :no_diagnosis, "Procedure/p1" ] ],
+                   problem_tuples(charge_set), "conditions as #{label}"
+    end
+  end
+
+  # F: encounter ranks that state no principal impose no claim order. Claim
+  # diagnoses then follow first-use order across billed lines.
+
+  # p1 names c2 (F41.1) and p2 names c1 (F32.1): first use is the reverse of
+  # the encounter list's array order.
+  def build_cross_reasoned_visit(diagnosis)
+    enc = Factory.encounter(id: "enc-r6f", diagnosis: diagnosis)
+    build(
+      encounter: enc,
+      procedures: [
+        visit_procedure(enc, id: "p1", code: "90837", reasons: [ "c2" ]),
+        visit_procedure(enc, id: "p2", code: "90846", reasons: [ "c1" ])
+      ],
+      conditions: [ Factory.condition(id: "c1", icd10: "F32.1"), Factory.condition(id: "c2", icd10: "F41.1") ]
+    )
+  end
+
+  def assert_first_use_order(charge_set, label)
+    assert_equal [ [ 1, "F41.1" ], [ 2, "F32.1" ] ], diagnosis_tuples(charge_set), label
+    assert_equal [ [ 1 ], [ 2 ] ], pointer_lists(charge_set), label
+  end
+
+  def test_r6_f_unranked_encounter_diagnoses_impose_no_claim_order
+    charge_set = build_cross_reasoned_visit(
+      [ Factory.encounter_diagnosis_ref("c1"), Factory.encounter_diagnosis_ref("c2") ]
+    )
+
+    assert_first_use_order(charge_set, "both unranked")
+    assert_problems_exact(charge_set, [ [ :diagnosis_rank_ambiguous, "Encounter/enc-r6f" ] ])
+  end
+
+  def test_r6_f_duplicate_encounter_diagnosis_ranks_impose_no_claim_order
+    charge_set = build_cross_reasoned_visit(
+      [ Factory.encounter_diagnosis_ref("c1", rank: 1), Factory.encounter_diagnosis_ref("c2", rank: 1) ]
+    )
+
+    assert_first_use_order(charge_set, "both rank 1")
+    assert_problems_exact(charge_set, [ [ :diagnosis_rank_ambiguous, "Encounter/enc-r6f" ] ])
+  end
+
+  def test_r6_f_invalid_encounter_diagnosis_rank_imposes_no_claim_order
+    charge_set = build_cross_reasoned_visit(
+      [ Factory.encounter_diagnosis_ref("c1", rank: 2), Factory.encounter_diagnosis_ref("c2", rank: "1") ]
+    )
+
+    assert_first_use_order(charge_set, "c2 with a String rank")
+    assert_problems_exact(charge_set, [ [ :diagnosis_rank_invalid, "Condition/c2" ] ])
+  end
+
+  # G: low items.
+
+  def test_r6_g_impossible_calendar_date_on_period_end_gives_no_documented_minutes
+    assert_nil period_minutes(start: "2026-03-01T23:50:00Z", finish: "2026-02-30T00:50:00Z")
+  end
+
+  # An impossible start is no service date either, so there is no line to
+  # carry documented minutes.
+  def test_r6_g_impossible_calendar_date_on_period_start_is_serviced_date_missing
+    enc = Factory.encounter
+    proc = visit_procedure(enc, performed_at: "2026-02-30T00:50:00Z", performed_end: "2026-03-02T01:40:00Z")
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_problems_exact(charge_set, [ [ :serviced_date_missing, "Procedure/p1" ] ])
+  end
+
+  def test_r6_g_second_60_on_period_end_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T14:59:60-07:00")
+  end
+
+  def test_r6_g_period_shorter_than_a_minute_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T14:00:30-07:00")
+  end
+
+  def test_r6_g_verification_status_with_non_array_coding_is_not_billable
+    enc = Factory.encounter
+    cond = f411.merge(
+      "verificationStatus" => {
+        "system" => Factory::CONDITION_VERIFICATION, "code" => "confirmed", "coding" => "refuted"
+      }
+    )
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc) ], conditions: [ cond ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_not_billable, "Condition/c1" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+  end
+
+  def test_r6_g_icd10_code_that_is_not_shaped_like_a_code_is_not_billable
+    enc = Factory.encounter
+    [ "not a code", "SYNTH free text", "f41.1" ].each do |text|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc) ],
+                         conditions: [ Factory.condition(id: "c1", icd10: text) ])
+
+      assert_empty charge_set.lines, text
+      assert_empty charge_set.diagnoses, text
+      assert_equal [ [ :diagnosis_not_billable, "Condition/c1" ], [ :no_diagnosis, "Procedure/p1" ] ],
+                   problem_tuples(charge_set), text
+      refute_includes charge_set.inspect, text
+    end
+  end
+
+  def test_r6_g_icd10_code_that_is_not_shaped_like_a_code_stays_off_a_claim_another_line_bills
+    enc = Factory.encounter
+    charge_set = build(
+      encounter: enc,
+      procedures: [
+        visit_procedure(enc, id: "p1", code: "90837", reasons: [ "c-text" ]),
+        visit_procedure(enc, id: "p2", code: "90846", reasons: [ "c1" ])
+      ],
+      conditions: [ Factory.condition(id: "c-text", icd10: "SYNTH free text"), f411 ]
+    )
+
+    assert_equal [ "90846" ], charge_set.lines.map(&:procedure_code)
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_not_billable, "Condition/c-text" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+    refute_includes charge_set.inspect, "SYNTH free text"
+  end
+
+  def test_r6_g_well_shaped_icd10_codes_bill
+    enc = Factory.encounter
+    %w[F41.1 F32.A Z00.00].each do |code|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc) ],
+                         conditions: [ Factory.condition(id: "c1", icd10: code) ])
+
+      assert_equal 1, charge_set.lines.length, code
+      assert_diagnoses_exact(charge_set, [ [ 1, code ] ])
+      assert_empty charge_set.problems, code
+    end
+  end
+
+  def test_r6_g_one_actor_with_an_invalid_and_a_valid_npi_is_unresolved
+    bad_npi = "1234567890"
+    [ [ bad_npi, Factory::RENDERING_NPI ], [ Factory::RENDERING_NPI, bad_npi ] ].each do |npis|
+      charge_set = build_performers([ practitioner("Practitioner/a", *npis) ])
+
+      assert_rendering_unresolved(charge_set, npis.inspect)
+      refute_includes charge_set.inspect, bad_npi
+    end
+  end
+
+  def test_r6_g_float_encounter_diagnosis_rank_is_invalid
+    charge_set = build_fallback_visit([ Factory.encounter_diagnosis_ref("c1", rank: 1.0) ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_rank_invalid, "Condition/c1" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
   end
 
   # -- ADR 0003 ---------------------------------------------------------------
