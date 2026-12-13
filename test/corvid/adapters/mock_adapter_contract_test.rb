@@ -5,9 +5,11 @@ require "ostruct"
 require "active_support/all"
 require "corvid/adapters/mock_adapter"
 require_relative "../../support/adapter_contract_tests"
+require_relative "../../support/port_contract_tests"
 
 class Corvid::Adapters::MockAdapterContractTest < Minitest::Test
   include AdapterContractTests
+  include PortContractTests
 
   def contract_adapter
     @adapter

@@ -183,3 +183,16 @@ FHIR_ADAPTER_CONTRACT_UNSUPPORTED = {
   get_obligation_by_referral: "Stock FHIR cannot create obligations, so it has none to read",
   get_payments: "Stock FHIR has no obligation payment API, so it has no payments to read"
 }.freeze
+
+# Operations of ports FhirAdapter does not claim (it claims :ehr only) that
+# it still answers with a degraded default instead of raising. Each is
+# documented here so no operation of an unclaimed port returns data
+# unexplained. An empty answer from these is "this adapter has no such
+# backend", never a determination that nothing exists.
+FHIR_ADAPTER_CONTRACT_UNCLAIMED_PORT_DEFAULTS = {
+  get_budget_summary: "Stock FHIR has no budget concept; get_budget_summary degrades to {}",
+  get_obligation_summary: "Stock FHIR has no budget backend; inherits the Base reporting default {}",
+  get_outstanding_obligations: "Stock FHIR has no budget backend; inherits the Base reporting default []",
+  get_obligations: "Stock FHIR has no budget backend; inherits the Base reporting default []",
+  fetch_remittances: "Stock FHIR has no clearinghouse; fetch_remittances returns []"
+}.freeze

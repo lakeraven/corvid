@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "active_support/all"
 require "corvid/adapters/fhir_adapter"
 require_relative "../../support/adapter_contract_tests"
+require_relative "../../support/port_contract_tests"
 require_relative "../../support/fhir_adapter_contract_fixtures"
 require_relative "../../support/fhir_contract_harness_search"
 
@@ -69,6 +70,7 @@ end
 
 class Corvid::Adapters::FhirAdapterContractTest < Minitest::Test
   include AdapterContractTests
+  include PortContractTests
 
   def contract_adapter
     @adapter
@@ -80,6 +82,10 @@ class Corvid::Adapters::FhirAdapterContractTest < Minitest::Test
 
   def contract_fail_closed_stubs
     FHIR_ADAPTER_CONTRACT_FAIL_CLOSED_STUBS
+  end
+
+  def contract_unclaimed_port_defaults
+    FHIR_ADAPTER_CONTRACT_UNCLAIMED_PORT_DEFAULTS
   end
 
   def contract_seed!(coverage_answer_as_of: nil)
