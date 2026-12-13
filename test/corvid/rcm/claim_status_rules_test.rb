@@ -97,6 +97,24 @@ class Corvid::Rcm::ClaimStatusRulesTest < Minitest::Test
     assert_equal 18_000, stored.utc_offset
   end
 
+  def test_a_code_string_with_a_lying_hash_cannot_borrow_a_paid_code
+    code = +"Z9"
+    target = "F1"
+    code.define_singleton_method(:hash) { target.hash }
+    code.define_singleton_method(:eql?) { |_other| true }
+    code.define_singleton_method(:==) { |_other| true }
+
+    assert_equal :undetermined, ClaimStatus.category_for(code, "65")
+  end
+
+  def test_a_real_bigdecimal_is_still_checked_for_sign_and_scale
+    assert_raises(ArgumentError) do
+      status(category: :finalized_paid, category_code: "F1", status_code: "65", paid_amount: BigDecimal("-1.00"))
+    end
+    paid = status(category: :finalized_paid, category_code: "F1", status_code: "65", paid_amount: BigDecimal("0"))
+    assert_equal BigDecimal("0"), paid.paid_amount
+  end
+
   def test_a_status_is_frozen
     assert status.frozen?
   end

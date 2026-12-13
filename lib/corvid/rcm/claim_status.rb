@@ -35,15 +35,21 @@ module Corvid
     # unassigned, nonspacing and enclosing mark, default-ignorable and
     # blank-looking characters are removed. `payer_control_number` and
     # `raw_reference` are nil or a String that passes the same test. Every
-    # String member must be a plain String (`instance_of?`), never a
-    # subclass, and `as_of` a plain Time. Each is copied first without
-    # calling its own methods (`String.new`, `Time.at`), the copy is what is
-    # validated, and the frozen copy is what is stored.
+    # String member must be a plain String, never a subclass, `as_of` a plain
+    # Time, `paid_date` a plain Date (not a DateTime) and `paid_amount` a
+    # plain BigDecimal. Every type and nil check asks the class, not the
+    # value (`Kernel#instance_of?` bound to the value, `nil.equal?`), so a
+    # value's own `instance_of?`, `is_a?` or `nil?` cannot vouch for it. Each
+    # is copied first without calling its own methods (`String.new`,
+    # `Time.at`, `Date.new` from bound `Date#year`/`month`/`day`), the copy is
+    # what is validated, and the frozen copy is what is stored, so no two
+    # statuses share a Date or Time with each other or with the caller.
     #
     # Money and dates are exact. `paid_amount`, when present, is a finite,
     # non-negative (not negative zero) BigDecimal with at most two decimal
     # places, and only `:finalized_paid` may carry one. `paid_date` is a Date,
-    # and only `:finalized_paid` may carry one. `as_of` is nil or a Time. Each refusal is an ArgumentError with a fixed
+    # and only `:finalized_paid` may carry one. `as_of` is nil or a Time.
+    # The paid amount is checked with BigDecimal's own methods, bound. Each refusal is an ArgumentError with a fixed
     # message that echoes no claim data.
     #
     # Members are passed as Symbol keywords. A String key or an unknown key is
@@ -127,7 +133,26 @@ module Corvid
         raw_reference: nil
       }.freeze
 
+      # Bound once, so a type check asks the class and never the value: a
+      # value's own `instance_of?`, `is_a?` or `nil?` cannot answer for it.
+      KERNEL_INSTANCE_OF = Kernel.instance_method(:instance_of?)
+      STRING_VALID_ENCODING = String.instance_method(:valid_encoding?)
+      STRING_ENCODING = String.instance_method(:encoding)
+      DATE_YEAR = Date.instance_method(:year)
+      DATE_MONTH = Date.instance_method(:month)
+      DATE_DAY = Date.instance_method(:day)
+      BIGDECIMAL_FINITE = BigDecimal.instance_method(:finite?)
+      BIGDECIMAL_SIGN = BigDecimal.instance_method(:sign)
+      BIGDECIMAL_SCALE = BigDecimal.instance_method(:scale)
+
       class << self
+        # True only when `value` is exactly an instance of `klass` (not a
+        # subclass), decided by Kernel#instance_of? bound to the value, so a
+        # singleton override on the value cannot change the answer.
+        def plain_instance?(value, klass)
+          KERNEL_INSTANCE_OF.bind_call(value, klass)
+        end
+
         # Exact match on the STC01-1 code and on the STC01-2 status code. No
         # case folding and no stripping. Nil, anything but a valid UTF-8 or
         # US-ASCII plain String, and any category code absent from the table
@@ -137,14 +162,20 @@ module Corvid
         # without one it is :undetermined. A status code listed as
         # conflicting with the mapped category makes the pair :undetermined.
         # Never :not_found.
+        #
+        # Both codes are copied into plain Strings before the lookup, so a
+        # singleton `hash`, `eql?` or `==` on the caller's object cannot steer
+        # it.
         def category_for(category_code, status_code = nil)
           return :undetermined unless trusted_code_string?(category_code)
-          return :undetermined unless status_code.nil? || canonical_status_code?(status_code)
+          return :undetermined unless nil.equal?(status_code) || canonical_status_code?(status_code)
 
-          category = category_table[category_code]
+          code = String.new(category_code)
+          status = nil.equal?(status_code) ? nil : String.new(status_code)
+          category = category_table[code]
           return :undetermined if category.nil?
-          return :undetermined if status_code.nil? && FINAL_CATEGORIES.include?(category)
-          return :undetermined if conflict_table.fetch(category, []).include?(status_code)
+          return :undetermined if status.nil? && FINAL_CATEGORIES.include?(category)
+          return :undetermined if conflict_table.fetch(category, []).include?(status)
 
           category
         end
@@ -152,16 +183,19 @@ module Corvid
         # A plain String with a valid UTF-8 or US-ASCII encoding that matches
         # CANONICAL_STATUS_CODE exactly.
         def canonical_status_code?(value)
-          trusted_code_string?(value) && CANONICAL_STATUS_CODE.match?(value)
+          trusted_code_string?(value) && CANONICAL_STATUS_CODE.match?(String.new(value))
         end
 
         # The one blank test, for claim identifiers and for the payer control
         # number and raw reference. True for a String with a valid encoding
         # that still has a character once INVISIBLE_CHARACTERS are removed.
         def non_blank_string?(value)
-          return false unless value.instance_of?(String) && value.valid_encoding?
+          return false unless plain_instance?(value, String)
 
-          !value.encode(Encoding::UTF_8).gsub(INVISIBLE_CHARACTERS, "").empty?
+          copy = String.new(value)
+          return false unless copy.valid_encoding?
+
+          !copy.encode(Encoding::UTF_8).gsub(INVISIBLE_CHARACTERS, "").empty?
         rescue EncodingError
           false
         end
@@ -169,7 +203,8 @@ module Corvid
         private
 
         def trusted_code_string?(value)
-          value.instance_of?(String) && value.valid_encoding? && CODE_ENCODINGS.include?(value.encoding)
+          plain_instance?(value, String) && STRING_VALID_ENCODING.bind_call(value) &&
+            CODE_ENCODINGS.include?(STRING_ENCODING.bind_call(value))
         end
 
         def category_table
@@ -238,7 +273,7 @@ module Corvid
         end
 
         def category_named(name)
-          return nil unless name.instance_of?(String)
+          return nil unless plain_instance?(name, String)
 
           CATEGORIES.find { |category| category.to_s == name }
         end
@@ -281,7 +316,7 @@ module Corvid
       # Symbols, get through.
       def refuse_unknown_keys!(members)
         allowed = self.class.members
-        return if members.each_key.all? { |key| key.instance_of?(Symbol) && allowed.include?(key) }
+        return if members.each_key.all? { |key| self.class.plain_instance?(key, Symbol) && allowed.include?(key) }
 
         raise ArgumentError, INVALID_MEMBER_KEY
       end
@@ -314,37 +349,46 @@ module Corvid
       end
 
       def validate_reference!(value, message)
-        return if value.nil? || self.class.non_blank_string?(value)
+        return if nil.equal?(value) || self.class.non_blank_string?(value)
 
         raise ArgumentError, message
       end
 
       def validate_codes!(category_code, status_code)
-        raise ArgumentError, INVALID_CATEGORY_CODE unless category_code.nil? || category_code.instance_of?(String)
-        raise ArgumentError, INVALID_STATUS_CODE unless status_code.nil? || status_code.instance_of?(String)
+        raise ArgumentError, INVALID_CATEGORY_CODE unless optional_plain?(category_code, String)
+        raise ArgumentError, INVALID_STATUS_CODE unless optional_plain?(status_code, String)
+      end
+
+      def optional_plain?(value, klass)
+        nil.equal?(value) || self.class.plain_instance?(value, klass)
       end
 
       def validate_paid_amount!(paid_amount)
-        return if paid_amount.nil?
-        raise ArgumentError, INVALID_PAID_AMOUNT unless paid_amount.instance_of?(BigDecimal)
+        return if nil.equal?(paid_amount)
+        raise ArgumentError, INVALID_PAID_AMOUNT unless self.class.plain_instance?(paid_amount, BigDecimal)
         return if acceptable_paid_amount?(paid_amount)
 
         raise ArgumentError, INVALID_PAID_AMOUNT_PRECISION
       end
 
+      # BigDecimal's own methods, bound, so nothing on the value answers.
+      # Finite and not negative: the sign is positive finite or positive zero.
       def acceptable_paid_amount?(paid_amount)
-        paid_amount.finite? && paid_amount >= 0 && paid_amount.scale <= 2 &&
-          paid_amount.sign != BigDecimal::SIGN_NEGATIVE_ZERO
+        return false unless BIGDECIMAL_FINITE.bind_call(paid_amount)
+
+        sign = BIGDECIMAL_SIGN.bind_call(paid_amount)
+        [ BigDecimal::SIGN_POSITIVE_ZERO, BigDecimal::SIGN_POSITIVE_FINITE ].include?(sign) &&
+          BIGDECIMAL_SCALE.bind_call(paid_amount) <= 2
       end
 
       def validate_paid_date!(paid_date)
-        return if paid_date.nil? || paid_date.instance_of?(Date)
+        return if optional_plain?(paid_date, Date)
 
         raise ArgumentError, INVALID_PAID_DATE
       end
 
       def validate_as_of!(as_of)
-        return if as_of.nil? || as_of.instance_of?(Time)
+        return if optional_plain?(as_of, Time)
 
         raise ArgumentError, INVALID_AS_OF
       end
@@ -353,7 +397,7 @@ module Corvid
       # there is no STC01-1 to agree with, and no code maps to it. Every other
       # category must be what category_for says the pair means.
       def validate_agreement!(category, category_code, status_code)
-        return if category == :not_found && category_code.nil?
+        return if category == :not_found && nil.equal?(category_code)
         return if category == self.class.category_for(category_code, status_code)
 
         raise ArgumentError, CATEGORY_DISAGREES
@@ -363,41 +407,44 @@ module Corvid
       # is refused as a disagreement first.
       def validate_not_found_details!(members)
         return unless members[:category] == :not_found
-        return if members[:status_code].nil? && members[:payer_control_number].nil?
+        return if nil.equal?(members[:status_code]) && nil.equal?(members[:payer_control_number])
 
         raise ArgumentError, NOT_FOUND_CARRIES_DETAILS
       end
 
       def validate_paid_amount_allowed!(category, paid_amount)
-        return if paid_amount.nil?
+        return if nil.equal?(paid_amount)
         return if category == :finalized_paid
 
         raise ArgumentError, PAID_AMOUNT_NOT_ALLOWED
       end
 
       def validate_paid_date_allowed!(category, paid_date)
-        return if paid_date.nil?
+        return if nil.equal?(paid_date)
         return if category == :finalized_paid
 
         raise ArgumentError, PAID_DATE_NOT_ALLOWED
       end
 
-      # Plain Strings and the plain as_of Time are copied before anything is
-      # validated, without calling the caller's object's own methods (a
-      # singleton `dup` cannot swap the value), and the frozen copy is what is
-      # validated and stored. A subclass is left as given, so validation
-      # refuses it.
+      # Plain Strings, the plain as_of Time and the plain paid_date Date are
+      # copied before anything is validated, without calling the caller's
+      # object's own methods (a singleton `dup` or `year` cannot swap the
+      # value), and the frozen copy is what is validated and stored. Anything
+      # else, a subclass or a lookalike included, is left as given, so
+      # validation refuses it.
       def copies(members)
-        members.to_h do |name, value|
-          copy =
-            if STRING_MEMBERS.include?(name) && value.instance_of?(String)
-              String.new(value).freeze
-            elsif name == :as_of && value.instance_of?(Time)
-              Time.at(value).freeze
-            else
-              value
-            end
-          [ name, copy ]
+        members.to_h { |name, value| [ name, copy_of(name, value) ] }
+      end
+
+      def copy_of(name, value)
+        if STRING_MEMBERS.include?(name) && self.class.plain_instance?(value, String)
+          String.new(value).freeze
+        elsif name == :as_of && self.class.plain_instance?(value, Time)
+          Time.at(value).freeze
+        elsif name == :paid_date && self.class.plain_instance?(value, Date)
+          Date.new(DATE_YEAR.bind_call(value), DATE_MONTH.bind_call(value), DATE_DAY.bind_call(value)).freeze
+        else
+          value
         end
       end
     end

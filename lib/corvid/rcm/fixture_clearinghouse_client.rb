@@ -22,7 +22,7 @@ module Corvid
     # `submit_claim` returns the immediate front-door acknowledgment and
     # records a later one. The immediate `received_at` is the first call to
     # the injected clock; the later `received_at` is a second call made after
-    # that. Each call must return a plain Time (not a subclass). Both acknowledgments, and both
+    # that. Each call must return a Time. Both acknowledgments, and both
     # clock readings, are computed before anything is recorded. A submit that
     # raises records nothing. `fetch_acknowledgments` returns those later
     # acknowledgments in submission order and does not read the clock. A
@@ -51,6 +51,10 @@ module Corvid
     # acknowledgment. `received_at` is stored as a frozen copy. `submitted`
     # keeps the caller's own claim objects (as on main), so it reflects later
     # changes the caller makes to them.
+    #
+    # The clock must respond to `call`, or the client is not built.
+    # `check_claim_status` is stricter than `submit_claim`: its reading must
+    # be exactly a Time, not a subclass.
     class FixtureClearinghouseClient < ClearinghouseClient
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
@@ -97,6 +101,7 @@ module Corvid
 
       # Fixed text. A clock reading that is not a Time must not be stored.
       CLOCK_MUST_RETURN_TIME_MESSAGE = "clock must return a Time"
+      CLOCK_MUST_BE_CALLABLE_MESSAGE = "clock must respond to call"
 
       # Fixed text. An identifier that cannot be matched to a table row must
       # never read as accepted, so it is refused before anything else runs.
@@ -120,6 +125,8 @@ module Corvid
                      claim_statuses: CLAIM_STATUS_TABLE, clock: -> { Time.now.utc })
         @scenarios = Array(scenarios)
         @fixture_dir = fixture_dir
+        raise ArgumentError, CLOCK_MUST_BE_CALLABLE_MESSAGE unless clock.respond_to?(:call)
+
         @clock = clock
         @table = YAML.safe_load_file(acknowledgment_table, freeze: true)
         assert_rejection_keys_are_strings!
@@ -178,17 +185,21 @@ module Corvid
       # dates: the fixture could not determine the status, and a missing row
       # is not an answer that the payer has no such claim. Only an explicit
       # not_found row (CLM-ST-UNKNOWN) answers :not_found. `as_of` is one
-      # reading of the injected clock through `read_clock`, so a reading that
-      # is not a Time is refused; ClaimStatus stores a frozen copy of it.
+      # reading of the injected clock through `read_status_clock`, which
+      # refuses anything but a plain Time (stricter than submit's rule);
+      # ClaimStatus stores a frozen copy of it. Each answer is built afresh
+      # through ClaimStatus, so no two answers share a Date or Time object.
       # `raw_reference` is always nil. A claim identifier that
       # ClaimStatus.non_blank_string? refuses raises before the clock is read,
-      # with a message that does not echo it.
+      # with a message that does not echo it. The lookup uses a plain copy of
+      # the identifier, so the caller's object cannot steer it.
       def check_claim_status(claim_identifier)
         reject_bad_identifier!(claim_identifier)
-        canned = @claim_statuses[claim_identifier]
-        return undetermined_status(claim_identifier) if canned.nil?
+        identifier = String.new(claim_identifier).freeze
+        canned = @claim_statuses[identifier]
+        return undetermined_status(identifier) if canned.nil?
 
-        canned.with(as_of: read_clock, raw_reference: nil)
+        canned.with(as_of: read_status_clock, raw_reference: nil)
       end
 
       # One scenario by name, e.g. `client.remittance("denial_duplicate_co18")`.
@@ -421,13 +432,23 @@ module Corvid
         "ACK-#{claim.identifier}-LATER-#{@later_trace_count + 1}"
       end
 
-      # Every reading of the injected clock goes through here (submit and
-      # claim-status checks). Each reading must be a plain Time
-      # (`instance_of?`), never a subclass or an object that only claims to
-      # be one; `submit_claim` takes both readings before it records anything.
+      # The clock reader for `submit_claim` (main's rule: any Time, including
+      # a subclass). Each reading must be a Time; `submit_claim` takes both
+      # readings before it records anything. `check_claim_status` reads the
+      # clock through `read_status_clock` instead.
       def read_clock
         reading = @clock.call
-        return reading if reading.instance_of?(Time)
+        return reading if reading.is_a?(Time)
+
+        raise ArgumentError, CLOCK_MUST_RETURN_TIME_MESSAGE
+      end
+
+      # The clock reader for `check_claim_status`: the reading must be exactly
+      # a Time, asked of the class and not of the value, so neither a subclass
+      # nor an object with a lying `instance_of?` gets through.
+      def read_status_clock
+        reading = @clock.call
+        return reading if ClaimStatus.plain_instance?(reading, Time)
 
         raise ArgumentError, CLOCK_MUST_RETURN_TIME_MESSAGE
       end
@@ -458,7 +479,7 @@ module Corvid
           status_code: nil,
           paid_amount: nil,
           paid_date: nil,
-          as_of: read_clock,
+          as_of: read_status_clock,
           raw_reference: nil
         )
       end
