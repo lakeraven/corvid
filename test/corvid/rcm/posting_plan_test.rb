@@ -160,6 +160,10 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     assert_refused_without_difference(:reversal_sign_ambiguous, number, status: "22", **claim_attributes)
   end
 
+  def assert_negative_amount_not_reversal(number, label = nil, **claim_attributes)
+    assert_refused_without_difference(:negative_amount_not_reversal, number, label, **claim_attributes)
+  end
+
   def assert_malformed_remittance(remittance, label)
     planner = Corvid::Rcm::PostingPlan
 
@@ -248,7 +252,7 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     ], rows(plan.entries)
   end
 
-  def test_payer_initiated_reduction_fixture_posts_claim_level_pi_and_unclassified_entries
+  def test_payer_initiated_reduction_fixture_posts_pi_and_other_adjustment_entries
     plan = plan_for("payer_initiated_reduction_pi")
     date = Date.new(2026, 8, 20)
 
@@ -258,7 +262,7 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
       [ "CLM-1010", "PAYER-CTL-1010", :patient_responsibility, d("10.00"), "PR", "2", nil, nil ],
       [ "CLM-1010", "PAYER-CTL-1010", :contractual_adjustment, d("50.00"), "CO", "45", "90837", date ],
       [ "CLM-1010", "PAYER-CTL-1010", :payer_initiated_reduction, d("30.00"), "PI", "104", "90837", date ],
-      [ "CLM-1010", "PAYER-CTL-1010", :unclassified, d("30.00"), "OA", "23", "90785", date ]
+      [ "CLM-1010", "PAYER-CTL-1010", :other_payer, d("30.00"), "OA", "23", "90785", date ]
     ], rows(plan.entries)
   end
 
@@ -332,8 +336,8 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
                     adjustments: [ adj("PR", "2", d("10.00")), adj("PI", "104", d("20.00")) ],
                     services: [
                       service("90837", d("300.00"), d("130.00"),
-                              [ adj("CO", "45", d("50.00")), adj("OI", "23", d("60.00")),
-                                adj("OA", "23", d("40.00")), adj("CO", "45", d("0.00")),
+                              [ adj("CO", "45", d("50.00")), adj("OA", "23", d("60.00")),
+                                adj("OI", "23", d("40.00")), adj("CO", "45", d("0.00")),
                                 adj(nil, "45", d("20.00")) ])
                     ]),
       claim("9002", status: "22", billed: d("-200.00"), paid: d("0.00"),
@@ -385,17 +389,46 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
   # -- CAS group mapping -----------------------------------------------------
 
   def test_other_payer_group_maps_to_other_payer
+    # Owner decision on the issue: X12 group OA, not OI, is :other_payer.
     date = Date.new(2026, 9, 2)
     result = plan(
       claim("9001", billed: d("200.00"), paid: d("120.00"),
-                    services: [ service("90837", d("200.00"), d("120.00"), [ adj("OI", "23", d("80.00")) ]) ])
+                    services: [ service("90837", d("200.00"), d("120.00"), [ adj("OA", "23", d("80.00")) ]) ])
     )
 
     assert_empty result.unbalanced
     assert_equal [
       [ "CLM-9001", "PAYER-CTL-9001", :payer_payment, d("120.00"), nil, nil, nil, nil ],
-      [ "CLM-9001", "PAYER-CTL-9001", :other_payer, d("80.00"), "OI", "23", "90837", date ]
+      [ "CLM-9001", "PAYER-CTL-9001", :other_payer, d("80.00"), "OA", "23", "90837", date ]
     ], rows(result.entries)
+  end
+
+  def test_oi_group_is_unclassified
+    # OI was the issue's first wording for :other_payer; it is not in the mapping.
+    date = Date.new(2026, 9, 2)
+    result = plan(
+      claim("9011", billed: d("200.00"), paid: d("120.00"),
+                    services: [ service("90837", d("200.00"), d("120.00"), [ adj("OI", "23", d("80.00")) ]) ])
+    )
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9011", "PAYER-CTL-9011", :payer_payment, d("120.00"), nil, nil, nil, nil ],
+      [ "CLM-9011", "PAYER-CTL-9011", :unclassified, d("80.00"), "OI", "23", "90837", date ]
+    ], rows(result.entries)
+  end
+
+  def test_the_four_mapped_groups_and_nothing_else
+    groups = [ "CO", "PR", "OA", "PI", "OI", "CR", "ZZ" ]
+    line = service("90837", d("70.00"), d("0.00"), groups.map { |group| adj(group, "23", d("10.00")) })
+    result = plan(claim("9012", billed: d("70.00"), paid: d("0.00"), services: [ line ]))
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ nil, :payer_payment ], [ "CO", :contractual_adjustment ], [ "PR", :patient_responsibility ],
+      [ "OA", :other_payer ], [ "PI", :payer_initiated_reduction ],
+      [ "OI", :unclassified ], [ "CR", :unclassified ], [ "ZZ", :unclassified ]
+    ], rows(result.entries).map { |row| [ row[4], row[2] ] }
   end
 
   def test_unknown_group_is_unclassified_and_still_posted_with_its_amount
@@ -420,7 +453,8 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
       claim("9003", billed: d("200.00"), paid: d("100.00"),
                     services: [
                       service("90837", d("200.00"), d("100.00"), [
-                        adj("OA", "23", d("40.00")),
+                        adj("OI", "23", d("25.00")),
+                        adj("oa", "23", d("15.00")),
                         adj(nil, "45", d("30.00")),
                         adj("co", "45", d("20.00")),
                         adj("CO ", "45", d("5.00")),
@@ -433,7 +467,8 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     assert_empty result.unbalanced
     assert_equal [
       [ "CLM-9003", "PAYER-CTL-9003", :payer_payment, d("100.00"), nil, nil, nil, nil ],
-      [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("40.00"), "OA", "23", "90837", date ],
+      [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("25.00"), "OI", "23", "90837", date ],
+      [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("15.00"), "oa", "23", "90837", date ],
       [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("30.00"), nil, "45", "90837", date ],
       [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("20.00"), "co", "45", "90837", date ],
       [ "CLM-9003", "PAYER-CTL-9003", :unclassified, d("5.00"), "CO ", "45", "90837", date ],
@@ -453,7 +488,7 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
                     services: [
                       service("90837", d("200.00"), d("125.00"),
                               [ adj("CO", "45", d("50.00")), adj("PR", "3", d("25.00")) ]),
-                      service("90785", d("100.00"), d("70.00"), [ adj("OI", "23", d("30.00")) ],
+                      service("90785", d("100.00"), d("70.00"), [ adj("OA", "23", d("30.00")) ],
                               serviced_date: second_date)
                     ]),
       balanced_claim("9005")
@@ -466,7 +501,7 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
       [ "CLM-9004", "PAYER-CTL-9004", :payer_initiated_reduction, d("5.00"), "PI", "104", nil, nil ],
       [ "CLM-9004", "PAYER-CTL-9004", :contractual_adjustment, d("50.00"), "CO", "45", "90837", first_date ],
       [ "CLM-9004", "PAYER-CTL-9004", :patient_responsibility, d("25.00"), "PR", "3", "90837", first_date ],
-      [ "CLM-9004", "PAYER-CTL-9004", :other_payer, d("30.00"), "OI", "23", "90785", second_date ],
+      [ "CLM-9004", "PAYER-CTL-9004", :other_payer, d("30.00"), "OA", "23", "90785", second_date ],
       [ "CLM-9005", "PAYER-CTL-9005", :payer_payment, d("150.00"), nil, nil, nil, nil ],
       [ "CLM-9005", "PAYER-CTL-9005", :contractual_adjustment, d("50.00"), "CO", "45", "90837", first_date ]
     ], rows(result.entries)
@@ -930,16 +965,95 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
   end
 
   # -- negative amounts outside a reversal -----------------------------------
+  #
+  # A take-back arrives as a CLP02 = 22 reversal. A claim with any other status
+  # must not carry a negative billed or paid amount, on the claim or on a
+  # service line; it is refused, never posted as sent and never treated as a
+  # reversal. A negative CAS amount is legitimate and is posted as sent.
 
-  def test_non_reversal_claim_with_negative_amounts_posts_them_as_sent
-    # A take-back sent as an ordinary claim: signs carried, kinds unchanged.
+  def test_non_reversal_claim_with_negative_billed_and_paid_is_refused
+    # Balances (-50.00 = -50.00) and would be a clean reversal under status 22.
+    assert_negative_amount_not_reversal(
+      "9001", billed: d("-50.00"), paid: d("-50.00"), services: [ service("90837", d("-50.00"), d("-50.00")) ]
+    )
+  end
+
+  def test_non_reversal_claim_with_only_a_negative_claim_billed_amount_is_refused
+    # Balances (-50.00 = 0.00 + -50.00), so the sign is the only thing wrong.
+    assert_negative_amount_not_reversal(
+      "9011", billed: d("-50.00"), paid: d("0.00"), adjustments: [ adj("CO", "45", d("-50.00")) ]
+    )
+  end
+
+  def test_non_reversal_claim_with_only_a_negative_claim_paid_amount_is_refused
+    # Balances (100.00 = -20.00 + 120.00).
+    assert_negative_amount_not_reversal(
+      "9012", billed: d("100.00"), paid: d("-20.00"), adjustments: [ adj("CO", "45", d("120.00")) ]
+    )
+  end
+
+  def test_non_reversal_claim_with_only_a_negative_line_paid_amount_is_refused
+    # Balances: claim 200.00 = 50.00 + 150.00; line 1 100.00 = -50.00 + 150.00;
+    # line 2 100.00 = 100.00; lines sum to 200.00.
+    assert_negative_amount_not_reversal(
+      "9013", billed: d("200.00"), paid: d("50.00"),
+              services: [
+                service("90837", d("100.00"), d("-50.00"), [ adj("CO", "45", d("150.00")) ]),
+                service("90785", d("100.00"), d("100.00"))
+              ]
+    )
+  end
+
+  def test_non_reversal_claim_with_only_a_negative_line_billed_amount_is_refused
+    # Balances: claim 100.00 = 150.00 + -50.00; line 1 150.00 = 150.00;
+    # line 2 -50.00 = 0.00 + -50.00; lines sum to 100.00.
+    assert_negative_amount_not_reversal(
+      "9014", billed: d("100.00"), paid: d("150.00"),
+              services: [
+                service("90837", d("150.00"), d("150.00")),
+                service("90785", d("-50.00"), d("0.00"), [ adj("CO", "45", d("-50.00")) ])
+              ]
+    )
+  end
+
+  def test_negative_amount_is_refused_under_every_status_but_22
+    %w[1 2 3 4 19 21 23 220].each_with_index do |status, index|
+      assert_negative_amount_not_reversal("98#{index + 10}", "status #{status.inspect}:",
+                                          **sound_reversal(status: status))
+    end
+  end
+
+  def test_negative_amount_is_reported_before_any_balance_reason
+    # Status "1" with a negative paid amount that also fails the claim balance
+    # (200.00 - -150.00 - 50.00 = 300.00): the sign is reported, with no difference.
+    assert_negative_amount_not_reversal("9015", "before claim_does_not_balance:", **sound(paid: d("-150.00")))
+    # Fails the line balance and the line sum as well.
+    assert_negative_amount_not_reversal(
+      "9016", "before the service line reasons:",
+      billed: d("250.00"), paid: d("150.00"), adjustments: [ adj("PR", "2", d("100.00")) ],
+      services: [ service("90837", d("200.00"), d("-150.00"), [ adj("CO", "45", d("50.00")) ]) ]
+    )
+  end
+
+  def test_amount_not_determinable_is_reported_before_a_negative_amount
+    assert_amount_not_determinable("9017", **sound(billed: nil, paid: d("-150.00")))
+  end
+
+  def test_status_4_denial_with_zero_paid_and_zero_billed_line_still_posts
+    # Zero is not negative: a denial pays 0.00 and may carry a 0.00 line.
+    date = Date.new(2026, 9, 2)
     result = plan(
-      claim("9001", billed: d("-50.00"), paid: d("-50.00"), services: [ service("90837", d("-50.00"), d("-50.00")) ])
+      claim("9018", status: "4", billed: d("200.00"), paid: d("0.00"),
+                    services: [
+                      service("90837", d("200.00"), d("0.00"), [ adj("CO", "50", d("200.00")) ]),
+                      service("90785", d("0.00"), d("0.00"))
+                    ])
     )
 
     assert_empty result.unbalanced
     assert_equal [
-      [ "CLM-9001", "PAYER-CTL-9001", :payer_payment, d("-50.00"), nil, nil, nil, nil ]
+      [ "CLM-9018", "PAYER-CTL-9018", :payer_payment, d("0"), nil, nil, nil, nil ],
+      [ "CLM-9018", "PAYER-CTL-9018", :contractual_adjustment, d("200.00"), "CO", "50", "90837", date ]
     ], rows(result.entries)
   end
 
