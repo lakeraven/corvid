@@ -84,4 +84,30 @@ class Corvid::Adapters::ClaimedPortsTest < Minitest::Test
     assert_raises(ArgumentError) { adapter_class.claims_ports(:ehr, :no_such_port) }
     assert_equal [], adapter_class.claimed_ports, "a rejected claim must not be recorded, even in part"
   end
+
+  def test_claims_ports_rejects_nil
+    assert_claim_rejected_and_not_recorded { |adapter_class| adapter_class.claims_ports(nil) }
+  end
+
+  def test_claims_ports_rejects_a_name_that_is_not_a_symbol_or_string
+    assert_claim_rejected_and_not_recorded { |adapter_class| adapter_class.claims_ports(1) }
+  end
+
+  def test_claims_ports_rejects_an_empty_claim
+    assert_claim_rejected_and_not_recorded { |adapter_class| adapter_class.claims_ports }
+  end
+
+  private
+
+  # The rejected call must raise ArgumentError and leave both the class's
+  # (inherited) claim and its parent's claim as they were.
+  def assert_claim_rejected_and_not_recorded
+    parent = Class.new(Corvid::Adapters::Base) { claims_ports :ehr, :vault }
+    adapter_class = Class.new(parent)
+
+    assert_raises(ArgumentError) { yield adapter_class }
+    assert_equal %i[ehr vault], adapter_class.claimed_ports, "a rejected claim must not be recorded"
+    assert_equal %i[ehr vault], parent.claimed_ports, "a rejected claim must not change the parent claim"
+    assert_equal [], Corvid::Adapters::Base.claimed_ports
+  end
 end

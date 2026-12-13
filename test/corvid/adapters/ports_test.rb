@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "open3"
+require "rbconfig"
 require "corvid/adapters/base"
 
 # The adapter contract split into ports: one module per concern, so a
@@ -39,6 +41,18 @@ class Corvid::Adapters::PortsTest < Minitest::Test
 
   EXPECTED_OPERATION_COUNT = 40
 
+  # One operation per port whose Ports default raises, with the arguments
+  # to call it with.
+  RAISING_DEFAULTS = {
+    ehr: [ :find_patient, [ "pt_probe" ] ],
+    vault: [ :fetch_text, [ "tok_probe" ] ],
+    clearinghouse: [ :search_payers, [ "probe" ] ],
+    payments: [ :refund_payment, [ "pay_probe" ] ],
+    budget: [ :release_obligation, [ "ob_probe" ] ]
+  }.freeze
+
+  LIB_DIR = File.expand_path("../../../lib", __dir__)
+
   def test_expected_operations_table_has_forty_distinct_operations
     all = EXPECTED_OPERATIONS.values.flatten
     assert_equal EXPECTED_OPERATION_COUNT, all.size
@@ -66,6 +80,31 @@ class Corvid::Adapters::PortsTest < Minitest::Test
       assert_equal mod::OPERATIONS.sort, mod.public_instance_methods(false).sort,
                    "Ports::#{EXPECTED_MODULE_NAMES.fetch(port)} must define, as public instance methods, " \
                    "exactly its OPERATIONS"
+    end
+  end
+
+  # A port file must be usable on its own: required alone in a fresh
+  # process, its raising defaults raise UnsupportedOperation, not a
+  # NameError for a constant the file forgot to load.
+  RAISING_DEFAULTS.each do |port, (operation, arguments)|
+    define_method(:"test_#{port}_port_file_required_alone_raises_unsupported_operation") do
+      script = <<~RUBY
+        require "corvid/adapters/ports/#{port}"
+        adapter = Class.new { include Corvid::Adapters::Ports::#{EXPECTED_MODULE_NAMES.fetch(port)} }.new
+        begin
+          adapter.public_send(#{operation.inspect}, *#{arguments.inspect})
+          print "no error"
+        rescue Exception => error
+          print error.class.name
+        end
+      RUBY
+
+      stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-I", LIB_DIR, "-e", script)
+
+      assert_predicate status, :success?, "fresh process for the #{port} port failed: #{stderr}"
+      assert_equal "Corvid::Adapters::UnsupportedOperation", stdout,
+                   "corvid/adapters/ports/#{port} required on its own: #{operation} must raise " \
+                   "Corvid::Adapters::UnsupportedOperation (stderr: #{stderr})"
     end
   end
 

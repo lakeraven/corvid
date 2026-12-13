@@ -31,6 +31,10 @@ class Corvid::Adapters::FhirDemoAdapterContractTest < Minitest::Test
     FHIR_ADAPTER_CONTRACT_UNCLAIMED_PORT_DEFAULTS
   end
 
+  def contract_claimed_port_inherited_defaults
+    FHIR_ADAPTER_CONTRACT_CLAIMED_PORT_INHERITED_DEFAULTS
+  end
+
   def contract_seed!(coverage_answer_as_of: nil)
     fixtures = FhirAdapterContractFixtures
     @adapter = Corvid::Adapters::FhirDemoAdapter.new(

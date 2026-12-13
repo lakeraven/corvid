@@ -26,6 +26,13 @@ class Corvid::Adapters::MockAdapterContractTest < Minitest::Test
     AdapterContractTests::LIST_SEARCH_READS.index_with { IN_MEMORY_NO_FAILED_SEARCH_REASON }
   end
 
+  def contract_claimed_port_inherited_defaults
+    {
+      get_obligations: "MockAdapter does not override get_obligations; inherits Ports::Budget's [] default. " \
+                       "Tracked in #1071"
+    }
+  end
+
   def contract_seed!(coverage_answer_as_of: nil)
     adapter = contract_adapter
     adapter.reset!

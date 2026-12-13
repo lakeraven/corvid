@@ -102,6 +102,95 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     run_port_contract(probe, :clearinghouse)
   end
 
+  def test_suite_rejects_an_unclaimed_degraded_default_that_returns_fabricated_data
+    # fetch_remittances is documented as a degraded default of the unclaimed
+    # :clearinghouse port, but answers with a remittance no backend supplied.
+    raising = CLEARINGHOUSE_OPERATIONS - %i[fetch_remittances]
+    adapter_class = Class.new(without_clearinghouse(raising: raising)) do
+      def fetch_remittances(*_args, **_kwargs)
+        [ { remittance_identifier: "rm_fake", total_paid: 999 } ]
+      end
+    end
+    refute_includes adapter_class.claimed_ports, :clearinghouse
+    probe = probe_for(adapter_class)
+    probe.define_singleton_method(:contract_unsupported) do
+      raising.index_with { Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON }
+    end
+    probe.define_singleton_method(:contract_unclaimed_port_defaults) do
+      { fetch_remittances: "this probe answers fetch_remittances with a degraded default" }
+    end
+
+    error = assert_port_contract_fails(probe, :clearinghouse)
+    assert_match(/must not answer with data/, error.message)
+    assert_match(/fetch_remittances/, error.message)
+    assert_match(/rm_fake/, error.message)
+  end
+
+  def test_suite_rejects_a_claimed_port_with_an_unlisted_inherited_default
+    # MockAdapter claims :budget but leaves get_obligations to Ports::Budget.
+    assert_equal Corvid::Adapters::Ports::Budget,
+                 Corvid::Adapters::MockAdapter.instance_method(:get_obligations).owner
+    probe = probe_for(Corvid::Adapters::MockAdapter)
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) { {} }
+
+    error = assert_port_contract_fails(probe, :budget)
+    assert_match(/not fully served/, error.message)
+    assert_match(/get_obligations/, error.message)
+  end
+
+  def test_suite_accepts_a_claimed_port_whose_inherited_default_is_listed
+    probe = probe_for(Corvid::Adapters::MockAdapter)
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) do
+      { get_obligations: "this probe leaves get_obligations to the Ports::Budget default" }
+    end
+
+    run_port_contract(probe, :budget)
+  end
+
+  def test_suite_rejects_a_stale_inherited_default_entry
+    # The adapter now defines get_obligations itself, so the entry is stale.
+    adapter_class = Class.new(Corvid::Adapters::MockAdapter) do
+      def get_obligations(*_args, **_kwargs)
+        []
+      end
+    end
+    probe = probe_for(adapter_class)
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) do
+      { get_obligations: "this entry is stale" }
+    end
+
+    error = assert_port_contract_fails(probe, :budget)
+    assert_match(/stale/, error.message)
+
+    # Without the stale entry the same adapter serves the port in full.
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) { {} }
+    run_port_contract(probe, :budget)
+  end
+
+  def test_suite_rejects_an_inherited_default_entry_for_an_unclaimed_port
+    probe = probe_for(without_clearinghouse(raising: CLEARINGHOUSE_OPERATIONS))
+    probe.define_singleton_method(:contract_unsupported) do
+      Corvid::Adapters::PortContractSuiteTest::CLEARINGHOUSE_OPERATIONS.index_with do
+        Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON
+      end
+    end
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) do
+      {
+        get_obligations: "this probe leaves get_obligations to the Ports::Budget default",
+        fetch_remittances: "not an operation of a claimed port"
+      }
+    end
+
+    assert_port_contract_fails(probe, :clearinghouse)
+  end
+
+  def test_suite_rejects_an_inherited_default_entry_with_a_blank_reason
+    probe = probe_for(Corvid::Adapters::MockAdapter)
+    probe.define_singleton_method(:contract_claimed_port_inherited_defaults) { { get_obligations: " " } }
+
+    assert_port_contract_fails(probe, :budget)
+  end
+
   private
 
   # A MockAdapter that claims every port except :clearinghouse and raises

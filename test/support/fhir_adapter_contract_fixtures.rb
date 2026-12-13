@@ -196,3 +196,10 @@ FHIR_ADAPTER_CONTRACT_UNCLAIMED_PORT_DEFAULTS = {
   get_obligations: "Stock FHIR has no budget backend; inherits the Base reporting default []",
   fetch_remittances: "Stock FHIR has no clearinghouse; fetch_remittances returns []"
 }.freeze
+
+# Operations of the port FhirAdapter DOES claim (:ehr) that it does not
+# define itself, so the Ports module default answers. Each is a gap in a
+# claimed port, listed here so it cannot go unnoticed.
+FHIR_ADAPTER_CONTRACT_CLAIMED_PORT_INHERITED_DEFAULTS = {
+  get_coverages: "FhirAdapter does not override get_coverages; inherits Ports::Ehr's [] default. Tracked in #1071"
+}.freeze
