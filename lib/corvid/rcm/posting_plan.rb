@@ -16,7 +16,8 @@ module Corvid
 
     # A claim the plan refused to post. `difference` is the exact amount the
     # remittance fails to explain, or nil when no meaningful number exists
-    # (claim or amounts not determinable, reversal sign ambiguous).
+    # (claim or amounts not determinable, reversal sign ambiguous, negative
+    # amount outside a reversal).
     UnbalancedClaim = Data.define(:claim_identifier, :payer_control_number, :reason, :difference)
 
     # Turns a Remittance into posting entries. Every amount on a balanced claim
@@ -36,6 +37,9 @@ module Corvid
     #     shape of services/adjustments/reason codes cannot be read (nil diff)
     #   :amount_not_determinable           - an amount is not a finite BigDecimal (nil diff)
     #   :reversal_sign_ambiguous           - a "22" claim with an amount > 0 (nil diff)
+    #   :negative_amount_not_reversal      - a claim whose status is not "22" with a
+    #     negative billed or paid amount on the claim or a service line; CAS
+    #     amounts may be negative and are posted as sent (nil diff)
     #   :claim_does_not_balance            - billed - paid - all CAS != 0
     #   :service_line_does_not_balance     - a line's billed - paid - CAS != 0
     #   :service_lines_do_not_sum_to_claim - lines' billed != claim billed
@@ -44,12 +48,13 @@ module Corvid
     # RemittanceClaim values raises ArgumentError rather than yielding an
     # empty, clean-looking plan.
     class PostingPlan
-      # Exact string match only. "co" or nil is not CO; OA is deliberately
-      # absent because "other adjustment" says nothing about who bears it.
+      # Exact string match only. "co" or nil is not CO. OA maps to :other_payer
+      # by owner decision; OI is not an X12 5010 CAS group code and, like any
+      # other unmatched code, is :unclassified.
       GROUP_KINDS = {
         "CO" => :contractual_adjustment,
         "PR" => :patient_responsibility,
-        "OI" => :other_payer,
+        "OA" => :other_payer,
         "PI" => :payer_initiated_reduction
       }.freeze
 
@@ -132,6 +137,13 @@ module Corvid
         amount.instance_of?(BigDecimal) && amount.finite?
       end
 
+      # Claim and service-line billed/paid only; CAS amounts are not checked.
+      def billed_or_paid_negative?(clm)
+        amounts = [ clm.billed_amount, clm.paid_amount ] +
+                  clm.services.flat_map { |svc| [ svc.billed_amount, svc.paid_amount ] }
+        amounts.any?(&:negative?)
+      end
+
       def sum(adjustments)
         adjustments.sum(ZERO, &:amount)
       end
@@ -146,6 +158,8 @@ module Corvid
         # A conformant reversal is pre-negated by the payer; any amount above
         # zero means we cannot tell which sign convention was used.
         return refuse(clm, :reversal_sign_ambiguous) if reversal?(clm) && amounts.any?(&:positive?)
+        # Only a "22" reversal may carry negative billed or paid amounts.
+        return refuse(clm, :negative_amount_not_reversal) if !reversal?(clm) && billed_or_paid_negative?(clm)
 
         balance_refusal(clm)
       end
