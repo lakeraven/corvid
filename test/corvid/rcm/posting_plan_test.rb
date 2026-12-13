@@ -6,7 +6,8 @@ require "corvid/rcm"
 # Specification for issue #749: a remittance becomes ledger-neutral posting
 # entries. Every amount on a balanced claim is posted exactly once, nothing is
 # guessed, and a claim the plan cannot identify, read or account for is
-# reported in `unbalanced` with no entries at all. A remittance that is not a
+# reported in `unbalanced` with no entries at all, and it holds back every
+# other claim that shares its claim identifier. A remittance that is not a
 # remittance raises instead of yielding an empty, clean-looking plan. All data
 # here is synthetic.
 class Corvid::Rcm::PostingPlanTest < Minitest::Test
@@ -183,6 +184,14 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
 
   def assert_negative_amount_not_reversal(number, label = nil, **claim_attributes)
     assert_refused_without_difference(:negative_amount_not_reversal, number, label, **claim_attributes)
+  end
+
+  # A String the plan cannot read: its bytes are not valid UTF-8.
+  def unreadable(prefix)
+    value = "#{prefix}\xFF".dup.force_encoding("UTF-8")
+
+    refute_predicate value, :valid_encoding?
+    value
   end
 
   def assert_malformed_remittance(remittance, label)
@@ -520,6 +529,21 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     ], rows(result.entries)
   end
 
+  def test_symbol_group_code_is_unclassified_and_kept_as_the_symbol
+    # :CO is not "CO": no to_s, and the entry carries what arrived.
+    result = plan(
+      claim("9005", billed: d("200.00"), paid: d("150.00"),
+                    services: [ service("90837", d("200.00"), d("150.00"), [ adj(:CO, "45", d("50.00")) ]) ])
+    )
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9005", "PAYER-CTL-9005", :payer_payment, d("150.00"), nil, nil, nil, nil ],
+      [ "CLM-9005", "PAYER-CTL-9005", :unclassified, d("50.00"), :CO, "45", "90837", Date.new(2026, 9, 2) ]
+    ], rows(result.entries)
+    assert_instance_of Symbol, result.entries.last.group_code
+  end
+
   def test_reason_codes_are_carried_exactly_as_sent_and_never_stripped
     date = Date.new(2026, 9, 2)
     result = plan(
@@ -638,6 +662,23 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     )
 
     unbalanced = assert_single_unbalanced_claim(result, "9004", :service_line_does_not_balance)
+    assert_instance_of BigDecimal, unbalanced.difference
+    assert_equal d("10.00"), unbalanced.difference
+    assert_empty result.entries
+  end
+
+  def test_only_the_second_service_line_does_not_balance
+    # Claim: 300.00 = 200.00 + (50.00 + 50.00). Line 1 balances
+    # (200.00 = 150.00 + 50.00); line 2 is 100.00 - 40.00 - 50.00 = 10.00 short.
+    result = plan(
+      claim("9012", billed: d("300.00"), paid: d("200.00"),
+                    services: [
+                      service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]),
+                      service("90785", d("100.00"), d("40.00"), [ adj("CO", "45", d("50.00")) ])
+                    ])
+    )
+
+    unbalanced = assert_single_unbalanced_claim(result, "9012", :service_line_does_not_balance)
     assert_instance_of BigDecimal, unbalanced.difference
     assert_equal d("10.00"), unbalanced.difference
     assert_empty result.entries
@@ -983,19 +1024,22 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
   end
 
   def test_uniqueness_only_counts_claims_that_are_determinable
-    # The unreadable copy is refused for what is wrong with it and does not
-    # take the readable claim with the same key down with it.
+    # The unreadable copies are refused for what is wrong with them and do not
+    # make the readable claim's key ambiguous: it is not :claim_not_unique. It
+    # is still held back, because it shares their claim identifier.
     result = plan(
       claim("9551", **sound(status: " 22")),
       balanced_claim("9551"),
-      claim("9551", **sound(adjustments: nil))
+      claim("9551", **sound(adjustments: nil)),
+      balanced_claim("9552")
     )
 
     assert_equal [
       [ "CLM-9551", "PAYER-CTL-9551", :claim_not_determinable, nil ],
+      [ "CLM-9551", "PAYER-CTL-9551", :related_claim_refused, nil ],
       [ "CLM-9551", "PAYER-CTL-9551", :claim_not_determinable, nil ]
     ], refusals(result)
-    assert_equal balanced_rows("9551"), rows(result.entries)
+    assert_equal balanced_rows("9552"), rows(result.entries)
   end
 
   def test_claim_not_determinable_is_reported_before_claim_not_unique
@@ -1047,6 +1091,107 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
 
     assert_equal [ [ "CLM-9581", "PAYER-CTL-9581", :claim_not_unique, nil ] ] * 4, refusals(result)
     assert_equal balanced_rows("9582"), rows(result.entries)
+  end
+
+  # -- a refusal holds every claim that shares its claim identifier -----------
+  #
+  # Two CLP loops with one CLP01 belong together (a reversal and its
+  # correction). Posting one while the other is refused would leave half of
+  # the pair in the ledger, so a claim that would post is refused as
+  # :related_claim_refused when any refused claim of the remittance has the
+  # same claim identifier. Only an identifier that is a present String, and
+  # only exact equality, relates two claims.
+
+  def test_claim_that_would_post_is_held_when_its_twin_with_a_malformed_status_is_refused
+    # Same CLP01 and CLP07; 100.00 = 60.00 + CO-45 40.00. Only the status differs.
+    twin = lambda do |status|
+      claim("9801", status: status, billed: d("100.00"), paid: d("60.00"),
+                    services: [ service("90837", d("100.00"), d("60.00"), [ adj("CO", "45", d("40.00")) ]) ])
+    end
+    result = plan(twin.call("1"), twin.call("01"))
+
+    assert_equal [
+      [ "CLM-9801", "PAYER-CTL-9801", :related_claim_refused, nil ],
+      [ "CLM-9801", "PAYER-CTL-9801", :claim_not_determinable, nil ]
+    ], refusals(result)
+    assert_empty result.entries
+  end
+
+  def test_correction_read_from_an_835_is_held_when_its_reversal_has_no_payer_control_number
+    intact = "CLP*CLM-1011*22*-200.00*-90.00*-60.00*12*PAYER-CTL-1011*11~"
+    blanked = "CLP*CLM-1011*22*-200.00*-90.00*-60.00*12**11~"
+    text = File.read(File.join(FIXTURES, "reversal_clp22.835"))
+
+    assert_includes text, intact
+    remittance = Corvid::Rcm::Edi835Reader.new(text.sub(intact, blanked)).parse
+    result = Corvid::Rcm::PostingPlan.from(remittance)
+
+    assert_equal %w[22 1], remittance.claims.map(&:status_code)
+    assert_equal %i[claim_not_determinable related_claim_refused], result.unbalanced.map(&:reason)
+    assert_equal %w[CLM-1011 CLM-1011], result.unbalanced.map(&:claim_identifier)
+    assert_equal "PAYER-CTL-1012", result.unbalanced.last.payer_control_number
+    assert_equal [ nil, nil ], result.unbalanced.map(&:difference)
+    assert_empty result.entries
+  end
+
+  def test_reversal_with_a_positive_adjustment_holds_its_correction
+    # The reversal balances (-200.00 = -250.00 + 50.00) but one sign is not flipped.
+    result = plan(
+      claim("9811", status: "22", billed: d("-200.00"), paid: d("-250.00"),
+                    services: [ service("90837", d("-200.00"), d("-250.00"), [ adj("CO", "45", d("50.00")) ]) ]),
+      claim("9812", **sound(identifier: "CLM-9811"))
+    )
+
+    assert_equal [
+      [ "CLM-9811", "PAYER-CTL-9811", :reversal_sign_ambiguous, nil ],
+      [ "CLM-9811", "PAYER-CTL-9812", :related_claim_refused, nil ]
+    ], refusals(result)
+    assert_empty result.entries
+  end
+
+  def test_unrelated_claim_still_posts_and_refusals_stay_in_claim_order
+    # The related claims sit before and after the refused one; each claim is
+    # reported once, and the refused claim keeps its own reason and difference.
+    result = plan(
+      claim("9821", **sound(identifier: "CLM-9822")),
+      balanced_claim("9820"),
+      claim("9822", **sound(billed: d("200.01"))),
+      claim("9823", **sound(identifier: "CLM-9822")),
+      balanced_claim("9824")
+    )
+
+    assert_equal [
+      [ "CLM-9822", "PAYER-CTL-9821", :related_claim_refused, nil ],
+      [ "CLM-9822", "PAYER-CTL-9822", :claim_does_not_balance, d("0.01") ],
+      [ "CLM-9822", "PAYER-CTL-9823", :related_claim_refused, nil ]
+    ], refusals(result)
+    assert_equal balanced_rows("9820") + balanced_rows("9824"), rows(result.entries)
+  end
+
+  def test_claim_identifiers_relate_only_by_exact_string_equality
+    # No trimming, no case folding, no prefix match.
+    result = plan(
+      claim("9831", **sound(status: "23")),
+      claim("9832", **sound(identifier: "CLM-9831 ")),
+      claim("9833", **sound(identifier: "clm-9831")),
+      claim("9834", **sound(identifier: "CLM-98310"))
+    )
+
+    assert_equal [ [ "CLM-9831", "PAYER-CTL-9831", :claim_status_not_postable, nil ] ], refusals(result)
+    assert_equal %w[PAYER-CTL-9832 PAYER-CTL-9833 PAYER-CTL-9834], result.entries.map(&:payer_control_number).uniq
+    assert_equal 6, result.entries.length
+  end
+
+  def test_refused_claim_without_a_string_identifier_holds_nothing
+    # nil is not "", and :"CLM-9099" is not "CLM-9099": the sound claim, with
+    # its own identifier, is still posted.
+    [ nil, "", " ", :"CLM-9099" ].each_with_index do |identifier, index|
+      label = "identifier #{identifier.inspect}:"
+      result = plan(claim("984#{index}", **sound(identifier: identifier)), balanced_claim)
+
+      assert_equal [ [ identifier, "PAYER-CTL-984#{index}", :claim_not_determinable, nil ] ], refusals(result), label
+      assert_equal balanced_rows, rows(result.entries), label
+    end
   end
 
   def test_claim_whose_services_are_not_an_array_of_services_is_not_determinable
@@ -1166,6 +1311,51 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
                                   **sound(identifier: "  ", billed: d("999.00")))
   end
 
+  # -- strings that cannot be read -------------------------------------------
+  #
+  # A String whose bytes are not valid in its encoding is refused like any
+  # other unreadable field. It never raises out of `from`, where the
+  # ArgumentError would read as a malformed remittance and post nothing.
+
+  def test_claim_identifier_with_invalid_encoding_is_not_determinable
+    assert_claim_not_determinable("9721", **sound(identifier: unreadable("CLM-")))
+  end
+
+  def test_payer_control_number_with_invalid_encoding_is_not_determinable
+    control = unreadable("PAYER-CTL-")
+    result = plan(claim("9722", **sound(control: control)), balanced_claim)
+
+    assert_equal [ :claim_not_determinable ], result.unbalanced.map(&:reason)
+    assert_equal [ "CLM-9722" ], result.unbalanced.map(&:claim_identifier)
+    assert_equal [ nil ], result.unbalanced.map(&:difference)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  def test_status_code_with_invalid_encoding_is_not_determinable
+    assert_claim_not_determinable("9723", "status 1 + invalid byte:", **sound(status: unreadable("1")))
+    assert_claim_not_determinable("9724", "status 22 + invalid byte:", **sound_reversal(status: unreadable("22")))
+    assert_claim_not_determinable("9725", "status of one invalid byte:", **sound(status: unreadable("")))
+  end
+
+  def test_reason_code_with_invalid_encoding_is_not_determinable
+    on_line = [ service("90837", d("200.00"), d("150.00"), [ adj("CO", unreadable("45"), d("50.00")) ]) ]
+
+    assert_claim_not_determinable("9726", "on a service line:", **sound(services: on_line))
+    assert_claim_not_determinable("9727", "at claim level:", billed: d("200.00"), paid: d("150.00"),
+                                                             adjustments: [ adj("PR", unreadable("2"), d("50.00")) ])
+    # Only the second adjustment of the second line is unreadable.
+    assert_claim_not_determinable(
+      "9728", "on the last adjustment of the last line:", billed: d("300.00"), paid: d("200.00"),
+                                                          services: [
+                                                            service("90837", d("200.00"), d("150.00"),
+                                                                    [ adj("CO", "45", d("50.00")) ]),
+                                                            service("90785", d("100.00"), d("50.00"),
+                                                                    [ adj("CO", "45", d("30.00")),
+                                                                      adj("PR", unreadable("1"), d("20.00")) ])
+                                                          ]
+    )
+  end
+
   # -- amounts that cannot be determined -------------------------------------
 
   def test_nil_paid_amount_is_not_determinable_and_never_treated_as_zero
@@ -1229,6 +1419,27 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
       "9009", billed: d("200.00"), paid: d("150.00"),
               services: [ service("90837", d("200.00"), nil, [ adj("CO", "45", d("50.00")) ]) ]
     )
+  end
+
+  def test_float_adjustment_amount_on_the_second_service_line_is_not_determinable
+    # Line 1 is sound; with the Float read as 50.00 the claim would balance.
+    assert_amount_not_determinable(
+      "9021", billed: d("300.00"), paid: d("200.00"),
+              services: [
+                service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]),
+                service("90785", d("100.00"), d("50.00"), [ adj("CO", "45", 50.0) ])
+              ]
+    )
+  end
+
+  def test_float_billed_or_paid_amount_on_the_second_service_line_is_not_determinable
+    first = service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ])
+    co45 = [ adj("CO", "45", d("50.00")) ]
+
+    assert_amount_not_determinable("9022", billed: d("300.00"), paid: d("200.00"),
+                                           services: [ first, service("90785", 100.0, d("50.00"), co45) ])
+    assert_amount_not_determinable("9023", billed: d("300.00"), paid: d("200.00"),
+                                           services: [ first, service("90785", d("100.00"), 50.0, co45) ])
   end
 
   def test_reversal_with_an_undeterminable_amount_is_not_determinable
@@ -1551,5 +1762,103 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
       [ "CLM-9002", "PAYER-CTL-9002", :contractual_adjustment, d("0.20"), "CO", "45", "90837", date ]
     ], rows(result.entries)
     assert_equal d("0.30"), result.entries.sum(BigDecimal("0"), &:amount)
+  end
+  # -- no amount lost --------------------------------------------------------
+  #
+  # One entry per amount, however alike two of them are, and each amount and
+  # each identifying String exactly as it was when the plan was made.
+
+  def test_two_value_equal_service_lines_each_post_their_adjustment
+    date = Date.new(2026, 9, 2)
+    line = -> { service("90837", d("100.00"), d("60.00"), [ adj("CO", "45", d("40.00")) ]) }
+    result = plan(claim("9003", billed: d("200.00"), paid: d("120.00"), services: [ line.call, line.call ]))
+
+    assert_equal line.call, line.call
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9003", "PAYER-CTL-9003", :payer_payment, d("120.00"), nil, nil, nil, nil ],
+      [ "CLM-9003", "PAYER-CTL-9003", :contractual_adjustment, d("40.00"), "CO", "45", "90837", date ],
+      [ "CLM-9003", "PAYER-CTL-9003", :contractual_adjustment, d("40.00"), "CO", "45", "90837", date ]
+    ], rows(result.entries)
+    assert_equal d("200.00"), result.entries.sum(BigDecimal("0"), &:amount)
+  end
+
+  def test_value_equal_adjustments_on_a_line_and_on_the_claim_are_all_posted
+    # Claim: 400.00 = 200.00 + 2 x 50.00 (claim level) + 2 x 50.00 (line).
+    # Line: 400.00 = 300.00 + 2 x 50.00.
+    date = Date.new(2026, 9, 2)
+    co45 = -> { adj("CO", "45", d("50.00")) }
+    result = plan(
+      claim("9004", billed: d("400.00"), paid: d("200.00"),
+                    adjustments: [ co45.call, co45.call ],
+                    services: [ service("90837", d("400.00"), d("300.00"), [ co45.call, co45.call ]) ])
+    )
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9004", "PAYER-CTL-9004", :payer_payment, d("200.00"), nil, nil, nil, nil ],
+      [ "CLM-9004", "PAYER-CTL-9004", :contractual_adjustment, d("50.00"), "CO", "45", nil, nil ],
+      [ "CLM-9004", "PAYER-CTL-9004", :contractual_adjustment, d("50.00"), "CO", "45", nil, nil ],
+      [ "CLM-9004", "PAYER-CTL-9004", :contractual_adjustment, d("50.00"), "CO", "45", "90837", date ],
+      [ "CLM-9004", "PAYER-CTL-9004", :contractual_adjustment, d("50.00"), "CO", "45", "90837", date ]
+    ], rows(result.entries)
+    assert_equal d("400.00"), result.entries.sum(BigDecimal("0"), &:amount)
+  end
+
+  def test_balanced_sub_cent_claim_posts_its_amounts_without_rounding
+    # 100.005 = 100.004 + PR-1 0.001.
+    result = plan(
+      claim("9005", billed: d("100.005"), paid: d("100.004"), adjustments: [ adj("PR", "1", d("0.001")) ])
+    )
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9005", "PAYER-CTL-9005", :payer_payment, d("100.004"), nil, nil, nil, nil ],
+      [ "CLM-9005", "PAYER-CTL-9005", :patient_responsibility, d("0.001"), "PR", "1", nil, nil ]
+    ], rows(result.entries)
+    assert_equal %w[100.004 0.001], result.entries.map { |entry| entry.amount.to_s("F") }
+    assert_equal d("100.005"), result.entries.sum(BigDecimal("0"), &:amount)
+  end
+
+  def test_balanced_sub_cent_service_line_posts_its_amounts_without_rounding
+    result = plan(
+      claim("9006", billed: d("100.005"), paid: d("100.004"),
+                    services: [ service("90837", d("100.005"), d("100.004"), [ adj("PR", "1", d("0.001")) ]) ])
+    )
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9006", "PAYER-CTL-9006", :payer_payment, d("100.004"), nil, nil, nil, nil ],
+      [ "CLM-9006", "PAYER-CTL-9006", :patient_responsibility, d("0.001"), "PR", "1", "90837",
+        Date.new(2026, 9, 2) ]
+    ], rows(result.entries)
+    assert_equal %w[100.004 0.001], result.entries.map { |entry| entry.amount.to_s("F") }
+    assert_equal d("100.005"), result.entries.sum(BigDecimal("0"), &:amount)
+  end
+
+  def test_entries_keep_their_strings_when_the_callers_strings_are_mutated_later
+    identifier = +"CLM-9007"
+    control = +"PAYER-CTL-9007"
+    claim_reason = +"2"
+    line_reason = +"45"
+    result = plan(
+      claim("9007", billed: d("200.00"), paid: d("140.00"), identifier: identifier, control: control,
+                    adjustments: [ adj("PR", claim_reason, d("10.00")) ],
+                    services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", line_reason, d("50.00")) ]) ])
+    )
+    [ identifier, control, claim_reason, line_reason ].each { |value| value << "-CHANGED" }
+
+    assert_empty result.unbalanced
+    assert_equal [
+      [ "CLM-9007", "PAYER-CTL-9007", :payer_payment, d("140.00"), nil, nil, nil, nil ],
+      [ "CLM-9007", "PAYER-CTL-9007", :patient_responsibility, d("10.00"), "PR", "2", nil, nil ],
+      [ "CLM-9007", "PAYER-CTL-9007", :contractual_adjustment, d("50.00"), "CO", "45", "90837",
+        Date.new(2026, 9, 2) ]
+    ], rows(result.entries)
+    result.entries.each do |entry|
+      assert_predicate entry.claim_identifier, :frozen?, "claim identifier of #{entry.inspect}"
+      assert_predicate entry.payer_control_number, :frozen?, "payer control number of #{entry.inspect}"
+    end
+    assert(result.entries.drop(1).all? { |entry| entry.reason_code.frozen? }, "reason codes must be frozen")
   end
 end
