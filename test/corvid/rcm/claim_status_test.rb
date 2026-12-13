@@ -518,7 +518,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
         claim_identifier: "CLM-SYN-PRED",
         category: category,
         category_code: category_code,
-        status_code: "20"
+        status_code: category == :not_found ? nil : "20"
       )
 
       refute status.paid?, "#{category} must not be paid"
