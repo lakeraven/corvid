@@ -56,13 +56,37 @@ module Corvid
     PRIORITY_SYSTEMS = %w[corvid_v1].freeze
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
 
-    # Both are instants (#503). A Date or a date-only string would otherwise
-    # be cast to midnight and could make a late notification look timely, so
-    # it is refused rather than coerced. Checked only when the value changed,
-    # so a persisted midnight timestamp is not re-validated.
+    # Both are instants (#503). A value without an explicit time of day would
+    # otherwise be cast to midnight and could make a late notification look
+    # timely, so only a whitelist is accepted: nil, a Time or TimeWithZone, an
+    # ISO 8601 date-time string with a time of day (ISO_8601_DATE_TIME), or a
+    # date/time select hash that includes hour and minute. Everything else is
+    # refused rather than coerced. Checked only when the value was assigned
+    # since the last load or save, so a persisted midnight timestamp is not
+    # re-validated.
     NOTIFICATION_INSTANT_ATTRIBUTES = %i[service_start notification_date].freeze
-    DATE_ONLY_STRING = /\A\d{4}-\d{2}-\d{2}\z/
+    ISO_8601_DATE_TIME = /
+      \A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})
+      [T\x20]
+      (?<hour>\d{2}):(?<minute>\d{2})(?::(?<second>\d{2})(?:\.\d+)?)?
+      (?:Z|[+-]\d{2}:?\d{2})?\z
+    /x
+    MULTIPARAMETER_TIME_KEYS = (1..6).freeze
     validate :notification_instants_are_timestamps
+
+    NOTIFICATION_INSTANT_ATTRIBUTES.each do |attr|
+      # Records whether a hash (a date/time select) carried hour and minute
+      # when it was assigned: casting fills absent ones in with zero.
+      define_method(:"#{attr}=") do |value|
+        @notification_instant_hashes ||= {}
+        if value.is_a?(Hash)
+          @notification_instant_hashes[attr] = [ value, multiparameter_time_with_time_of_day?(value) ]
+        else
+          @notification_instant_hashes.delete(attr)
+        end
+        super(value)
+      end
+    end
 
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
@@ -893,15 +917,16 @@ module Corvid
         "Exception review required: notification timing missing " \
           "(service start or notification date not recorded)"
       else
-        "Exception review required: notification timing indeterminate " \
-          "(notification before service start, or a timestamp in the future)"
+        "Exception review required: notification timing could not be determined " \
+          "(impossible ordering, invalid value, or configuration)"
       end
     end
 
-    # Exact: whole hours, then any minutes and seconds, so a delay just past
-    # the grace period is never shown as the grace period itself.
+    # Exact: whole hours, then any minutes and seconds, with a fractional
+    # second rounded up, so a delay just past the grace period is never shown
+    # as the grace period itself.
     def format_notification_delay(seconds)
-      total = seconds.to_i
+      total = seconds.ceil
       hours, rest = total.divmod(3600)
       minutes, secs = rest.divmod(60)
       parts = [ "#{hours} #{'hour'.pluralize(hours)}" ]
@@ -922,6 +947,8 @@ module Corvid
     # Fails closed: any error, an unexpected grace period, or an impossible
     # ordering is indeterminate, never timely.
     def notification_timing
+      return "indeterminate" unless notification_instants_acceptable?
+
       started = service_start
       notified = notification_date
       return "missing" if started.nil? || notified.nil?
@@ -930,7 +957,7 @@ module Corvid
       return "indeterminate" if notified < started || notified > now || started > now
 
       grace_hours = notification_grace_period
-      return "indeterminate" unless grace_hours.is_a?(Numeric) && grace_hours.finite?
+      return "indeterminate" unless plain_finite_number?(grace_hours)
 
       notification_delay_seconds <= grace_hours * 3600 ? "timely" : "late"
     rescue StandardError => e
@@ -938,24 +965,73 @@ module Corvid
       "indeterminate"
     end
 
-    def notification_instants_are_timestamps
-      NOTIFICATION_INSTANT_ATTRIBUTES.each do |attr|
-        next unless attribute_changed?(attr)
-
-        raw = read_attribute_before_type_cast(attr)
-        next unless date_without_time?(raw)
-
-        errors.add(attr, "must be a timestamp with a time of day, not a date")
+    # Integer or Float only. An ActiveSupport::Duration claims to be Numeric
+    # but multiplies as seconds, so `72.hours * 3600` would make every delay
+    # timely; Rational, BigDecimal and Complex are refused as well.
+    def plain_finite_number?(value)
+      case value
+      when Integer, Float then value.finite?
+      else false
       end
     end
 
-    def date_without_time?(value)
-      case value
-      when DateTime then false
-      when Date then true
-      when String then value.strip.match?(DATE_ONLY_STRING)
+    def notification_instants_acceptable?
+      NOTIFICATION_INSTANT_ATTRIBUTES.all? do |attr|
+        !notification_instant_assigned?(attr) || acceptable_notification_instant?(attr)
+      end
+    end
+
+    # Changed, or assigned since the last load or save even when the cast
+    # value did not change (an unparseable string casts to nil, as a missing
+    # value does).
+    def notification_instant_assigned?(attr)
+      attribute_changed?(attr) || public_send(:"#{attr}_came_from_user?")
+    end
+
+    def notification_instants_are_timestamps
+      NOTIFICATION_INSTANT_ATTRIBUTES.each do |attr|
+        next unless notification_instant_assigned?(attr)
+        next if acceptable_notification_instant?(attr)
+
+        errors.add(attr, "must be a timestamp with an explicit time of day")
+      end
+    end
+
+    # The whitelist for a changed raw value. Anything not listed (a Date, a
+    # DateTime, a number, a symbol, a date-only or free-form string, a hash
+    # without hour and minute) is refused.
+    def acceptable_notification_instant?(attr)
+      raw = read_attribute_before_type_cast(attr)
+      case raw
+      when nil then true
+      when ActiveSupport::TimeWithZone then true
+      when Time then true
+      when String then iso_8601_date_time?(raw) && !public_send(attr).nil?
+      when Hash then multiparameter_hash_with_time_of_day?(attr, raw)
       else false
       end
+    end
+
+    # A calendar date and a clock time that exist; Time parsing alone would
+    # roll 30 February over to March.
+    def iso_8601_date_time?(value)
+      match = ISO_8601_DATE_TIME.match(value.strip)
+      return false unless match
+
+      Date.valid_date?(match[:year].to_i, match[:month].to_i, match[:day].to_i) &&
+        match[:hour].to_i <= 23 && match[:minute].to_i <= 59 && match[:second].to_i <= 59
+    end
+
+    def multiparameter_hash_with_time_of_day?(attr, raw)
+      recorded, acceptable = (@notification_instant_hashes || {})[attr]
+      return acceptable if recorded.equal?(raw)
+
+      multiparameter_time_with_time_of_day?(raw)
+    end
+
+    def multiparameter_time_with_time_of_day?(hash)
+      hash.keys.all? { |key| MULTIPARAMETER_TIME_KEYS.cover?(key) } &&
+        (1..5).all? { |key| !hash[key].nil? }
     end
 
     def record_management_approval
