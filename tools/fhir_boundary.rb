@@ -16,8 +16,9 @@ require "digest"
 # The check is syntactic and allowlist-based. It reads source with Prism and cannot see what a
 # value holds at run time, so it fails closed on anything it cannot determine: a file it cannot
 # read or parse, a registry it cannot load, an expired or stale entry, a resource type or id it
-# cannot determine. Errors are never exemptible. The request-building plumbing of the adapter is
-# pinned by fingerprint (config/fhir_boundary_plumbing.yml), so editing it is a reviewed act.
+# cannot determine. Errors are never exemptible. The request-building plumbing of the adapter, the
+# defs it calls and the constants it reads are pinned by fingerprint
+# (config/fhir_boundary_plumbing.yml), so editing any of them is a reviewed act.
 # The per-source conformance matrix is a later slice.
 module FhirBoundary
   GENERIC_PATH = %w[
@@ -72,8 +73,14 @@ module FhirBoundary
   ADAPTER_FILE = "lib/corvid/adapters/fhir_adapter.rb"
   ADAPTER_CLASS = "Corvid::Adapters::FhirAdapter"
 
-  # Instance defs of the adapter that build, route or send requests. Each is pinned by fingerprint
-  # in PLUMBING_PATH; a def with one of these names anywhere else is a finding.
+  BASE_CLASS = "Corvid::Adapters::Base"
+  # The classes whose instance defs and constants are each defined once across the generic path.
+  PINNED_OWNERS = [ ADAPTER_CLASS, BASE_CLASS ].freeze
+
+  # The root list of the pinned plumbing: instance defs of the adapter that build, route or send
+  # requests. PLUMBING_PATH records a fingerprint for each, for every adapter def they call
+  # (transitively) and for every adapter or Base constant they read (see Inventory#pinned); a def
+  # with one of these names anywhere else is a finding.
   # read_medication and the medication_* helpers validate the id that ID_LOCALS trusts.
   PLUMBING = %w[
     fhir_read fhir_search collect_search_pages fetch_bundle_page next_search_url next_link_href
@@ -130,12 +137,16 @@ module FhirBoundary
   RESERVED_DEFS = (PLUMBING + FHIR_WRAPPERS.map(&:to_s)).freeze
   # Wrappers whose second argument is a resource id, and the argument's position.
   ID_WRAPPERS = { fhir_read: [ 1 ], fhir_update: [ 1 ] }.freeze
+  # Marks a forwarded parameter that has no fixed place at a call site (rest, post, block).
+  UNBOUND = :*
   TRANSPORT_CONSTANTS = %w[Faraday HTTParty RestClient Excon Typhoeus HTTPX HTTP HTTPClient Socket
                            TCPSocket UDPSocket OpenURI Curl].freeze
   NET_REQUEST_CLASSES = %w[Get Post Put].freeze
   HTTP_VERBS = %i[get post put patch head options request request_get request_post request_put
                   request_head send_request start read].freeze
-  PROCESS_CALLS = %i[system exec spawn fork syscall].freeze
+  PROCESS_CALLS = %i[system exec spawn fork syscall `].freeze
+  # Verbs that are also requests when passed as a block symbol (`list.map(&:read)`).
+  BLOCK_PASS_VERBS = (HTTP_VERBS + [ :open ]).freeze
   REQUEST_SINKS = %i[http_get http_post http_put execute_http collect_search_pages fetch_bundle_page
                      build_http].freeze
   # Which sink each plumbing def of the adapter may call. Nothing else may call a sink.
@@ -155,15 +166,21 @@ module FhirBoundary
                      public_method singleton_method bind bind_call to_proc instance_variable_set
                      instance_variable_get define_singleton_method class_exec module_exec remove_method
                      undef_method method_missing respond_to_missing? binding local_variable_set
-                     local_variable_get].freeze
+                     local_variable_get try try! refine using delegate def_delegator def_delegators
+                     instance_delegate].freeze
   MIXIN_CALLS = %i[include prepend extend].freeze
+  VISIBILITY_CALLS = %i[public private protected module_function private_class_method
+                        public_class_method].freeze
+  # Calls that change a local's value in place, besides any method ending in `!`.
+  MUTATING_CALLS = %i[<< concat insert prepend replace clear].freeze
   ATTR_CALLS = %i[attr attr_reader attr_writer attr_accessor].freeze
   # Lexer tokens that carry no meaning, dropped before a def is fingerprinted.
   IGNORED_TOKENS = %i[COMMENT NEWLINE IGNORED_NEWLINE EMBDOC_BEGIN EMBDOC_LINE EMBDOC_END EOF
                       __END__].freeze
 
   OPERATION_MARK = /\$|%24/
-  ID_SUFFIX = %r{\A/\$[A-Za-z0-9_-]+\z}
+  OPERATION_SUFFIX = %r{\A/\$(?:#{STANDARD_OPERATIONS.join('|')})\z}
+  BANG_METHOD = /\w!\z/
   R4_PATH = %r{\A/(?:#{R4_RESOURCE_TYPES.join('|')})(?:([/?])|\z)}
   ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
   SHA256_HEX = /\A\h{64}\z/
@@ -224,59 +241,70 @@ module FhirBoundary
     end
   end
 
-  # Full names of the modules, classes and constants the generic path files define themselves.
-  class DefinedNames < Prism::Visitor
-    include ConstPaths
+  # Shapes of call arguments shared by the inventory and the scanner.
+  module Syntax
+    module_function
 
-    def initialize(names)
-      super()
-      @names = names
-      @scopes = []
+    def args(node)
+      node.arguments&.arguments || []
     end
 
-    def visit_class_node(node)
-      define_scope(node) { super }
+    def plain_receiver?(receiver)
+      receiver.nil? || receiver.is_a?(Prism::SelfNode)
     end
 
-    def visit_module_node(node)
-      define_scope(node) { super }
+    # The one expression of an `#{...}` part; nil for anything else.
+    def embedded_node(part)
+      return nil unless part.is_a?(Prism::EmbeddedStatementsNode)
+
+      body = part.statements&.body
+      body.first if body&.length == 1
     end
 
-    %i[constant_write constant_or_write constant_and_write constant_operator_write
-       constant_target].each do |kind|
-      define_method(:"visit_#{kind}_node") do |node|
-        @names << [ @scopes.last, node.name.to_s ].compact.join("::")
-        super(node)
+    # Where a parameter sits at a call site: its position, its keyword, or UNBOUND.
+    def param_slots(parameters)
+      return {} unless parameters
+
+      slots = {}
+      (parameters.requireds + parameters.optionals).each_with_index do |param, index|
+        slots[param.name] = index if param.respond_to?(:name)
+      end
+      parameters.keywords.each { |param| slots[param.name] = param.name }
+      (parameters.posts + [ parameters.rest, parameters.keyword_rest, parameters.block ]).each do |param|
+        slots[param.name] = UNBOUND if param.respond_to?(:name) && param.name
+      end
+      slots
+    end
+
+    # The argument a call binds to a slot; nil when the call gives none.
+    def bound_argument(call, slot)
+      arguments = args(call)
+      keywords = arguments.last.is_a?(Prism::KeywordHashNode) ? arguments.last.elements : []
+      return arguments.reject { |arg| arg.is_a?(Prism::KeywordHashNode) }[slot] if slot.is_a?(Integer)
+
+      pair = keywords.find { |element| element.is_a?(Prism::AssocNode) && symbol_key?(element.key, slot) }
+      pair&.value
+    end
+
+    def symbol_key?(key, name)
+      key.is_a?(Prism::SymbolNode) && key.unescaped == name.to_s
+    end
+
+    # The local names an argument reads directly or inside `#{...}` parts.
+    def mentions(node)
+      case node
+      when Prism::LocalVariableReadNode then [ node.name ]
+      when Prism::InterpolatedStringNode then node.parts.flat_map { |part| mentions(embedded_node(part)) }
+      else []
       end
     end
 
-    %i[constant_path_write constant_path_or_write constant_path_and_write
-       constant_path_operator_write constant_path_target].each do |kind|
-      define_method(:"visit_#{kind}_node") do |node|
-        define_path(node.respond_to?(:target) ? node.target : node)
-        super(node)
+    # A splat, double splat, block-pass or `...` hides which argument lands where.
+    def hidden_arguments?(call)
+      call.block.is_a?(Prism::BlockArgumentNode) || args(call).any? do |arg|
+        arg.is_a?(Prism::SplatNode) || arg.is_a?(Prism::ForwardingArgumentsNode) ||
+          (arg.is_a?(Prism::KeywordHashNode) && arg.elements.any?(Prism::AssocSplatNode))
       end
-    end
-
-    private
-
-    def define_scope(node)
-      name = scope_name(node.constant_path, @scopes) || "?"
-      @names << name
-      @scopes.push(name)
-      yield
-    ensure
-      @scopes.pop
-    end
-
-    # `Parent::NAME = ...` defines NAME only when Parent is already a defined name.
-    def define_path(target)
-      parent = target.parent && const_path(target.parent)
-      segment = path_segment(target)
-      return unless parent && segment
-
-      full = resolve(parent.first.join("::"), parent.last, @scopes, @names)
-      @names << "#{full}::#{segment}" if full
     end
   end
 
@@ -304,6 +332,13 @@ module FhirBoundary
       end
     end
 
+    # A call that changes a local in place counts as assigning it.
+    def visit_call_node(node)
+      receiver = node.receiver
+      @assigned[receiver.name] << nil if receiver.is_a?(Prism::LocalVariableReadNode) && mutating?(node.name)
+      super
+    end
+
     # A block parameter may shadow a def parameter: treat its name as assigned.
     def visit_parameters_node(node)
       LocalBindings.parameter_names(node).each { |name| @assigned[name] << nil }
@@ -316,6 +351,20 @@ module FhirBoundary
       all = parameters.requireds + parameters.optionals + parameters.posts + parameters.keywords +
             [ parameters.rest, parameters.keyword_rest, parameters.block ]
       all.filter_map { |param| param.name if param.respond_to?(:name) }
+    end
+
+    # Required positional and required keyword parameters.
+    def self.required_names(parameters)
+      return [] unless parameters
+
+      (parameters.requireds + parameters.keywords.grep(Prism::RequiredKeywordParameterNode))
+        .filter_map { |param| param.name if param.respond_to?(:name) }
+    end
+
+    private
+
+    def mutating?(name)
+      MUTATING_CALLS.include?(name) || name.match?(BANG_METHOD)
     end
   end
 
@@ -336,64 +385,208 @@ module FhirBoundary
     end
   end
 
-  # Which defs of a file forward one of their own parameters, unchanged, into the id argument of
-  # fhir_read/fhir_update, directly or through other such defs: { def name => [ argument index ] }.
-  class Forwarders < Prism::Visitor
-    DefCalls = Struct.new(:name, :positional, :assigned, :calls)
+  # The constants a def body reads, as [segments, rooted], not descending into nested defs.
+  class ConstantReads < Prism::Visitor
+    include ConstPaths
 
-    def self.of(program)
-      collector = new
-      collector.visit(program)
-      collector.resolve
-    end
+    attr_reader :reads
 
     def initialize
       super()
+      @reads = []
+    end
+
+    def visit_def_node(_node); end
+
+    def visit_constant_read_node(node)
+      @reads << [ [ node.name.to_s ], false ]
+    end
+
+    def visit_constant_path_node(node)
+      path = const_path(node)
+      path ? @reads << path : super
+    end
+  end
+
+  # What the generic path files define, gathered before any rule runs: every class, module and
+  # constant name, every constant write, and every instance def of the adapter and Base.
+  class Inventory < Prism::Visitor
+    include ConstPaths
+    include Syntax
+
+    DefRecord = Struct.new(:file, :owner, :name, :node, :calls, :reads, :scopes)
+    WriteRecord = Struct.new(:file, :owner, :name, :node)
+
+    attr_reader :names, :defs, :writes
+
+    def initialize
+      super()
+      @names = Set.new
       @defs = []
+      @writes = []
+      @scopes = []
+      @opaque = 0 # inside a singleton class, block or lambda: defs there are not instance defs
+    end
+
+    def add(file, program)
+      @file = file
+      @scopes = []
+      visit(program)
+    end
+
+    def visit_class_node(node)
+      define_scope(node) { super }
+    end
+
+    def visit_module_node(node)
+      define_scope(node) { super }
+    end
+
+    %i[singleton_class block lambda].each do |kind|
+      define_method(:"visit_#{kind}_node") do |node|
+        @opaque += 1
+        super(node)
+      ensure
+        @opaque -= 1
+      end
     end
 
     def visit_def_node(node)
-      bindings = LocalBindings.new.tap { |walker| walker.visit(node.body) }
-      calls = BodyCalls.new.tap { |walker| walker.visit(node.body) }.calls
-      @defs << DefCalls.new(node.name, positional_names(node.parameters), bindings.assigned, calls)
+      record_def(node) if node.receiver.nil? && @opaque.zero? && PINNED_OWNERS.include?(@scopes.last)
       super
     end
 
-    # Grows the set of id-forwarding defs until no def adds another.
-    def resolve
-      sinks = ID_WRAPPERS.transform_values(&:dup)
-      loop do
-        grown = grow(sinks)
-        return sinks if grown == sinks
-
-        sinks = grown
+    %i[constant_write constant_or_write constant_and_write constant_operator_write
+       constant_target].each do |kind|
+      define_method(:"visit_#{kind}_node") do |node|
+        record_write(node, @scopes.last, node.name.to_s)
+        super(node)
       end
+    end
+
+    %i[constant_path_write constant_path_or_write constant_path_and_write
+       constant_path_operator_write constant_path_target].each do |kind|
+      define_method(:"visit_#{kind}_node") do |node|
+        define_path(node, node.respond_to?(:target) ? node.target : node)
+        super(node)
+      end
+    end
+
+    # { call name => [ slot ] }: where the id goes at every call that ends in fhir_read/fhir_update,
+    # grown until no instance def of the adapter adds another.
+    def forwarders
+      @forwarders ||= begin
+        sinks = ID_WRAPPERS.transform_values(&:dup)
+        loop do
+          grown = grow(sinks)
+          break grown if grown == sinks
+
+          sinks = grown
+        end
+      end
+    end
+
+    # Defs after the first of the same name, per class (Base or the adapter), across all files.
+    def repeated_defs
+      @defs.group_by { |record| [ record.owner, record.name ] }.values.flat_map { |records| records.drop(1) }
+    end
+
+    # Constant writes of the adapter or Base after the first of the same name.
+    def repeated_writes
+      pinned_writes.values.flatten.group_by { |write| [ write.owner, write.name ] }.values
+                   .flat_map { |writes| writes.drop(1) }
+    end
+
+    # { name => [file, node] } of everything fingerprinted: PLUMBING, the adapter defs it calls
+    # (transitively), and the adapter or Base constants any of them reads.
+    def pinned
+      defs = adapter_defs
+      constants = pinned_writes
+      pins = {}
+      queue = PLUMBING.filter_map { |name| defs[name] }
+      until queue.empty?
+        record = queue.shift
+        next if pins.key?(record.name)
+
+        pins[record.name] = [ record.file, record.node ]
+        queue.concat(called_defs(record, defs))
+        read_constants(record, constants).each { |name, write| pins[name] ||= [ write.file, write.node ] }
+      end
+      pins
     end
 
     private
 
-    def positional_names(parameters)
-      return [] unless parameters
+    def define_scope(node)
+      name = scope_name(node.constant_path, @scopes) || "?"
+      @names << name
+      @scopes.push(name)
+      yield
+    ensure
+      @scopes.pop
+    end
 
-      (parameters.requireds + parameters.optionals).map { |param| param.name if param.respond_to?(:name) }
+    def record_write(node, owner, name)
+      @names << [ owner, name ].compact.join("::")
+      @writes << WriteRecord.new(@file, owner, name, node)
+    end
+
+    # `Parent::NAME = ...` defines NAME only when Parent is already a defined name.
+    def define_path(node, target)
+      parent = target.parent && const_path(target.parent)
+      segment = path_segment(target)
+      return unless parent && segment
+
+      owner = resolve(parent.first.join("::"), parent.last, @scopes, @names)
+      record_write(node, owner, segment) if owner
+    end
+
+    def record_def(node)
+      calls = BodyCalls.new.tap { |walker| walker.visit(node.body) }.calls
+      reads = ConstantReads.new.tap { |walker| walker.visit(node.body) }.reads
+      @defs << DefRecord.new(@file, @scopes.last, node.name.to_s, node, calls, reads, @scopes.dup)
+    end
+
+    def adapter_defs
+      @defs.select { |record| record.file == ADAPTER_FILE && record.owner == ADAPTER_CLASS }
+           .group_by(&:name).transform_values(&:first)
+    end
+
+    # { "Owner::NAME" => [ writes ] } for the constants of the adapter and Base.
+    def pinned_writes
+      @writes.select { |write| PINNED_OWNERS.include?(write.owner) }
+             .group_by { |write| "#{write.owner}::#{write.name}" }
+    end
+
+    def called_defs(record, defs)
+      record.calls.select { |call| plain_receiver?(call.receiver) }.filter_map { |call| defs[call.name.to_s] }
+    end
+
+    # [bare name, first write] of each adapter or Base constant a def reads, resolved lexically
+    # and then through Base (the adapter's ancestor in the generic path).
+    def read_constants(record, constants)
+      record.reads.filter_map do |parts, rooted|
+        name = parts.join("::")
+        full = resolve(name, rooted, record.scopes, @names) || ("#{BASE_CLASS}::#{name}" unless rooted)
+        write = constants[full]&.first
+        [ write.name, write ] if write
+      end
     end
 
     def grow(sinks)
       result = sinks.transform_values(&:dup)
-      @defs.each do |definition|
-        definition.calls.each do |call|
-          forwarded_indexes(definition, call, sinks).each { |index| (result[definition.name] ||= []) << index }
-        end
+      @defs.select { |record| record.owner == ADAPTER_CLASS }.each do |record|
+        slots = forwarded_slots(record, sinks)
+        (result[record.name.to_sym] ||= []).concat(slots) if slots.any?
       end
-      result.transform_values { |indexes| indexes.uniq.sort }
+      result.transform_values(&:uniq)
     end
 
-    def forwarded_indexes(definition, call, sinks)
-      (sinks[call.name] || []).filter_map do |index|
-        arg = call.arguments&.arguments&.at(index)
-        next unless arg.is_a?(Prism::LocalVariableReadNode) && definition.assigned[arg.name].empty?
-
-        definition.positional.index(arg.name)
+    # The slots of a def's own parameters that reach an id position inside it.
+    def forwarded_slots(record, sinks)
+      slots = param_slots(record.node.parameters)
+      record.calls.flat_map do |call|
+        (sinks[call.name] || []).flat_map { |slot| mentions(bound_argument(call, slot)).filter_map { |name| slots[name] } }
       end
     end
   end
@@ -405,8 +598,10 @@ module FhirBoundary
     return failure(errors, registry) if errors.any?
 
     parsed = files.to_h { |file| [ file, parse_file(root, file, errors) ] }.compact
-    scanners = scan_all(parsed, errors)
-    findings = scanners.values.flat_map(&:findings) + plumbing_findings(root, plumbing, parsed, scanners, errors)
+    inventory = build_inventory(parsed, errors)
+    scanners = scan_all(parsed, inventory, errors)
+    findings = scanners.values.flat_map(&:findings) + repeat_findings(inventory) +
+               plumbing_findings(root, plumbing, parsed, inventory, errors)
     entries = load_registry(root, registry, today, errors)
     remaining = apply_registry(entries, findings, errors, stale_check: errors.none? { |e| e.start_with?("source ") })
     Result.new(remaining, errors, build_message(remaining, errors, registry))
@@ -414,11 +609,21 @@ module FhirBoundary
     failure([ "FHIR boundary check could not run (#{e.class})" ], registry)
   end
 
-  # { def name => SHA256 of its tokens } for the pinned plumbing defs of the tree under root.
+  # The names whose fingerprints the plumbing file must record for the tree under root.
+  def self.pinned_names(root:)
+    load_tree(root).last.pinned.keys
+  end
+
+  # { name => SHA256 of its tokens } for every pinned def and constant of the tree under root.
   def self.fingerprints(root:)
-    program, tokens = parse_source(File.binread(File.join(root, ADAPTER_FILE)))
-    scanner = Scanner.new(ADAPTER_FILE, Set.new).tap { |s| s.visit(program) }
-    PLUMBING.filter_map { |name| [ name, fingerprint(tokens, scanner.pinned[name]) ] if scanner.pinned[name] }.to_h
+    parsed, inventory = load_tree(root)
+    inventory.pinned.transform_values { |file, node| fingerprint(parsed.fetch(file).last, node) }
+  end
+
+  # [parsed files, inventory] of the generic path under root; raises when a file cannot be read.
+  def self.load_tree(root)
+    parsed = GENERIC_PATH.to_h { |file| [ file, parse_source(File.binread(File.join(root, file))) ] }
+    [ parsed, Inventory.new.tap { |inventory| parsed.each { |file, (program, _)| inventory.add(file, program) } } ]
   end
 
   # SHA256 of a def's lexer token values (comments and whitespace dropped), joined with one space.
@@ -473,14 +678,17 @@ module FhirBoundary
     nil
   end
 
-  # One Scanner per file that scanned; a file that cannot be scanned is an error naming it.
-  def self.scan_all(parsed, errors)
-    defined = Set.new
-    parsed.each do |file, (program, _tokens)|
-      guarded(file, errors) { DefinedNames.new(defined).visit(program) }
+  # The names, constant writes and adapter defs of every file; a file that fails is an error naming it.
+  def self.build_inventory(parsed, errors)
+    Inventory.new.tap do |inventory|
+      parsed.each { |file, (program, _tokens)| guarded(file, errors) { inventory.add(file, program) } }
     end
+  end
+
+  # One Scanner per file that scanned; a file that cannot be scanned is an error naming it.
+  def self.scan_all(parsed, inventory, errors)
     parsed.to_h do |file, (program, _tokens)|
-      [ file, guarded(file, errors) { Scanner.new(file, defined).tap { |scanner| scanner.visit(program) } } ]
+      [ file, guarded(file, errors) { Scanner.new(file, inventory).tap { |scanner| scanner.visit(program) } } ]
     end.compact
   end
 
@@ -493,40 +701,49 @@ module FhirBoundary
 
   # --- pinned plumbing -----------------------------------------------------------------------
 
-  # A :plumbing finding for every pinned def whose fingerprint differs from the recorded one.
-  def self.plumbing_findings(root, path, parsed, scanners, errors)
-    recorded = load_plumbing(root, path, errors)
-    scanner = scanners[ADAPTER_FILE]
-    return [] unless scanner
+  # A :plumbing finding for every pinned def or constant whose fingerprint differs from the recorded one.
+  def self.plumbing_findings(root, path, parsed, inventory, errors)
+    return [] unless parsed.key?(ADAPTER_FILE)
 
-    tokens = parsed.fetch(ADAPTER_FILE).last
-    PLUMBING.filter_map do |name|
-      node = scanner.pinned[name]
-      if node.nil?
-        errors << "pinned plumbing def #{name} is missing from #{ADAPTER_FILE}"
-        next
-      end
-      next if recorded.nil? || recorded[name] == fingerprint(tokens, node)
+    pins = inventory.pinned
+    (PLUMBING - pins.keys).each { |name| errors << "pinned plumbing def #{name} is missing from #{ADAPTER_FILE}" }
+    recorded = load_plumbing(root, path, pins.keys, errors)
+    return [] unless recorded
 
-      Finding.new(ADAPTER_FILE, node.location.start_line, name, :plumbing,
-                  "pinned plumbing def #{name} differs from its recorded fingerprint " \
-                  "(review the change, then regenerate #{path})")
+    pins.filter_map do |name, (file, node)|
+      next if recorded[name] == fingerprint(parsed.fetch(file).last, node)
+
+      Finding.new(file, node.location.start_line, name, :plumbing,
+                  "pinned #{name} differs from its recorded fingerprint (review the change, then regenerate #{path})")
     end
   end
 
-  # { def name => fingerprint } from the plumbing file; nil, with errors, when it is not usable.
-  def self.load_plumbing(root, path, errors)
+  # A :plumbing finding for each later definition of an adapter or Base def or constant.
+  def self.repeat_findings(inventory)
+    defs = inventory.repeated_defs.map do |record|
+      Finding.new(record.file, record.node.location.start_line, record.name, :plumbing,
+                  "def #{record.name} is defined more than once in #{record.owner}")
+    end
+    defs + inventory.repeated_writes.map do |write|
+      Finding.new(write.file, write.node.location.start_line, write.name, :plumbing,
+                  "constant #{write.name} is written more than once in #{write.owner}")
+    end
+  end
+
+  # { name => fingerprint } from the plumbing file; nil, with errors, when it is not usable.
+  # Its keys must be exactly the pinned names of the tree.
+  def self.load_plumbing(root, path, names, errors)
     loaded = load_yaml(root, path, "plumbing", errors)
     return nil unless loaded
 
     data = loaded.first
     recorded = data.is_a?(Hash) && data.keys == [ "plumbing" ] ? data["plumbing"] : nil
     unless recorded.is_a?(Hash) && recorded.all? { |name, sha| fingerprint_entry?(name, sha) }
-      errors << "plumbing #{path}: must be a Hash with one key `plumbing` mapping def names to SHA256 hex digests"
+      errors << "plumbing #{path}: must be a Hash with one key `plumbing` mapping names to SHA256 hex digests"
       return nil
     end
-    problems = (recorded.keys - PLUMBING).map { |name| "plumbing #{path}: unknown def `#{name}`" } +
-               (PLUMBING - recorded.keys).map { |name| "plumbing #{path}: no fingerprint for `#{name}`" }
+    problems = (recorded.keys - names).map { |name| "plumbing #{path}: unknown name `#{name}`" } +
+               (names - recorded.keys).map { |name| "plumbing #{path}: no fingerprint for `#{name}`" }
     errors.concat(problems)
     problems.empty? ? recorded : nil
   end
@@ -658,8 +875,7 @@ module FhirBoundary
   # --- the scanner ---------------------------------------------------------------------------
 
   Owner = Struct.new(:name, :singleton)
-  DefInfo = Struct.new(:name, :qualified, :params, :assigned)
-  BlockFrame = Struct.new(:params, :assigned)
+  DefInfo = Struct.new(:name, :qualified, :params, :required, :assigned)
 
   # One module per kind of rule; the Scanner below only decides which node reaches which rule.
   module Rules
@@ -674,10 +890,6 @@ module FhirBoundary
       def add(node, kind, detail)
         finding = Finding.new(@file, node.location.start_line, current_def, kind, detail)
         @findings << finding unless @findings.include?(finding)
-      end
-
-      def args(node)
-        node.arguments&.arguments || []
       end
 
       def with_owner(owner)
@@ -701,7 +913,7 @@ module FhirBoundary
       def def_info(node)
         bindings = LocalBindings.new.tap { |walker| walker.visit(node.body) }
         DefInfo.new(node.name.to_s, qualified_name(node), LocalBindings.parameter_names(node.parameters),
-                    bindings.assigned)
+                    LocalBindings.required_names(node.parameters), bindings.assigned)
       end
 
       def qualified_name(node)
@@ -731,18 +943,17 @@ module FhirBoundary
         RESERVED_DEFS.include?(info.name) && (info.name != "initialize" || adapter_instance_def?(info))
       end
 
-      # Protects the pinned plumbing: a def named like it elsewhere, or a second one, could shadow it.
+      # Protects the pinned plumbing: a def named like it elsewhere, or a def on a constant, could shadow it.
       def check_def(node, info)
         add(node, :dynamic_dispatch, "def method_missing") if node.name == :method_missing
-        return unless reserved_def?(info)
+        add(node, :plumbing, "singleton def on a constant") if constant_receiver?(node.receiver)
+        return unless reserved_def?(info) && !adapter_instance_def?(info)
 
-        if !adapter_instance_def?(info)
-          add(node, :plumbing, "def #{info.name} is named like pinned plumbing but is not the adapter's own def")
-        elsif !@seen.add?(info.name)
-          add(node, :plumbing, "def #{info.name} is defined twice in the adapter")
-        elsif PLUMBING.include?(info.name)
-          @pinned[info.name] = node
-        end
+        add(node, :plumbing, "def #{info.name} is named like pinned plumbing but is not the adapter's own def")
+      end
+
+      def constant_receiver?(receiver)
+        receiver.is_a?(Prism::ConstantReadNode) || receiver.is_a?(Prism::ConstantPathNode)
       end
 
       # A super call could reach a replaced plumbing method.
@@ -795,6 +1006,7 @@ module FhirBoundary
 
       def check_transport_call(node)
         check_http_verb(node)
+        check_block_pass_verb(node)
         check_process_call(node)
         check_net_http_call(node)
         add(node, :transport, "call to open") if node.name == :open
@@ -807,6 +1019,20 @@ module FhirBoundary
         return if adapter_request_call?(node)
 
         add(node, :transport, "call to #{node.name} (an HTTP verb on any receiver)")
+      end
+
+      # `client.get ||= 1` and the like call the verb as well.
+      def check_verb_write(node, name)
+        add(node, :transport, "write through #{name} (an HTTP verb on any receiver)") if HTTP_VERBS.include?(name)
+      end
+
+      # `list.map(&:read)` sends the verb to every element.
+      def check_block_pass_verb(node)
+        pass = node.block
+        return unless pass.is_a?(Prism::BlockArgumentNode) && pass.expression.is_a?(Prism::SymbolNode)
+
+        verb = pass.expression.unescaped.to_sym
+        add(node, :transport, "&:#{verb} passes an HTTP verb as a block") if BLOCK_PASS_VERBS.include?(verb)
       end
 
       # Exactly `build_http(uri).request(request)` inside execute_http.
@@ -863,10 +1089,6 @@ module FhirBoundary
           endpoint_ok?(sink, args(node)[sink == :execute_http ? 1 : 0])
       end
 
-      def plain_receiver?(receiver)
-        receiver.nil? || receiver.is_a?(Prism::SelfNode)
-      end
-
       def endpoint_ok?(sink, url)
         case url
         when Prism::LocalVariableReadNode then sink == :build_http || url_parameter?(url.name)
@@ -898,13 +1120,6 @@ module FhirBoundary
       def embedded_base_url?(part)
         node = embedded_node(part)
         node.is_a?(Prism::InstanceVariableReadNode) && node.name == :@base_url
-      end
-
-      def embedded_node(part)
-        return nil unless part.is_a?(Prism::EmbeddedStatementsNode)
-
-        body = part.statements&.body
-        body.first if body&.length == 1
       end
 
       def unsafe_static?(text)
@@ -964,33 +1179,51 @@ module FhirBoundary
         local_read?(arg) && arg.name == :resource_type && unassigned_parameter?(info, :resource_type)
       end
 
-      # Protects the id: it goes into the request path, so it must be a parameter, never built here.
+      # Protects the id: it goes into the request path, so it must be the caller's own parameter,
+      # never built here. Checked at every call that puts an argument into an id position.
       def check_id_argument(node)
-        (@forwarders[node.name] || []).each do |index|
-          next if plain_id?(args(node)[index])
+        slots = @forwarders[node.name]
+        return unless slots
 
-          add(node, :endpoint, "#{node.name} id argument is not a parameter or a plain `/$operation` suffix")
+        if hidden_arguments?(node)
+          return add(node, :endpoint, "#{node.name} is called with a splat, block or `...` (its id cannot be determined)")
+        end
+
+        slots.each do |slot|
+          id = bound_argument(node, slot)
+          next if id.nil? && slot != UNBOUND
+          next if id_ok?(id)
+
+          add(node, :endpoint, "#{node.name} id argument is not a required parameter or a plain `/$operation` suffix")
         end
       end
 
-      def plain_id?(id)
+      # A required parameter, a recorded local, or an interpolation of one of them with at most
+      # one standard operation after it.
+      def id_ok?(id)
         case id
-        when Prism::LocalVariableReadNode then unassigned_local?(id.name) || recorded_id_local?(id.name)
-        when Prism::StringNode then id_text?(id.unescaped)
-        when Prism::InterpolatedStringNode then id.parts.all? { |part| id_part?(part) }
+        when Prism::LocalVariableReadNode then id_local?(id)
+        when Prism::InterpolatedStringNode then interpolated_id?(id.parts)
         else false
         end
       end
 
-      def id_part?(part)
-        return id_text?(part.unescaped) if part.is_a?(Prism::StringNode)
+      def interpolated_id?(parts)
+        id = embedded_node(parts.first)
+        return false unless id.is_a?(Prism::LocalVariableReadNode) && id_local?(id)
 
-        node = embedded_node(part)
-        !node.nil? && plain_id?(node)
+        suffix = parts[1]
+        parts.length == 1 || (parts.length == 2 && suffix.is_a?(Prism::StringNode) && suffix.unescaped.match?(OPERATION_SUFFIX))
       end
 
-      def id_text?(text)
-        text.empty? || text.match?(ID_SUFFIX)
+      def id_local?(local)
+        required_parameter?(local.name) || recorded_id_local?(local.name)
+      end
+
+      # A required parameter of the enclosing def that it never assigns or changes in place.
+      def required_parameter?(name)
+        info = @defs.last
+        !info.nil? && info.required.include?(name) && info.assigned[name].empty?
       end
 
       # A local the real tree derives an id from, assigned once from the one recorded call.
@@ -1004,12 +1237,6 @@ module FhirBoundary
         values = info.assigned[name]
         values.length == 1 && values.first.is_a?(Prism::CallNode) && values.first.receiver.nil? &&
           values.first.name == entry.last
-      end
-
-      # A def parameter never assigned in its def, or a block parameter never assigned in its block.
-      def unassigned_local?(name)
-        frame = @frames.reverse.find { |candidate| candidate.params.include?(name) }
-        !frame.nil? && frame.assigned[name].empty?
       end
     end
 
@@ -1047,8 +1274,17 @@ module FhirBoundary
         add(node, :state, "write through #{node.receiver.name}")
       end
 
-      def check_global(node)
-        add(node, :state, "global variable #{node.name}")
+      # `headers = @default_headers` hands the adapter's state to a variable the check cannot follow.
+      def check_ivar_copy(node)
+        value = node.value
+        return unless value.is_a?(Prism::InstanceVariableReadNode) && INSTANCE_VARIABLES.include?(value.name)
+        return if initializing?
+
+        add(node, :state, "#{value.name} is copied into a variable")
+      end
+
+      def check_hidden_state(node, label)
+        add(node, :state, "#{label} #{node.name}")
       end
 
       # Protects against hidden state: no writers, and readers only for the listed ivars.
@@ -1076,6 +1312,25 @@ module FhirBoundary
         add(node, :dynamic_dispatch, "dynamic dispatch via #{name}") if DYNAMIC_CALLS.include?(name)
         add(node, :dynamic_dispatch, "#{name} with an argument") if MIXIN_CALLS.include?(name) && args(node).any?
         add(node, :endpoint, "instance_variable_set can repoint @base_url") if name == :instance_variable_set
+        add(node, :dynamic_dispatch, "#{name} with a String") if VISIBILITY_CALLS.include?(name) && string_argument?(node)
+      end
+
+      def string_argument?(node)
+        args(node).any? { |arg| arg.is_a?(Prism::StringNode) || arg.is_a?(Prism::InterpolatedStringNode) }
+      end
+
+      # Protects the base URL: a second adapter instance could be pointed at another one.
+      def check_adapter_instantiation(node)
+        return unless %i[new allocate].include?(node.name) && adapter_receiver?(node.receiver)
+
+        add(node, :endpoint, "#{node.name} makes a second adapter, which can have another base URL")
+      end
+
+      def adapter_receiver?(receiver)
+        return receiver.name == :class && receiver.receiver.is_a?(Prism::SelfNode) if receiver.is_a?(Prism::CallNode)
+
+        path = receiver && const_path(receiver)
+        !path.nil? && resolve(path.first.join("::"), path.last, @scopes, @defined) == ADAPTER_CLASS
       end
 
       # Protects the load path: only the allowlisted libraries may be required.
@@ -1114,6 +1369,7 @@ module FhirBoundary
   # node to the rules (see Rules) that apply to it.
   class Scanner < Prism::Visitor
     include ConstPaths
+    include Syntax
     include Rules::Structure
     include Rules::Constants
     include Rules::Transport
@@ -1122,26 +1378,17 @@ module FhirBoundary
     include Rules::State
     include Rules::Dispatch
 
-    # The first instance def of each pinned plumbing name, by name.
-    attr_reader :findings, :pinned
+    attr_reader :findings
 
-    def initialize(file, defined_names)
+    def initialize(file, inventory)
       super()
       @file = file
-      @defined = defined_names
+      @defined = inventory.names
+      @forwarders = inventory.forwarders
       @owners = []
       @scopes = []
       @defs = []
-      @frames = []
-      @forwarders = ID_WRAPPERS
-      @seen = Set.new
-      @pinned = {}
       @findings = []
-    end
-
-    def visit_program_node(node)
-      @forwarders = Forwarders.of(node)
-      super
     end
 
     # --- structure ---
@@ -1163,18 +1410,18 @@ module FhirBoundary
 
     # A block can define methods on a class this scan cannot name (Class.new { ... }).
     def visit_block_node(node)
-      in_block(node) { super }
+      with_owner(Owner.new("?", false)) { super }
     end
 
     def visit_lambda_node(node)
-      in_block(node) { super }
+      with_owner(Owner.new("?", false)) { super }
     end
 
     def visit_def_node(node)
       info = def_info(node)
       @defs.push(info)
       check_def(node, info)
-      with_frames([ info ]) { super }
+      super
     ensure
       @defs.pop
     end
@@ -1250,6 +1497,7 @@ module FhirBoundary
       check_dispatch_call(node)
       check_ivar_call(node)
       check_attr(node)
+      check_adapter_instantiation(node)
       super
     end
 
@@ -1262,49 +1510,45 @@ module FhirBoundary
       end
     end
 
-    %i[instance_variable_write instance_variable_or_write instance_variable_and_write
-       instance_variable_operator_write].each do |kind|
+    %i[global_variable_read global_variable_target].each do |kind|
       define_method(:"visit_#{kind}_node") do |node|
-        check_ivar(node, write: true)
+        check_hidden_state(node, "global variable")
         super(node)
       end
     end
 
-    %i[global_variable_read global_variable_write global_variable_or_write global_variable_and_write
-       global_variable_operator_write global_variable_target].each do |kind|
+    %i[class_variable_read class_variable_target].each do |kind|
       define_method(:"visit_#{kind}_node") do |node|
-        check_global(node)
+        check_hidden_state(node, "class variable")
         super(node)
       end
     end
 
-    %i[index_or_write index_and_write index_operator_write index_target call_or_write call_and_write
-       call_operator_write call_target].each do |kind|
+    # Every way to assign: the value may not be the adapter's state, and globals and class variables are state.
+    %i[local_variable instance_variable global_variable class_variable constant].product(
+      %i[write or_write and_write operator_write]
+    ).each do |scope, operator|
+      define_method(:"visit_#{scope}_#{operator}_node") do |node|
+        check_ivar_copy(node)
+        check_ivar(node, write: true) if scope == :instance_variable
+        check_hidden_state(node, scope.to_s.tr("_", " ")) if %i[global_variable class_variable].include?(scope)
+        super(node)
+      end
+    end
+
+    %i[index_or_write index_and_write index_operator_write index_target].each do |kind|
       define_method(:"visit_#{kind}_node") do |node|
         check_ivar_receiver_write(node)
         super(node)
       end
     end
 
-    private
-
-    def in_block(node)
-      parameters = node.parameters.respond_to?(:parameters) ? node.parameters.parameters : nil
-      bindings = LocalBindings.new.tap { |walker| walker.visit(node.body) }
-      frame = BlockFrame.new(LocalBindings.parameter_names(parameters), bindings.assigned)
-      @frames.push(frame)
-      with_owner(Owner.new("?", false)) { yield }
-    ensure
-      @frames.pop
-    end
-
-    # A def starts a fresh set of locals.
-    def with_frames(frames)
-      saved = @frames
-      @frames = frames
-      yield
-    ensure
-      @frames = saved
+    %i[call_or_write call_and_write call_operator_write call_target].each do |kind|
+      define_method(:"visit_#{kind}_node") do |node|
+        check_ivar_receiver_write(node)
+        check_verb_write(node, node.respond_to?(:read_name) ? node.read_name : node.name.to_s.chomp("=").to_sym)
+        super(node)
+      end
     end
   end
 end
