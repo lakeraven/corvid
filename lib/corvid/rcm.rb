@@ -6,6 +6,7 @@ require_relative "rcm/remittance"
 require_relative "rcm/edi_835_reader"
 require_relative "rcm/adjustment_reason_codes"
 require_relative "rcm/remittance_classifier"
+require_relative "rcm/claim_status"
 require_relative "rcm/clearinghouse_client"
 require_relative "rcm/fixture_clearinghouse_client"
 require_relative "rcm/scrub_ruleset"
@@ -24,8 +25,9 @@ module Corvid
   # What is here:
   #   Claim / ClaimLine / Coverage / Diagnosis  — FHIR R4-shaped inputs
   #   Scrubber + ScrubRuleset                   — versioned scrub rules as data
+  #   ClaimStatus                               — typed 276/277 claim status
   #   ClearinghouseClient                       — the EDI seam, including later 277CA
-  #   FixtureClearinghouseClient                — synthetic 835s and canned acknowledgments
+  #   FixtureClearinghouseClient                — synthetic 835s and canned acknowledgments and 277s
   #   Edi835Reader                              — X12 835 -> ClaimResponse shapes
   #   AdjustmentReasonCodes                     — CARC/RARC mapping as data
   #   RemittanceClassifier                      — routing, with unmapped -> human
@@ -44,9 +46,19 @@ module Corvid
   #
   #   REJECTION — refused at the front door (999/277CA), or later by the payer
   #               on a 277CA after the clearinghouse accepted the claim. Never
-  #               adjudicated, fix-and-resubmit. See Acknowledgment.
+  #               adjudicated, fix-and-resubmit. See Acknowledgment. On a
+  #               276/277 status inquiry the same fact is category :rejected
+  #               (A3, A6, A7, A8). See ClaimStatus.
   #   DENIAL    — adjudicated refusal to pay on the 835, appeal or write off.
-  #               See RemittanceClaim.
+  #               See RemittanceClaim. On a 276/277 inquiry only F2 is
+  #               category :finalized_denied. See ClaimStatus.
+  #
+  # A status inquiry is neither of those documents. ClaimStatus reports one
+  # category. Only F1 is paid. A4, F0, F3, F3F, F3N, F4, and the E-codes are
+  # undetermined: a human decides. A category code that is not in the table is
+  # undetermined too, and so is a category code with a status code that
+  # contradicts it (F1 with 585, F2 with 65) — never paid, never denied. No
+  # code means :not_found; it is only an answer that carries no category code.
   module Rcm
   end
 end
