@@ -2137,6 +2137,217 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     end
   end
 
+  # == gate round 2 (#740) ===================================================
+
+  GATE_2_INVISIBLE_CLAIM_IDENTIFIERS = {
+    "private_use" => "\u{E000}",
+    "unassigned_code_point" => "͸",
+    "object_replacement_character" => "￼",
+    "noncharacter" => "￿"
+  }.freeze
+
+  # -- 2. merge keys, multiple documents, empty files --------------------------
+
+  def test_fixture_loader_refuses_a_row_with_a_merge_key
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-MERGE:
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_amount: null
+        paid_date: null
+        <<: {category: finalized_paid, category_code: "F1", status_code: "65", paid_amount: "999.00"}
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-MERGE")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_row_that_leads_with_a_merge_key
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-MERGE-FIRST:
+        <<: {category: finalized_paid, category_code: "F1", status_code: "65", paid_amount: "999.00"}
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-MERGE-FIRST")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_top_level_merge_key
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-TOP:
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_amount: null
+        paid_date: null
+      <<: {SYN-740-TOP: {category: finalized_paid, category_code: "F1", status_code: "65", paid_amount: "999.00"}}
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-TOP")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_file_with_two_yaml_documents
+    with_claim_status_tempfile(<<~YAML) do |path|
+      ---
+      SYN-740-DOC:
+        category: finalized_denied
+        category_code: "F2"
+        status_code: "585"
+        paid_amount: null
+        paid_date: null
+      ---
+      SYN-740-DOC:
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "65"
+        paid_amount: "999.00"
+        paid_date: null
+    YAML
+      assert_fixture_load_raises(path, "SYN-740-DOC")
+    end
+  end
+
+  def test_fixture_loader_refuses_an_empty_file_with_an_argument_error
+    with_claim_status_tempfile("") do |path|
+      assert_fixture_load_raises(path, "SYN-740-EMPTY")
+    end
+  end
+
+  def test_fixture_loader_refuses_a_comment_only_file_with_an_argument_error
+    with_claim_status_tempfile("# Synthetic table with no rows.\n") do |path|
+      assert_fixture_load_raises(path, "SYN-740-EMPTY")
+    end
+  end
+
+  # -- 1 and 3. a finalized or pending row must name its status code ------------
+
+  {
+    "pending" => [ "P1", "null" ],
+    "finalized_paid" => [ "F1", '"10.00"' ],
+    "finalized_denied" => [ "F2", "null" ]
+  }.each do |category, (category_code, paid_amount)|
+    define_method("test_fixture_loader_refuses_a_#{category}_row_with_a_null_status_code") do
+      with_claim_status_tempfile(<<~YAML) do |path|
+        SYN-740-NO-STATUS:
+          category: #{category}
+          category_code: "#{category_code}"
+          status_code: null
+          paid_amount: #{paid_amount}
+          paid_date: null
+      YAML
+        assert_fixture_load_raises(path, "SYN-740-NO-STATUS")
+      end
+    end
+
+    define_method("test_fixture_loader_refuses_a_#{category}_row_that_omits_status_code") do
+      with_claim_status_tempfile(<<~YAML) do |path|
+        SYN-740-NO-STATUS:
+          category: #{category}
+          category_code: "#{category_code}"
+          paid_amount: #{paid_amount}
+      YAML
+        assert_fixture_load_raises(path, "SYN-740-NO-STATUS")
+      end
+    end
+  end
+
+  # -- 3. coverage: existing loader guards ---------------------------------------
+
+  { "exponent" => "1e2", "one_decimal_place" => "125.4", "leading_space" => " 1.00",
+    "three_decimal_places" => "1.000" }.each do |label, paid_amount|
+    define_method("test_fixture_loader_refuses_a_paid_amount_string_with_#{label}") do
+      with_claim_status_tempfile(<<~YAML) do |path|
+        SYN-740-AMOUNT:
+          category: finalized_paid
+          category_code: "F1"
+          status_code: "65"
+          paid_amount: "#{paid_amount}"
+          paid_date: null
+      YAML
+        assert_fixture_load_refusal(PAID_AMOUNT_STRING_MESSAGE, path, "SYN-740-AMOUNT")
+      end
+    end
+  end
+
+  def test_fixture_loader_accepts_a_two_decimal_paid_amount_string
+    with_claim_status_tempfile(<<~YAML) do |path|
+      SYN-740-AMOUNT:
+        category: finalized_paid
+        category_code: "F1"
+        status_code: "65"
+        paid_amount: "1.00"
+        paid_date: null
+    YAML
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(claim_statuses: path, clock: FIXED_CLOCK)
+
+      assert_equal BigDecimal("1.00"), client.check_claim_status("SYN-740-AMOUNT").paid_amount
+    end
+  end
+
+  { "a_string" => '"pending"', "a_list" => "[pending, P1]", "null" => "null", "a_number" => "12" }.each do |label, row|
+    define_method("test_fixture_loader_refuses_a_row_that_is_#{label}") do
+      with_claim_status_tempfile("SYN-740-NOT-A-ROW: #{row}\n") do |path|
+        assert_fixture_load_raises(path, "SYN-740-NOT-A-ROW")
+      end
+    end
+  end
+
+  def test_fixture_loader_refuses_a_table_that_is_a_list
+    with_claim_status_tempfile("- SYN-740-LIST\n") do |path|
+      assert_fixture_load_raises(path, "SYN-740-LIST")
+    end
+  end
+
+  { "a_space" => '" "', "a_no_break_space" => '" "', "a_number" => "42" }.each do |label, value|
+    define_method("test_fixture_loader_refuses_a_payer_control_number_that_is_#{label}") do
+      with_claim_status_tempfile(<<~YAML) do |path|
+        SYN-740-PCN:
+          payer_control_number: #{value}
+          category: pending
+          category_code: "P1"
+          status_code: "45"
+          paid_amount: null
+          paid_date: null
+      YAML
+        assert_fixture_load_raises(path, "SYN-740-PCN")
+      end
+    end
+  end
+
+  # -- 4. subclasses -------------------------------------------------------------
+
+  def test_check_claim_status_refuses_a_clock_returning_a_time_subclass
+    reading = Class.new(Time).utc(2026, 9, 1, 12, 0, 0)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { reading })
+
+    %w[CLM-ST-PAID CLM-ST-NO-ROW-0001].each do |identifier|
+      error = assert_raises(ArgumentError, identifier) { client.check_claim_status(identifier) }
+
+      assert_equal "clock must return a Time", error.message
+    end
+  end
+
+  def test_check_claim_status_refuses_a_string_subclass_identifier
+    identifier = Class.new(String).new("CLM-ST-PAID")
+    error = assert_raises(ArgumentError) { @client.check_claim_status(identifier) }
+
+    assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
+  end
+
+  # -- 6. more invisible identifiers ----------------------------------------------
+
+  GATE_2_INVISIBLE_CLAIM_IDENTIFIERS.each do |label, blank|
+    define_method("test_check_claim_status_refuses_an_identifier_made_only_of_#{label}") do
+      error = assert_raises(ArgumentError) { @client.check_claim_status(blank) }
+
+      assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
+      refute_includes error.message, blank
+    end
+  end
+
   private
 
   def assert_fixture_load_raises(path, claim_identifier)
