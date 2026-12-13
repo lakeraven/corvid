@@ -56,6 +56,28 @@ module Corvid
     PRIORITY_SYSTEMS = %w[corvid_v1].freeze
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
 
+    # The workflow activity, as a code (#705). The only activities the engine
+    # records: a FHIR PAS submission and a reviewer assignment. The display
+    # text is derived (#current_activity) and never stored. Same set as
+    # corvid_prc_referrals_current_activity_code_check.
+    ACTIVITY_CODES = %w[submitted_via_fhir_pas assigned_to_reviewer].freeze
+    ACTIVITY_LABELS = {
+      "submitted_via_fhir_pas" => "Submitted via FHIR PAS",
+      "assigned_to_reviewer" => "Assigned to reviewer"
+    }.freeze
+    REVIEWER_ACTIVITY_CODE = "assigned_to_reviewer"
+    # assigned_to_reviewer names its reviewer by practitioner token (pr_);
+    # no other code carries one. Same rule as
+    # corvid_prc_referrals_reviewer_identifier_check and
+    # corvid_prc_referrals_reviewer_activity_pair_check.
+    validate :activity_code_and_reviewer
+
+    # Display text for the current activity code, or nil. Derived from the
+    # code alone, so it never carries the reviewer token. There is no writer.
+    def current_activity
+      ACTIVITY_LABELS[self[:current_activity_code]]
+    end
+
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
     # Eager-loads the case so callers iterating referrals don't N+1.
@@ -517,6 +539,24 @@ module Corvid
     end
 
     private
+
+    # Read through self[] so the check is the same on every schema. Messages
+    # never repeat the rejected value.
+    def activity_code_and_reviewer
+      code = self[:current_activity_code]
+      reviewer = self[:reviewer_identifier]
+      unless code.nil? || ACTIVITY_CODES.include?(code)
+        errors.add(:current_activity_code, "must be one of #{ACTIVITY_CODES.join(', ')}")
+      end
+
+      if code == REVIEWER_ACTIVITY_CODE
+        unless OpaqueToken.practitioner_token?(reviewer)
+          errors.add(:reviewer_identifier, "must be a practitioner token (pr_ and a ULID)")
+        end
+      elsif !reviewer.nil?
+        errors.add(:reviewer_identifier, "must be blank unless the activity is #{REVIEWER_ACTIVITY_CODE}")
+      end
+    end
 
     def capture_referral_publication
       discard_pending_referral_publication_unless_current

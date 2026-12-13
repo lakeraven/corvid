@@ -12,6 +12,7 @@ require "zlib"
 require "corvid/adapters/base"
 require "corvid/value_objects"
 require "corvid/fhir_reference"
+require "corvid/opaque_token"
 
 module Corvid
   module Adapters

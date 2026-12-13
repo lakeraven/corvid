@@ -135,7 +135,7 @@ module Corvid
       # chain the determination rests on, together with the authority
       # and basis classification used.
       def classify!(encounter_identifier:, person_identifier: nil, facility_identifier: nil,
-                    evidence_refs: [], claim_reference: nil, **classify_opts)
+                    evidence_refs: [], claim_identifier: nil, **classify_opts)
         authority = stored_authority(classify_opts[:facility_authority])
         if authority && facility_identifier.present? && authority.facility_identifier != facility_identifier
           raise ArgumentError, "facility authority belongs to a different facility than the encounter"
@@ -169,7 +169,7 @@ module Corvid
           missing_evidence: result.missing_evidence,
           state_share_delta_cents: result.state_share_delta_cents,
           determination_reason: result.determination_reason,
-          claim_reference: claim_reference,
+          claim_identifier: claim_identifier,
           determined_at: Time.current
         )
       end
@@ -223,17 +223,37 @@ module Corvid
 
       # Callers supply only the kinds in FmapRule::CALLER_EVIDENCE_KINDS,
       # as typed entries; received-through rests on the stored authority.
+      # Every ref a caller gives is a String vault token (ADR 0003), checked
+      # before anything is decided or stored; no message repeats a value.
+      # An entry with no ref (absent, nil or blank) is still dropped by
+      # FmapRule.normalize_evidence and backs nothing; it is never stored,
+      # and the model refuses a blank ref on its own.
       def caller_evidence(evidence_refs)
         entries = Array(evidence_refs)
         unless entries.all?(Hash)
           raise ArgumentError, "evidence_refs entries must be { supports:, ref: } hashes"
         end
+        entries.each { |entry| check_caller_entry!(entry) }
 
         evidence = FmapRule.normalize_evidence(entries)
         if evidence.any? { |e| !FmapRule::CALLER_EVIDENCE_KINDS.include?(e["supports"]) }
           raise ArgumentError, "evidence_refs may only support #{FmapRule::CALLER_EVIDENCE_KINDS.join(', ')}"
         end
         evidence
+      end
+
+      def check_caller_entry!(entry)
+        keys = entry.keys
+        unless keys.all? { |key| key.is_a?(String) || key.is_a?(Symbol) } &&
+               (keys.map(&:to_s) - FmapDetermination::EVIDENCE_ENTRY_KEYS).empty? && keys.map(&:to_s).uniq.size == keys.size
+          raise ArgumentError, "evidence_refs entries may only carry supports and ref"
+        end
+
+        ref = entry.key?("ref") ? entry["ref"] : entry[:ref]
+        return if ref.nil? || (ref.is_a?(String) && ref.blank?)
+        return if Corvid::OpaqueToken.vault_token?(ref)
+
+        raise ArgumentError, "evidence_refs refs must be vault tokens"
       end
 
       def best_match(rules, authority_type:, aian_verified:, basis:, coverage_group:)

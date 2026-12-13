@@ -410,14 +410,14 @@ One FMAP classification of an encounter, with the rule applied, the evidence cha
 | best_available_category | character varying | yes |  | code | Category the encounter could reach with full evidence. |
 | best_available_rule_key | character varying | yes | corvid_fmap_rules.rule_key | identifier | Rule behind the best-available category. |
 | category | character varying | no |  | code | FMAP category determined, or undetermined when no rule applied. |
-| claim_reference | character varying | yes |  | value | Reference of the claim built from this determination; once set the row is immutable. |
+| claim_identifier | character varying | yes |  | identifier | Opaque identifier of the claim built from this determination (a vault token or the engine's CLM_ claim id, never free text); once set the row is immutable. |
 | coverage_group | character varying | yes |  | code | Medicaid coverage group the classification used (expansion_adult, waiver_adult, other, unknown). |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | date_of_service | date | no |  | value | Encounter date of service; rules in force on it are applied. |
 | determination_reason | character varying | yes |  | code | Why the row is undetermined or below the suggested tier (no_rules_in_force, no_matching_rule, unevidenced_100_percent). |
 | determined_at | timestamp(6) without time zone | no |  | value | When the classification was made. |
 | encounter_identifier | character varying | no |  | identifier | Opaque encounter token. |
-| evidence_refs | jsonb | no |  | value | JSON array of evidence entries (what each supports and a vault reference). |
+| evidence_refs | jsonb | no |  | value | JSON array of evidence entries, each exactly what it supports (a caller evidence kind) and a vault token; no free text. |
 | facility_authority_id | bigint | yes | corvid_facility_authorities.id | identifier | Facility authority the classification was decided on. |
 | facility_identifier | character varying | yes |  | identifier | Facility of the encounter, when known. |
 | fmap_percent | numeric(5,2) | yes |  | value | Federal match percent applied; null when undetermined. |
@@ -683,7 +683,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | case_id | bigint | no | corvid_cases.id | identifier | The case the referral belongs to. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |
-| current_activity | character varying | yes |  | value | Short label of the current workflow activity. |
+| current_activity_code | character varying | yes |  | code | Current workflow activity as a code (submitted_via_fhir_pas, assigned_to_reviewer); null when none. The display text is derived from it, never stored. |
 | deferred_reason_token | character varying | yes |  | token | Vault token for the deferral reason. |
 | emergency_flag | boolean | yes |  | value | Whether this is an emergency referral subject to the notification window. |
 | estimated_cost_cents | bigint | yes |  | value | Estimated cost in integer cents. |
@@ -704,6 +704,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | notification_date | timestamp(6) without time zone | yes |  | value | When the emergency notification was received. |
 | priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
 | referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
+| reviewer_identifier | character varying | yes |  | identifier | Practitioner vault token (pr_) of the assigned reviewer; set only with assigned_to_reviewer. |
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |

@@ -84,10 +84,10 @@ nt_01HK8B7Z9XCQVG3F8N5K0R4MWE    note
 rn_01HK8B7Z9XCQVG3F8N5K0R4MWF    rationale
 rs_01HK8B7Z9XCQVG3F8N5K0R4MWG    reason
 po_01HK8B7Z9XCQVG3F8N5K0R4MWH    policy
-py_01HK8B7Z9XCQVG3F8N5K0R4MWI    payer
+py_01HK8B7Z9XCQVG3F8N5K0R4MWM    payer
 cn_01HK8B7Z9XCQVG3F8N5K0R4MWJ    conditions blob
 tnt_01HK8B7Z9XCQVG3F8N5K0R4MWK   tenant
-fac_01HK8B7Z9XCQVG3F8N5K0R4MWL   facility
+fac_01HK8B7Z9XCQVG3F8N5K0R4MWN   facility
 ```
 
 **Why ULID + prefix:**
@@ -97,6 +97,16 @@ fac_01HK8B7Z9XCQVG3F8N5K0R4MWL   facility
 - Opaque to anyone without vault access
 
 The engine does not generate tokens (the vault does). Engine receives tokens from adapters and stores/queries them.
+
+The body is 26 Crockford base32 characters: digits and uppercase letters
+except I, L, O and U. `Corvid::OpaqueToken::VAULT_TOKEN` is this format.
+
+**Engine identifiers.** One engine-issued identifier is also accepted where a
+claim is named: `corvid_fmap_determinations.claim_identifier` holds a vault
+token or the engine's own claim id `CLM_<ULID>`, which
+`MockAdapter#submit_claim` issues (`Corvid::OpaqueToken.claim_identifier?`).
+It is opaque and carries no PHI. It is not a vault token, so it is never
+accepted where a vault token is required (an evidence ref, for example).
 
 ### 5. MockAdapter vault
 
