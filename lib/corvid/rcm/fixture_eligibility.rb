@@ -29,7 +29,9 @@ module Corvid
     #   - coverage exactly "active", a service date, and a counting plan
     #     covers it → active
     #   - coverage exactly "inactive", a service date, at least one counting
-    #     plan, and no counting plan covers it → inactive
+    #     plan, every counting plan has a coverage_start (an unknown start is
+    #     an unknown window, which cannot show the date is not covered), and
+    #     no counting plan covers it → inactive
     #   - anything else → undetermined
     #
     # The including class must provide `@clock`.
@@ -96,7 +98,7 @@ module Corvid
       def eligibility_outcome(coverage, plans, service_date)
         return :undetermined unless service_date.instance_of?(Date) && plans.any?
         return :active if coverage == "active" && covers?(plans, service_date)
-        return :inactive if coverage == "inactive" && !covers?(plans, service_date)
+        return :inactive if coverage == "inactive" && plans.all?(&:coverage_start) && !covers?(plans, service_date)
 
         :undetermined
       end
