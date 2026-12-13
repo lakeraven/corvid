@@ -6,7 +6,10 @@ module Corvid
   # Read-only program reimbursement report over paid claim submissions (#183).
   #
   # Reads Corvid::ClaimSubmission rows of the given tenant with status "paid"
-  # and a service_date inside [service_from, service_to] (inclusive). Billed
+  # and a service_date inside [service_from, service_to] (inclusive), or with
+  # no service_date, in one query, so dated and undated claims come from one
+  # consistent read. service_from and service_to must be Date instances
+  # (not DateTime or Time). Billed
   # and paid totals restate the stored amounts; nothing is recomputed. The
   # stored state_share_cents / county_share_cents columns are not read.
   #
@@ -29,7 +32,11 @@ module Corvid
   # undated_paid_claim_count, and the summary totals of its currency and the
   # by_provider totals of its provider and currency have nil billed, paid and
   # shares (:missing_service_date), even with no dated claim in that group.
-  # claim_count counts dated in-range claims only; by_quarter is unaffected.
+  # It could belong to any quarter, so every by_quarter entry of its currency
+  # also has nil billed, paid and shares (:missing_service_date); no
+  # by_quarter entry is created for it, since it has no quarter. Groups of
+  # other currencies are unaffected. claim_count counts dated in-range claims
+  # only.
   # Reason precedence: rule reason, :missing_service_date,
   # :missing_paid_amount.
   #
@@ -122,8 +129,9 @@ module Corvid
       unless program_identifier.is_a?(String) && program_identifier.present?
         raise ArgumentError, "program_identifier must be a non-blank String"
       end
-      raise ArgumentError, "service_from must be a Date" unless service_from.is_a?(::Date)
-      raise ArgumentError, "service_to must be a Date" unless service_to.is_a?(::Date)
+      # instance_of?, not is_a?: DateTime is a Date subclass and is refused.
+      raise ArgumentError, "service_from must be a Date" unless service_from.instance_of?(::Date)
+      raise ArgumentError, "service_to must be a Date" unless service_to.instance_of?(::Date)
       raise ArgumentError, "service_from must not be after service_to" if service_from > service_to
 
       @tenant_identifier = tenant_identifier
@@ -138,7 +146,9 @@ module Corvid
       by_provider = {}
       by_quarter = {}
 
-      claim_rows.each do |provider, service_date, currency, billed, paid|
+      undated, dated = claim_rows.partition { |_provider, service_date, *| service_date.nil? }
+
+      dated.each do |provider, service_date, currency, billed, paid|
         shares = split(paid, rule) unless rule_reason
         [ [ summary, currency ], [ by_provider, [ provider, currency ] ],
           [ by_quarter, [ quarter_key(service_date), currency ] ] ].each do |groups, key|
@@ -146,11 +156,17 @@ module Corvid
         end
       end
 
-      undated = undated_rows
-      undated.each do |provider, currency|
+      undated.each do |provider, _service_date, currency|
         [ [ summary, currency ], [ by_provider, [ provider, currency ] ] ].each do |groups, key|
           (groups[key] ||= new_accumulator)[:missing_service_date] = true
         end
+      end
+
+      # An undated claim has no quarter: mark the existing quarters of its
+      # currency, and create none.
+      undated_currencies = undated.map { |_provider, _service_date, currency| currency }.uniq
+      by_quarter.each do |(_quarter, currency), acc|
+        acc[:missing_service_date] = true if undated_currencies.include?(currency)
       end
 
       Report.new(
@@ -166,21 +182,15 @@ module Corvid
 
     private
 
+    # Paid claims of the tenant dated in range or undated, in one query:
+    # [provider, service_date, currency, billed, paid] each.
     def claim_rows
-      ClaimSubmission.unscoped
-                     .where(tenant_identifier: @tenant_identifier, status: "paid",
-                            service_date: @service_from..@service_to)
-                     .order(:id)
-                     .pluck(:provider_identifier, :service_date, :currency_iso,
-                            :billed_amount_cents, :paid_amount_cents)
-    end
-
-    # Paid claims of the tenant with no service_date: [provider, currency] each.
-    def undated_rows
-      ClaimSubmission.unscoped
-                     .where(tenant_identifier: @tenant_identifier, status: "paid", service_date: nil)
-                     .order(:id)
-                     .pluck(:provider_identifier, :currency_iso)
+      paid = ClaimSubmission.unscoped.where(tenant_identifier: @tenant_identifier, status: "paid")
+      paid.where(service_date: @service_from..@service_to)
+          .or(paid.where(service_date: nil))
+          .order(:id)
+          .pluck(:provider_identifier, :service_date, :currency_iso,
+                 :billed_amount_cents, :paid_amount_cents)
     end
 
     # [rule, nil] when exactly one rule covers the range, else [nil, reason].
