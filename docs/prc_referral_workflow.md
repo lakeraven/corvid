@@ -124,6 +124,13 @@ not just recommended:
    the PRC committee before they can be authorized.
 7. **Nothing falls through the cracks.** Denials and deferrals are explicit,
    recorded decisions — a referral is never silently dropped.
+8. **Emergency notice is judged against the care, not the calendar.** An
+   emergency referral is on time when the facility was notified within the
+   grace period (72 hours unless the site configures another) after the care
+   began (42 CFR 136.24). Working the referral days later does not make it
+   late. If the start of care or the notification time is not recorded, or the
+   times are impossible, the system cannot tell — and treats that as needing an
+   exception review, never as on time.
 
 ---
 
@@ -133,5 +140,30 @@ end-to-end in
 which runs as an automated test. The `exception_review` state is entered
 explicitly from eligibility review when a late or missing emergency
 notification needs review, and leaves on approval back to eligibility review or
-on denial to denied. Management approval is blocked until an exception that
-needs review is approved.*
+on denial to denied. While an exception that needs review has no recorded
+approval (`exception_review_cleared?` is false), every later approval and
+authorization event is refused as a transition guard, so `may_<event>?` is
+false: `request_management_approval`, `approve_management`,
+`verify_alternate_resources`, both `complete_priority_assignment` transitions,
+and `authorize`. Cancel, deny, defer, return to eligibility review and
+management rejection are not gated.*
+
+*Lateness (#503) is `notification_date - service_start`, compared in seconds with
+`notification_grace_period` hours × 3600; a delay equal to the grace period is
+timely, one second more is late. It does not depend on `Time.current` or
+`Time.zone`, except that a timestamp later than now is impossible.
+`notification_status` is `not_required` (non-emergency), `missing` (either
+timestamp absent), `indeterminate` (notification before the care, either
+timestamp in the future, or the delay could not be computed), `timely` or
+`late`; only `timely` clears the referral, and every other emergency status
+requires exception review. `notification_delay_hours` reports the delay as a
+Float (nil when either timestamp is missing); `hours_since_notification` is
+still the age of the notification and no longer decides lateness. The
+exception-review task states the delay after service start, or that the timing
+is missing or indeterminate. `service_start` is a nullable column: existing
+emergency referrals have none, so they read as `missing` and now need an
+approved exception review before any later approval — the intended fail-closed
+outcome. A `Date` or a date-only string (`YYYY-MM-DD`) assigned to
+`service_start` or `notification_date` makes the referral invalid instead of
+being read as midnight; times, zoned times and full ISO 8601 timestamps are
+accepted.*

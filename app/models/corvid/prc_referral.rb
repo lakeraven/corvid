@@ -56,6 +56,14 @@ module Corvid
     PRIORITY_SYSTEMS = %w[corvid_v1].freeze
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
 
+    # Both are instants (#503). A Date or a date-only string would otherwise
+    # be cast to midnight and could make a late notification look timely, so
+    # it is refused rather than coerced. Checked only when the value changed,
+    # so a persisted midnight timestamp is not re-validated.
+    NOTIFICATION_INSTANT_ATTRIBUTES = %i[service_start notification_date].freeze
+    DATE_ONLY_STRING = /\A\d{4}-\d{2}-\d{2}\z/
+    validate :notification_instants_are_timestamps
+
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
     # Eager-loads the case so callers iterating referrals don't N+1.
@@ -98,6 +106,13 @@ module Corvid
                     guards: [ :checklist_items_except_approval_complete?, :exception_review_cleared? ]
       end
 
+      # The same exception-review gate (exception_review_cleared?) is a
+      # transition guard on every later approval and authorization edge:
+      # approve_management, verify_alternate_resources, both
+      # complete_priority_assignment transitions, and authorize. It is a
+      # guard, so may_<event>? is false while a review is pending. Cancel,
+      # deny, defer, return and reject are not gated.
+
       # Exception review is entered explicitly from eligibility review when a
       # late or missing emergency notification needs review. It leaves on a
       # recorded approval back to eligibility review, or on denial to denied.
@@ -113,7 +128,7 @@ module Corvid
 
       event :approve_management do
         transitions from: :management_approval, to: :alternate_resource_review,
-                    guard: :approver_distinct_from_submitter?,
+                    guards: [ :approver_distinct_from_submitter?, :exception_review_cleared? ],
                     after: :record_management_approval
       end
 
@@ -137,17 +152,19 @@ module Corvid
       # callback checks from-states (ignoring guards) before any payer call.
       event :verify_alternate_resources, before: :reverify_before_verify_alternate_resources do
         transitions from: :alternate_resource_review, to: :priority_assignment,
-                    guard: :alternate_resources_exhausted?
+                    guards: [ :alternate_resources_exhausted?, :exception_review_cleared? ]
       end
 
       event :complete_priority_assignment, before: :reverify_before_complete_priority_assignment do
-        transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
-        transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
+        transitions from: :priority_assignment, to: :committee_review,
+                    guards: [ :requires_committee?, :exception_review_cleared? ]
+        transitions from: :priority_assignment, to: :authorized,
+                    guards: [ :alternate_resources_exhausted?, :exception_review_cleared? ]
       end
 
       event :authorize, before: :reverify_before_authorize do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
-                    guard: :alternate_resources_exhausted?
+                    guards: [ :alternate_resources_exhausted?, :exception_review_cleared? ]
       end
 
       event :mark_denied do
@@ -386,20 +403,39 @@ module Corvid
     # 72-hour notification rules (ported from the predecessor app)
     # ----------------------------------------------------------------
 
+    #
+    # Lateness is the delay between the start of the emergency care and the
+    # notification (42 CFR 136.24): notification_date - service_start,
+    # compared in seconds with the grace period. It does not depend on when
+    # the referral is worked or on Time.zone. A missing or impossible
+    # timestamp cannot be determined and is never timely.
+
+    # True only when an emergency notification is determined timely.
     def notification_within_72_hours?
       return true unless emergency_flag?
-      return false unless notification_date.present?
 
-      hours_since_notification <= notification_grace_period
+      notification_status == "timely"
     end
 
+    # not_required (non-emergency), missing (a timestamp is absent),
+    # indeterminate (the ordering is impossible or the delay could not be
+    # computed), timely, or late.
     def notification_status
       return "not_required" unless emergency_flag?
-      return "missing" if notification_date.nil?
 
-      hours_since_notification <= notification_grace_period ? "timely" : "late"
+      notification_timing
     end
 
+    # Hours from the start of care to the notification, as a Float. Nil when
+    # either timestamp is missing. Negative when the notification precedes
+    # the care (that ordering is indeterminate, never timely).
+    def notification_delay_hours
+      seconds = notification_delay_seconds
+      seconds && (seconds / 3600).to_f
+    end
+
+    # The age of the notification in whole hours. Informational only: it
+    # does not decide lateness.
     def hours_since_notification
       return nil unless notification_date
       ((Time.current - notification_date) / 1.hour).round
@@ -409,11 +445,12 @@ module Corvid
       Corvid.adapter.get_site_params&.dig(:notification_grace_period) || 72
     end
 
+    # Any emergency notification not determined timely needs review: late,
+    # missing, and indeterminate alike.
     def requires_exception_review?
       return false unless emergency_flag?
-      return true if notification_date.nil?
 
-      hours_since_notification > notification_grace_period
+      notification_status != "timely"
     end
 
     # Only an explicit true is an approval; nil (not reviewed) and false
@@ -842,9 +879,83 @@ module Corvid
       tasks.create!(
         tenant_identifier: tenant_identifier,
         facility_identifier: facility_identifier,
-        description: "Exception review required: late notification (#{hours_since_notification || 'missing'} hours)",
+        description: exception_review_task_description,
         priority: :urgent
       )
+    end
+
+    def exception_review_task_description
+      case notification_status
+      when "late"
+        "Exception review required: late notification " \
+          "(#{format_notification_delay(notification_delay_seconds)} after service start)"
+      when "missing"
+        "Exception review required: notification timing missing " \
+          "(service start or notification date not recorded)"
+      else
+        "Exception review required: notification timing indeterminate " \
+          "(notification before service start, or a timestamp in the future)"
+      end
+    end
+
+    # Exact: whole hours, then any minutes and seconds, so a delay just past
+    # the grace period is never shown as the grace period itself.
+    def format_notification_delay(seconds)
+      total = seconds.to_i
+      hours, rest = total.divmod(3600)
+      minutes, secs = rest.divmod(60)
+      parts = [ "#{hours} #{'hour'.pluralize(hours)}" ]
+      parts << "#{minutes} #{'minute'.pluralize(minutes)}" if minutes.positive?
+      parts << "#{secs} #{'second'.pluralize(secs)}" if secs.positive?
+      parts.join(" ")
+    end
+
+    # Exact difference in seconds, as a Rational. Nil when either is missing.
+    def notification_delay_seconds
+      started = service_start
+      notified = notification_date
+      return nil if started.nil? || notified.nil?
+
+      notified.to_r - started.to_r
+    end
+
+    # Fails closed: any error, an unexpected grace period, or an impossible
+    # ordering is indeterminate, never timely.
+    def notification_timing
+      started = service_start
+      notified = notification_date
+      return "missing" if started.nil? || notified.nil?
+
+      now = Time.current
+      return "indeterminate" if notified < started || notified > now || started > now
+
+      grace_hours = notification_grace_period
+      return "indeterminate" unless grace_hours.is_a?(Numeric) && grace_hours.finite?
+
+      notification_delay_seconds <= grace_hours * 3600 ? "timely" : "late"
+    rescue StandardError => e
+      Rails.logger.warn("PrcReferral: notification timing could not be determined: #{e.class}")
+      "indeterminate"
+    end
+
+    def notification_instants_are_timestamps
+      NOTIFICATION_INSTANT_ATTRIBUTES.each do |attr|
+        next unless attribute_changed?(attr)
+
+        raw = read_attribute_before_type_cast(attr)
+        next unless date_without_time?(raw)
+
+        errors.add(attr, "must be a timestamp with a time of day, not a date")
+      end
+    end
+
+    def date_without_time?(value)
+      case value
+      when DateTime then false
+      when Date then true
+      when String then value.strip.match?(DATE_ONLY_STRING)
+      else false
+      end
     end
 
     def record_management_approval
