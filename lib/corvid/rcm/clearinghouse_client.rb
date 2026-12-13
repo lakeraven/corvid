@@ -17,7 +17,10 @@ module Corvid
     #
     # Implementations must be substitutable: `validate_claim` always answers
     # with a `ClaimValidation` (front-end edits — a rejection, never a
-    # denial), `submit_claim` always answers with an `Acknowledgment`
+    # denial) and raises ArgumentError for an argument that is not a `Claim`,
+    # or a `Claim` with a nil or blank identifier: a validation that cannot
+    # name its claim cannot be routed, and raising is the fail-closed answer,
+    # never "valid". `submit_claim` always answers with an `Acknowledgment`
     # (accepted or rejected — never a denial, which can only come back on an
     # 835), and `fetch_remittances` always answers with `Remittance` values.
     # Corvid's own scrub runs first. `validate_claim` runs last and does not

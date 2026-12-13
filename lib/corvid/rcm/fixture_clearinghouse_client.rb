@@ -51,7 +51,7 @@ module Corvid
         @fixture_dir = fixture_dir
         @clock = clock
         @table = YAML.safe_load_file(acknowledgment_table)
-        @rejections = string_keyed_rejections(@table)
+        @rejections = string_keyed_rejections(@table, acknowledgment_table)
         @submitted = []
       end
 
@@ -129,23 +129,49 @@ module Corvid
         @rejections
       end
 
-      # Index `rejections` by each key's string form so a YAML integer matches
-      # a claim identifier of the same digits. Two keys that share a string
-      # form raise at construction. The message is fixed and names neither
-      # key. A table that is not a hash, or a `rejections` value that is not
-      # a hash, is left unchanged.
-      def string_keyed_rejections(table)
+      # Index `rejections` by each key's literal text as written in the YAML
+      # file, so an unquoted `0012345`, `12_345`, `0x1F`, `1.50`, `NO` or `~`
+      # matches a claim identifier spelled exactly that way and is never
+      # re-read as an octal, a hex number, a float, a boolean or nil. The
+      # values come from the safe-loaded table; the key texts come from the
+      # parsed node tree, paired in file order. If the keys cannot be paired
+      # one to one (a non-scalar key, an alias, or keys that collapse to one
+      # value) construction raises ArgumentError with a fixed message that
+      # names no key, and so does a pair of keys with the same literal text.
+      # A table that is not a hash, or a `rejections` value that is not a
+      # hash, is returned as it is, so `validate_claim` answers incomplete
+      # and `submit_claim` raises when a claim is looked up in it.
+      def string_keyed_rejections(table, path)
         raw = table.is_a?(Hash) ? table.fetch("rejections", {}) : nil
         return raw unless raw.is_a?(Hash)
 
+        key_texts = literal_rejection_keys(path)
+        raise ArgumentError, "rejection keys collide" unless key_texts && key_texts.size == raw.size
+
         indexed = {}
-        raw.each do |key, entry|
-          name = key.to_s
+        key_texts.zip(raw.values) do |name, entry|
           raise ArgumentError, "rejection keys collide" if indexed.key?(name)
 
           indexed[name] = entry
         end
         indexed
+      end
+
+      # Literal key texts of the root `rejections` mapping, in file order, or
+      # nil when any key is not a plain scalar.
+      def literal_rejection_keys(path)
+        root = Psych.parse_file(path).root
+        return nil unless root.is_a?(Psych::Nodes::Mapping)
+
+        value = root.children.each_slice(2).find do |key, _|
+          key.is_a?(Psych::Nodes::Scalar) && key.value == "rejections"
+        end&.last
+        return nil unless value.is_a?(Psych::Nodes::Mapping)
+
+        keys = value.children.each_slice(2).map(&:first)
+        return nil unless keys.all?(Psych::Nodes::Scalar)
+
+        keys.map(&:value)
       end
 
       def default_transaction_set
@@ -156,9 +182,11 @@ module Corvid
         rejections.dig(claim.identifier.to_s, "transaction_set") || default_transaction_set
       end
 
-      # One edit list for `validate_claim` and `submit_claim`, so the two
-      # cannot disagree about the same claim. Listing is the string form of
-      # the table key, indexed when the client is built.
+      # One edit list for `validate_claim` and `submit_claim`: the two share
+      # it, but where it cannot be computed `validate_claim` answers incomplete
+      # and `submit_claim` raises. A claim is listed when its identifier's
+      # string form equals a table key's literal text, indexed when the
+      # client is built.
       #
       # A claim listed under `rejections` — the key is present, whatever its
       # value — must yield at least one edit, and every canned edit must
