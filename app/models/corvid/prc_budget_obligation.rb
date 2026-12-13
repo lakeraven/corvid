@@ -27,6 +27,15 @@ module Corvid
     include CurrencyImmutable
     include PrcBudgetLedgerEntry
 
+    # Read by PrcBudgetLedgerEntry: identifiers are Strings of at most
+    # IDENTIFIER_MAX_LENGTH characters, and the allowance id is an Integer as
+    # given, so "3609abc" or 3609.9 never lands on allowance 3609.
+    REQUIRED_IDENTIFIERS = %w[tenant_identifier referral_identifier recorded_by_identifier].freeze
+    OPTIONAL_IDENTIFIERS = [].freeze
+    WHOLE_NUMBER_ATTRIBUTES = %w[prc_budget_allowance_id].freeze
+
+    attribute :prc_budget_allowance_id, PrcBudgetLedgerEntry::WholeNumberType.new(limit: 8)
+
     # The presence and tenant checks are allowance_resolves_in_tenant's, so
     # an allowance object handed in from another tenant cannot satisfy them
     # just by being loaded.

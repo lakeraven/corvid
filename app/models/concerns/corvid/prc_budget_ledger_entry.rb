@@ -18,15 +18,25 @@ module Corvid
   #
   # Create guards. These are before_create callbacks, so they run under
   # save(validate: false) too, and they raise instead of writing:
+  # - values are checked as given, before type cast: a new row names no id
+  #   (the database assigns it), each model's WHOLE_NUMBER_ATTRIBUTES are
+  #   nil or Integer instances (no "3609abc" -> 3609, no 2026.9 -> 2026),
+  #   and identifiers are nil or Strings (no true -> "t");
   # - every string attribute is text Postgres can store: valid UTF-8 (or
   #   ASCII-only in an ASCII-compatible encoding) with no NUL byte;
   # - a create runs only when a tenant is set and the row belongs to it
   #   (MissingTenantContextError, CrossTenantAccessError);
+  # - each REQUIRED_IDENTIFIERS value is present and each OPTIONAL_IDENTIFIERS
+  #   value is nil or present, where blank? counts any Unicode whitespace as
+  #   blank, and every identifier is at most IDENTIFIER_MAX_LENGTH (255)
+  #   characters, which the database also enforces with CHECKs;
   # - amount_cents is an Integer from 1 to the bigint maximum, read before
   #   type cast so 100.0, "100" and BigDecimal("100") are refused rather than
   #   silently cast to whole cents, and currency_iso is three upper-case
   #   letters that Money knows (ActiveRecord::RecordInvalid, which save turns
   #   into false).
+  # Last, created_at and updated_at are set to the time of the write,
+  # replacing any value the caller gave, so a row cannot be backdated.
   # The same rules are also validations, so an ordinary save reports them as
   # errors first; an unstorable string stops validation before any other
   # validator can raise on it.
@@ -53,6 +63,7 @@ module Corvid
     class SplitConnectionError < StandardError; end
 
     MAX_AMOUNT_CENTS = 9_223_372_036_854_775_807
+    IDENTIFIER_MAX_LENGTH = 255
     # ISO 4217 codes are three upper-case letters. Money::Currency.find is
     # case-insensitive, so without this "usd" would pass and then fail to
     # match an allowance stored as "USD".
@@ -62,6 +73,32 @@ module Corvid
     CURRENCY_MESSAGE = "must be three upper-case letters (ISO 4217)"
     CURRENCY_UNKNOWN_MESSAGE = "is not an ISO 4217 currency known to money-rails"
     STORABLE_STRING_MESSAGE = "must be valid UTF-8 text with no NUL byte"
+    IDENTIFIER_TYPE_MESSAGE = "must be a String"
+    IDENTIFIER_BLANK_MESSAGE = "can't be blank"
+    IDENTIFIER_LENGTH_MESSAGE = "is too long (maximum is #{IDENTIFIER_MAX_LENGTH} characters)"
+    WHOLE_NUMBER_MESSAGE = "must be an Integer"
+    ID_MESSAGE = "is assigned by the database and cannot be supplied"
+
+    # The attribute type for WHOLE_NUMBER_ATTRIBUTES. It casts an Integer as
+    # usual and anything else to nil, so "3609abc" never reads as 3609 and
+    # "\xFF" never reaches the numeric cast, which raises ArgumentError on
+    # invalid bytes. That cast also runs when a failed save rolls back and
+    # Active Record restores the record's attributes, so refusing the value
+    # in a callback alone would not stop save from raising. The value as
+    # given stays readable before type cast, which is what the guards check.
+    # Query values are serialized as a plain integer column would, so where
+    # clauses behave as before.
+    class WholeNumberType < ActiveModel::Type::Integer
+      def cast(value)
+        value.instance_of?(Integer) ? super : nil
+      end
+
+      def serialize(value)
+        return super if value.nil? || value.instance_of?(Integer)
+
+        ActiveModel::Type::Integer.new(limit: limit).serialize(value)
+      end
+    end
 
     BULK_WRITES = %i[
       update_all delete_all destroy_all touch_all
@@ -159,6 +196,12 @@ module Corvid
       raise ActiveRecord::TransactionIsolationError, "#{caller_name} needs READ COMMITTED, got #{level.inspect}"
     end
 
+    # A String no longer than the identifier columns allow. Length is in
+    # characters, as Postgres char_length counts them for valid UTF-8.
+    def self.identifier_length_ok?(value)
+      value.is_a?(String) && value.length <= IDENTIFIER_MAX_LENGTH
+    end
+
     def self.positive_whole_cents?(value)
       value.instance_of?(Integer) && value.between?(1, MAX_AMOUNT_CENTS)
     end
@@ -180,15 +223,20 @@ module Corvid
       extend RowWriteRefusal
       PrcBudgetLedgerEntry.refuse_bulk_writes_on_relations!(self)
 
+      before_validation :raw_input_is_well_typed
       before_validation :string_attributes_are_storable
 
       validate :amount_cents_is_positive_whole_cents
+      validate :identifiers_within_max_length
       validates :currency_iso, format: { with: CURRENCY_FORMAT, message: CURRENCY_MESSAGE }, allow_blank: true
       validates :recorded_by_identifier, presence: true
 
+      before_create :guard_raw_input_on_create!
       before_create :guard_storable_strings_on_create!
       before_create :guard_tenant_on_create!
+      before_create :guard_identifiers_on_create!
       before_create :guard_amount_and_currency_on_create!
+      before_create :stamp_create_time
     end
 
     class_methods do
@@ -212,6 +260,80 @@ module Corvid
     end
 
     private
+
+    # Problems with the values as the caller gave them, read before type
+    # cast so nothing is cast (or raises while casting) first:
+    # - id is the database's to assign; a new row naming one is refused;
+    # - each WHOLE_NUMBER_ATTRIBUTES value is nil or an Integer, so
+    #   "3609abc", 3609.9 and "2026" are refused rather than cast, and
+    #   "\xFF" never reaches the integer cast that raises on it;
+    # - each identifier is nil or a String, so true is not stored as "t".
+    # Returns [attribute, message] pairs.
+    def raw_input_problems
+      problems = []
+      problems << [ :id, ID_MESSAGE ] if new_record? && !read_attribute_before_type_cast(self.class.primary_key).nil?
+      self.class::WHOLE_NUMBER_ATTRIBUTES.each do |name|
+        value = read_attribute_before_type_cast(name)
+        problems << [ name.to_sym, WHOLE_NUMBER_MESSAGE ] unless value.nil? || value.instance_of?(Integer)
+      end
+      identifier_attributes.each do |name|
+        value = read_attribute_before_type_cast(name)
+        problems << [ name.to_sym, IDENTIFIER_TYPE_MESSAGE ] unless value.nil? || value.is_a?(String)
+      end
+      problems
+    end
+
+    def identifier_attributes
+      self.class::REQUIRED_IDENTIFIERS + self.class::OPTIONAL_IDENTIFIERS
+    end
+
+    # Runs first among the validation callbacks and aborts on a problem,
+    # because the presence and numericality validators would cast the value.
+    def raw_input_is_well_typed
+      problems = raw_input_problems
+      return if problems.empty?
+
+      problems.each { |name, message| errors.add(name, message) }
+      throw :abort
+    end
+
+    def guard_raw_input_on_create!
+      problems = raw_input_problems
+      return if problems.empty?
+
+      problems.each { |name, message| errors.add(name, message) }
+      raise ActiveRecord::RecordInvalid, self
+    end
+
+    # Presence is the models' own validators; this adds only the length.
+    def identifiers_within_max_length
+      identifier_attributes.each do |name|
+        value = _read_attribute(name)
+        errors.add(name.to_sym, IDENTIFIER_LENGTH_MESSAGE) unless value.nil? || PrcBudgetLedgerEntry.identifier_length_ok?(value)
+      end
+    end
+
+    # The identifier rules again, for save(validate: false): a required
+    # identifier is present and an optional one is nil or present, where
+    # blank? counts any Unicode whitespace as blank, and each fits the
+    # column. Runs after guard_tenant_on_create! has filled the tenant.
+    def guard_identifiers_on_create!
+      identifier_attributes.each do |name|
+        value = _read_attribute(name)
+        next if value.nil? && self.class::OPTIONAL_IDENTIFIERS.include?(name)
+
+        refuse_create!(name.to_sym, IDENTIFIER_BLANK_MESSAGE) if value.blank?
+        refuse_create!(name.to_sym, IDENTIFIER_LENGTH_MESSAGE) unless PrcBudgetLedgerEntry.identifier_length_ok?(value)
+      end
+    end
+
+    # A ledger row is dated when it is written. Active Record fills
+    # created_at and updated_at only when they are nil, so a caller could
+    # otherwise backdate an append-only row; any value given is replaced.
+    def stamp_create_time
+      now = current_time_from_proper_timezone
+      all_timestamp_attributes_in_model.each { |name| _write_attribute(name, now) }
+    end
 
     def unstorable_string_attributes
       self.class.columns.filter_map do |column|

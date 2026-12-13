@@ -564,12 +564,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000002) do
     t.index ["tenant_identifier", "fiscal_year", "facility_identifier"], name: "idx_corvid_prc_budget_allowances_tenant_year_facility"
     t.index ["tenant_identifier", "id", "currency_iso"], name: "idx_corvid_prc_budget_allowances_tenant_id_currency", unique: true
     t.check_constraint "amount_cents > 0", name: "corvid_prc_budget_allowances_amount_cents_check"
-    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_recorded_by_identifier_check"
-    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_tenant_identifier_check"
     t.check_constraint "char_length(currency_iso::text) = 3", name: "corvid_prc_budget_allowances_currency_iso_check"
-    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_prc_budget_allowances_facility_identifier_check"
+    t.check_constraint "char_length(facility_identifier::text) <= 255", name: "corvid_prc_budget_allowances_facility_identifier_length"
+    t.check_constraint "char_length(recorded_by_identifier::text) <= 255", name: "corvid_prc_budget_allowances_recorded_by_identifier_length"
+    t.check_constraint "char_length(tenant_identifier::text) <= 255", name: "corvid_prc_budget_allowances_tenant_identifier_length"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_facility_identifier_check"
     t.check_constraint "fiscal_year >= 2000 AND fiscal_year <= 2100", name: "corvid_prc_budget_allowances_fiscal_year_check"
+    t.check_constraint "recorded_by_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_recorded_by_identifier_check"
     t.check_constraint "source_note IS NULL OR char_length(source_note::text) <= 500", name: "corvid_prc_budget_allowances_source_note_length_check"
+    t.check_constraint "tenant_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_tenant_identifier_check"
   end
 
   create_table "corvid_prc_budget_obligations", force: :cascade do |t|
@@ -584,10 +587,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000002) do
     t.index ["tenant_identifier", "prc_budget_allowance_id", "currency_iso"], name: "idx_corvid_prc_budget_obligations_tenant_allowance_currency"
     t.index ["tenant_identifier", "referral_identifier"], name: "idx_corvid_prc_budget_obligations_tenant_referral"
     t.check_constraint "amount_cents > 0", name: "corvid_prc_budget_obligations_amount_cents_check"
-    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_recorded_by_identifier_check"
-    t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_referral_identifier_check"
-    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_prc_budget_obligations_tenant_identifier_check"
     t.check_constraint "char_length(currency_iso::text) = 3", name: "corvid_prc_budget_obligations_currency_iso_check"
+    t.check_constraint "char_length(recorded_by_identifier::text) <= 255", name: "corvid_prc_budget_obligations_recorded_by_identifier_length"
+    t.check_constraint "char_length(referral_identifier::text) <= 255", name: "corvid_prc_budget_obligations_referral_identifier_length"
+    t.check_constraint "char_length(tenant_identifier::text) <= 255", name: "corvid_prc_budget_obligations_tenant_identifier_length"
+    t.check_constraint "recorded_by_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_obligations_recorded_by_identifier_check"
+    t.check_constraint "referral_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_obligations_referral_identifier_check"
+    t.check_constraint "tenant_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_obligations_tenant_identifier_check"
   end
 
   create_table "corvid_prc_eligibility_decisions", force: :cascade do |t|

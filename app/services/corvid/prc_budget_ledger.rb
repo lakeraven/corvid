@@ -17,7 +17,9 @@ module Corvid
   # A missing allowance is never read as zero or as the full amount. A
   # string argument Postgres cannot store (a NUL byte, invalid UTF-8, a
   # non-UTF-8 encoding with non-ASCII bytes) is :invalid_request, refused
-  # before any query.
+  # before any query, and so is a tenant, referral_identifier or
+  # recorded_by_identifier longer than 255 characters (remaining_cents
+  # returns nil for such a tenant).
   #
   # Raised, not returned: ActiveRecord::TransactionIsolationError (not READ
   # COMMITTED), PrcBudgetLedgerEntry::SplitConnectionError (the two models
@@ -76,6 +78,8 @@ module Corvid
       guard_ambient_tenant!
       PrcBudgetLedgerEntry.require_shared_connection!
       return nil unless allowance_id.instance_of?(Integer)
+      # No row can carry a tenant longer than the column allows.
+      return nil unless PrcBudgetLedgerEntry.identifier_length_ok?(tenant)
 
       with_service_tenant do
         allowance = PrcBudgetLedgerEntry.uncached { allowances.find_by(id: allowance_id) }
@@ -105,6 +109,9 @@ module Corvid
 
     # Checked before any query. Integer only: a Float, BigDecimal, Rational
     # or String is refused even when whole, because cents are never rounded.
+    # Identifiers longer than IDENTIFIER_MAX_LENGTH are refused here too,
+    # since the insert would otherwise fail in the database and abort the
+    # caller's transaction.
     def request_problem(allowance_id, amount_cents, currency_iso, referral_identifier, recorded_by_identifier)
       return "allowance_id must be an Integer" unless allowance_id.nil? || allowance_id.instance_of?(Integer)
       return "amount_cents must be a positive Integer number of cents" unless positive_whole_cents?(amount_cents)
@@ -112,6 +119,12 @@ module Corvid
       return "referral_identifier is required" unless present_string?(referral_identifier)
       return "recorded_by_identifier is required" unless present_string?(recorded_by_identifier)
 
+      { tenant: tenant, referral_identifier: referral_identifier, recorded_by_identifier: recorded_by_identifier }
+        .each do |name, value|
+          next if PrcBudgetLedgerEntry.identifier_length_ok?(value)
+
+          return "#{name} is longer than #{PrcBudgetLedgerEntry::IDENTIFIER_MAX_LENGTH} characters"
+        end
       nil
     end
 

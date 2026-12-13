@@ -15,6 +15,13 @@ module Corvid
 
     FISCAL_YEARS = (2000..2100)
     SOURCE_NOTE_MAX = 500
+    # Read by PrcBudgetLedgerEntry: identifiers are Strings of at most
+    # IDENTIFIER_MAX_LENGTH characters, and fiscal_year is an Integer as given.
+    REQUIRED_IDENTIFIERS = %w[tenant_identifier recorded_by_identifier].freeze
+    OPTIONAL_IDENTIFIERS = %w[facility_identifier].freeze
+    WHOLE_NUMBER_ATTRIBUTES = %w[fiscal_year].freeze
+
+    attribute :fiscal_year, PrcBudgetLedgerEntry::WholeNumberType.new(limit: 4)
 
     # Restrict, not destroy: an allowance with obligations must never take
     # them with it. The row is read-only anyway; this names the intent.

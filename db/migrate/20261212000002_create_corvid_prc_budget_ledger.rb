@@ -11,6 +11,11 @@ class CreateCorvidPrcBudgetLedger < ActiveRecord::Migration[8.1]
   ALLOWANCES = :corvid_prc_budget_allowances
   OBLIGATIONS = :corvid_prc_budget_obligations
   SOURCE_NOTE_MAX = 500
+  IDENTIFIER_MAX = 255
+  # True for a string of only whitespace (or empty). [[:space:]] covers tab,
+  # newline, carriage return, form feed and vertical tab as well as the
+  # space btrim strips; the models refuse other Unicode whitespace too.
+  BLANK_PATTERN = "'^[[:space:]]*$'"
 
   def change
     create_allowances_table
@@ -51,8 +56,9 @@ class CreateCorvidPrcBudgetLedger < ActiveRecord::Migration[8.1]
       "fiscal_year >= 2000 AND fiscal_year <= 2100",
       name: "corvid_prc_budget_allowances_fiscal_year_check"
     add_check_constraint ALLOWANCES,
-      "facility_identifier IS NULL OR btrim(facility_identifier) <> ''",
+      "facility_identifier IS NULL OR facility_identifier !~ #{BLANK_PATTERN}",
       name: "corvid_prc_budget_allowances_facility_identifier_check"
+    add_identifier_length_check(ALLOWANCES, :facility_identifier)
     add_check_constraint ALLOWANCES,
       "source_note IS NULL OR char_length(source_note) <= #{SOURCE_NOTE_MAX}",
       name: "corvid_prc_budget_allowances_source_note_length_check"
@@ -80,9 +86,7 @@ class CreateCorvidPrcBudgetLedger < ActiveRecord::Migration[8.1]
 
   def add_obligation_checks
     add_shared_checks(OBLIGATIONS)
-    add_check_constraint OBLIGATIONS,
-      "btrim(referral_identifier) <> ''",
-      name: "corvid_prc_budget_obligations_referral_identifier_check"
+    add_required_identifier_checks(OBLIGATIONS, :referral_identifier)
   end
 
   # Both tables hold positive integer cents in a three-letter currency,
@@ -90,10 +94,22 @@ class CreateCorvidPrcBudgetLedger < ActiveRecord::Migration[8.1]
   def add_shared_checks(table)
     add_check_constraint table, "amount_cents > 0", name: "#{table}_amount_cents_check"
     add_check_constraint table, "char_length(currency_iso) = 3", name: "#{table}_currency_iso_check"
-    add_check_constraint table, "btrim(tenant_identifier) <> ''", name: "#{table}_tenant_identifier_check"
+    add_required_identifier_checks(table, :tenant_identifier)
+    add_required_identifier_checks(table, :recorded_by_identifier)
+  end
+
+  # Not only whitespace, and short enough for a btree index entry: a long
+  # value would otherwise fail inside the index write with a less useful
+  # error.
+  def add_required_identifier_checks(table, column)
+    add_check_constraint table, "#{column} !~ #{BLANK_PATTERN}", name: "#{table}_#{column}_check"
+    add_identifier_length_check(table, column)
+  end
+
+  def add_identifier_length_check(table, column)
     add_check_constraint table,
-      "btrim(recorded_by_identifier) <> ''",
-      name: "#{table}_recorded_by_identifier_check"
+      "char_length(#{column}) <= #{IDENTIFIER_MAX}",
+      name: "#{table}_#{column}_length"
   end
 
   # Every column is NOT NULL, so MATCH SIMPLE never skips the check: an
