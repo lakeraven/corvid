@@ -862,7 +862,8 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       conditions: [ Factory.condition(id: "c1", icd10: "F41.1") ]
     )
     assert_empty local.lines
-    assert_problems_include(local, :code_not_in_charge_set, reference: "Procedure/p-local")
+    assert_problems_include(local, :procedure_code_missing, reference: "Procedure/p-local")
+    refute_problems_include(local, :code_not_in_charge_set)
   end
 
   def test_d9_serviced_date_uses_period_start_and_rejects_malformed_datetimes
@@ -1804,6 +1805,619 @@ class Corvid::Rcm::ChargeBuilderTest < Minitest::Test
       assert_equal npi, charge_set.rendering_provider_npi
       assert_empty charge_set.problems
     end
+  end
+
+  # -- issue #748 round 5 (brief items A–J; synthetic fixtures only) ----------
+
+  # One completed procedure on `enc`. A nil reason list leaves reasonReference off.
+  def visit_procedure(enc, id: "p1", code: "90837", reasons: [ "c1" ], **options)
+    Factory.procedure(id: id, encounter_id: enc.fetch("id"), code: code,
+                      reason_condition_ids: reasons, **options)
+  end
+
+  def f411
+    Factory.condition(id: "c1", icd10: "F41.1")
+  end
+
+  def pointer_lists(charge_set)
+    charge_set.lines.map(&:diagnosis_sequences)
+  end
+
+  # A: diagnoses on the encounter's list come first in rank order; diagnoses
+  # only a reasonReference names follow in first-use order.
+
+  def test_r5_a_encounter_principal_stays_first_when_a_later_line_uses_it
+    enc = Factory.encounter(
+      diagnosis: [
+        Factory.encounter_diagnosis_ref("c1", rank: 1),
+        Factory.encounter_diagnosis_ref("c2", rank: 2)
+      ]
+    )
+    p1 = visit_procedure(enc, id: "p1", code: "90837", reasons: [ "c2" ])
+    p2 = visit_procedure(enc, id: "p2", code: "90846", reasons: [])
+    charge_set = build(
+      encounter: enc,
+      procedures: [ p1, p2 ],
+      conditions: [ f411, Factory.condition(id: "c2", icd10: "F33.1") ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ], [ 2, "F33.1" ] ])
+    assert_equal [ [ 2 ], [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  def test_r5_a_reason_only_diagnoses_follow_encounter_diagnoses_in_first_use_order
+    enc = Factory.encounter(
+      diagnosis: [
+        Factory.encounter_diagnosis_ref("c2", rank: 2),
+        Factory.encounter_diagnosis_ref("c1", rank: 1)
+      ]
+    )
+    p1 = visit_procedure(enc, id: "p1", code: "90837", reasons: [ "c4", "c2" ])
+    p2 = visit_procedure(enc, id: "p2", code: "90846", reasons: [ "c3", "c1" ])
+    charge_set = build(
+      encounter: enc,
+      procedures: [ p1, p2 ],
+      conditions: [
+        f411,
+        Factory.condition(id: "c2", icd10: "F33.1"),
+        Factory.condition(id: "c3", icd10: "F43.10"),
+        Factory.condition(id: "c4", icd10: "F42.0")
+      ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ], [ 2, "F33.1" ], [ 3, "F42.0" ], [ 4, "F43.10" ] ])
+    assert_equal [ [ 3, 2 ], [ 4, 1 ] ], pointer_lists(charge_set)
+  end
+
+  def test_r5_a_encounter_diagnosis_no_billed_line_points_at_stays_off_the_claim
+    enc = Factory.encounter(
+      diagnosis: [
+        Factory.encounter_diagnosis_ref("c1", rank: 1),
+        Factory.encounter_diagnosis_ref("c2", rank: 2)
+      ]
+    )
+    charge_set = build(
+      encounter: enc,
+      procedures: [ visit_procedure(enc, reasons: [ "c2" ]) ],
+      conditions: [ f411, Factory.condition(id: "c2", icd10: "F33.1") ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F33.1" ] ])
+    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  # B: documented minutes are read as strictly as the serviced date.
+
+  def period_minutes(start: "2026-08-15T14:00:00-07:00", finish:, **options)
+    enc = Factory.encounter
+    proc = visit_procedure(enc, performed_at: start, performed_end: finish, **options)
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+    assert_equal 1, charge_set.lines.length, "the line still builds: #{charge_set.problems.inspect}"
+    charge_set.lines.first.documented_minutes
+  end
+
+  def test_r5_b_hour_24_period_end_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T24:00:00-07:00")
+  end
+
+  def test_r5_b_zone_less_period_end_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T22:00:00")
+  end
+
+  def test_r5_b_malformed_offset_on_period_end_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T15:00:00-0700")
+  end
+
+  def test_r5_b_period_longer_than_a_day_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-17T14:00:00-07:00"), "end two days later"
+    assert_nil period_minutes(finish: "2026-08-16T14:01:00-07:00"), "1441 minutes"
+  end
+
+  def test_r5_b_period_of_exactly_a_day_gives_1440_minutes
+    assert_equal 1440, period_minutes(finish: "2026-08-16T14:00:00-07:00")
+  end
+
+  def test_r5_b_period_end_not_after_start_gives_no_documented_minutes
+    assert_nil period_minutes(finish: "2026-08-15T13:00:00-07:00"), "end before start"
+    assert_nil period_minutes(finish: "2026-08-15T14:00:00-07:00"), "end equal to start"
+  end
+
+  def test_r5_b_date_only_period_start_gives_no_documented_minutes
+    assert_nil period_minutes(start: "2026-08-15", finish: "2026-08-15T15:00:00-07:00")
+  end
+
+  def test_r5_b_performed_date_time_beside_a_period_gives_no_documented_minutes
+    minutes = period_minutes(finish: "2026-08-15T15:00:00-07:00",
+                             performed_date_time: "2026-08-15T14:00:00-07:00")
+
+    assert_nil minutes
+  end
+
+  def test_r5_b_normal_period_gives_whole_minutes_floored
+    assert_equal 60, period_minutes(finish: "2026-08-15T15:00:00-07:00")
+    assert_equal 60, period_minutes(start: "2026-08-15T21:00:00Z", finish: "2026-08-15T15:00:00-07:00")
+    assert_equal 59, period_minutes(finish: "2026-08-15T14:59:30-07:00")
+  end
+
+  # C: an element that is present in the wrong shape is not read as absent.
+
+  def telephone_type
+    Factory.type_concept(Factory.coding(Factory::SNOMED, Factory::TELEPHONE_ENCOUNTER))
+  end
+
+  def home_location
+    Factory.location_entry(Factory.coding(Factory::LOCATION_PHYSICAL, "ho"), id: "loc-synth-home")
+  end
+
+  def test_r5_c_non_array_encounter_type_is_unknown_modality
+    { "a Hash" => telephone_type, "a String" => Factory::TELEPHONE_ENCOUNTER }.each do |label, type|
+      amb = Factory.encounter(class_code: "AMB").merge("type" => type)
+      assert_modality_unknown(build_visit(amb), "AMB with type as #{label}")
+
+      virtual = Factory.encounter(class_code: "VR", at_home: true).merge("type" => type)
+      assert_modality_unknown(build_visit(virtual), "VR at home with type as #{label}")
+    end
+  end
+
+  def test_r5_c_non_array_encounter_location_is_unknown_modality
+    { "a Hash" => home_location, "a String" => "Location/loc-synth-home" }.each do |label, location|
+      amb = Factory.encounter(class_code: "AMB").merge("location" => location)
+      assert_modality_unknown(build_visit(amb), "AMB with location as #{label}")
+
+      virtual = Factory.encounter(class_code: "VR", video_type: true).merge("location" => location)
+      assert_modality_unknown(build_visit(virtual), "VR video with location as #{label}")
+    end
+  end
+
+  def test_r5_c_non_array_reason_reference_is_unresolved_and_never_falls_back
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    { "a Hash" => { "reference" => "Condition/c1" }, "a String" => "Condition/c1" }.each do |label, reason|
+      proc = visit_procedure(enc, reasons: []).merge("reasonReference" => reason)
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+
+      assert_empty charge_set.lines, "reasonReference as #{label}"
+      assert_empty charge_set.diagnoses, "reasonReference as #{label}"
+      assert_problems_include(charge_set, :diagnosis_unresolved, reference: "Procedure/p1")
+    end
+  end
+
+  def test_r5_c_non_array_encounter_diagnosis_blocks_the_fallback
+    entry = Factory.encounter_diagnosis_ref("c1", rank: 1)
+    enc = Factory.encounter.merge("diagnosis" => entry)
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ], conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_include(charge_set, :no_diagnosis, reference: "Procedure/p1")
+  end
+
+  def test_r5_c_non_array_performer_gives_no_rendering_npi
+    enc = Factory.encounter
+    proc = visit_procedure(enc).merge("performer" => Factory.practitioner_performer)
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+
+    assert_equal 1, charge_set.lines.length
+    assert_nil charge_set.rendering_provider_npi
+    assert_problems_exact(charge_set, [ [ :rendering_provider_missing, "Procedure/p1" ] ])
+  end
+
+  def test_r5_c_non_array_coverage_extension_on_audio_only_is_invalid_modifier
+    enc = Factory.encounter(class_code: "VR", at_home: true, audio_only_type: true)
+    coverage = Factory.coverage(id: "cov-shape").merge("extension" => Factory.audio_only_extension("FQ"))
+    charge_set = build_visit(enc, coverage: coverage)
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [ [ :audio_only_modifier_invalid, "Coverage/cov-shape" ] ])
+  end
+
+  # D: two Conditions with the same id make that id not billable.
+
+  def duplicate_condition_lists
+    {
+      "F41.1 then Z00.00" => [ f411, Factory.condition(id: "c1", icd10: "Z00.00") ],
+      "Z00.00 then F41.1" => [ Factory.condition(id: "c1", icd10: "Z00.00"), f411 ],
+      "refuted then no verificationStatus" => [
+        Factory.condition(id: "c1", icd10: "F41.1", verification_status: "refuted"), f411
+      ],
+      "no verificationStatus then refuted" => [
+        f411, Factory.condition(id: "c1", icd10: "F41.1", verification_status: "refuted")
+      ]
+    }
+  end
+
+  def assert_duplicate_condition_blocks(charge_set, label)
+    assert_empty charge_set.lines, label
+    assert_empty charge_set.diagnoses, label
+    assert_equal [ [ :diagnosis_not_billable, "Condition/c1" ], [ :no_diagnosis, "Procedure/p1" ] ],
+                 problem_tuples(charge_set), label
+  end
+
+  def test_r5_d_duplicate_condition_id_is_not_billable_through_reason_reference
+    enc = Factory.encounter
+    duplicate_condition_lists.each do |label, conditions|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: [ "c1" ]) ],
+                         conditions: conditions)
+
+      assert_duplicate_condition_blocks(charge_set, "reasonReference, #{label}")
+    end
+  end
+
+  def test_r5_d_duplicate_condition_id_is_not_billable_through_the_fallback
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    duplicate_condition_lists.each do |label, conditions|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ],
+                         conditions: conditions)
+
+      assert_duplicate_condition_blocks(charge_set, "fallback, #{label}")
+    end
+  end
+
+  # E: two or more encounter diagnoses with no rank at all state no principal.
+
+  def test_r5_e_several_unranked_encounter_diagnoses_block_the_fallback
+    enc = Factory.encounter(
+      id: "enc-r5e",
+      diagnosis: [ Factory.encounter_diagnosis_ref("c2"), Factory.encounter_diagnosis_ref("c1") ]
+    )
+    charge_set = build(
+      encounter: enc,
+      procedures: [ visit_procedure(enc, reasons: []) ],
+      conditions: [ f411, Factory.condition(id: "c2", icd10: "F33.1") ]
+    )
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [
+      [ :diagnosis_rank_ambiguous, "Encounter/enc-r5e" ],
+      [ :no_diagnosis, "Procedure/p1" ]
+    ])
+  end
+
+  def test_r5_e_one_unranked_encounter_diagnosis_still_bills
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1") ])
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ], conditions: [ f411 ])
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  def test_r5_e_partially_ranked_list_keeps_the_lowest_positive_rank_as_principal
+    enc = Factory.encounter(
+      diagnosis: [
+        Factory.encounter_diagnosis_ref("c2"),
+        Factory.encounter_diagnosis_ref("c3"),
+        Factory.encounter_diagnosis_ref("c1", rank: 2)
+      ]
+    )
+    charge_set = build(
+      encounter: enc,
+      procedures: [ visit_procedure(enc, reasons: []) ],
+      conditions: [
+        f411,
+        Factory.condition(id: "c2", icd10: "F33.1"),
+        Factory.condition(id: "c3", icd10: "F43.10")
+      ]
+    )
+
+    assert_empty charge_set.problems
+    assert_diagnoses_exact(charge_set, [ [ 1, "F41.1" ] ])
+    assert_equal [ [ 1 ] ], pointer_lists(charge_set)
+  end
+
+  # F: only the HL7 R4 location-physical-type codes state a place.
+
+  def physical(code)
+    Factory.coding(Factory::LOCATION_PHYSICAL, code)
+  end
+
+  def test_r5_f_unknown_location_physical_type_code_with_vr_is_unknown
+    %w[zz HO].each do |code|
+      video = Factory.encounter(class_code: "VR", video_type: true, location_physical_type: code)
+      assert_modality_unknown(build_visit(video), "VR video with physical type #{code.inspect}")
+
+      audio = Factory.encounter(class_code: "VR", audio_only_type: true, location_physical_type: code)
+      assert_modality_unknown(build_visit(audio), "VR audio-only with physical type #{code.inspect}")
+    end
+  end
+
+  def test_r5_f_unknown_location_physical_type_code_with_amb_is_unknown
+    %w[zz HO].each do |code|
+      enc = Factory.encounter(class_code: "AMB", location_physical_type: code)
+
+      assert_modality_unknown(build_visit(enc), "AMB with physical type #{code.inspect}")
+    end
+  end
+
+  def test_r5_f_unknown_code_on_one_eligible_location_beside_a_room_is_unknown
+    locations = [
+      Factory.location_entry(physical("ro")),
+      Factory.location_entry(physical("zz"), id: "loc-synth-other")
+    ]
+    enc = Factory.encounter(class_code: "VR", video_type: true, locations: locations)
+
+    assert_modality_unknown(build_visit(enc), "VR video with a room and an unknown physical type")
+  end
+
+  def test_r5_f_every_r4_location_physical_type_code_states_a_place
+    %w[si bu wi wa lvl co ro bd ve ca rd area jdn].each do |code|
+      enc = Factory.encounter(class_code: "VR", video_type: true, location_physical_type: code)
+      charge_set = build_visit(enc)
+
+      assert_equal [ "02" ], charge_set.lines.map(&:place_of_service), code
+      assert_empty charge_set.problems, code
+    end
+
+    home = Factory.encounter(class_code: "VR", video_type: true, location_physical_type: "ho")
+    assert_single_line(build_visit(home), modality: :telehealth_patient_home, place_of_service: "10",
+                                          modifiers: [ "95" ])
+  end
+
+  # G: eligible locations stating both home and another place contradict.
+
+  def test_r5_g_home_and_another_place_on_eligible_locations_is_unknown
+    [ %w[bu ho], %w[ho bu] ].each do |codes|
+      locations = codes.map { |code| Factory.location_entry(physical(code), id: "loc-synth-#{code}") }
+      video = Factory.encounter(class_code: "VR", video_type: true, locations: locations)
+      assert_modality_unknown(build_visit(video), "VR video with locations #{codes.inspect}")
+
+      audio = Factory.encounter(class_code: "VR", audio_only_type: true, locations: locations)
+      assert_modality_unknown(build_visit(audio), "VR audio-only with locations #{codes.inspect}")
+    end
+  end
+
+  def test_r5_g_consistent_eligible_locations_still_bill
+    both_home = [ "loc-synth-home-a", "loc-synth-home-b" ].map do |id|
+      Factory.location_entry(physical("ho"), id: id)
+    end
+    home = Factory.encounter(class_code: "VR", video_type: true, locations: both_home)
+    assert_single_line(build_visit(home), modality: :telehealth_patient_home, place_of_service: "10",
+                                          modifiers: [ "95" ])
+
+    elsewhere = Factory.encounter(
+      class_code: "VR", video_type: true,
+      locations: [ Factory.location_entry(physical("bu"), id: "loc-synth-bu"), Factory.location_entry(physical("ro")) ]
+    )
+    assert_single_line(build_visit(elsewhere), modality: :telehealth_other, place_of_service: "02",
+                                               modifiers: [ "95" ])
+  end
+
+  def test_r5_g_planned_location_does_not_contradict_an_eligible_one
+    planned_home = Factory.encounter(
+      class_code: "VR", video_type: true,
+      locations: [
+        Factory.location_entry(physical("bu"), status: "active", id: "loc-synth-bu"),
+        Factory.location_entry(physical("ho"), status: "planned", id: "loc-synth-home")
+      ]
+    )
+    assert_single_line(build_visit(planned_home), modality: :telehealth_other, place_of_service: "02",
+                                                  modifiers: [ "95" ])
+
+    planned_building = Factory.encounter(
+      class_code: "VR", video_type: true,
+      locations: [
+        Factory.location_entry(physical("bu"), status: "planned", id: "loc-synth-bu"),
+        Factory.location_entry(physical("ho"), status: "completed", id: "loc-synth-home")
+      ]
+    )
+    assert_single_line(build_visit(planned_building), modality: :telehealth_patient_home, place_of_service: "10",
+                                                      modifiers: [ "95" ])
+  end
+
+  # H: every Practitioner performer on a procedure must resolve to a valid NPI.
+
+  def npi_identifier(value)
+    { "system" => Factory::NPI, "value" => value }
+  end
+
+  def practitioner(reference, *npis)
+    Factory.practitioner_performer_with_identifiers(
+      reference: reference, identifiers: npis.map { |npi| npi_identifier(npi) }
+    )
+  end
+
+  def build_performers(performers)
+    enc = Factory.encounter
+    build(encounter: enc, procedures: [ visit_procedure(enc, performers: performers) ], conditions: [ f411 ])
+  end
+
+  def test_r5_h_practitioner_without_an_npi_beside_one_with_an_npi_is_unresolved
+    [
+      [ Factory.practitioner_performer(reference: "Practitioner/pr-a"),
+        practitioner("Practitioner/pr-b", Factory::SECOND_RENDERING_NPI) ],
+      [ practitioner("Practitioner/pr-b", Factory::SECOND_RENDERING_NPI),
+        Factory.practitioner_performer(reference: "Practitioner/pr-a") ]
+    ].each do |performers|
+      charge_set = build_performers(performers)
+
+      assert_equal 1, charge_set.lines.length
+      assert_nil charge_set.rendering_provider_npi
+      assert_problems_exact(charge_set, [ [ :rendering_provider_missing, "Procedure/p1" ] ])
+    end
+  end
+
+  def test_r5_h_practitioner_with_a_bad_check_digit_beside_a_valid_one_is_unresolved
+    bad_npi = "1234567890"
+    charge_set = build_performers(
+      [ practitioner("Practitioner/pr-a", bad_npi),
+        practitioner("Practitioner/pr-b", Factory::SECOND_RENDERING_NPI) ]
+    )
+
+    assert_equal 1, charge_set.lines.length
+    assert_nil charge_set.rendering_provider_npi
+    assert_problems_exact(charge_set, [ [ :rendering_provider_missing, "Procedure/p1" ] ])
+    refute_includes charge_set.inspect, bad_npi
+  end
+
+  def test_r5_h_one_actor_with_two_distinct_valid_npis_is_multiple_rendering_providers
+    [
+      [ Factory::RENDERING_NPI, Factory::SECOND_RENDERING_NPI ],
+      [ Factory::SECOND_RENDERING_NPI, Factory::RENDERING_NPI ]
+    ].each do |npis|
+      charge_set = build_performers([ practitioner("Practitioner/pr-a", *npis) ])
+
+      assert_equal 1, charge_set.lines.length
+      assert_nil charge_set.rendering_provider_npi, npis.inspect
+      assert_problems_exact(charge_set, [ [ :multiple_rendering_providers, nil ] ])
+    end
+  end
+
+  def test_r5_h_one_actor_with_the_same_npi_twice_renders
+    charge_set = build_performers(
+      [ practitioner("Practitioner/pr-a", Factory::RENDERING_NPI, Factory::RENDERING_NPI) ]
+    )
+
+    assert_equal Factory::RENDERING_NPI, charge_set.rendering_provider_npi
+    assert_empty charge_set.problems
+  end
+
+  def test_r5_h_non_practitioner_performers_are_still_ignored
+    without_npi = { "actor" => { "reference" => "Organization/org-synth-1", "type" => "Organization" } }
+    [ Factory.organization_performer(npi: Factory::SECOND_RENDERING_NPI), without_npi ].each do |organization|
+      charge_set = build_performers(
+        [ organization, practitioner("Practitioner/pr-a", Factory::RENDERING_NPI) ]
+      )
+
+      assert_equal Factory::RENDERING_NPI, charge_set.rendering_provider_npi
+      assert_empty charge_set.problems
+    end
+  end
+
+  # I: the audio-only modifier override must be one well-formed valueCode.
+
+  def build_audio_visit(extensions)
+    enc = Factory.encounter(class_code: "VR", at_home: true, audio_only_type: true)
+    build_visit(enc, coverage: Factory.coverage(id: "cov-r5i").merge("extension" => extensions))
+  end
+
+  def assert_audio_modifier_invalid(charge_set, label)
+    assert_empty charge_set.lines, label
+    assert_empty charge_set.diagnoses, label
+    assert_equal [ [ :audio_only_modifier_invalid, "Coverage/cov-r5i" ] ], problem_tuples(charge_set), label
+  end
+
+  def test_r5_i_two_distinct_audio_only_modifier_extensions_are_invalid
+    [ %w[FQ 93], %w[93 FQ], [ "FQ", "bad!" ], [ "bad!", "FQ" ] ].each do |values|
+      charge_set = build_audio_visit(values.map { |value| Factory.audio_only_extension(value) })
+
+      assert_audio_modifier_invalid(charge_set, values.inspect)
+      refute_includes charge_set.inspect, "bad!"
+    end
+  end
+
+  def test_r5_i_the_same_audio_only_modifier_twice_is_one_value
+    charge_set = build_audio_visit([ Factory.audio_only_extension("FQ"), Factory.audio_only_extension("FQ") ])
+
+    assert_single_line(charge_set, modality: :audio_only, place_of_service: "10", modifiers: [ "FQ" ])
+  end
+
+  def test_r5_i_audio_only_modifier_in_value_string_is_invalid
+    charge_set = build_audio_visit([ Factory.audio_only_extension("FQ", key: "valueString") ])
+
+    assert_audio_modifier_invalid(charge_set, "valueString FQ")
+  end
+
+  def test_r5_i_non_string_audio_only_modifier_value_code_is_invalid
+    charge_set = build_audio_visit([ Factory.audio_only_extension(93) ])
+
+    assert_audio_modifier_invalid(charge_set, "valueCode Integer 93")
+  end
+
+  # J: low items.
+
+  def mode_type(code)
+    Factory.type_concept(Factory.coding(Factory::PARTICIPATION_MODE, code))
+  end
+
+  def test_r5_j_amb_with_a_participation_mode_other_than_physical_is_unknown
+    %w[REMOTE DICTATE].each do |code|
+      enc = Factory.encounter(class_code: "AMB", type_concepts: [ mode_type(code) ])
+
+      assert_modality_unknown(build_visit(enc), "AMB with participation mode #{code}")
+    end
+  end
+
+  def test_r5_j_amb_with_physical_participation_mode_bills_in_person
+    enc = Factory.encounter(class_code: "AMB", type_concepts: [ mode_type("PHYSICAL") ])
+
+    assert_single_line(build_visit(enc), modality: :in_person, place_of_service: "11", modifiers: [])
+  end
+
+  def test_r5_j_vr_with_only_remote_participation_mode_is_unknown
+    enc = Factory.encounter(class_code: "VR", at_home: true, type_concepts: [ mode_type("REMOTE") ])
+
+    assert_modality_unknown(build_visit(enc), "VR at home with only REMOTE")
+  end
+
+  def test_r5_j_procedure_without_any_cpt_or_hcpcs_coding_is_procedure_code_missing
+    enc = Factory.encounter
+    base = visit_procedure(enc)
+    {
+      "no code" => base.reject { |key, _value| key == "code" },
+      "only a SNOMED coding" => visit_procedure(
+        enc, code_codings: [ Factory.coding(Factory::SNOMED, "76168009") ]
+      ),
+      "a bare non-CPT coding on code" => base.merge(
+        "code" => Factory.coding("http://example.org/local-codes", "90837")
+      )
+    }.each do |label, proc|
+      charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ],
+                         price_list: refute_price_list_called)
+
+      assert_empty charge_set.lines, label
+      assert_empty charge_set.diagnoses, label
+      assert_equal [ [ :procedure_code_missing, "Procedure/p1" ] ], problem_tuples(charge_set), label
+    end
+  end
+
+  def test_r5_j_real_cpt_code_outside_the_charge_set_stays_code_not_in_charge_set
+    enc = Factory.encounter
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, code: "99213") ], conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_problems_exact(charge_set, [ [ :code_not_in_charge_set, "Procedure/p1" ] ])
+  end
+
+  def test_r5_j_non_string_cpt_code_beside_a_cpt_code_is_ambiguous
+    enc = Factory.encounter
+    [
+      [ { "system" => Factory::CPT, "code" => 99_213 }, Factory.coding(Factory::CPT, "90837") ],
+      [ Factory.coding(Factory::CPT, "90837"), { "system" => Factory::CPT, "code" => 99_213 } ]
+    ].each do |codings|
+      charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, code_codings: codings) ],
+                         conditions: [ f411 ])
+
+      assert_empty charge_set.lines
+      assert_empty charge_set.diagnoses
+      assert_problems_exact(charge_set, [ [ :procedure_code_ambiguous, "Procedure/p1" ] ])
+    end
+  end
+
+  def test_r5_j_absolute_encounter_reference_on_another_server_is_not_in_encounter
+    enc = Factory.encounter
+    proc = visit_procedure(enc).merge(
+      "encounter" => { "reference" => "https://other.example/fhir/Encounter/#{enc.fetch('id')}" }
+    )
+    charge_set = build(encounter: enc, procedures: [ proc ], conditions: [ f411 ])
+
+    assert_empty charge_set.lines
+    assert_empty charge_set.diagnoses
+    assert_problems_exact(charge_set, [ [ :procedure_not_in_encounter, "Procedure/p1" ] ])
+  end
+
+  def test_r5_j_set_rendering_npi_is_nil_when_one_line_has_no_npi
+    enc = Factory.encounter
+    with_npi = visit_procedure(enc, id: "p1", code: "90837")
+    without_npi = visit_procedure(enc, id: "p2", code: "90846", npi: nil)
+    charge_set = build(encounter: enc, procedures: [ with_npi, without_npi ], conditions: [ f411 ])
+
+    assert_equal 2, charge_set.lines.length
+    assert_nil charge_set.rendering_provider_npi
+    assert_problems_exact(charge_set, [ [ :rendering_provider_missing, "Procedure/p2" ] ])
   end
 
   # -- ADR 0003 ---------------------------------------------------------------
