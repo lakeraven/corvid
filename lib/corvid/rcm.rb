@@ -6,6 +6,7 @@ require_relative "rcm/remittance"
 require_relative "rcm/edi_835_reader"
 require_relative "rcm/adjustment_reason_codes"
 require_relative "rcm/remittance_classifier"
+require_relative "rcm/eligibility"
 require_relative "rcm/clearinghouse_client"
 require_relative "rcm/fixture_clearinghouse_client"
 require_relative "rcm/scrub_ruleset"
@@ -25,6 +26,7 @@ module Corvid
   #   Claim / ClaimLine / Coverage / Diagnosis  — FHIR R4-shaped inputs
   #   Scrubber + ScrubRuleset                   — versioned scrub rules as data
   #   ClearinghouseClient                       — the EDI seam
+  #   EligibilityInquiry / EligibilityResponse  — 270/271 values, unknown is never no
   #   FixtureClearinghouseClient                — synthetic 835s, no payer needed
   #   Edi835Reader                              — X12 835 -> ClaimResponse shapes
   #   AdjustmentReasonCodes                     — CARC/RARC mapping as data

@@ -4,6 +4,7 @@ require "yaml"
 
 require_relative "clearinghouse_client"
 require_relative "edi_835_reader"
+require_relative "fixture_eligibility"
 
 module Corvid
   module Rcm
@@ -15,6 +16,8 @@ module Corvid
     # The 835 fixtures are parsed, not hand-built as hashes: if the reader
     # mis-parses a segment the tests fail, which is the point.
     class FixtureClearinghouseClient < ClearinghouseClient
+      include FixtureEligibility
+
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
 
