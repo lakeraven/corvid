@@ -11,10 +11,15 @@ module Corvid
   #
   # The allowance ceiling holds on every create path, not only through
   # Corvid::PrcBudgetLedger: a before_create (inside save's transaction, and
-  # under save(validate: false) too) locks the allowance row FOR UPDATE,
-  # requires READ COMMITTED, sums uncached and refuses an amount past the
+  # under save(validate: false) too) requires both models on one connection
+  # pool (else PrcBudgetLedgerEntry::SplitConnectionError), requires READ
+  # COMMITTED (else ActiveRecord::TransactionIsolationError), locks the
+  # allowance row FOR UPDATE, sums uncached and refuses an amount past the
   # remainder by raising ActiveRecord::RecordInvalid. The lock is what makes
   # the check safe; without it two creates could each see the same remainder.
+  # The allowance lookups and the sum are built on an unscoped relation with
+  # the tenant named explicitly (the current tenant, which this row's tenant
+  # must equal), so an ambient relation scope cannot change them.
   class PrcBudgetObligation < ::ActiveRecord::Base
     self.table_name = "corvid_prc_budget_obligations"
 
@@ -40,14 +45,18 @@ module Corvid
 
     private
 
-    # Read through the allowance's tenant default scope, never from an
-    # in-memory target, so another tenant's allowance id and an unknown id get
-    # the same error and neither reveals whether the other exists.
+    # Read from the database in the current tenant (TenantContext, named
+    # explicitly), never from an in-memory target or whatever default scope
+    # is in force, so another tenant's allowance id and an unknown id get the
+    # same error and neither reveals whether the other exists. A row whose
+    # own tenant differs is left to guard_tenant_on_create!, which raises
+    # CrossTenantAccessError.
     def allowance_resolves_in_tenant
       return if prc_budget_allowance_id.nil?
 
       allowance_currency = PrcBudgetLedgerEntry.uncached do
-        PrcBudgetAllowance.where(id: prc_budget_allowance_id).pick(:currency_iso)
+        PrcBudgetLedgerEntry.allowances_in(TenantContext.current_tenant_identifier)
+                            .where(id: prc_budget_allowance_id).pick(:currency_iso)
       end
       if allowance_currency.nil?
         errors.add(:prc_budget_allowance, "must be an allowance in the current tenant")
@@ -56,14 +65,22 @@ module Corvid
       end
     end
 
+    # tenant_identifier has already been checked against the current tenant
+    # by guard_tenant_on_create!.
     def guard_allowance_ceiling!
+      PrcBudgetLedgerEntry.require_shared_connection!
       PrcBudgetLedgerEntry.require_read_committed!("#{self.class.name} create")
-      allowance = PrcBudgetLedgerEntry.uncached { PrcBudgetAllowance.lock.find_by(id: prc_budget_allowance_id) }
+      allowance = PrcBudgetLedgerEntry.uncached do
+        PrcBudgetLedgerEntry.allowances_in(tenant_identifier).lock.find_by(id: prc_budget_allowance_id)
+      end
       refuse_create!(:prc_budget_allowance, "must be an allowance in the current tenant") if allowance.nil?
       refuse_create!(:currency_iso, "must match the allowance's currency") if allowance.currency_iso != currency_iso
 
       remaining = PrcBudgetLedgerEntry.remainder_of(allowance)
-      return if remaining >= 0 && amount_cents <= remaining
+      if remaining.negative?
+        refuse_create!(:amount_cents, "cannot be obligated: the remainder on the allowance could not be determined")
+      end
+      return if amount_cents <= remaining
 
       refuse_create!(:amount_cents, "exceeds the cents remaining on the allowance")
     end

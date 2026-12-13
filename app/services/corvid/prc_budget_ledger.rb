@@ -2,8 +2,10 @@
 
 module Corvid
   # corvid#609 (slice 1): obligates PRC money against a Corvid-owned
-  # allowance. `tenant:` is required and a blank value raises
-  # MissingTenantContextError; TenantContext is never read to fill one in.
+  # allowance. `tenant:` is required: a blank value raises
+  # MissingTenantContextError, and anything but a storable String (a Symbol,
+  # an Integer, a string with a NUL byte or invalid UTF-8) raises
+  # ArgumentError. TenantContext is never read to fill one in.
   # Each public method refuses a conflicting ambient tenant, then runs inside
   # TenantContext.with_tenant so model default scopes use this tenant.
   #
@@ -12,7 +14,17 @@ module Corvid
   # - :insufficient_allowance determined no: the remainder is too small
   # - :could_not_determine    no allowance in this tenant answers to the id
   # - :invalid_request        the request itself is malformed
-  # A missing allowance is never read as zero or as the full amount.
+  # A missing allowance is never read as zero or as the full amount. A
+  # string argument Postgres cannot store (a NUL byte, invalid UTF-8, a
+  # non-UTF-8 encoding with non-ASCII bytes) is :invalid_request, refused
+  # before any query.
+  #
+  # Raised, not returned: ActiveRecord::TransactionIsolationError (not READ
+  # COMMITTED), PrcBudgetLedgerEntry::SplitConnectionError (the two models
+  # on different connection pools), CrossTenantAccessError (a conflicting
+  # ambient tenant), and database lock errors such as
+  # ActiveRecord::LockWaitTimeout or ActiveRecord::Deadlocked. None of these
+  # is an answer about the allowance, so none is turned into a status.
   #
   # Concurrency: the allowance row is locked (SELECT ... FOR UPDATE) before
   # its obligations are summed, so two obligations against one allowance
@@ -24,10 +36,14 @@ module Corvid
   # Every read the decision depends on (the isolation level, the locked
   # allowance, the sum) runs with the query cache off, which Rails turns on
   # for every request and job; a cached sum would miss an obligation another
-  # connection committed. The transaction and those reads use the ledger
-  # models' own connection, so a host app that puts Corvid on another pool
-  # still locks where it writes. PrcBudgetObligation enforces the same
-  # ceiling on create, so a direct create cannot go around this service.
+  # connection committed. The allowance and obligation reads are built from
+  # an unscoped relation filtered on this service's tenant, so a caller's
+  # ambient relation scope (scoping, unscoped { }, none.scoping) changes
+  # nothing, and another tenant's allowance is "could not determine". The
+  # transaction and those reads use the ledger models' own connection, which
+  # must be one pool for both models (else SplitConnectionError).
+  # PrcBudgetObligation enforces the same ceiling on create, so a direct
+  # create cannot go around this service.
   class PrcBudgetLedger
     include ExplicitTenantScope
 
@@ -42,6 +58,13 @@ module Corvid
     attr_reader :tenant, :facility
 
     def initialize(tenant:)
+      unless tenant.nil? || tenant.is_a?(String)
+        raise ArgumentError, "tenant must be a String, got #{tenant.class}"
+      end
+      unless tenant.nil? || PrcBudgetLedgerEntry.storable_string?(tenant)
+        raise ArgumentError, "tenant must be valid UTF-8 text with no NUL byte"
+      end
+
       assign_explicit_scope!(tenant: tenant, facility: nil)
     end
 
@@ -51,10 +74,11 @@ module Corvid
     # anyone can act on, so it is nil too.
     def remaining_cents(allowance_id)
       guard_ambient_tenant!
+      PrcBudgetLedgerEntry.require_shared_connection!
       return nil unless allowance_id.instance_of?(Integer)
 
       with_service_tenant do
-        allowance = PrcBudgetLedgerEntry.uncached { PrcBudgetAllowance.find_by(id: allowance_id) }
+        allowance = PrcBudgetLedgerEntry.uncached { allowances.find_by(id: allowance_id) }
         remaining = allowance && PrcBudgetLedgerEntry.remainder_of(allowance)
         remaining if remaining&.>=(0)
       end
@@ -62,6 +86,7 @@ module Corvid
 
     def obligate(allowance_id:, amount_cents:, currency_iso:, referral_identifier:, recorded_by_identifier:)
       guard_ambient_tenant!
+      PrcBudgetLedgerEntry.require_shared_connection!
       problem = request_problem(allowance_id, amount_cents, currency_iso, referral_identifier, recorded_by_identifier)
       return invalid_request(problem) if problem
       return could_not_determine("no allowance was named") if allowance_id.nil?
@@ -94,8 +119,13 @@ module Corvid
       value.instance_of?(Integer) && value.between?(1, MAX_AMOUNT_CENTS)
     end
 
+    # Storable is checked first: strip raises on invalid UTF-8.
     def present_string?(value)
-      value.is_a?(String) && value.strip.present?
+      PrcBudgetLedgerEntry.storable_string?(value) && value.strip.present?
+    end
+
+    def allowances
+      PrcBudgetLedgerEntry.allowances_in(tenant)
     end
 
     def obligate_in_transaction(request)
@@ -110,7 +140,7 @@ module Corvid
     end
 
     def obligate_locked(request)
-      allowance = PrcBudgetAllowance.lock.find_by(id: request[:allowance_id])
+      allowance = allowances.lock.find_by(id: request[:allowance_id])
       return could_not_determine("no allowance in this tenant has that id") if allowance.nil?
       if allowance.currency_iso != request[:currency_iso]
         return invalid_request("currency_iso does not match the allowance's currency")
