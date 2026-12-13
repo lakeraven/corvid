@@ -16,8 +16,8 @@ module Corvid
 
     # A claim the plan refused to post. `difference` is the exact amount the
     # remittance fails to explain, or nil when no meaningful number exists
-    # (claim or amounts not determinable, reversal sign ambiguous, negative
-    # amount outside a reversal).
+    # (claim or amounts not determinable, claim not unique, status not
+    # postable, reversal sign ambiguous, negative amount outside a reversal).
     UnbalancedClaim = Data.define(:claim_identifier, :payer_control_number, :reason, :difference)
 
     # Turns a Remittance into posting entries. Every amount on a balanced claim
@@ -33,8 +33,14 @@ module Corvid
     # the plan cannot tell an original from a mislabelled correction.
     #
     # Refusal reasons, checked per claim in this order (the first wins):
-    #   :claim_not_determinable            - identifier, status code, or the
-    #     shape of services/adjustments/reason codes cannot be read (nil diff)
+    #   :claim_not_determinable            - identifier, payer control number,
+    #     status code, or the shape of services/adjustments/reason codes cannot
+    #     be read (nil diff)
+    #   :claim_not_unique                  - among determinable claims, the exact
+    #     (claim_identifier, payer_control_number) pair occurs more than once in
+    #     the remittance; every claim sharing it is refused (nil diff)
+    #   :claim_status_not_postable         - a well-formed CLP02 status that is
+    #     not in POSTABLE_STATUSES (nil diff)
     #   :amount_not_determinable           - an amount is not a finite BigDecimal (nil diff)
     #   :reversal_sign_ambiguous           - a "22" claim with an amount > 0 (nil diff)
     #   :negative_amount_not_reversal      - a claim whose status is not "22" with a
@@ -46,7 +52,12 @@ module Corvid
     #
     # A remittance that is nil, has no `claims` Array, or holds anything but
     # RemittanceClaim values raises ArgumentError rather than yielding an
-    # empty, clean-looking plan.
+    # empty, clean-looking plan. An empty `claims` Array is a readable
+    # remittance with nothing in it and yields an empty plan. A plan is only
+    # built through `from`; `new` is private.
+    #
+    # Checking BPR02 (the total payment) against the sum of CLP04 is the
+    # remittance reader's job, not this class's.
     class PostingPlan
       # Exact string match only. "co" or nil is not CO. OA maps to :other_payer
       # by owner decision; OI is not an X12 5010 CAS group code and, like any
@@ -57,6 +68,19 @@ module Corvid
         "OA" => :other_payer,
         "PI" => :payer_initiated_reduction
       }.freeze
+
+      # X12 005010X221A1 CLP02 claim statuses that carry money to post.
+      # Every other well-formed status is refused as :claim_status_not_postable.
+      POSTABLE_STATUSES = [
+        "1",  # Processed as Primary
+        "2",  # Processed as Secondary
+        "3",  # Processed as Tertiary
+        "4",  # Denied
+        "19", # Processed as Primary, Forwarded to Additional Payer(s)
+        "20", # Processed as Secondary, Forwarded to Additional Payer(s)
+        "21", # Processed as Tertiary, Forwarded to Additional Payer(s)
+        "22"  # Reversal of Previous Payment
+      ].freeze
 
       REVERSAL_STATUS = "22"
       STATUS_FORMAT = /\A[1-9][0-9]*\z/
@@ -76,12 +100,16 @@ module Corvid
 
         new(claims)
       end
+      private_class_method :new
 
       def initialize(claims)
+        # Counted once, over determinable claims only: an unreadable copy is
+        # refused for what is wrong with it and makes no key ambiguous.
+        key_counts = claims.select { |clm| claim_determinable?(clm) }.map { |clm| claim_key(clm) }.tally
         entries = []
         unbalanced = []
         claims.each do |clm|
-          refusal = refusal_for(clm)
+          refusal = refusal_for(clm, key_counts)
           if refusal
             unbalanced << refusal
           else
@@ -125,8 +153,13 @@ module Corvid
         array_of?(adjustments, Adjustment) && adjustments.all? { |adj| present_string?(adj.reason_code) }
       end
 
+      def claim_key(clm)
+        [ clm.claim_identifier, clm.payer_control_number ]
+      end
+
       def claim_determinable?(clm)
         present_string?(clm.claim_identifier) &&
+          present_string?(clm.payer_control_number) &&
           clm.status_code.instance_of?(String) && clm.status_code.match?(STATUS_FORMAT) &&
           array_of?(clm.services, RemittanceService) &&
           adjustments_readable?(clm.adjustments) &&
@@ -150,8 +183,10 @@ module Corvid
 
       # Checks run in a fixed order and the first failure wins, so a claim is
       # reported once, with the most fundamental reason.
-      def refusal_for(clm)
+      def refusal_for(clm, key_counts)
         return refuse(clm, :claim_not_determinable) unless claim_determinable?(clm)
+        return refuse(clm, :claim_not_unique) if key_counts.fetch(claim_key(clm)) > 1
+        return refuse(clm, :claim_status_not_postable) unless POSTABLE_STATUSES.include?(clm.status_code)
 
         amounts = all_amounts(clm)
         return refuse(clm, :amount_not_determinable) unless amounts.all? { |amt| determinable?(amt) }
