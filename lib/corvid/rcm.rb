@@ -39,7 +39,7 @@ module Corvid
   #   - work queues as durable objects rather than routing destinations
   #   - collections-fee accrual and invoicing
   #   - live clearinghouse transport
-  #   - eligibility 270/271 adapter and carve-out routing
+  #   - a live eligibility 270/271 adapter and carve-out routing
   #
   # Two distinctions the whole module is built around, kept in separate files
   # so they cannot blur:

@@ -18,9 +18,10 @@ module Corvid
     #   - no member identifier, or one not on file (exact match) → undetermined
     #   - any AAA error → undetermined, with the errors and no plans
     #   - any unreadable plan → undetermined, no plans. A plan is unreadable
-    #     when its payer_identifier is blank or not a String, or its
-    #     coverage_end is absent, nil or blank. Only a 9999-year end date means
-    #     open-ended.
+    #     when its payer_identifier is blank or not a String, its coverage_end
+    #     is absent, nil or blank, or its start and end are both dates with the
+    #     start after the end (a one-day window, start == end, is readable).
+    #     Only a 9999-year end date means open-ended.
     #
     # Otherwise every readable plan is returned, but only a plan whose
     # payer_identifier equals the inquiry's exactly COUNTS toward the answer,
@@ -29,10 +30,16 @@ module Corvid
     #   - coverage exactly "active", a service date, and a counting plan
     #     covers it → active
     #   - coverage exactly "inactive", a service date, at least one counting
-    #     plan, every counting plan has a coverage_start (an unknown start is
-    #     an unknown window, which cannot show the date is not covered), and
-    #     no counting plan covers it → inactive
+    #     plan, every counting plan has a known start and a known end (an
+    #     unknown start is an unknown window; an open-ended plan has not
+    #     ended), and the service date is strictly after the latest counting
+    #     plan's end → inactive. A date before a plan's start or between plans
+    #     is not a no.
     #   - anything else → undetermined
+    #
+    # Nothing in a response aliases the loaded table: the document is deep
+    # frozen on load, and every String is frozen again at the boundary so an
+    # injected, unfrozen table yields frozen strings too.
     #
     # The including class must provide `@clock`.
     module FixtureEligibility
@@ -66,8 +73,20 @@ module Corvid
 
       # The table file as loaded, before any shape is assumed.
       def eligibility_document
-        @eligibility_document = YAML.safe_load_file(ELIGIBILITY_TABLE).freeze unless defined?(@eligibility_document)
+        unless defined?(@eligibility_document)
+          @eligibility_document = fixture_deep_freeze(YAML.safe_load_file(ELIGIBILITY_TABLE))
+        end
         @eligibility_document
+      end
+
+      # A frozen copy of a loaded YAML value, all the way down.
+      def fixture_deep_freeze(value)
+        case value
+        when Hash then value.to_h { |key, item| [ fixture_deep_freeze(key), fixture_deep_freeze(item) ] }.freeze
+        when Array then value.map { |item| fixture_deep_freeze(item) }.freeze
+        when String then value.dup.freeze
+        else value.freeze
+        end
       end
 
       # The `members` mapping, or {} when the document has no such mapping, so
@@ -98,9 +117,18 @@ module Corvid
       def eligibility_outcome(coverage, plans, service_date)
         return :undetermined unless service_date.instance_of?(Date) && plans.any?
         return :active if coverage == "active" && covers?(plans, service_date)
-        return :inactive if coverage == "inactive" && plans.all?(&:coverage_start) && !covers?(plans, service_date)
+        return :inactive if coverage == "inactive" && ended_before?(plans, service_date)
 
         :undetermined
+      end
+
+      # Every plan has a known window, and the date is after the last one
+      # ends. Windows are never inverted (that plan is unreadable), so such a
+      # date is covered by none of them.
+      def ended_before?(plans, service_date)
+        return false unless plans.all? { |plan| plan.coverage_start && plan.coverage_end }
+
+        service_date > plans.map(&:coverage_end).max
       end
 
       def covers?(plans, service_date)
@@ -120,7 +148,8 @@ module Corvid
           raise TypeError, "aaa error must be a mapping" unless error.is_a?(Hash)
 
           EligibilityError.new(code: fixture_string(error.fetch("code"), "aaa code"),
-                               description: error["description"], followup_action: error["followup_action"])
+                               description: fixture_text(error["description"]),
+                               followup_action: fixture_text(error["followup_action"]))
         end
       rescue *UNREADABLE
         nil
@@ -142,12 +171,16 @@ module Corvid
         benefits = plan.fetch("benefits", [])
         raise TypeError, "benefits must be a list" unless benefits.is_a?(Array)
 
+        start = EligibilityDates.parse(plan["coverage_start"])
+        finish = fixture_coverage_end(plan.fetch("coverage_end"))
+        raise ArgumentError, "coverage_start is after coverage_end" if start && finish && start > finish
+
         EligibilityPlan.new(
           payer_identifier: fixture_payer(plan.fetch("payer_identifier")),
-          plan_name: plan["plan_name"],
-          group_number: plan["group_number"],
-          coverage_start: EligibilityDates.parse(plan["coverage_start"]),
-          coverage_end: fixture_coverage_end(plan.fetch("coverage_end")),
+          plan_name: fixture_text(plan["plan_name"]),
+          group_number: fixture_text(plan["group_number"]),
+          coverage_start: start,
+          coverage_end: finish,
           benefits: benefits.map { |benefit| eligibility_benefit(benefit) }
         )
       end
@@ -156,9 +189,9 @@ module Corvid
         raise TypeError, "benefit must be a mapping" unless benefit.is_a?(Hash)
 
         EligibilityBenefit.new(
-          service_type_code: benefit["service_type_code"],
-          code: benefit["code"],
-          coverage_level: benefit["coverage_level"],
+          service_type_code: fixture_text(benefit["service_type_code"]),
+          code: fixture_text(benefit["code"]),
+          coverage_level: fixture_text(benefit["coverage_level"]),
           amount: fixture_decimal(benefit["amount"], "amount"),
           percent: fixture_decimal(benefit["percent"], "percent"),
           in_network: fixture_flag(benefit["in_network"])
@@ -180,10 +213,16 @@ module Corvid
         EligibilityDates.parse(value)
       end
 
+      # A frozen copy, never the table's own String.
       def fixture_string(value, field)
-        return value if value.is_a?(String)
+        return value.dup.freeze if value.is_a?(String)
 
         raise TypeError, "#{field} must be a String"
+      end
+
+      # Pass-through fields: Strings frozen, anything else as given.
+      def fixture_text(value)
+        value.is_a?(String) ? value.dup.freeze : value
       end
 
       # Amounts are quoted strings in the table so they never pass through a
@@ -206,7 +245,7 @@ module Corvid
           plans: plans,
           errors: errors,
           as_of: @clock.call,
-          raw_reference: entry.is_a?(Hash) ? entry["raw_reference"] : nil
+          raw_reference: entry.is_a?(Hash) ? fixture_text(entry["raw_reference"]) : nil
         )
       end
     end
