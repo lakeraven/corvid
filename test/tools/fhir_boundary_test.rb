@@ -818,6 +818,7 @@ class FhirBoundaryTest < Minitest::Test
     resolve_search_url same_origin_url? path_under_base? dot_segment_path? forbidden_next_path?
     fhir_create fhir_update http_get http_post http_put execute_http build_http
     require_credential_scope! require_secure_transport! resolve_bearer_token initialize
+    read_medication medication_id_from_reference medication_reference_prefix medication_id_token?
   ].freeze
   LISTED_IVARS = %w[
     @allow_insecure_http @base_url @bearer_token @ca_file @ca_path @default_headers @open_timeout
@@ -957,6 +958,14 @@ class FhirBoundaryTest < Minitest::Test
     anchor = "def next_search_url(page, current_url)\n"
     substitute(ADAPTER, anchor, "#{anchor}        return \"\#{@base_url}/api/vendor/page\" if page[\"vendorCursor\"]\n")
     assert_plumbing_at check, "next_search_url"
+  end
+
+  # The recorded ID_LOCALS allowance trusts medication_id_from_reference in bundled_medication, so
+  # that callee and what it relies on are pinned: loosening the id token check is a finding.
+  def test_edit_inside_medication_id_token_is_only_plumbing
+    substitute(ADAPTER, '!id.include?("/") && !id.include?("?") && !id.include?("#")',
+               '!id.include?("?") && !id.include?("#")')
+    assert_findings check, { "medication_id_token?" => %i[plumbing] }
   end
 
   def test_comment_only_edit_inside_plumbing_is_not_a_finding
