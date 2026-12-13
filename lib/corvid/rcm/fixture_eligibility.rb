@@ -13,12 +13,23 @@ module Corvid
     # `data/eligibility_responses.yml`.
     #
     # Fails closed. In order:
+    #   - a table document that is not a mapping, or whose `members` is not a
+    #     mapping → undetermined (no member is on file)
     #   - no member identifier, or one not on file (exact match) → undetermined
     #   - any AAA error → undetermined, with the errors and no plans
-    #   - any unreadable plan → undetermined, no plans
-    #   - coverage exactly "inactive" → inactive
-    #   - coverage exactly "active" and some plan's window covers the
-    #     service date → active
+    #   - any unreadable plan → undetermined, no plans. A plan is unreadable
+    #     when its payer_identifier is blank or not a String, or its
+    #     coverage_end is absent, nil or blank. Only a 9999-year end date means
+    #     open-ended.
+    #
+    # Otherwise every readable plan is returned, but only a plan whose
+    # payer_identifier equals the inquiry's exactly COUNTS toward the answer,
+    # and only a service date that is a plain `Date` (not a DateTime or Time)
+    # is a date at all:
+    #   - coverage exactly "active", a service date, and a counting plan
+    #     covers it → active
+    #   - coverage exactly "inactive", a service date, at least one counting
+    #     plan, and no counting plan covers it → inactive
     #   - anything else → undetermined
     #
     # The including class must provide `@clock`.
@@ -44,13 +55,27 @@ module Corvid
         plans = eligibility_plans(entry)
         return eligibility_response(:undetermined, entry) if plans.nil?
 
-        eligibility_response(eligibility_outcome(entry["coverage"], plans, inquiry.service_date), entry, plans: plans)
+        outcome = eligibility_outcome(entry["coverage"], counting_plans(plans, inquiry.payer_identifier),
+                                      inquiry.service_date)
+        eligibility_response(outcome, entry, plans: plans)
       end
 
       private
 
+      # The table file as loaded, before any shape is assumed.
+      def eligibility_document
+        @eligibility_document = YAML.safe_load_file(ELIGIBILITY_TABLE).freeze unless defined?(@eligibility_document)
+        @eligibility_document
+      end
+
+      # The `members` mapping, or {} when the document has no such mapping, so
+      # a malformed table answers undetermined for every member.
       def eligibility_table
-        @eligibility_table ||= YAML.safe_load_file(ELIGIBILITY_TABLE).fetch("members").freeze
+        @eligibility_table ||= begin
+          document = eligibility_document
+          members = document.is_a?(Hash) ? document["members"] : nil
+          members.is_a?(Hash) ? members : {}
+        end
       end
 
       # Exact String match only: no strip, no case fold, no prefix.
@@ -60,16 +85,23 @@ module Corvid
         eligibility_table.fetch(member_identifier, nil)
       end
 
+      # Only the payer asked about decides. Exact String match.
+      def counting_plans(plans, payer_identifier)
+        return [] unless payer_identifier.is_a?(String)
+
+        plans.select { |plan| plan.payer_identifier == payer_identifier }
+      end
+
+      # `plans` are the counting plans only.
       def eligibility_outcome(coverage, plans, service_date)
-        return :inactive if coverage == "inactive"
-        return :active if coverage == "active" && plans.any? && covers?(plans, service_date)
+        return :undetermined unless service_date.instance_of?(Date) && plans.any?
+        return :active if coverage == "active" && covers?(plans, service_date)
+        return :inactive if coverage == "inactive" && !covers?(plans, service_date)
 
         :undetermined
       end
 
       def covers?(plans, service_date)
-        return false unless service_date.is_a?(Date)
-
         plans.any? do |plan|
           start = plan.coverage_start
           finish = plan.coverage_end
@@ -109,11 +141,11 @@ module Corvid
         raise TypeError, "benefits must be a list" unless benefits.is_a?(Array)
 
         EligibilityPlan.new(
-          payer_identifier: fixture_string(plan.fetch("payer_identifier"), "payer_identifier"),
+          payer_identifier: fixture_payer(plan.fetch("payer_identifier")),
           plan_name: plan["plan_name"],
           group_number: plan["group_number"],
           coverage_start: EligibilityDates.parse(plan["coverage_start"]),
-          coverage_end: EligibilityDates.parse(plan["coverage_end"]),
+          coverage_end: fixture_coverage_end(plan.fetch("coverage_end")),
           benefits: benefits.map { |benefit| eligibility_benefit(benefit) }
         )
       end
@@ -129,6 +161,21 @@ module Corvid
           percent: fixture_decimal(benefit["percent"], "percent"),
           in_network: fixture_flag(benefit["in_network"])
         )
+      end
+
+      def fixture_payer(value)
+        payer = fixture_string(value, "payer_identifier")
+        raise ArgumentError, "payer_identifier must not be blank" if payer.strip.empty?
+
+        payer
+      end
+
+      # A missing or blank end date is unreadable, never open-ended: only a
+      # present 9999-year date parses to nil.
+      def fixture_coverage_end(value)
+        raise ArgumentError, "coverage_end must be present" if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+        EligibilityDates.parse(value)
       end
 
       def fixture_string(value, field)
