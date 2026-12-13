@@ -62,10 +62,25 @@ module Corvid
       # Front-end edits for this claim, from the same list `submit_claim`
       # will apply. Does not append to `submitted`. `raw_reference` stays
       # nil: this client has no transport handle to return.
+      #
+      # If the edits cannot be computed (a broken canned table), the answer is
+      # not valid with `ClaimValidation::INCOMPLETE_EDIT`, never valid; the
+      # exception message and claim identifier are not repeated. `incomplete?`
+      # separates "could not determine" from "determined no". `submit_claim`
+      # still raises in that case.
       def validate_claim(claim)
         raise ArgumentError, "validate_claim expects a Claim" unless claim.is_a?(Claim)
 
-        edits = rejection_edits(claim)
+        edits = begin
+          rejection_edits(claim)
+        rescue StandardError
+          return ClaimValidation.new(
+            claim_identifier: claim.identifier,
+            valid: false,
+            edits: [ ClaimValidation::INCOMPLETE_EDIT ],
+            raw_reference: nil
+          )
+        end
         ClaimValidation.new(
           claim_identifier: claim.identifier,
           valid: edits.empty?,

@@ -33,6 +33,10 @@ module Corvid
       # `ClaimValidation` it returns becomes a rejected `Acknowledgment`
       # with transaction_set "validation", which routes like a rejected 277CA.
       #
+      # A validation that cannot be completed answers not valid with
+      # `ClaimValidation::INCOMPLETE_EDIT`, never valid. `incomplete?` on the
+      # result distinguishes "could not determine" from "determined no".
+      #
       # @param claim [Corvid::Rcm::Claim]
       # @return [Corvid::Rcm::ClaimValidation]
       def validate_claim(claim)

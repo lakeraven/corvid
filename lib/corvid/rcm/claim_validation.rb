@@ -25,6 +25,11 @@ module Corvid
     # A failure answers as a rejected `Acknowledgment` with transaction_set
     # "validation", so disposition and work queue follow a rejected 277CA.
     # A passing validation is not an acknowledgment: there is nothing to route.
+    #
+    # A validation that cannot be completed answers not valid, with
+    # `INCOMPLETE_EDIT` as its edit, and never valid: absence of a result is
+    # not a pass. `incomplete?` tells "could not determine" apart from
+    # "determined no" (a real rejection from the front-end edits).
     ClaimValidation = Data.define(
       :claim_identifier,
       :valid,
@@ -47,6 +52,12 @@ module Corvid
 
       def valid?
         valid
+      end
+
+      # True when the validation could not be completed, so the claim was
+      # not checked. This is "could not determine", not "determined no".
+      def incomplete?
+        edits.any? { |edit| edit.code == ClaimValidation::INCOMPLETE_CODE }
       end
 
       # Rejected acknowledgment for a failed validation. The trace number is
@@ -105,5 +116,18 @@ module Corvid
         end
       end
     end
+
+    # Corvid-internal code, not an X12 code: it marks a validation that could
+    # not be completed. It never comes from a clearinghouse.
+    ClaimValidation::INCOMPLETE_CODE = "corvid:validation_incomplete"
+
+    # The one edit a not-completed validation carries. Fixed text: it holds
+    # no exception message and no claim identifier.
+    ClaimValidation::INCOMPLETE_EDIT = AcknowledgmentEdit.new(
+      code: ClaimValidation::INCOMPLETE_CODE,
+      description: "Validation could not be completed; the claim was not checked.",
+      element: nil,
+      level: "claim"
+    )
   end
 end
