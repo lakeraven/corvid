@@ -4,6 +4,9 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "date"
+require "yaml"
+require "open3"
+require "rbconfig"
 require_relative "../../tools/fhir_boundary"
 
 # The stock-FHIR boundary: the generic adapter path may reach only the certified-API surface
@@ -14,6 +17,7 @@ class FhirBoundaryTest < Minitest::Test
   REPO_ROOT = File.expand_path("../..", __dir__)
   ADAPTER = "lib/corvid/adapters/fhir_adapter.rb"
   REGISTRY = "config/fhir_boundary_exceptions.yml"
+  PLUMBING_FILE = "config/fhir_boundary_plumbing.yml"
   TODAY = Date.new(2026, 12, 12)
   EMPTY_REGISTRY = "exceptions: []\n"
   VENDOR_FLOWSHEET = <<~'BODY'
@@ -30,6 +34,7 @@ class FhirBoundaryTest < Minitest::Test
       FileUtils.cp(File.join(REPO_ROOT, rel), target)
     end
     write_registry(EMPTY_REGISTRY)
+    copy_plumbing_file
   end
 
   def teardown
@@ -42,6 +47,14 @@ class FhirBoundaryTest < Minitest::Test
     path = File.join(@root, REGISTRY)
     FileUtils.mkdir_p(File.dirname(path))
     File.write(path, text)
+  end
+
+  # The recorded plumbing fingerprints travel with the copied tree, so an edit to pinned plumbing
+  # in a test is measured against what is checked in. Until the file is checked in nothing is
+  # copied and the round-3 tests fail.
+  def copy_plumbing_file
+    source = File.join(REPO_ROOT, PLUMBING_FILE)
+    FileUtils.cp(source, File.join(@root, PLUMBING_FILE)) if File.file?(source)
   end
 
   def append(rel, text)
@@ -61,8 +74,15 @@ class FhirBoundaryTest < Minitest::Test
     index + 1
   end
 
-  def check(files: FhirBoundary::GENERIC_PATH, registry: REGISTRY)
-    FhirBoundary.check(root: @root, files: files, registry: registry, today: TODAY)
+  def check(files: FhirBoundary::GENERIC_PATH, registry: REGISTRY, today: TODAY)
+    FhirBoundary.check(root: @root, files: files, registry: registry, today: today, **plumbing_keyword)
+  end
+
+  # `plumbing:` is new in round 3. test_check_accepts_a_plumbing_keyword pins it; until the check
+  # accepts it the earlier rounds' tests keep running without it instead of all raising.
+  def plumbing_keyword
+    accepted = FhirBoundary.method(:check).parameters.any? { |_, name| name == :plumbing }
+    accepted ? { plumbing: PLUMBING_FILE } : {}
   end
 
   def kinds_at(result, method)
@@ -81,6 +101,15 @@ class FhirBoundaryTest < Minitest::Test
     assert_empty result.errors
     assert_equal [ kind ], kinds_at(result, method).uniq
     assert_equal [ "#{ADAPTER}##{method}" ], result.findings.map(&:location).uniq
+    assert_includes result.message, REGISTRY
+  end
+
+  # The exact kinds at each location, and nothing else anywhere: { "method" => kinds }.
+  def assert_findings(result, expected, file: ADAPTER)
+    refute result.ok?, "expected findings #{expected.inspect}"
+    assert_empty result.errors
+    actual = result.findings.group_by(&:location).transform_values { |found| found.map(&:kind).uniq.sort }
+    assert_equal expected.to_h { |method, kinds| [ "#{file}##{method}", Array(kinds).sort ] }, actual
     assert_includes result.message, REGISTRY
   end
 
@@ -155,9 +184,7 @@ class FhirBoundaryTest < Minitest::Test
     result = check
     refute result.ok?, "a vendor-proprietary call in the generic path must fail"
     assert_empty result.errors
-    kinds = kinds_at(result, "vendor_flowsheet")
-    assert_includes kinds, :request_sink
-    assert_includes kinds, :endpoint
+    assert_findings result, { "vendor_flowsheet" => %i[endpoint request_sink] }
     assert_includes result.message, "config/fhir_boundary_exceptions.yml"
     assert_includes result.message, "#{ADAPTER}:#{line_of(ADAPTER, 'api/vendor/flowsheets')}"
     assert_includes result.message, "request_sink"
@@ -273,10 +300,7 @@ class FhirBoundaryTest < Minitest::Test
         send(:http_get, "x")
       end
     BODY
-    result = check
-    refute result.ok?, "dynamic dispatch must fail"
-    assert_includes kinds_at(result, "vendor_dispatch"), :dynamic_dispatch
-    assert_equal [ "#{ADAPTER}#vendor_dispatch" ], result.findings.map(&:location).uniq
+    assert_only_finding check, "vendor_dispatch", :dynamic_dispatch
   end
 
   def test_violation_in_another_generic_file_is_reported_under_that_file
@@ -454,7 +478,9 @@ class FhirBoundaryTest < Minitest::Test
 
   # --- round 2: allowlists -------------------------------------------------------------------
   # Each bypass below slipped past the round-1 denylist. Several kinds may fire for one
-  # snippet; the test pins the kind the amended contract requires.
+  # snippet; the test name carries the kind round 2 required, and ROUND_TWO_EXACT pins the
+  # exact kinds at each location under the round-3 contract, so no scenario passes because an
+  # unrelated rule happened to fire.
 
   FHIR_READ_CALL = 'http_get("#{@base_url}/#{resource_type}/#{id}")'
   BUILD_HTTP_DEF = "def build_http(uri)\n"
@@ -630,6 +656,45 @@ class FhirBoundaryTest < Minitest::Test
       "resource_type = \"api/vendor\"\n        response = #{FHIR_READ_CALL}" ]
   }.freeze
 
+  # scenario => { "method" => every kind the round-3 contract requires there }.
+  ROUND_TWO_EXACT = {
+    "alias_keyword_to_sink" => { "(top)" => %i[dynamic_dispatch] },
+    "alias_method_to_sink" => { "(top)" => %i[dynamic_dispatch] },
+    "public_method_call" => { "vendor_dispatch" => %i[dynamic_dispatch] },
+    "instance_method_bind_call" => { "vendor_dispatch" => %i[dynamic_dispatch] },
+    "symbol_to_proc_call" => { "vendor_dispatch" => %i[dynamic_dispatch] },
+    "sink_called_on_a_receiver" => { "vendor_flowsheet" => %i[endpoint request_sink] },
+    "build_http_is_a_sink" => { "vendor_fetch" => %i[endpoint request_sink transport] },
+    "singleton_def_named_like_plumbing" => { "build_http" => %i[plumbing transport] },
+    "unlisted_constant_vendor_sdk" => { "vendor_const" => %i[constant transport] },
+    "unlisted_constant_undefined_corvid_class" => { "vendor_const" => %i[constant] },
+    "unlisted_constant_net_http_session" => { "vendor_const" => %i[constant transport] },
+    "unlisted_constant_object_prefixed_net_http" => { "vendor_const" => %i[constant transport] },
+    "unlisted_constant_process" => { "vendor_const" => %i[constant] },
+    "unlisted_constant_addrinfo" => { "vendor_const" => %i[constant] },
+    "dynamic_constant_path" => { "vendor_const" => %i[constant transport] },
+    "receiverless_fork" => { "vendor_fork" => %i[transport] },
+    "open_on_uri_result" => { "vendor_open" => %i[transport] },
+    "wrapper_id_argument_with_dot_segment" => { "vendor_read" => %i[endpoint] },
+    "wrapper_id_argument_with_vendor_suffix" => { "vendor_read" => %i[endpoint] },
+    "operation_percent_encoded_dollar" => { "vendor_op" => %i[operation] },
+    "operation_dollar_alone" => { "vendor_op" => %i[operation] },
+    "operation_dollar_underscore" => { "vendor_op" => %i[operation] },
+    "operation_dollar_in_query_string" => { "vendor_op" => %i[operation] },
+    "operation_in_symbol_literal" => { "vendor_op" => %i[operation] },
+    "plumbing_named_def_in_another_class" => { "(top)" => %i[constant], "execute_http" => %i[plumbing transport] },
+    "kernel_require_with_receiver" => { "(top)" => %i[constant require] },
+    "load_at_top_level" => { "(top)" => %i[require] },
+    "autoload_at_top_level" => { "(top)" => %i[require] },
+    "wrapper_named_def_outside_fhir_adapter" => { "(top)" => %i[constant],
+                                                  "clinical_search" => %i[plumbing resource_type] },
+    "net_http_get_inside_real_build_http" => { "build_http" => %i[plumbing transport] },
+    "fhir_read_url_with_dot_segment_after_resource_type" => { "fhir_read" => %i[endpoint plumbing] },
+    "fhir_read_url_with_dot_segments_after_literal_type" => { "fhir_read" => %i[endpoint plumbing] },
+    "fhir_read_url_from_local_that_is_not_a_parameter" => { "fhir_read" => %i[endpoint plumbing] },
+    "fhir_read_reassigns_resource_type_parameter" => { "fhir_read" => %i[endpoint plumbing] }
+  }.freeze
+
   def substitute(rel, from, to)
     path = File.join(@root, rel)
     source = File.read(path)
@@ -654,24 +719,42 @@ class FhirBoundaryTest < Minitest::Test
     refute_includes FhirBoundary::EXTERNAL_CONSTANTS, "Kernel"
   end
 
+  # A write to @base_url is :state under round 3 and may report :endpoint as well, so this one
+  # scenario has two acceptable exact sets (see test_base_url_written_outside_initialize_is_endpoint).
+  def assert_round_two(name, kind, result)
+    assert_finding_kind result, kind unless name == "base_url_written_outside_initialize"
+    return assert_base_url_write(result, "repoint") if name == "base_url_written_outside_initialize"
+
+    assert_findings result, ROUND_TWO_EXACT.fetch(name)
+  end
+
+  def assert_base_url_write(result, method)
+    refute result.ok?, "a write to @base_url outside initialize must fail"
+    assert_empty result.errors
+    assert_equal [ "#{ADAPTER}##{method}" ], result.findings.map(&:location).uniq
+    kinds = result.findings.map(&:kind).uniq
+    assert_includes kinds, :state
+    assert_empty kinds - %i[state endpoint]
+  end
+
   INJECTED_BYPASSES.each do |name, (kind, body)|
     define_method("test_#{name}_is_#{kind}") do
       inject(body)
-      assert_finding_kind check, kind
+      assert_round_two name, kind, check
     end
   end
 
   APPENDED_BYPASSES.each do |name, (kind, code)|
     define_method("test_#{name}_is_#{kind}") do
       append(ADAPTER, "\n#{code}")
-      assert_finding_kind check, kind
+      assert_round_two name, kind, check
     end
   end
 
   PLUMBING_EDITS.each do |name, (kind, from, to)|
     define_method("test_#{name}_is_#{kind}") do
       substitute(ADAPTER, from, to)
-      assert_finding_kind check, kind
+      assert_round_two name, kind, check
     end
   end
 
@@ -681,7 +764,7 @@ class FhirBoundaryTest < Minitest::Test
         ::Kernel.system("vendor-cli")
       end
     BODY
-    assert_finding_kind check, :transport, :constant
+    assert_findings check, { "vendor_shell" => %i[constant transport] }
   end
 
   # --- round 2: robustness -------------------------------------------------------------------
@@ -706,7 +789,7 @@ class FhirBoundaryTest < Minitest::Test
                         method + "    end\n  end\nend\n".b)
     result = check
     refute result.ok?, "a source with an invalid byte sequence must not pass"
-    refute_empty result.errors + result.findings
+    assert(result.errors.any? { |error| error.include?(ADAPTER) }, result.message)
   end
 
   # --- round 2: registry ---------------------------------------------------------------------
@@ -726,5 +809,726 @@ class FhirBoundaryTest < Minitest::Test
     inject(VENDOR_FLOWSHEET)
     write_registry("#{flowsheet_registry}#{entry('endpoint')}")
     assert_registry_error check
+  end
+
+  # --- round 3: contract constants -----------------------------------------------------------
+
+  PINNED_PLUMBING = %w[
+    fhir_read fhir_search collect_search_pages fetch_bundle_page next_search_url next_link_href
+    resolve_search_url same_origin_url? path_under_base? dot_segment_path? forbidden_next_path?
+    fhir_create fhir_update http_get http_post http_put execute_http build_http
+    require_credential_scope! require_secure_transport! resolve_bearer_token initialize
+  ].freeze
+  LISTED_IVARS = %w[
+    @allow_insecure_http @base_url @bearer_token @ca_file @ca_path @default_headers @open_timeout
+    @proxy_uri @read_timeout @token_source
+  ].freeze
+  ALLOWED_NAMESPACES = %w[
+    Corvid Corvid::Adapters Corvid::Adapters::Base Corvid::Adapters::FhirAdapter
+    Corvid::Adapters::FhirAdapter::TokenSourceError Corvid::Adapters::FhirAdapter::InsecureTransportError
+    Corvid::Adapters::FhirAdapter::CredentialScopeError Corvid::FhirReference Corvid::AdapterError
+    Corvid::AdapterError::Transient Corvid::AdapterError::Permanent
+  ].freeze
+
+  def test_plumbing_constant_lists_the_pinned_defs
+    assert_predicate FhirBoundary::PLUMBING, :frozen?
+    %w[execute_http next_search_url initialize].each { |name| assert_includes FhirBoundary::PLUMBING, name }
+    assert_equal PINNED_PLUMBING.sort, FhirBoundary::PLUMBING.sort
+  end
+
+  def test_plumbing_path_constant
+    assert_equal "config/fhir_boundary_plumbing.yml", FhirBoundary::PLUMBING_PATH
+  end
+
+  def test_instance_variables_constant
+    assert_predicate FhirBoundary::INSTANCE_VARIABLES, :frozen?
+    assert_equal LISTED_IVARS, FhirBoundary::INSTANCE_VARIABLES.map(&:to_s).sort
+  end
+
+  def test_namespaces_constant
+    assert_predicate FhirBoundary::NAMESPACES, :frozen?
+    assert_equal ALLOWED_NAMESPACES.sort, FhirBoundary::NAMESPACES.map(&:to_s).sort
+  end
+
+  def test_ivar_calls_constant_is_recorded_and_frozen
+    assert_predicate FhirBoundary::IVAR_CALLS, :frozen?
+    refute_empty FhirBoundary::IVAR_CALLS
+  end
+
+  def test_reflection_roots_stay_off_external_constants
+    %w[Class Module Struct Object Kernel BasicObject ObjectSpace Binding].each do |name|
+      refute_includes FhirBoundary::EXTERNAL_CONSTANTS, name
+    end
+  end
+
+  def test_check_accepts_a_plumbing_keyword
+    assert_includes FhirBoundary.method(:check).parameters.map(&:last), :plumbing
+    assert_equal({ plumbing: PLUMBING_FILE }, plumbing_keyword)
+  end
+
+  # --- round 3: the recorded plumbing file ---------------------------------------------------
+
+  def recorded_plumbing(root = @root)
+    path = File.join(root, PLUMBING_FILE)
+    assert File.file?(path), "#{PLUMBING_FILE} must be checked in (and is copied into the temp root)"
+    YAML.safe_load_file(path).fetch("plumbing")
+  end
+
+  def write_plumbing(recorded)
+    File.write(File.join(@root, PLUMBING_FILE), { "plumbing" => recorded }.to_yaml)
+  end
+
+  def assert_plumbing_error(result)
+    refute result.ok?, "expected the plumbing file problem to fail the check"
+    assert(result.errors.any? { |error| error.include?(PLUMBING_FILE) }, result.message)
+    assert_includes result.message, PLUMBING_FILE
+  end
+
+  def test_checked_in_plumbing_file_exists
+    assert File.file?(File.join(REPO_ROOT, PLUMBING_FILE)), "#{PLUMBING_FILE} must be checked in"
+  end
+
+  def test_checked_in_plumbing_file_records_the_current_fingerprints
+    recorded = recorded_plumbing(REPO_ROOT)
+    assert_equal PINNED_PLUMBING.sort, recorded.keys.sort
+    recorded.each_value { |sha| assert_match(/\A\h{64}\z/, sha) }
+    assert_equal recorded, FhirBoundary.fingerprints(root: REPO_ROOT)
+  end
+
+  def test_checked_in_plumbing_file_header_says_how_to_regenerate
+    path = File.join(REPO_ROOT, PLUMBING_FILE)
+    assert File.file?(path), "#{PLUMBING_FILE} must be checked in"
+    header = File.readlines(path).take_while { |line| line.start_with?("#") }.join
+    assert_includes header, "ruby tools/fhir_boundary.rb --fingerprints"
+    assert_match(/review/i, header)
+  end
+
+  def test_fingerprints_cli_prints_the_recorded_yaml
+    recorded = recorded_plumbing(REPO_ROOT)
+    output, status = Open3.capture2(RbConfig.ruby, "tools/fhir_boundary.rb", "--fingerprints", chdir: REPO_ROOT)
+    assert_predicate status, :success?
+    assert_equal({ "plumbing" => recorded }, YAML.safe_load(output))
+    assert_equal recorded, recorded_plumbing(REPO_ROOT), "--fingerprints must not write the file"
+  end
+
+  def test_fingerprints_ignore_comments_and_whitespace
+    before = FhirBoundary.fingerprints(root: @root)
+    substitute(ADAPTER, BUILD_HTTP_DEF, "#{BUILD_HTTP_DEF}        # synthetic note\n\n")
+    substitute(ADAPTER, "http = klass.new(uri.host, uri.port)", "http   =   klass.new(uri.host,   uri.port)")
+    assert_equal before, FhirBoundary.fingerprints(root: @root)
+  end
+
+  def test_fingerprints_change_only_for_the_edited_def
+    before = FhirBoundary.fingerprints(root: @root)
+    substitute(ADAPTER, "klass.new(uri.host, uri.port)", 'klass.new("vendor.example.test", 443)')
+    after = FhirBoundary.fingerprints(root: @root)
+    assert_equal [ "build_http" ], (before.keys | after.keys).reject { |name| before[name] == after[name] }
+  end
+
+  # --- round 3: pinned plumbing (:plumbing) --------------------------------------------------
+
+  # Edits no other rule can see: only the fingerprint catches them.
+  def test_edit_inside_execute_http_is_only_plumbing
+    substitute(ADAPTER, "uri = URI.parse(url)", 'uri = URI.parse(url.sub("/fhir", "/api/vendor"))')
+    result = check
+    assert_only_finding result, "execute_http", :plumbing
+    assert_includes result.message, "#{ADAPTER}:#{line_of(ADAPTER, 'def execute_http(method, url, body = nil)')}"
+  end
+
+  def test_edit_inside_build_http_is_only_plumbing
+    substitute(ADAPTER, "klass.new(uri.host, uri.port)", 'klass.new("vendor.example.test", 443)')
+    assert_only_finding check, "build_http", :plumbing
+  end
+
+  # Other rules may also see these two edits; the fingerprint must report them regardless.
+  def assert_plumbing_at(result, method)
+    refute result.ok?, "an edit inside pinned plumbing must fail"
+    assert_empty result.errors
+    assert_includes kinds_at(result, method), :plumbing
+    assert_equal [ "#{ADAPTER}##{method}" ], result.findings.map(&:location).uniq
+  end
+
+  def test_edit_inside_fhir_read_is_plumbing
+    substitute(ADAPTER, FHIR_READ_CALL, 'http_get("#{@base_url}/#{resource_type}/#{id}/_vendor/details")')
+    assert_plumbing_at check, "fhir_read"
+  end
+
+  def test_edit_inside_next_search_url_is_plumbing
+    anchor = "def next_search_url(page, current_url)\n"
+    substitute(ADAPTER, anchor, "#{anchor}        return \"\#{@base_url}/api/vendor/page\" if page[\"vendorCursor\"]\n")
+    assert_plumbing_at check, "next_search_url"
+  end
+
+  def test_comment_only_edit_inside_plumbing_is_not_a_finding
+    substitute(ADAPTER, BUILD_HTTP_DEF, "#{BUILD_HTTP_DEF}        # synthetic note\n")
+    assert_clean check
+  end
+
+  def test_whitespace_only_edit_inside_plumbing_is_not_a_finding
+    substitute(ADAPTER, "http = klass.new(uri.host, uri.port)", "http   =   klass.new(uri.host,   uri.port)\n")
+    assert_clean check
+  end
+
+  def test_tampered_recorded_fingerprint_is_only_plumbing_at_that_def
+    write_plumbing(recorded_plumbing.merge("build_http" => "0" * 64))
+    assert_only_finding check, "build_http", :plumbing
+  end
+
+  def test_missing_plumbing_file_is_an_error
+    FileUtils.rm_f(File.join(@root, PLUMBING_FILE))
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_with_an_extra_name_is_an_error
+    write_plumbing(recorded_plumbing.merge("vendor_flowsheet" => "0" * 64))
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_missing_a_pinned_name_is_an_error
+    write_plumbing(recorded_plumbing.except("build_http"))
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_with_a_duplicate_key_is_an_error
+    recorded = recorded_plumbing
+    File.write(File.join(@root, PLUMBING_FILE), "  build_http: #{recorded.fetch('build_http')}\n", mode: "a")
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_that_is_not_a_mapping_is_an_error
+    recorded_plumbing
+    File.write(File.join(@root, PLUMBING_FILE), "plumbing: []\n")
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_with_invalid_yaml_is_an_error
+    recorded_plumbing
+    File.write(File.join(@root, PLUMBING_FILE), "plumbing: {\n  build_http: \"unterminated\n")
+    assert_plumbing_error check
+  end
+
+  def test_plumbing_file_with_two_yaml_documents_is_an_error
+    text = { "plumbing" => recorded_plumbing }.to_yaml
+    File.write(File.join(@root, PLUMBING_FILE), "#{text}#{text}")
+    assert_plumbing_error check
+  end
+
+  def test_pinned_def_missing_from_the_adapter_is_an_error
+    substitute(ADAPTER, "def next_link_href(bundle)", "def stock_link_href(bundle)")
+    result = check
+    refute result.ok?, "a pinned plumbing def that is gone must fail"
+    assert(result.errors.any? { |error| error.include?("next_link_href") }, result.message)
+  end
+
+  def test_plumbing_errors_are_not_exemptible
+    write_plumbing(recorded_plumbing.except("build_http"))
+    write_registry("exceptions:\n#{entry('plumbing', method: 'build_http')}")
+    assert_plumbing_error check
+  end
+
+  def test_registry_entry_can_exempt_a_plumbing_finding
+    substitute(ADAPTER, "klass.new(uri.host, uri.port)", 'klass.new("vendor.example.test", 443)')
+    write_registry("exceptions:\n#{entry('plumbing', method: 'build_http')}")
+    assert_clean check
+  end
+
+  def test_registry_entry_can_exempt_a_state_finding
+    inject("def vendor_note(id)\n  @vendor_client.flowsheet(id)\nend\n")
+    write_registry("exceptions:\n#{entry('state', method: 'vendor_note')}")
+    assert_clean check
+  end
+
+  # --- round 3: one rule per snippet ---------------------------------------------------------
+  # scenario => [ { "method" => exact kinds }, code ]. Nothing else may be reported anywhere, so
+  # removing the rule under test turns the scenario green-to-red on its own.
+
+  # Injected into the re-opened Corvid::Adapters::FhirAdapter ("(top)" is its class body).
+  ROUND_THREE_INJECTED = {
+    # A def named like plumbing or a FHIR wrapper, anywhere but its one instance def.
+    "singleton_execute_http" => [ { "execute_http" => %i[plumbing] }, <<~BODY ],
+      def self.execute_http(*)
+        nil
+      end
+    BODY
+    "singleton_http_get" => [ { "http_get" => %i[plumbing] }, <<~BODY ],
+      def self.http_get(u)
+        u
+      end
+    BODY
+    "singleton_http_get_is_not_the_allowed_caller" => [ { "http_get" => %i[plumbing request_sink] }, <<~BODY ],
+      def self.http_get(url)
+        execute_http(:get, url)
+      end
+    BODY
+    "build_http_in_singleton_class" => [ { "build_http" => %i[plumbing] }, <<~BODY ],
+      class << self
+        def build_http(uri)
+          uri
+        end
+      end
+    BODY
+    "second_definition_of_http_get" => [ { "http_get" => %i[plumbing] }, <<~BODY ],
+      def http_get(url)
+        execute_http(:get, url)
+      end
+    BODY
+    "wrapper_named_def_in_a_block" => [ { "clinical_search" => %i[plumbing resource_type] }, <<~BODY ],
+      tap do
+        def clinical_search(resource_type, id)
+          fhir_read(resource_type, id)
+        end
+      end
+    BODY
+    "super_in_a_def_named_like_plumbing" => [ { "http_get" => %i[dynamic_dispatch plumbing] }, <<~BODY ],
+      def self.http_get(url)
+        super
+      end
+    BODY
+
+    # :state
+    "http_verb_on_an_unlisted_ivar" => [ { "vendor_flowsheet" => %i[state transport] }, <<~'BODY' ],
+      def vendor_flowsheet(id)
+        @vendor_client.get("/api/vendor/flowsheets/#{id}")
+      end
+    BODY
+    "call_on_an_unlisted_ivar" => [ { "vendor_note" => %i[state] }, <<~BODY ],
+      def vendor_note(id)
+        @vendor_client.flowsheet(id)
+      end
+    BODY
+    "read_of_an_unlisted_ivar" => [ { "vendor_peek" => %i[state] }, <<~BODY ],
+      def vendor_peek
+        @vendor_client
+      end
+    BODY
+    "token_source_call_with_an_argument" => [ { "vendor_token" => %i[state] }, <<~BODY ],
+      def vendor_token
+        @token_source.call("/api/vendor")
+      end
+    BODY
+    "default_headers_index_write" => [ { "vendor_header" => %i[state] }, <<~BODY ],
+      def vendor_header
+        @default_headers["X-Vendor-Api"] = "1"
+      end
+    BODY
+    "default_headers_merge_bang" => [ { "vendor_header" => %i[state] }, <<~BODY ],
+      def vendor_header
+        @default_headers.merge!("X-Vendor-Api" => "1")
+      end
+    BODY
+    "listed_ivar_written_outside_initialize" => [ { "vendor_proxy" => %i[state] }, <<~BODY ],
+      def vendor_proxy
+        @proxy_uri = 1
+      end
+    BODY
+    "listed_ivar_or_write" => [ { "vendor_ca" => %i[state] }, <<~BODY ],
+      def vendor_ca
+        @ca_file ||= "vendor.pem"
+      end
+    BODY
+    "listed_ivar_and_write" => [ { "vendor_ca" => %i[state] }, <<~BODY ],
+      def vendor_ca
+        @ca_path &&= "vendor"
+      end
+    BODY
+    "listed_ivar_operator_write" => [ { "vendor_timeout" => %i[state] }, <<~BODY ],
+      def vendor_timeout
+        @read_timeout += 1
+      end
+    BODY
+    "listed_ivar_multiple_assignment" => [ { "vendor_timeout" => %i[state] }, <<~BODY ],
+      def vendor_timeout
+        @open_timeout, other = 1, 2
+        other
+      end
+    BODY
+    "global_variable_read" => [ { "vendor_global" => %i[state] }, <<~BODY ],
+      def vendor_global
+        $vendor_client.flowsheet(1)
+      end
+    BODY
+    "global_variable_write" => [ { "vendor_global" => %i[state] }, <<~BODY ],
+      def vendor_global
+        $vendor_client = 1
+      end
+    BODY
+    "attr_writer" => [ { "(top)" => %i[state] }, "attr_writer :proxy_uri\n" ],
+    "attr_accessor" => [ { "(top)" => %i[state] }, "attr_accessor :read_timeout\n" ],
+    "attr" => [ { "(top)" => %i[state] }, "attr :read_timeout\n" ],
+    "attr_reader_of_an_unlisted_ivar" => [ { "(top)" => %i[state] }, "attr_reader :vendor_client\n" ],
+
+    # :transport
+    "http_verb_on_a_parameter" => [ { "vendor_flowsheets" => %i[transport] }, <<~'BODY' ],
+      def vendor_flowsheets(client, id)
+        client.get("/api/vendor/#{id}")
+      end
+    BODY
+    "http_verb_on_a_reader_result" => [ { "vendor_flowsheets" => %i[transport] }, <<~BODY ],
+      def vendor_flowsheets
+        vendor_client.get("/x")
+      end
+    BODY
+    "http_verb_on_a_namespace_reader" => [ { "vendor_flowsheets" => %i[transport] }, <<~BODY ],
+      def vendor_flowsheets
+        Corvid.vendor_client.post("/x", "{}")
+      end
+    BODY
+    "http_verb_on_self" => [ { "vendor_flowsheets" => %i[transport] }, <<~BODY ],
+      def vendor_flowsheets
+        self.get("/x")
+      end
+    BODY
+    "request_outside_execute_http" => [ { "vendor_send" => %i[transport] }, <<~BODY ],
+      def vendor_send(http, request)
+        http.request(request)
+      end
+    BODY
+    "read_on_a_uri_parse_result" => [ { "vendor_read" => %i[transport] }, <<~BODY ],
+      def vendor_read(url)
+        URI.parse(url).read
+      end
+    BODY
+    "system_with_self_receiver" => [ { "vendor_shell" => %i[transport] }, <<~BODY ],
+      def vendor_shell
+        self.system("vendor-cli")
+      end
+    BODY
+    "spawn_with_self_receiver" => [ { "vendor_shell" => %i[transport] }, <<~BODY ],
+      def vendor_shell
+        self.spawn("vendor-cli")
+      end
+    BODY
+    "net_http_read_outside_build_http" => [ { "vendor_class" => %i[transport] }, <<~BODY ],
+      def vendor_class
+        Net::HTTP
+      end
+    BODY
+
+    # :endpoint (id arguments)
+    "id_from_a_local" => [ { "vendor_flowsheet" => %i[endpoint] }, <<~'BODY' ],
+      def vendor_flowsheet(id)
+        path = "#{id}/vendor/flowsheets"
+        fhir_read("Patient", path)
+      end
+    BODY
+    "id_from_a_reassigned_parameter" => [ { "vendor_x" => %i[endpoint] }, <<~'BODY' ],
+      def vendor_x(id)
+        id = "#{id}/_vendor"
+        fhir_read("Medication", id)
+      end
+    BODY
+    "update_id_from_a_local" => [ { "vendor_update" => %i[endpoint] }, <<~'BODY' ],
+      def vendor_update(id)
+        path = "#{id}/_vendor"
+        fhir_update("Patient", path, {})
+      end
+    BODY
+    "id_through_a_forwarding_def" => [ { "vendor_v" => %i[endpoint] }, <<~'BODY' ],
+      def vendor_v(id)
+        verification_patient_read("#{id}/vendor/flowsheets")
+      end
+    BODY
+    "id_from_a_method_call" => [ { "vendor_ref" => %i[endpoint] }, <<~BODY ],
+      def vendor_ref(ref)
+        fhir_read("Patient", ref.identifier)
+      end
+    BODY
+    "id_from_an_index" => [ { "vendor_row" => %i[endpoint] }, <<~BODY ],
+      def vendor_row(row)
+        fhir_read("Patient", row["id"])
+      end
+    BODY
+    "id_from_a_reassigned_block_parameter" => [ { "vendor_ids" => %i[endpoint] }, <<~'BODY' ],
+      def vendor_ids(ids)
+        ids.map do |i|
+          i = "#{i}/_vendor"
+          fhir_read("Patient", i)
+        end
+      end
+    BODY
+
+    # :constant
+    "constant_path_write_under_an_undefined_parent" => [ { "(top)" => %i[constant] }, "Process::MARK = 1\n" ],
+    "segments_that_are_not_a_defined_full_name" => [ { "vendor_c" => %i[constant] }, <<~BODY ],
+      def vendor_c(id)
+        Corvid::Base
+      end
+    BODY
+    "dynamic_path_on_an_allowed_constant" => [ { "vendor_c" => %i[constant] }, <<~BODY ],
+      def vendor_c
+        n = URI
+        n::Generic
+      end
+    BODY
+    "dynamic_path_on_net" => [ { "vendor_c" => %i[constant] }, <<~BODY ],
+      def vendor_c
+        n = Net
+        n::HTTP
+      end
+    BODY
+
+    # :dynamic_dispatch
+    "constantize" => [ { "vendor_k" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_k
+        "VendorSdk::Client".constantize
+      end
+    BODY
+    "safe_constantize" => [ { "vendor_k" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_k
+        "VendorSdk::Client".safe_constantize
+      end
+    BODY
+    "const_get" => [ { "vendor_k" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_k
+        Corvid.const_get("Adapters")
+      end
+    BODY
+    "const_set" => [ { "vendor_k" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_k
+        Corvid.const_set("VENDOR", 1)
+      end
+    BODY
+    "const_source_location" => [ { "vendor_k" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_k
+        Corvid.const_source_location("Adapters")
+      end
+    BODY
+    "include_with_an_argument" => [ { "(top)" => %i[dynamic_dispatch] }, "include Corvid\n" ],
+    "extend_with_an_argument" => [ { "(top)" => %i[dynamic_dispatch] }, "extend Corvid\n" ],
+    "prepend_with_an_argument" => [ { "(top)" => %i[dynamic_dispatch] }, "prepend Corvid\n" ],
+    "prepend_module_new" => [ { "(top)" => %i[constant dynamic_dispatch] }, "prepend Module.new\n" ],
+    "binding" => [ { "vendor_b" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_b
+        binding
+      end
+    BODY
+    "binding_local_variable_set" => [ { "vendor_b" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_b(url)
+        binding.local_variable_set(:url, "x")
+      end
+    BODY
+    "local_variable_get" => [ { "vendor_b" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_b(scope)
+        scope.local_variable_get(:url)
+      end
+    BODY
+    "block_pass_of_a_sink_symbol" => [ { "vendor_d" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_d
+        [ 1 ].each(&:http_get)
+      end
+    BODY
+    "public_method_of_a_harmless_name" => [ { "vendor_d" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_d
+        public_method(:to_s)
+      end
+    BODY
+    "instance_variable_set" => [ { "vendor_d" => %i[dynamic_dispatch endpoint] }, <<~BODY ],
+      def vendor_d
+        instance_variable_set(:@base_url, "x")
+      end
+    BODY
+    "instance_variable_get" => [ { "vendor_d" => %i[dynamic_dispatch] }, <<~BODY ],
+      def vendor_d
+        instance_variable_get(:@base_url)
+      end
+    BODY
+
+    # Wrapper calls are checked whatever their receiver.
+    "wrapper_called_on_a_receiver" => [ { "vendor_recv" => %i[resource_type] }, <<~BODY ]
+      def vendor_recv(id)
+        me = self
+        me.fhir_read("VendorFlowsheet", id)
+      end
+    BODY
+  }.freeze
+
+  # Appended at the top level of the copied adapter file, outside FhirAdapter.
+  ROUND_THREE_APPENDED = {
+    "forward_declared_class" => [ { "(top)" => %i[constant] }, "class VendorClient; end\n" ],
+    "forward_declared_module" => [ { "(top)" => %i[constant] }, "module VendorSdk; end\n" ],
+    "class_new_assigned_to_a_constant" => [ { "(top)" => %i[constant] }, "VendorClient = Class.new\n" ],
+    "lexically_mis_nested_adapter_class" => [ { "(top)" => %i[constant] }, <<~RUBY ],
+      module Corvid
+        class Corvid::Adapters::FhirAdapter
+        end
+      end
+    RUBY
+    "unlisted_class_inside_an_allowed_namespace" => [ { "(top)" => %i[constant] }, <<~RUBY ],
+      module Corvid
+        module Adapters
+          class VendorAdapter < FhirAdapter
+          end
+        end
+      end
+    RUBY
+    "build_http_in_an_allowed_module" => [ { "build_http" => %i[plumbing] }, <<~RUBY ],
+      module Corvid
+        module Adapters
+          def build_http(uri)
+            uri
+          end
+        end
+      end
+    RUBY
+    "execute_http_in_another_allowed_class" => [ { "execute_http" => %i[plumbing request_sink] }, <<~RUBY ],
+      module Corvid
+        module Adapters
+          class Base
+            def execute_http(uri)
+              build_http(uri)
+            end
+          end
+        end
+      end
+    RUBY
+    "wrapper_named_def_in_an_allowed_module" => [ { "clinical_search" => %i[plumbing resource_type] }, <<~RUBY ],
+      module Corvid
+        module Adapters
+          def clinical_search(resource_type, id)
+            fhir_read(resource_type, id)
+          end
+        end
+      end
+    RUBY
+    "build_http_in_a_vendor_module" => [ { "(top)" => %i[constant], "build_http" => %i[plumbing] }, <<~RUBY ],
+      module VendorP
+        def build_http(uri)
+          uri
+        end
+      end
+    RUBY
+    "execute_http_in_a_vendor_class" => [ { "(top)" => %i[constant],
+                                           "execute_http" => %i[plumbing request_sink] }, <<~RUBY ]
+      class VendorQ
+        def execute_http(uri)
+          build_http(uri)
+        end
+      end
+    RUBY
+  }.freeze
+
+  ROUND_THREE_INJECTED.each do |name, (expected, body)|
+    define_method("test_r3_#{name}") do
+      inject(body)
+      assert_findings check, expected
+    end
+  end
+
+  ROUND_THREE_APPENDED.each do |name, (expected, code)|
+    define_method("test_r3_#{name}") do
+      append(ADAPTER, "\n#{code}")
+      assert_findings check, expected
+    end
+  end
+
+  HTTP_VERBS = %w[get post put patch head options request request_get request_post request_put
+                  request_head send_request start read].freeze
+  PROCESS_VERBS = %w[system exec spawn fork syscall].freeze
+  ROUND_TWO_DYNAMIC_CALLS = %w[alias_method instance_method public_instance_method public_method
+                               singleton_method bind bind_call to_proc instance_variable_get
+                               define_singleton_method class_exec module_exec remove_method undef_method
+                               method_missing respond_to_missing?].freeze
+
+  HTTP_VERBS.each do |verb|
+    define_method("test_r3_#{verb}_on_a_parameter_is_only_transport") do
+      inject("def vendor_verb(client)\n  client.#{verb}(\"/api/vendor\")\nend\n")
+      assert_only_finding check, "vendor_verb", :transport
+    end
+  end
+
+  PROCESS_VERBS.each do |verb|
+    define_method("test_r3_self_#{verb}_is_only_transport") do
+      inject("def vendor_shell\n  self.#{verb}(\"vendor-cli\")\nend\n")
+      assert_only_finding check, "vendor_shell", :transport
+    end
+  end
+
+  ROUND_TWO_DYNAMIC_CALLS.each do |name|
+    define_method("test_r3_#{name.delete('?')}_call_is_only_dynamic_dispatch") do
+      inject("def vendor_d(target)\n  target.#{name}(:to_s)\nend\n")
+      assert_only_finding check, "vendor_d", :dynamic_dispatch
+    end
+  end
+
+  def test_r3_plumbing_named_def_in_another_generic_file_is_only_plumbing
+    append("lib/corvid/fhir_reference.rb", "\nmodule Corvid\n  def http_get(url)\n    url\n  end\nend\n")
+    assert_findings check, { "http_get" => %i[plumbing] }, file: "lib/corvid/fhir_reference.rb"
+  end
+
+  # The sink call keeps its allowed caller; only the receiver (and the edit itself) is new.
+  def test_r3_sink_called_on_a_receiver_inside_its_allowed_caller
+    substitute(ADAPTER, "response = #{FHIR_READ_CALL}", "response = itself.#{FHIR_READ_CALL}")
+    assert_findings check, { "fhir_read" => %i[plumbing request_sink] }
+  end
+
+  def test_r3_base_url_or_write_outside_initialize_is_state
+    inject("def repoint\n  @base_url ||= \"https://vendor.example.test/api\"\nend\n")
+    assert_base_url_write check, "repoint"
+  end
+
+  # --- round 3: what stays clean -------------------------------------------------------------
+
+  ROUND_THREE_CLEAN = {
+    "block_parameter_as_id" => <<~BODY,
+      def ok_ids(ids)
+        ids.map { |i| fhir_read("Patient", i) }
+      end
+    BODY
+    "forwarded_parameter_as_id" => <<~BODY,
+      def ok_patient(patient_identifier)
+        verification_patient_read(patient_identifier)
+      end
+    BODY
+    "recorded_token_source_call" => <<~BODY,
+      def ok_token
+        @token_source.call
+      end
+    BODY
+    "attr_reader_of_a_listed_ivar" => "attr_reader :read_timeout\n",
+    "include_predicate" => <<~BODY,
+      def ok_member(names, name)
+        names.include?(name)
+      end
+    BODY
+    "constants_resolved_lexically_to_defined_full_names" => <<~BODY
+      def ok_constants
+        [ Corvid::FhirReference, FhirReference, Adapters::Base, TokenSourceError ]
+      end
+    BODY
+  }.freeze
+
+  ROUND_THREE_CLEAN.each do |name, body|
+    define_method("test_r3_#{name}_is_clean") do
+      inject(body)
+      assert_clean check
+    end
+  end
+
+  # --- round 3: robustness -------------------------------------------------------------------
+
+  def test_today_given_as_datetime_is_an_error
+    result = check(today: DateTime.new(2026, 12, 12))
+    refute result.ok?, "today must be exactly a Date"
+    refute_empty result.errors
+    assert_empty result.findings
+  end
+
+  def test_registry_with_two_yaml_documents_is_an_error
+    write_registry("#{EMPTY_REGISTRY}---\n#{EMPTY_REGISTRY}")
+    assert_registry_error check
+  end
+
+  def test_registry_with_a_second_document_holding_entries_is_an_error
+    inject(VENDOR_FLOWSHEET)
+    write_registry("#{EMPTY_REGISTRY}---\n#{flowsheet_registry}")
+    assert_registry_error check
+  end
+
+  # Nesting deep enough to exhaust the stack (or the parser's own limit) while one file is read.
+  def test_exception_while_scanning_one_file_is_an_error_naming_it
+    append("lib/corvid/fhir_reference.rb", "\nDEEP = #{'[' * 5000}1#{']' * 5000}\n")
+    result = check
+    refute result.ok?, "a file that cannot be scanned must fail, not be skipped"
+    assert(result.errors.any? { |error| error.include?("lib/corvid/fhir_reference.rb") }, result.message)
   end
 end
