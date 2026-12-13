@@ -25,7 +25,8 @@ class Corvid::Adapters::FhirAdapterTest < Minitest::Test
   end
 
   def test_implements_all_base_methods
-    base_methods = Corvid::Adapters::Base.instance_methods(false)
+    base_methods = Corvid::Adapters::Base.port_operations
+    refute_empty base_methods, "Base.port_operations must list the adapter contract"
     base_methods.each do |method|
       assert_respond_to @adapter, method, "FhirAdapter must respond to Base##{method}"
     end
