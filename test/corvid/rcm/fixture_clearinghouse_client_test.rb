@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "tempfile"
+require "tmpdir"
 require "yaml"
 require "corvid"
 require "corvid/rcm"
@@ -944,6 +945,322 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     refute_respond_to ack, :denied?
   end
 
+  # -- one document, no tags, one fixed refusal (#738 round 6) -----------------
+  #
+  # The table is one YAML document. A second document is never read by a
+  # loader that stops at the first, so a claim listed there would validate
+  # clean; a stream with more than one document builds no client.
+
+  ROUND6_KEY = "CLM-SYN-0001"
+  ROUND6_EDIT_CODE = "A1:1"
+  ROUND6_EDIT_DESCRIPTION = "synthetic edit"
+  ROUND6_ENTRY = %({edits: [{code: "#{ROUND6_EDIT_CODE}", description: "#{ROUND6_EDIT_DESCRIPTION}"}]}).freeze
+  ROUND6_LISTED = %(rejections: {"#{ROUND6_KEY}": #{ROUND6_ENTRY}}\n).freeze
+  ROUND6_TABLE = %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": #{ROUND6_ENTRY}\n).freeze
+  REFUSED_TABLE_MESSAGE = "rejection table cannot be read"
+  ROUND6_ABSENT_TEXTS = [ ROUND6_KEY, ROUND6_EDIT_CODE, ROUND6_EDIT_DESCRIPTION, "277CA", "abc", "float", "ruby", "ivars" ].freeze
+  UTF8_BOM = "\xEF\xBB\xBF".b.freeze
+
+  MULTI_DOCUMENT_TABLES = {
+    "the_rejections_are_in_a_second_document" => %(---\n#{TABLE_HEAD}---\n#{ROUND6_LISTED}),
+    "an_empty_rejections_document_is_followed_by_a_listed_one" => %(rejections: {}\n---\n#{ROUND6_LISTED}),
+    "a_document_end_marker_is_followed_by_a_listed_document" => %(#{TABLE_HEAD}...\n---\n#{ROUND6_LISTED}),
+    "a_valid_table_is_followed_by_a_document_with_a_syntax_error" => %(#{ROUND6_TABLE}---\nrejections: {edits: [\n),
+    "the_same_table_is_written_as_two_documents" => %(#{ROUND6_TABLE}---\n#{ROUND6_TABLE}),
+    "a_valid_table_is_followed_by_an_empty_second_document" => %(#{ROUND6_TABLE}---\n)
+  }.freeze
+
+  MULTI_DOCUMENT_TABLES.each do |name, yaml|
+    define_method("test_construction_refuses_a_multi_document_table_where_#{name}") do
+      assert_table_refused_with_the_fixed_message(yaml)
+    end
+  end
+
+  def test_a_single_document_with_an_explicit_start_marker_constructs_and_rejects_the_listed_claim
+    [ %(---\n#{ROUND6_TABLE}), %(---\n#{ROUND6_TABLE}...\n), %(#{ROUND6_TABLE}...\n) ].each do |yaml|
+      with_table_text(yaml) do |path|
+        assert_round6_claim_is_rejected(path, Factory.claim(identifier: ROUND6_KEY))
+      end
+    end
+  end
+
+  # A leading UTF-8 byte order mark is not part of the table: the table reads
+  # as it would without it. It must never hide the `rejections` key.
+  def test_a_table_with_a_leading_utf8_bom_constructs_and_rejects_the_listed_claim
+    with_table_text(UTF8_BOM + ROUND6_TABLE.b) do |path|
+      assert_equal UTF8_BOM, File.binread(path, 3)
+      assert_round6_claim_is_rejected(path, Factory.claim(identifier: ROUND6_KEY))
+    end
+  end
+
+  def test_the_shipped_table_with_a_leading_utf8_bom_still_rejects_its_listed_claims
+    shipped = File.binread(Corvid::Rcm::FixtureClearinghouseClient::ACKNOWLEDGMENT_TABLE)
+
+    with_table_text(UTF8_BOM + shipped) do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+
+      %w[CLM-RJ-0001 CLM-RJ-0002 CLM-RJ-0003].each do |claim_id|
+        claim = Factory.claim(identifier: claim_id)
+        expected = @client.validate_claim(claim)
+        validation = client.validate_claim(claim)
+
+        refute validation.valid?, "#{claim_id} is listed in the shipped table, with or without a BOM"
+        refute validation.incomplete?
+        assert_equal expected.edits, validation.edits
+
+        ack = client.submit_claim(claim)
+
+        assert ack.rejected?, "#{claim_id} must be rejected on submit, with or without a BOM"
+        assert_equal expected.edits, ack.edits
+      end
+    end
+  end
+
+  # Whatever stops the table from being read, construction raises the one
+  # fixed ArgumentError: never TypeError, a system call error or a stack
+  # error, and never a message carrying text from the table or its path.
+  UNREADABLE_TABLES = {
+    "a_float_tagged_value_is_not_a_number" => %(#{TABLE_HEAD}x: !!float abc\n#{ROUND6_LISTED}),
+    "a_float_tagged_value_is_an_empty_string" => %(#{TABLE_HEAD}x: !!float ""\n#{ROUND6_LISTED}),
+    "a_quoted_rejection_key_is_tagged_float" => %(#{TABLE_HEAD}rejections:\n  !!float "#{ROUND6_KEY}": #{ROUND6_ENTRY}\n),
+    "a_quoted_numeric_rejection_key_is_tagged_float" => %(#{TABLE_HEAD}rejections:\n  !!float "1.5": #{ROUND6_ENTRY}\n),
+    "a_root_key_is_tagged_float" => %(#{TABLE_HEAD}!!float x: 1\n#{ROUND6_LISTED}),
+    "a_numeric_root_key_is_tagged_float" => %(#{TABLE_HEAD}!!float 1.5: 1\n#{ROUND6_LISTED})
+  }.freeze
+
+  UNREADABLE_TABLES.each do |name, yaml|
+    define_method("test_construction_raises_the_fixed_error_where_#{name}") do
+      assert_table_refused_with_the_fixed_message(yaml)
+    end
+  end
+
+  def test_construction_raises_the_fixed_error_for_a_missing_table_and_never_names_its_path
+    Dir.mktmpdir("ack_table_dir") do |dir|
+      path = File.join(dir, "SYN-SECRET-PATH", "no_such_table.yml")
+
+      assert_path_refused_with_the_fixed_message(path, absent: [ "SYN-SECRET-PATH", "no_such_table", dir ])
+    end
+  end
+
+  def test_construction_raises_the_fixed_error_for_a_directory_and_never_names_its_path
+    Dir.mktmpdir("SYN-SECRET-PATH") do |dir|
+      assert_path_refused_with_the_fixed_message(dir, absent: [ "SYN-SECRET-PATH", dir ])
+    end
+  end
+
+  def test_construction_raises_the_fixed_error_for_a_value_nested_five_thousand_levels_deep
+    assert_table_refused_with_the_fixed_message(%(#{TABLE_HEAD}x: #{'[' * 5000}#{']' * 5000}\n#{ROUND6_LISTED}))
+  end
+
+  def test_construction_raises_the_fixed_error_for_an_entry_nested_five_thousand_levels_deep
+    assert_table_refused_with_the_fixed_message(
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {edits: #{'[' * 5000}#{']' * 5000}}\n)
+    )
+  end
+
+  # No node in the table carries an explicit tag: not a root value, not an
+  # entry, not an edit, not an edit field. A tag changes what the text loads
+  # as, so the table is not what it reads as.
+  TAGGED_TABLES = {
+    "a_root_value_is_tagged_hash_with_ivars" => %(#{TABLE_HEAD}default_outcome: !ruby/hash-with-ivars {}\n#{ROUND6_LISTED}),
+    "an_entry_is_tagged_hash_with_ivars" => %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/hash-with-ivars {}\n),
+    "an_entry_is_tagged_hash_with_ivars_and_carries_ivars" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/hash-with-ivars {ivars: {"@a": 1}}\n),
+    "an_entry_is_tagged_hash_with_ivars_with_elements_and_ivars" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/hash-with-ivars {elements: #{ROUND6_ENTRY}, ivars: {"@a": 1}}\n),
+    "an_entry_is_tagged_ruby_object_hash" => %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/object:Hash {}\n),
+    "an_entry_is_tagged_ruby_object_hash_with_edits" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/object:Hash #{ROUND6_ENTRY}\n),
+    "a_root_value_is_tagged_ruby_set" => %(#{TABLE_HEAD}default_outcome: !ruby/set {}\n#{ROUND6_LISTED}),
+    "an_entry_is_tagged_ruby_set" => %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !ruby/set {}\n),
+    "a_root_value_is_tagged_omap" => %(#{TABLE_HEAD}default_outcome: !!omap []\n#{ROUND6_LISTED}),
+    "an_entry_is_tagged_omap" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": !!omap [{edits: [{code: "A1:1", description: "synthetic edit"}]}]\n),
+    "a_root_value_is_tagged_str" => %(default_transaction_set: !!str "277CA"\n#{ROUND6_LISTED}),
+    "an_edit_description_is_tagged_str" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {edits: [{code: "A1:1", description: !!str "synthetic edit"}]}\n),
+    "an_unquoted_number_is_tagged_str" => %(#{TABLE_HEAD}default_outcome: !!str 12\n#{ROUND6_LISTED}),
+    "an_edit_mapping_has_a_local_tag" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {edits: [!foo {code: "A1:1", description: "synthetic edit"}]}\n),
+    "the_edits_sequence_has_a_local_tag" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {edits: !foo [{code: "A1:1", description: "synthetic edit"}]}\n),
+    "an_edit_code_is_tagged_binary" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {edits: [{code: !!binary "QTE6MQ==", description: "synthetic edit"}]}\n),
+    "a_key_inside_an_entry_is_tagged_str" =>
+      %(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": {!!str edits: [{code: "A1:1", description: "synthetic edit"}]}\n)
+  }.freeze
+
+  TAGGED_TABLES.each do |name, yaml|
+    define_method("test_construction_refuses_a_tagged_table_where_#{name}") do
+      assert_table_refused_with_the_fixed_message(yaml)
+    end
+  end
+
+  # -- identifiers are compared as UTF-8 text (#738 round 6) -------------------
+  #
+  # A claim is listed when its identifier, read as UTF-8, is a table key. The
+  # same text under another encoding label is the same claim. An identifier
+  # that cannot be read as UTF-8 names no claim: both calls raise, and nothing
+  # is recorded.
+
+  ACCENTED_KEY = "CLM-SYN-é"
+  ACCENTED_TABLE = %(#{TABLE_HEAD}rejections:\n  "#{ACCENTED_KEY}": #{ROUND6_ENTRY}\n).freeze
+
+  def test_a_utf8_identifier_matches_its_accented_table_key
+    with_table_text(ACCENTED_TABLE) do |path|
+      assert_round6_claim_is_rejected(path, Factory.claim(identifier: ACCENTED_KEY))
+    end
+  end
+
+  def test_an_identifier_with_the_same_bytes_labelled_binary_is_the_same_claim
+    identifier = ACCENTED_KEY.b
+
+    assert_equal Encoding::BINARY, identifier.encoding
+    assert_equal ACCENTED_KEY.bytes, identifier.bytes
+    with_table_text(ACCENTED_TABLE) do |path|
+      assert_round6_claim_is_rejected(path, Factory.claim(identifier: identifier))
+    end
+  end
+
+  def test_an_identifier_with_the_same_character_in_iso_8859_1_is_the_same_claim
+    identifier = "CLM-SYN-\xE9".b.force_encoding(Encoding::ISO_8859_1)
+
+    assert_equal ACCENTED_KEY, identifier.encode(Encoding::UTF_8)
+    with_table_text(ACCENTED_TABLE) do |path|
+      assert_round6_claim_is_rejected(path, Factory.claim(identifier: identifier))
+    end
+  end
+
+  UNREADABLE_IDENTIFIERS = {
+    "invalid_utf8_bytes_labelled_binary" => -> { "CLM-\xFF".b },
+    "invalid_utf8_bytes_labelled_utf8" => -> { "CLM-\xFF".b.force_encoding(Encoding::UTF_8) },
+    "a_truncated_utf8_sequence_labelled_binary" => -> { "CLM-SYN-\xC3".b }
+  }.freeze
+
+  UNREADABLE_IDENTIFIERS.each do |name, build|
+    define_method("test_validate_claim_raises_for_an_identifier_with_#{name}") do
+      [ @client, accented_table_client ].each do |client|
+        result = nil
+
+        error = assert_raises(ArgumentError) { result = client.validate_claim(Factory.claim(identifier: build.call)) }
+
+        assert_kind_of ArgumentError, error
+        assert_nil result, "no ClaimValidation may be returned for an identifier that is not UTF-8 text"
+        assert_empty client.submitted
+      end
+    end
+
+    define_method("test_submit_claim_raises_and_records_nothing_for_an_identifier_with_#{name}") do
+      [ @client, accented_table_client ].each do |client|
+        ack = nil
+
+        error = assert_raises(ArgumentError) { ack = client.submit_claim(Factory.claim(identifier: build.call)) }
+
+        assert_kind_of ArgumentError, error
+        assert_nil ack, "a claim whose identifier is not UTF-8 text is never acknowledged"
+        assert_empty client.submitted, "a claim whose identifier is not UTF-8 text is never submitted"
+      end
+    end
+  end
+
+  # A submission that cannot name its claim cannot be acknowledged or routed.
+  def test_submit_claim_raises_and_records_nothing_for_a_nil_or_blank_identifier
+    [ nil, "", "   ", " ", "​" ].each do |identifier|
+      ack = nil
+
+      assert_raises(ArgumentError, "identifier #{identifier.inspect}") do
+        ack = @client.submit_claim(Factory.claim(identifier: identifier))
+      end
+      assert_nil ack, "no Acknowledgment may be returned for identifier #{identifier.inspect}"
+      assert_empty @client.submitted, "identifier #{identifier.inspect} must record nothing"
+    end
+  end
+
+  def test_submit_claim_raises_for_a_blank_identifier_even_when_the_claim_has_no_billing_npi
+    [ nil, "", "   " ].each do |identifier|
+      assert_raises(ArgumentError, "identifier #{identifier.inspect}") do
+        @client.submit_claim(Factory.claim(identifier: identifier, billing_provider_npi: nil))
+      end
+    end
+    assert_empty @client.submitted
+  end
+
+  # -- canned edits the table cannot supply (#738 round 6) ---------------------
+  #
+  # `corvid:validation_incomplete` is Corvid's own code for "could not
+  # determine". A table that spells it as a canned edit has no usable edit:
+  # it must not turn a broken table into a rejection that looks determined,
+  # and it is never submitted.
+  # The same text as `PLANTED_TABLE_TEXT`, which `assert_validation_incomplete`
+  # keeps out of every incomplete answer.
+  ROUND6_PLANTED_TEXT = "SYN-PLANTED-TABLE-738"
+
+  UNUSABLE_CANNED_ENTRIES = {
+    "an_edit_uses_the_reserved_incomplete_code" =>
+      %({edits: [{code: "corvid:validation_incomplete", description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "one_edit_of_two_uses_the_reserved_incomplete_code" =>
+      %({edits: [{code: "A1:1", description: "synthetic edit"}, ) +
+      %({code: "corvid:validation_incomplete", description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "an_edit_code_is_an_unquoted_boolean" => %({edits: [{code: NO, description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "an_edit_code_is_an_integer" => %({edits: [{code: 0, description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "an_edit_description_is_an_integer" => %({edits: [{code: "A1:1", description: 12}]}),
+    "an_edit_code_is_a_mapping" => %({edits: [{code: {a: 1}, description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "an_edit_description_is_a_sequence" => %({edits: [{code: "A1:1", description: ["#{ROUND6_PLANTED_TEXT}"]}]}),
+    "the_transaction_set_is_a_sequence" =>
+      %({transaction_set: [1], edits: [{code: "A1:1", description: "#{ROUND6_PLANTED_TEXT}"}]}),
+    "the_transaction_set_is_an_integer" =>
+      %({transaction_set: 999, edits: [{code: "A1:1", description: "#{ROUND6_PLANTED_TEXT}"}]})
+  }.freeze
+
+  UNUSABLE_CANNED_ENTRIES.each do |name, entry|
+    define_method("test_a_listed_claim_is_an_unusable_canned_rejection_where_#{name}") do
+      assert_unusable_canned_rejection(entry)
+    end
+  end
+
+  # -- the table cannot be changed through an answer (#738 round 6) ------------
+
+  def test_a_validation_edit_code_is_frozen_and_the_next_validation_is_unchanged
+    with_table_text(ROUND6_TABLE) do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+      claim = Factory.claim(identifier: ROUND6_KEY)
+      first = client.validate_claim(claim).edits.first
+
+      assert_predicate first.code, :frozen?
+      assert_raises(FrozenError) { first.code.replace("corvid:validation_incomplete") }
+      assert_raises(FrozenError) { first.code << "X" }
+
+      again = client.validate_claim(claim)
+
+      refute again.valid?
+      refute again.incomplete?, "an answer must not be able to turn the next one into 'could not determine'"
+      assert_equal [ edit(ROUND6_EDIT_CODE, ROUND6_EDIT_DESCRIPTION, nil, "claim") ], again.edits
+    end
+  end
+
+  def test_every_string_in_a_canned_edit_from_the_shipped_table_is_frozen
+    %w[CLM-RJ-0001 CLM-RJ-0002 CLM-RJ-0003].each do |claim_id|
+      claim = Factory.claim(identifier: claim_id)
+      before = @client.validate_claim(claim).edits.map(&:to_h)
+
+      (@client.validate_claim(claim).edits + @client.submit_claim(claim).edits).each do |canned|
+        [ canned.code, canned.description, canned.element, canned.level ].each do |text|
+          assert_predicate text, :frozen?, "#{claim_id}: #{text.inspect} can be mutated through an answer"
+        end
+      end
+      assert_equal before, @client.validate_claim(claim).edits.map(&:to_h)
+    end
+  end
+
+  def test_a_rejection_transaction_set_is_frozen_and_the_next_rejection_is_unchanged
+    claim = Factory.claim(identifier: "CLM-RJ-0002")
+    transaction_set = @client.submit_claim(claim).transaction_set
+
+    assert_equal "999", transaction_set
+    assert_raises(FrozenError) { transaction_set.replace("277CA") }
+    assert_equal "999", @client.submit_claim(claim).transaction_set
+  end
+
   # -- remittances -----------------------------------------------------------
 
   def test_it_returns_every_scenario_in_a_stable_order
@@ -1216,6 +1533,85 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_equal "synthetic clock failure", error.message
     assert_nil ack
     assert_empty client.submitted, "a claim with no acknowledgment was not submitted"
+  end
+
+  # Writes `text` byte for byte (a BOM or other bytes survive) and yields
+  # the path.
+  def with_table_text(text)
+    table = Tempfile.new([ "round6_ack_table", ".yml" ])
+    table.close
+    File.binwrite(table.path, text)
+    yield table.path
+  ensure
+    table&.unlink
+  end
+
+  def accented_table_client
+    with_table_text(ACCENTED_TABLE) do |path|
+      Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+    end
+  end
+
+  # Construction from `yaml` raises ArgumentError whose message is exactly
+  # the fixed text, so it can carry nothing from the table.
+  def assert_table_refused_with_the_fixed_message(yaml, absent: ROUND6_ABSENT_TEXTS)
+    assert_ambiguous_table_refuses_construction(yaml, key_texts: absent)
+    with_table_text(yaml) { |path| assert_path_refused_with_the_fixed_message(path, absent: absent + [ path ]) }
+  end
+
+  def assert_path_refused_with_the_fixed_message(path, absent:)
+    client = nil
+    error = assert_raises(ArgumentError) do
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+    end
+
+    assert_nil client, "no client may exist for a table that cannot be read"
+    assert_instance_of ArgumentError, error
+    assert_equal REFUSED_TABLE_MESSAGE, error.message
+    absent.each { |text| refute_includes error.message, text }
+  end
+
+  # The claim is listed in the table at `path` with the one round-6 edit:
+  # "determined no" on validate, rejected and recorded once on submit.
+  def assert_round6_claim_is_rejected(path, claim)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+    expected = [ edit(ROUND6_EDIT_CODE, ROUND6_EDIT_DESCRIPTION, nil, "claim") ]
+
+    refute_nil claim.billing_provider_npi
+    validation = client.validate_claim(claim)
+
+    refute validation.valid?, "a listed claim must not validate clean"
+    refute validation.incomplete?
+    assert_equal expected, validation.edits
+    assert_empty client.submitted
+
+    ack = client.submit_claim(claim)
+
+    assert ack.rejected?, "a listed claim must not be accepted"
+    assert_equal expected, ack.edits
+    assert_equal :claim_rework, ack.work_queue
+    assert_equal 1, client.submitted.size
+  end
+
+  # `"CLM-SYN-0001": <entry>` is listed but has no usable canned edit:
+  # validation answers "could not determine", submission raises and records
+  # nothing, and neither repeats the claim identifier or the table's text.
+  def assert_unusable_canned_rejection(entry)
+    with_table_text(%(#{TABLE_HEAD}rejections:\n  "#{ROUND6_KEY}": #{entry}\n)) do |path|
+      claim = Factory.claim(identifier: ROUND6_KEY)
+      validate_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+
+      assert_validation_incomplete(validate_client.validate_claim(claim), claim, validate_client)
+
+      submit_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+      ack = nil
+      error = assert_raises(ArgumentError) { ack = submit_client.submit_claim(claim) }
+
+      assert_nil ack
+      refute_includes error.message, ROUND6_KEY
+      refute_includes error.message, PLANTED_TABLE_TEXT
+      assert_empty submit_client.submitted, "a claim with no usable canned edit is never submitted"
+    end
   end
 
   def edit(code, description, element, level)
