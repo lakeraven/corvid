@@ -428,6 +428,119 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     end
   end
 
+  # -- a table that cannot be indexed unambiguously (#738 round 3) -------------
+  #
+  # Key texts are read from the parsed node tree and values from the loaded
+  # table. Where YAML lets the two disagree (a merge key, a tagged key, a
+  # repeated `rejections` key) a listed claim could validate clean or pick up
+  # another claim's edits. No such client may exist: construction raises, and
+  # the message names no key.
+
+  def test_a_merge_key_mapping_inside_rejections_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        <<:
+          #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(10)}
+        #{AMBIGUOUS_KEY_B}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_merge_key_sequence_inside_rejections_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        <<:
+          - #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(14)}
+        #{AMBIGUOUS_KEY_B}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_quoted_merge_key_inside_rejections_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        "<<":
+          #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(10)}
+        #{AMBIGUOUS_KEY_B}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_binary_tagged_rejection_key_refuses_construction
+    encoded = [ AMBIGUOUS_KEY_A ].pack("m0")
+
+    assert_ambiguous_table_refuses_construction(<<~YAML, key_texts: AMBIGUOUS_KEY_TEXTS + [ encoded ])
+      default_transaction_set: "277CA"
+      rejections:
+        !!binary #{encoded}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_str_tagged_rejection_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        !!str #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_duplicate_root_rejections_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(8)}
+      rejections:
+        #{AMBIGUOUS_KEY_B}:
+      #{ambiguous_entry(8)}
+    YAML
+  end
+
+  def test_a_root_level_merge_key_refuses_construction
+    assert_ambiguous_table_refuses_construction(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        #{AMBIGUOUS_KEY_B}:
+      #{ambiguous_entry(8)}
+      <<:
+        rejections:
+          #{AMBIGUOUS_KEY_A}:
+      #{ambiguous_entry(10)}
+    YAML
+  end
+
+  # A table with no `rejections` key lists no claim. That is a determination,
+  # not a broken table: the front-door rule still applies.
+  def test_a_table_with_no_rejections_key_constructs_and_lists_no_claim
+    table = Tempfile.new([ "no_rejections_ack_table", ".yml" ])
+    table.write(<<~YAML)
+      default_transaction_set: "277CA"
+    YAML
+    table.close
+
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: table.path, clock: FIXED_CLOCK)
+    claim = Factory.claim(identifier: "CLM-2001")
+
+    refute_nil claim.billing_provider_npi
+    result = client.validate_claim(claim)
+
+    assert result.valid?
+    assert_empty result.edits
+    refute result.incomplete?
+    assert_equal "CLM-2001", result.claim_identifier
+    assert_empty client.submitted
+  ensure
+    table&.unlink
+  end
+
   def test_claim_not_listed_in_rejections_table_with_billing_npi_validates_clean
     table = Tempfile.new([ "partial_ack_table", ".yml" ])
     table.write(<<~YAML)
@@ -621,6 +734,42 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert_equal :claim_rework, ack.work_queue
     assert_equal "validation", ack.transaction_set
     assert_equal [ incomplete_edit ], ack.edits
+  end
+
+  AMBIGUOUS_KEY_A = "CLM-AMB-0001"
+  AMBIGUOUS_KEY_B = "CLM-AMB-0002"
+  AMBIGUOUS_KEY_TEXTS = [ AMBIGUOUS_KEY_A, AMBIGUOUS_KEY_B ].freeze
+
+  # A usable canned rejection entry body, indented `indent` columns measured
+  # from the table's root (a heredoc interpolation keeps its own indent).
+  def ambiguous_entry(indent)
+    pad = " " * indent
+    [
+      "#{pad}transaction_set: \"277CA\"",
+      "#{pad}edits:",
+      "#{pad}  - code: \"SYN:AMB\"",
+      "#{pad}    description: \"Synthetic canned rejection in a table that cannot be indexed.\"",
+      "#{pad}    element: \"NM1*85 billing provider\"",
+      "#{pad}    level: claim"
+    ].join("\n")
+  end
+
+  # Building a client from `yaml` raises ArgumentError, and the message
+  # repeats none of the key texts written in the table.
+  def assert_ambiguous_table_refuses_construction(yaml, key_texts: AMBIGUOUS_KEY_TEXTS)
+    table = Tempfile.new([ "ambiguous_ack_table", ".yml" ])
+    table.write(yaml)
+    table.close
+
+    client = nil
+    error = assert_raises(ArgumentError) do
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: table.path, clock: FIXED_CLOCK)
+    end
+
+    assert_nil client, "no client may exist for a table that cannot be indexed unambiguously"
+    key_texts.each { |text| refute_includes error.message, text }
+  ensure
+    table&.unlink
   end
 
   def indent_clm_rj_0001_entry_body(rejection_body)
