@@ -193,7 +193,7 @@ module FhirBoundary
                            TCPSocket UDPSocket OpenURI Curl].freeze
   NET_REQUEST_CLASSES = %w[Get Post Put].freeze
   HTTP_VERBS = %i[get post put patch head options request request_get request_post request_put
-                  request_head send_request start read].freeze
+                  request_head request_delete delete send_request start read].freeze
   PROCESS_CALLS = %i[system exec spawn fork syscall `].freeze
   # Verbs that are also requests when passed as a block symbol (`list.map(&:read)`).
   BLOCK_PASS_VERBS = (HTTP_VERBS + [ :open ]).freeze
@@ -227,8 +227,10 @@ module FhirBoundary
   # Calls that change a local's value in place, besides any method ending in `!`.
   MUTATING_CALLS = %i[<< concat insert prepend replace clear].freeze
   ATTR_CALLS = %i[attr attr_reader attr_writer attr_accessor].freeze
-  # Lexer tokens that carry no meaning, dropped before a def is fingerprinted.
-  IGNORED_TOKENS = %i[COMMENT NEWLINE IGNORED_NEWLINE EMBDOC_BEGIN EMBDOC_LINE EMBDOC_END EOF
+  # Lexer tokens that carry no meaning, dropped before a def is fingerprinted. A NEWLINE token is a
+  # meaningful statement boundary (`return\n x` is not `return x`) and counts; IGNORED_NEWLINE is a
+  # line break inside an expression and does not.
+  IGNORED_TOKENS = %i[COMMENT IGNORED_NEWLINE EMBDOC_BEGIN EMBDOC_LINE EMBDOC_END EOF
                       __END__].freeze
 
   OPERATION_MARK = /\$|%24/
@@ -686,11 +688,14 @@ module FhirBoundary
     [ parsed, Inventory.new.tap { |inventory| parsed.each { |file, (program, _)| inventory.add(file, program) } } ]
   end
 
-  # SHA256 of a def's lexer token values (comments and whitespace dropped), joined with one space.
+  # SHA256 of a def's lexer token values (comments, whitespace and line breaks inside an expression
+  # dropped; each statement-boundary newline kept, as "\n"), joined with one space.
   def self.fingerprint(tokens, node)
     range = node.location.start_offset...node.location.end_offset
     values = tokens.filter_map do |token, _state|
-      token.value if range.cover?(token.location.start_offset) && !IGNORED_TOKENS.include?(token.type)
+      next unless range.cover?(token.location.start_offset) && !IGNORED_TOKENS.include?(token.type)
+
+      token.type == :NEWLINE ? "\n" : token.value
     end
     Digest::SHA256.hexdigest(values.join(" "))
   end
@@ -1076,7 +1081,7 @@ module FhirBoundary
       # Protects the transport: an HTTP verb on any receiver is a request, but for the adapter's one send.
       def check_http_verb(node)
         return unless HTTP_VERBS.include?(node.name)
-        return if adapter_request_call?(node)
+        return if adapter_request_call?(node) || adapter_path_delete_call?(node)
 
         add(node, :transport, "call to #{node.name} (an HTTP verb on any receiver)")
       end
@@ -1100,6 +1105,28 @@ module FhirBoundary
         inner = node.receiver
         node.name == :request && adapter_def?("execute_http") && single_local_arg?(node) &&
           inner.is_a?(Prism::CallNode) && inner.name == :build_http && inner.receiver.nil? && single_local_arg?(inner)
+      end
+
+      # Exactly `<local>.path.to_s.delete("/")` inside require_path_qualified_base_url!.
+      def adapter_path_delete_call?(node)
+        return false unless node.name == :delete && adapter_def?("require_path_qualified_base_url!") && node.block.nil?
+
+        arg = args(node).first
+        args(node).length == 1 && arg.is_a?(Prism::StringNode) && arg.unescaped == "/" &&
+          path_to_s_on_local?(node.receiver)
+      end
+
+      def path_to_s_on_local?(node)
+        return false unless bare_call?(node, :to_s)
+
+        path = node.receiver
+        bare_call?(path, :path) && local_read?(path.receiver)
+      end
+
+      # A call to `name` with a receiver, no arguments and no block.
+      def bare_call?(node, name)
+        node.is_a?(Prism::CallNode) && node.name == name && !node.receiver.nil? && args(node).empty? &&
+          node.block.nil?
       end
 
       def single_local_arg?(node)
