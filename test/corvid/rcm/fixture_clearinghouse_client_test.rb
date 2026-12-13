@@ -330,6 +330,104 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     table&.unlink
   end
 
+  # -- rejection keys match by their literal YAML text (#738 round 2) ---------
+  #
+  # A `rejections:` key names a claim by the text written in the file, never
+  # by the value YAML types that text into. Each key below is unquoted in the
+  # table; the comment is what Psych would turn it into.
+  LITERAL_TEXT_REJECTION_KEYS = [
+    "0012345", # octal integer 5349
+    "12_345",  # integer 12345
+    "0x1F",    # hexadecimal integer 31
+    "1.50",    # float 1.5
+    "NO"       # boolean false
+  ].freeze
+  LITERAL_KEY_EDIT_DESCRIPTION = "Synthetic canned rejection for a literal-text YAML rejection key."
+
+  LITERAL_TEXT_REJECTION_KEYS.each do |key|
+    define_method("test_unquoted_rejection_key_#{key}_matches_claim_identifier_by_literal_text") do
+      with_literal_key_rejection_table(key) do |path|
+        claim = Factory.claim(identifier: key)
+
+        validate_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+        validation = validate_client.validate_claim(claim)
+
+        refute validation.valid?, "claim #{key.inspect} is listed under the unquoted key #{key}; it must not validate clean"
+        assert_equal [ literal_key_edit ], validation.edits
+        assert_equal key, validation.claim_identifier
+        assert_empty validate_client.submitted
+
+        submit_client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+        ack = submit_client.submit_claim(claim)
+
+        assert ack.rejected?, "claim #{key.inspect} is listed under the unquoted key #{key}; it must not be accepted"
+        assert_equal [ literal_key_edit ], ack.edits
+        assert_equal key, ack.claim_identifier
+      end
+    end
+  end
+
+  def test_unquoted_octal_looking_rejection_key_does_not_match_its_yaml_integer_value
+    assert_claim_clean_against_literal_key_table("0012345", "5349")
+  end
+
+  def test_unquoted_decimal_rejection_key_does_not_match_its_yaml_float_value
+    assert_claim_clean_against_literal_key_table("1.50", "1.5")
+  end
+
+  def test_unquoted_tilde_rejection_key_matches_only_the_literal_tilde_identifier
+    with_literal_key_rejection_table("~") do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+
+      tilde = client.validate_claim(Factory.claim(identifier: "~"))
+
+      refute tilde.valid?, "the key is the literal text ~, so claim \"~\" is listed"
+      assert_equal [ literal_key_edit ], tilde.edits
+      assert_equal "~", tilde.claim_identifier
+
+      other = client.validate_claim(Factory.claim(identifier: "CLM-2001"))
+
+      assert other.valid?
+      assert_empty other.edits
+      assert_empty client.submitted
+
+      ack = client.submit_claim(Factory.claim(identifier: "~"))
+
+      assert ack.rejected?
+      assert_equal [ literal_key_edit ], ack.edits
+    end
+  end
+
+  # A validation that cannot name its claim cannot be routed. Raising is the
+  # fail-closed answer; "valid" never is.
+  def test_validate_claim_raises_for_a_claim_with_a_nil_or_blank_identifier
+    [ nil, "", "   " ].each do |identifier|
+      result = nil
+
+      assert_raises(ArgumentError, "identifier #{identifier.inspect}") do
+        result = @client.validate_claim(Factory.claim(identifier: identifier))
+      end
+      assert_nil result, "no ClaimValidation may be returned for identifier #{identifier.inspect}"
+    end
+    assert_empty @client.submitted
+  end
+
+  def test_validate_claim_raises_for_a_blank_identifier_even_when_the_table_has_a_tilde_key
+    with_literal_key_rejection_table("~") do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+
+      [ nil, "", "   " ].each do |identifier|
+        result = nil
+
+        assert_raises(ArgumentError, "identifier #{identifier.inspect}") do
+          result = client.validate_claim(Factory.claim(identifier: identifier))
+        end
+        assert_nil result, "no ClaimValidation may be returned for identifier #{identifier.inspect}"
+      end
+      assert_empty client.submitted
+    end
+  end
+
   def test_claim_not_listed_in_rejections_table_with_billing_npi_validates_clean
     table = Tempfile.new([ "partial_ack_table", ".yml" ])
     table.write(<<~YAML)
@@ -530,6 +628,51 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       content = line.chomp
       content.empty? ? "\n" : "#{CLM_RJ_0001_ENTRY_BODY_INDENT}#{content}\n"
     end.join
+  end
+
+  # Writes a table whose only rejection is listed under `key`, written
+  # unquoted, and yields its path.
+  def with_literal_key_rejection_table(key)
+    table = Tempfile.new([ "literal_key_ack_table", ".yml" ])
+    table.write(<<~YAML)
+      default_transaction_set: "277CA"
+      rejections:
+        #{key}:
+          transaction_set: "277CA"
+          edits:
+            - code: "SYN:KEY"
+              description: "#{LITERAL_KEY_EDIT_DESCRIPTION}"
+              element: "NM1*85 billing provider"
+              level: claim
+    YAML
+    table.close
+    yield table.path
+  ensure
+    table&.unlink
+  end
+
+  def literal_key_edit
+    edit("SYN:KEY", LITERAL_KEY_EDIT_DESCRIPTION, "NM1*85 billing provider", "claim")
+  end
+
+  def assert_claim_clean_against_literal_key_table(key, identifier)
+    with_literal_key_rejection_table(key) do |path|
+      client = Corvid::Rcm::FixtureClearinghouseClient.new(acknowledgment_table: path, clock: FIXED_CLOCK)
+      claim = Factory.claim(identifier: identifier)
+
+      refute_nil claim.billing_provider_npi
+      validation = client.validate_claim(claim)
+
+      assert validation.valid?, "key #{key} is not the text #{identifier.inspect}; that claim is not listed"
+      assert_empty validation.edits
+      assert_equal identifier, validation.claim_identifier
+      assert_empty client.submitted
+
+      ack = client.submit_claim(claim)
+
+      assert ack.accepted?
+      assert_empty ack.edits
+    end
   end
 
   def edit(code, description, element, level)
