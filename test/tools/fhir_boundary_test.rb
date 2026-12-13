@@ -2469,4 +2469,45 @@ class FhirBoundaryTest < Minitest::Test
     substitute(ADAPTER, "Net::HTTP::Put", "Net::HTTP::Delete")
     assert_finding_kind check, :transport
   end
+
+  # --- review (#1070) round 2: what a fingerprint counts -------------------------------------
+
+  # A line break before a closer, or a ternary `:`, is formatting: Prism lexes it as NEWLINE, but
+  # it separates no statements.
+  FORMATTING_ONLY = {
+    "closing_paren_on_its_own_line" => [ "forbidden_next_path?(decoded)",
+                                         "forbidden_next_path?(\n          decoded\n        )" ],
+    "closing_brace_on_its_own_line" => [ 'segment == ".." }', "segment == \"..\"\n        }" ],
+    "def_parameters_on_their_own_lines" => [ "def dot_segment_path?(href)",
+                                             "def dot_segment_path?(\n        href\n      )" ],
+    "end_joined_onto_the_last_line" => [ "false\n      end\n\n      def forbidden_next_path?",
+                                         "false end\n\n      def forbidden_next_path?" ],
+    "semicolon_for_a_newline" => [ "raw = URI.parse(href).path.to_s\n        decoded",
+                                   "raw = URI.parse(href).path.to_s; decoded" ],
+    "semicolon_before_a_newline" => [ "raw = URI.parse(href).path.to_s\n        decoded",
+                                      "raw = URI.parse(href).path.to_s;\n        decoded" ]
+  }.freeze
+
+  FORMATTING_ONLY.each do |name, (from, to)|
+    define_method("test_r7_#{name}_is_not_a_finding") do
+      substitute(ADAPTER, from, to)
+      assert_clean check
+    end
+  end
+
+  # A space before an argument list changes what the parentheses bind (`f (a) || b` is
+  # `f((a) || b)`); the lexer marks it with a different token type, and the fingerprint must count it.
+  MEANING_BY_SPACE = {
+    "space_before_call_parens_in_dot_segment_path" => [ "forbidden_next_path?(raw) ||",
+                                                        "forbidden_next_path? (raw) ||", "dot_segment_path?" ],
+    "space_before_call_parens_in_fhir_id" => [ "id.is_a?(String) && FHIR_ID.match?(id)",
+                                               "id.is_a? (String) && FHIR_ID.match?(id)", "fhir_id?" ]
+  }.freeze
+
+  MEANING_BY_SPACE.each do |name, (from, to, method)|
+    define_method("test_r7_#{name}_is_plumbing") do
+      substitute(ADAPTER, from, to)
+      assert_findings check, { method => %i[plumbing] }
+    end
+  end
 end
