@@ -1370,4 +1370,66 @@ class Corvid::CostSharingExemptionTest < ActiveSupport::TestCase
       exemptions.where(status: "exempt").status_on(PERSON, on: LOOKUP_DAY)
     end
   end
+
+  # -- round 5 (build): edge cases of the two rules above ---------------------
+
+  test "status_on with a blank tenant context raises MissingTenantContextError, also inside unscoped" do
+    with_tenant(TENANT) { record }
+
+    [ "", "   " ].each do |blank|
+      with_tenant(blank) do
+        assert_raises(Corvid::MissingTenantContextError) { status_on(on: LOOKUP_DAY) }
+        assert_raises(Corvid::MissingTenantContextError) do
+          exemptions.unscoped { exemptions.status_on(PERSON, on: LOOKUP_DAY) }
+        end
+      end
+    end
+  end
+
+  test "status_on inside an all_queries scoping block still sees a later not_exempt correction" do
+    with_tenant(TENANT) do
+      record(status: "exempt")
+      record(status: "not_exempt")
+
+      result = exemptions.where(status: "exempt").scoping(all_queries: true) do
+        exemptions.status_on(PERSON, on: LOOKUP_DAY)
+      end
+
+      assert_equal "not_exempt", result.value
+    end
+  end
+
+  test "a DateTime or Time assigned to an effective date is cast to its day and accepted" do
+    with_tenant(TENANT) do
+      row = record(
+        effective_on: DateTime.new(2026, 1, 1, 10, 0, 0),
+        effective_through: Time.utc(2026, 12, 31, 10, 0, 0)
+      )
+
+      stored = Corvid::CostSharingExemption.find(row.id)
+      assert_equal EFFECTIVE_ON, stored.effective_on
+      assert_equal EFFECTIVE_THROUGH, stored.effective_through
+    end
+  end
+
+  test "an unparseable effective_through replaced by an explicit nil is open-ended again" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_through: "garbage")
+      row.effective_through = nil
+
+      assert row.save
+      assert_equal "exempt", status_on(on: Date.new(2030, 1, 1)).value
+    end
+  end
+
+  test "an unparseable effective_on is refused even when effective_through is valid" do
+    with_tenant(TENANT) do
+      row = build_exemption(effective_on: "garbage", effective_through: EFFECTIVE_THROUGH)
+
+      refute row.valid?
+      assert row.errors[:effective_on].any?
+      assert refused? { build_exemption(effective_on: :garbage).save(validate: false) }
+      assert_equal 0, stored_count
+    end
+  end
 end

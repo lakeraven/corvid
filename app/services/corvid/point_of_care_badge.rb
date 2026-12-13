@@ -50,7 +50,10 @@ module Corvid
   # The badge carries no financial detail and no identifier: no person,
   # facility, tenant, evidence, recorder or reason code. It is frozen and
   # persists nothing. Reads are tenant-scoped and raise
-  # MissingTenantContextError without a tenant context.
+  # MissingTenantContextError without a tenant context, or with a blank one.
+  # Both reads ignore any scope the caller chained or set (a scoping or an
+  # unscoped block on either model): each query starts from unscoped with an
+  # explicit tenant_identifier condition for the current tenant context.
   class PointOfCareBadge < ::Data.define(:cost_sharing_exemption, :prc_eligibility, :prc_eligibility_checked_on)
     EXEMPTION_BADGE = { "exempt" => :active, "not_exempt" => :inactive, "unknown" => :unknown }.freeze
 
@@ -89,8 +92,11 @@ module Corvid
     end
 
     def self.latest_decision(person_identifier, facility, on)
+      tenant = CostSharingExemption.lookup_tenant_identifier!
+
       PrcEligibilityDecision
-        .where(person_identifier: person_identifier, facility_identifier: facility)
+        .unscoped
+        .where(tenant_identifier: tenant, person_identifier: person_identifier, facility_identifier: facility)
         .where("decided_at <= ?", on.in_time_zone.end_of_day)
         .order(decided_at: :desc, id: :desc)
         .first

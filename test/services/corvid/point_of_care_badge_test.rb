@@ -1053,4 +1053,38 @@ class Corvid::PointOfCareBadgeTest < ActiveSupport::TestCase
       exemptions.unscoped { decisions.unscoped { badge } }
     end
   end
+
+  # -- round 5 (build): blank tenant context, all_queries scoping -------------
+
+  test "with a blank tenant context the badge raises MissingTenantContextError, also inside unscoped" do
+    with_tenant(TENANT) do
+      record_exemption
+      record_decision
+    end
+
+    [ "", "   " ].each do |blank|
+      with_tenant(blank) do
+        assert_raises(Corvid::MissingTenantContextError) { badge }
+        assert_raises(Corvid::MissingTenantContextError) { decisions.unscoped { badge } }
+      end
+    end
+  end
+
+  test "inside all_queries scoping blocks on both models the badge is the same as without" do
+    with_tenant(TENANT) do
+      record_exemption(status: "exempt")
+      record_exemption(status: "not_exempt")
+      record_decision(eligible: true, decided_at: Time.utc(2026, 6, 1, 9, 0, 0))
+      record_decision(eligible: false, reason_codes: [ "not_enrolled" ], decided_at: Time.utc(2026, 6, 10, 9, 0, 0))
+
+      plain = badge
+      scoped = exemptions.where(status: "exempt").scoping(all_queries: true) do
+        decisions.where(eligible: true).scoping(all_queries: true) { badge }
+      end
+
+      assert_equal :inactive, plain.cost_sharing_exemption
+      assert_equal :inactive, plain.prc_eligibility
+      assert_equal plain, scoped
+    end
+  end
 end

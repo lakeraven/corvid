@@ -4,8 +4,11 @@ module Corvid
   # One recorded AI/AN cost-sharing exemption finding for a person (#439).
   # A row says that staff, from the evidence it references, recorded the
   # person as exempt or not_exempt for an effective period: effective_on
-  # through effective_through, both inclusive. A nil effective_through is
-  # open-ended. This records a staff finding from evidence; it does not
+  # through effective_through, both inclusive. Only an explicit nil
+  # effective_through is open-ended: a value assigned to either date that
+  # does not cast to a Date (an unparseable or blank string, an Integer, a
+  # Symbol) is refused at create, including under save(validate: false),
+  # and is never stored as open-ended. This records a staff finding from evidence; it does not
   # decide who qualifies, and it is distinct from PRC eligibility.
   #
   # "unknown" is never stored. It is the absence of a row effective on the
@@ -41,6 +44,12 @@ module Corvid
   # caller-assigned id on a new row could pin it above every later
   # correction or slip it below earlier rows. A new row with an id set is
   # refused, including under save(validate: false).
+  #
+  # Lookups ignore the caller's scope. status_on builds its query from
+  # unscoped with an explicit tenant_identifier condition for the current
+  # tenant context, so a chained relation, a scoping block or an unscoped
+  # block can neither narrow what it reads nor widen it past the tenant.
+  # A nil or blank tenant context raises MissingTenantContextError.
   class CostSharingExemption < ::ActiveRecord::Base
     self.table_name = "corvid_cost_sharing_exemptions"
 
@@ -61,6 +70,7 @@ module Corvid
     # The supported effective period. The database refuses +/-infinity
     # (corvid_cost_sharing_exemptions_effective_on_finite_check and
     # corvid_cost_sharing_exemptions_effective_through_finite_check).
+    EFFECTIVE_DATES = %i[effective_on effective_through].freeze
     EFFECTIVE_DATE_RANGE = (::Date.new(2000, 1, 1)..::Date.new(9999, 12, 31)).freeze
 
     # The days status_on and PointOfCareBadge accept as on:.
@@ -92,6 +102,7 @@ module Corvid
     validates :recorded_at, presence: true
     validate :identifiers_are_exact_strings
     validate :recorded_at_within_bounds
+    validate :effective_dates_are_dates, if: :new_record?
     validate :effective_dates_within_range
     validate :effective_through_not_before_effective_on
     validate :tenant_matches_context, if: :new_record?
@@ -100,6 +111,7 @@ module Corvid
     # Run even under save(validate: false).
     before_create :refuse_foreign_or_missing_tenant
     before_create :refuse_caller_assigned_id
+    before_create :refuse_uncast_effective_dates
 
     # The status for person_identifier on the Date on. Fails closed: no row
     # for the person, or no row effective that day, is "unknown", never
@@ -107,10 +119,13 @@ module Corvid
     # (highest id) wins; recorded_at does not order them.
     # Arguments are checked before any query; a bad one raises
     # ArgumentError with a fixed message that does not echo the value.
+    # Any scope the caller chained or set is ignored; the read is confined
+    # to the current tenant context (see lookup_tenant_identifier!).
     def self.status_on(person_identifier, on:)
       validate_lookup_arguments!(person_identifier, on)
+      tenant = lookup_tenant_identifier!
 
-      rows = where(person_identifier: person_identifier)
+      rows = unscoped.where(tenant_identifier: tenant, person_identifier: person_identifier)
       return Status.new(value: "unknown", reason: :no_record) unless rows.exists?
 
       row = rows
@@ -130,6 +145,17 @@ module Corvid
       end
       raise ArgumentError, "on must be a whole Gregorian-reform Date" unless calendar_day?(on)
       raise ArgumentError, "on must be within 0001-01-01..9999-12-31" unless LOOKUP_DATE_RANGE.cover?(on)
+    end
+
+    # The tenant a lookup is confined to: the current tenant context, which
+    # must be a non-blank String. Otherwise raises MissingTenantContextError,
+    # as TenantScoped's default_scope does for a missing context. Shared with
+    # PointOfCareBadge, whose lookups also start from unscoped.
+    def self.lookup_tenant_identifier!
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      return tenant if tenant.instance_of?(::String) && !tenant.strip.empty?
+
+      raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{name}"
     end
 
     # A plain calendar day: exactly a Date (not a DateTime or Time), on the
@@ -194,17 +220,38 @@ module Corvid
       errors.add(:recorded_at, "cannot be in the future") if value > ::Time.current + RECORDED_AT_SKEW
     end
 
+    # Open-ended is an explicit nil only. A raw value that did not cast to a
+    # Date (an unparseable or blank string casts to nil; an Integer or
+    # Symbol is left uncast) is an error, never an open-ended period.
+    def effective_dates_are_dates
+      uncast_effective_dates.each do |field|
+        errors.add(field, "must be a valid date (YYYY-MM-DD), or nil for open-ended effective_through")
+      end
+    end
+
+    # Rows are append-only, so create is the only instance write path.
+    def refuse_uncast_effective_dates
+      throw(:abort) unless uncast_effective_dates.empty?
+    end
+
+    def uncast_effective_dates
+      EFFECTIVE_DATES.reject do |field|
+        read_attribute_before_type_cast(field).nil? || public_send(field).instance_of?(::Date)
+      end
+    end
+
     def effective_dates_within_range
-      %i[effective_on effective_through].each do |field|
+      EFFECTIVE_DATES.each do |field|
         value = public_send(field)
-        next if value.nil? || EFFECTIVE_DATE_RANGE.cover?(value)
+        next unless value.instance_of?(::Date) # nil or uncast: presence or effective_dates_are_dates
+        next if EFFECTIVE_DATE_RANGE.cover?(value)
 
         errors.add(field, "must be within 2000-01-01..9999-12-31")
       end
     end
 
     def effective_through_not_before_effective_on
-      return if effective_on.nil? || effective_through.nil?
+      return unless effective_on.instance_of?(::Date) && effective_through.instance_of?(::Date)
       return if effective_through >= effective_on
 
       errors.add(:effective_through, "cannot be before effective_on")
