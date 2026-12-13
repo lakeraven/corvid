@@ -50,8 +50,9 @@ module Corvid
     # The identity strings (`claim_identifier`, `trace_number`,
     # `transaction_set`, `raw_reference`) are stored the same way: a frozen
     # copy, so a caller changing its own String cannot rewrite what was
-    # recorded, and nobody holding the acknowledgment can change it either.
-    # The caller's own String is never frozen. A non-String (such as nil)
+    # recorded. `received_at` is included: a Time is stored as a frozen copy.
+    # Nobody holding the acknowledgment can change any of these. The caller's
+    # own String or Time is never frozen. Any other value (such as nil)
     # passes through unchanged.
     Acknowledgment = Data.define(
       :claim_identifier,
@@ -74,7 +75,7 @@ module Corvid
           trace_number: owned_string(trace_number),
           outcome: outcome,
           transaction_set: owned_string(transaction_set),
-          received_at: received_at,
+          received_at: received_at.is_a?(Time) ? received_at.dup.freeze : received_at,
           edits: Array(edits).dup.freeze,
           raw_reference: owned_string(raw_reference)
         )

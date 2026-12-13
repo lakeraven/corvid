@@ -41,9 +41,12 @@ module Corvid
     # identifier that is not a non-blank string is refused before the clock
     # is read, and a later `received_at` earlier than the immediate one is
     # refused before anything is recorded; both fail closed. The identifier
-    # is copied and frozen once at the start of `submit_claim`, and that copy
-    # drives every lookup, trace number, and acknowledgment in the submit, so
-    # a caller changing its own String cannot rewrite what was recorded.
+    # is read once, then copied and frozen at the start of `submit_claim`, and
+    # that copy drives every lookup, trace number, and acknowledgment in the
+    # submit, so a caller changing its own String cannot rewrite an
+    # acknowledgment. `received_at` is stored as a frozen copy. `submitted`
+    # keeps the caller's own claim objects (as on main), so it reflects later
+    # changes the caller makes to them.
     class FixtureClearinghouseClient < ClearinghouseClient
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
@@ -124,9 +127,10 @@ module Corvid
       # acknowledgments, and both clock readings finish before the log or
       # the later list changes. A submit that raises records nothing.
       def submit_claim(submitted_claim)
-        assert_identifier_is_usable!(submitted_claim)
+        identifier = submitted_claim.identifier
+        assert_identifier_is_usable!(identifier)
         claim = ClaimSnapshot.new(
-          identifier: submitted_claim.identifier.dup.freeze,
+          identifier: identifier.dup.freeze,
           billing_provider_npi: submitted_claim.billing_provider_npi
         )
         assert_listed_rejection_has_usable_edits!(claim)
@@ -196,8 +200,8 @@ module Corvid
         raise ArgumentError, rejection_edit_message(claim)
       end
 
-      def assert_identifier_is_usable!(claim)
-        return if non_blank_string?(claim.identifier)
+      def assert_identifier_is_usable!(identifier)
+        return if non_blank_string?(identifier)
 
         raise ArgumentError, BLANK_CLAIM_IDENTIFIER_MESSAGE
       end
