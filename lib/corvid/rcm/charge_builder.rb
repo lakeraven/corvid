@@ -51,49 +51,68 @@ module Corvid
     # coding). None is absent, one distinct code is that code, and two or
     # more distinct codes are ambiguous. The first coding never wins.
     #
+    # Present in the wrong shape is never absent: an element FHIR defines as
+    # an array (type, location, diagnosis, coding, reasonReference,
+    # performer, payor, extension) that is present as anything else is
+    # malformed and fails closed with a named problem. References are read
+    # only as the relative "<type>/<id>"; an absolute URL is no reference.
+    #
     # Only Encounter.status "finished" produces lines. An unknown,
     # ambiguous, or contradictory modality stops the build with
     # :encounter_modality_unknown. Class must come from v3-ActCode as one
     # coding; more than one coding does not resolve. Encounter.type states
     # audio-only with SNOMED CT 185317003 or PHONE in v3-ParticipationMode,
-    # and video with VIDEOCONF in v3-ParticipationMode; the same codes in
-    # another system do not count. A location is eligible when its status
-    # is absent, "active", or "completed". Home is an eligible location
-    # whose physical type in the HL7 location physical type system is "ho";
-    # other is an eligible location with one other code in that system and
-    # no eligible location at home. Ambulatory is in person, POS 11, and
-    # does not resolve with an audio-only or video type, a home location, or
-    # an ambiguous type or location. Virtual must state exactly one of video
-    # and audio-only, and must state home or other; anything else does not
-    # resolve. Nothing is guessed from what the encounter leaves out.
+    # video with VIDEOCONF, and in person with PHYSICAL there; any other
+    # participation mode is ambiguous, and the same codes in another system
+    # do not count. A location is eligible when its status is absent,
+    # "active", or "completed". Only the HL7 R4 location-physical-type codes
+    # state a place: "ho" is home and any other R4 code is another place.
+    # Any other code in that system makes the place unknown, and eligible
+    # locations stating both home and another place contradict. Ambulatory
+    # is in person, POS 11, and does not resolve with a type stating any
+    # mode but PHYSICAL, a home location, or an ambiguous or unknown type or
+    # place. Virtual must state exactly one of video and audio-only, and
+    # must state home or other; anything else does not resolve. Nothing is
+    # guessed from what the encounter leaves out.
     #
     # A line is emitted when the procedure
-    # has an id, is completed, belongs to this encounter, is the first copy
-    # of its id, carries one charge-set code from CPT or HCPCS, has a valid
+    # has an id, is completed, belongs to this encounter (its
+    # encounter.reference is exactly Encounter/<id>), is the first copy
+    # of its id, carries one charge-set code from CPT or HCPCS in
+    # Procedure.code.coding, has a valid
     # serviced date, every diagnosis it uses resolves to a billable
     # ICD-10-CM condition, and has a positive finite price from the injected
     # price list. A BigDecimal is kept and a positive Integer is converted to
     # BigDecimal. nil, a Float, a String, zero, a negative, NaN, or Infinity
-    # is :no_price and not a line. Two different CPT or HCPCS codes on one
-    # procedure are :procedure_code_ambiguous and not a line. The same code
+    # is :no_price and not a line. No CPT or HCPCS coding is
+    # :procedure_code_missing (could not determine); a real code outside
+    # the set is :code_not_in_charge_set (determined no). Two different CPT
+    # or HCPCS codes on one procedure, or one whose code is not a String,
+    # are :procedure_code_ambiguous and not a line. The same code
     # repeated is one code. A missing id is one :procedure_missing_id and
     # not a line. Anything short of a line is a ChargeProblem.
     #
-    # Claim diagnoses are only the diagnoses a billed line points at,
-    # numbered from 1 in the order those lines first use each ICD-10-CM
-    # code. A procedure that does not bill adds none. Encounter diagnoses
+    # Claim diagnoses are only the diagnoses a billed line points at.
+    # Those on the encounter's diagnosis list come first, in rank order;
+    # those only a reasonReference names follow, in the order billed lines
+    # first use them. Pointers follow that numbering. A procedure that does
+    # not bill adds none. Encounter diagnoses
     # are listed in positive-integer rank order. A missing rank sorts last;
     # any other rank is invalid and the encounter list is not a fallback.
-    # The same positive rank on two diagnoses is :diagnosis_rank_ambiguous
-    # and not a fallback. Procedure.reasonReference, in that order, supplies
+    # The same positive rank on two diagnoses, or two or more diagnoses with
+    # no rank at all, is :diagnosis_rank_ambiguous and not a fallback; one
+    # unranked diagnosis alone is the principal. Procedure.reasonReference,
+    # in that order, supplies
     # the line's diagnosis pointers, and only when every reference resolves.
     # A procedure that names its own reasons never falls back to the
-    # encounter. With no reasonReference the line points at the principal
-    # (lowest rank) only, and only when every encounter diagnosis resolves
-    # to a billable code. That principal is the only fallback diagnosis
-    # added to the claim. A later diagnosis is never promoted. One ICD-10-CM
-    # code is one diagnosis, and a line cannot point at more than four. A
-    # condition with two distinct ICD-10-CM codes is :diagnosis_not_billable.
+    # encounter; a reasonReference that is not an array is
+    # :diagnosis_unresolved. With no reasonReference the line points at the
+    # principal (lowest rank) only, and only when every encounter diagnosis
+    # resolves to a billable code. That principal is the only fallback
+    # diagnosis added to the claim. A later diagnosis is never promoted. One
+    # ICD-10-CM code is one diagnosis, and a line cannot point at more than
+    # four. A condition with two distinct ICD-10-CM codes, or a Condition id
+    # given twice, is :diagnosis_not_billable.
     # verificationStatus is billable when it is absent, or when every coding
     # is in condition-ver-status and the code is confirmed, provisional, or
     # differential. Any other code, or a coding from another system, is not
@@ -105,25 +124,33 @@ module Corvid
     # Hour 24 is missing: Time.iso8601 would roll it to the next midnight.
     # A present performedDateTime that does not parse does not fall through
     # to the period. Units stay 1; performedPeriod length is
-    # documented_minutes, not units. Rendering provider is a Practitioner
+    # documented_minutes, not units, and only when performedDateTime is
+    # absent, both ends are full dateTimes with an offset that pass the
+    # serviced-date checks, the end is after the start, and the span is at
+    # most 1440 minutes (whole minutes, floored); otherwise it is nil.
+    # Rendering provider is a Practitioner
     # NPI in the US NPI system that is ten digits and passes the NPI check
     # digit (Corvid::Rcm::Npi). A malformed value is no NPI on that line and
     # is not copied. An actor counts when its reference starts
     # with "Practitioner/", or when it has no reference and its type is
     # "Practitioner". A reference to another resource does not count, even
     # if the type says Practitioner. An identifier or display alone does not
-    # count, and an identifier in another system is not an NPI. Two
-    # Practitioner NPIs on one procedure are ambiguous. Coverage is the
+    # count, and an identifier in another system is not an NPI. Every
+    # Practitioner performer must resolve to a valid NPI, or the line's NPI
+    # is unresolved. Two distinct Practitioner NPIs on one procedure, on one
+    # actor or across actors, are ambiguous. Coverage is the
     # reference Coverage/<id> and the FHIR status, never the member
     # identifier. payor[0] supplies the payer identifier only when its
     # reference starts with "Organization/", or when it has no reference and
     # its type is "Organization". A Patient, RelatedPerson, or untyped payor
     # leaves the payer identifier nil, records
     # :coverage_payer_not_organization, and its identifier is not copied.
-    # Audio-only uses modifier 93 unless the coverage names a code of
-    # exactly two uppercase letters or digits. Blank or whitespace is no
-    # override. Any other override is :audio_only_modifier_invalid and
-    # yields no audio-only lines; that text is not copied.
+    # Audio-only uses modifier 93 unless the coverage names one distinct
+    # valueCode of exactly two uppercase letters or digits. Blank or
+    # whitespace is no override. Two distinct values, a valueCode that is
+    # not a String, another value[x], or any other override is
+    # :audio_only_modifier_invalid and yields no audio-only lines; that
+    # text is not copied.
     #
     # The charge set carries codes, amounts, dates, NPIs, and references.
     # Names, birth dates, addresses, and narrative text are never copied
@@ -155,10 +182,24 @@ module Corvid
       PHONE_PARTICIPATION_MODE = "PHONE"
       # Video: VIDEOCONF participation mode.
       VIDEO_PARTICIPATION_MODE = "VIDEOCONF"
+      # In person: PHYSICAL participation mode. Any other code in
+      # v3-ParticipationMode states no modality this builder bills and makes
+      # the modality unknown.
+      PHYSICAL_PARTICIPATION_MODE = "PHYSICAL"
       HOME_PHYSICAL_TYPE = "ho"
+      # The HL7 R4 location-physical-type codes. Any other code in that
+      # system states no place, and the location's place is unknown.
+      LOCATION_PHYSICAL_TYPE_CODES = %w[si bu wi wa lvl co ro bd ve ho ca rd area jdn].freeze
       # What FhirHash.coded returns for two or more distinct codes in the
       # required system. It never equals a code.
       AMBIGUOUS = :ambiguous
+      # What FhirHash reads for an element present in the wrong shape, such
+      # as a Hash or String where FHIR defines an array. It is never read as
+      # absent, and it never equals a code or an array.
+      MALFORMED = :malformed
+      # The longest performedPeriod read as documented_minutes. A longer
+      # span is no documented minutes.
+      MAX_DOCUMENTED_MINUTES = 1440
       AMBULATORY_CLASS = "AMB"
       VIRTUAL_CLASS = "VR"
       FINISHED_STATUS = "finished"
@@ -216,9 +257,17 @@ module Corvid
           self.class.dig_at(@hash, *keys)
         end
 
-        def array(*keys)
-          value = dig(*keys)
-          value.is_a?(Array) ? value : []
+        # A FHIR element whose cardinality is 0..*. Absent is [], an Array is
+        # itself, and anything else present is MALFORMED: present in the
+        # wrong shape is never read as absent.
+        def list(*keys)
+          self.class.list_value(dig(*keys))
+        end
+
+        def self.list_value(value)
+          return [] if value.nil?
+
+          value.is_a?(Array) ? value : MALFORMED
         end
 
         def string_at(*keys)
@@ -242,8 +291,11 @@ module Corvid
         # The one coded-lookup rule. Every coding of one CodeableConcept in
         # `system` counts; a bare {system, code} hash is one coding. nil when
         # there is none, the code when there is one distinct code, and
-        # AMBIGUOUS when there are two or more. The first never wins.
+        # AMBIGUOUS when there are two or more, or when `coding` is present
+        # but not an array. The first never wins.
         def self.coded(node, system)
+          return AMBIGUOUS if node.is_a?(Hash) && list_value(node["coding"]) == MALFORMED
+
           found = codes_in(node, system)
           return nil if found.empty?
 
@@ -266,30 +318,36 @@ module Corvid
         end
         private_class_method :concept_codings
 
-        def self.procedure_codes(codings)
-          return [] unless codings.is_a?(Array)
+        # Distinct CPT and HCPCS codes on Procedure.code.coding. A coding in
+        # one of those systems whose code is not a non-empty String counts as
+        # MALFORMED, a value distinct from every code, and a `coding` that is
+        # present but not an array is [MALFORMED].
+        def self.procedure_codes(code)
+          codings = list_value(dig_at(code, "coding"))
+          return [ MALFORMED ] if codings == MALFORMED
 
-          codings.filter_map { |coding| charge_system_code(coding) }
+          codings.filter_map { |coding| charge_system_code(coding) }.uniq
         end
 
         def self.charge_system_code(coding)
           return nil unless coding.is_a?(Hash)
           return nil unless PROCEDURE_CODE_SYSTEMS.include?(coding["system"])
-          return nil unless matching_code_text?(coding["code"])
 
-          coding["code"]
+          matching_code_text?(coding["code"]) ? coding["code"] : MALFORMED
         end
         private_class_method :charge_system_code
 
+        # The id of a relative reference written exactly "<type>/<id>". An
+        # absolute URL, a versioned reference, or another type is no id: a
+        # resource on another server is not the one held in memory.
         def self.reference_id(reference, type)
           return nil unless reference.is_a?(String)
 
           marker = "#{type}/"
-          index = reference.rindex(marker)
-          return nil if index.nil? || (index.positive? && reference[index - 1] != "/")
+          return nil unless reference.start_with?(marker)
 
-          id = reference[(index + marker.length)..]
-          return nil if id.nil? || id.empty? || id.include?("/")
+          id = reference.delete_prefix(marker)
+          return nil if id.empty? || id.include?("/")
 
           id
         end
@@ -303,16 +361,28 @@ module Corvid
         end
 
         # Only the HL7 US NPI system counts. A staff id on the same
-        # Practitioner is not an NPI, whichever identifier comes first. The
-        # first non-empty value in that system must be ten digits with a
-        # valid check digit; otherwise there is no NPI and nothing is copied.
+        # Practitioner is not an NPI, whichever identifier comes first. Every
+        # value in that system counts: each must be ten digits with a valid
+        # check digit, or there is no NPI and nothing is copied. One distinct
+        # value is the NPI; two distinct valid values are AMBIGUOUS.
         def self.npi(identifier)
-          item = identifier_items(identifier).find do |candidate|
-            candidate["system"] == NPI_SYSTEM && matching_code_text?(candidate["value"])
-          end
-          value = item && item["value"]
-          Npi.valid?(value) ? value : nil
+          values = npi_values(identifier)
+          return nil if values.empty? || !values.all? { |value| Npi.valid?(value) }
+
+          distinct = values.uniq
+          distinct.length == 1 ? distinct.first : AMBIGUOUS
         end
+
+        def self.npi_values(identifier)
+          identifier_items(identifier).filter_map do |item|
+            value = item["value"]
+            next unless item["system"] == NPI_SYSTEM
+            next if value.nil? || value == ""
+
+            value
+          end
+        end
+        private_class_method :npi_values
 
         # Calendar date as written on a FHIR date or dateTime. The offset is
         # not applied, so a late evening in a negative offset stays that date.
@@ -326,33 +396,46 @@ module Corvid
           nil
         end
 
+        # Whole minutes from start to end, floored. Both must be full
+        # dateTimes with an offset or Z that pass the serviced-date checks
+        # (no hour 24, no zone-less time, no malformed offset), the end must
+        # be after the start, and the span at most MAX_DOCUMENTED_MINUTES.
+        # Anything else is nil.
         def self.minutes_between(start_value, end_value)
-          started = parsed_time(start_value)
-          ended = parsed_time(end_value)
-          return nil if started.nil? || ended.nil?
+          return nil unless date_time?(start_value) && date_time?(end_value)
 
-          elapsed = ended - started
-          return nil unless elapsed.finite? && elapsed.positive?
+          elapsed = parsed_time(end_value) - parsed_time(start_value)
+          return nil unless elapsed.positive? && elapsed <= MAX_DOCUMENTED_MINUTES * 60
 
           (elapsed / 60).floor
         end
 
-        def extension_code(url)
-          array("extension").each do |extension|
-            code = extension_value(extension, url)
-            return code if code
-          end
-          nil
+        # Distinct non-blank valueCode texts of every extension with `url`,
+        # stripped. MALFORMED when `extension` is not an array, or when such
+        # an extension carries a non-String valueCode or any other value[x].
+        # An extension with no value, or a blank valueCode, states nothing.
+        def extension_codes(url)
+          extensions = list("extension")
+          return MALFORMED if extensions == MALFORMED
+
+          values = extensions.filter_map { |extension| extension_value(extension, url) }
+          return MALFORMED if values.include?(MALFORMED)
+
+          values.reject(&:empty?).uniq
         end
 
         def extension_value(extension, url)
           return nil unless extension.is_a?(Hash) && extension["url"] == url
+          return MALFORMED if extension.keys.any? { |key| other_value_key?(key) }
 
           text = extension["valueCode"]
-          return nil unless text.is_a?(String)
+          return nil if text.nil?
 
-          stripped = text.strip
-          stripped.empty? ? nil : stripped
+          text.is_a?(String) ? text.strip : MALFORMED
+        end
+
+        def other_value_key?(key)
+          key.is_a?(String) && key.start_with?("value") && key != "valueCode"
         end
 
         def self.identifier_items(identifier)
@@ -383,7 +466,7 @@ module Corvid
         private_class_method :acceptable_date?
 
         def self.date_time?(value)
-          return false unless DATE_TIME.match?(value)
+          return false unless value.is_a?(String) && DATE_TIME.match?(value)
           return false unless valid_clock_hour?(value)
 
           !parsed_time(value).nil?
@@ -407,20 +490,23 @@ module Corvid
         private_class_method :parsed_time
       end
 
-      # Claim diagnosis list. A code is appended only when a billed line
-      # points at it, numbered in first-use order. Resolving a reference
-      # records a problem when it cannot be billed and does not append that
-      # code. One ICD-10-CM code is one Diagnosis. The encounter list is a
-      # fallback only when every entry resolves to a billable code. The
-      # fallback line points at the principal only, and only that code is
-      # appended. A later diagnosis is never promoted to principal.
+      # Claim diagnosis list. A code is on the claim only when a billed line
+      # points at it. Codes on the encounter's diagnosis list come first, in
+      # rank order; codes only a reasonReference names follow, in the order
+      # billed lines first use them. Resolving a reference records a problem
+      # when it cannot be billed. One ICD-10-CM code is one Diagnosis. Two
+      # Conditions with the same id make that id not billable. The encounter
+      # list is a fallback only when every entry resolves to a billable code.
+      # The fallback line points at the principal only, and only that code is
+      # added. A later diagnosis is never promoted to principal.
       class DiagnosisList
         def initialize(conditions)
+          @duplicate_ids = {}
           @conditions = index_conditions(conditions)
           @items = []
           @resolved = {}
           @blocked = {}
-          @by_code = {}
+          @used = []
           @problems = []
           @encounter_refs = []
           @fallback_blocked = false
@@ -439,7 +525,7 @@ module Corvid
         end
 
         # Unique ICD-10-CM codes in reference order, or nil when any reference
-        # cannot be billed. Does not append claim diagnoses.
+        # cannot be billed. Does not add claim diagnoses.
         def codes_for(references)
           codes = references.map { |reference| code_for(reference) }
           return nil if codes.empty? || codes.any?(&:nil?)
@@ -455,15 +541,36 @@ module Corvid
           @fallback_codes
         end
 
-        # Append the codes this line points at, in first-use order. A
-        # fallback line points at the principal only, so the other encounter
-        # diagnoses are not added to the claim.
-        def commit_sequences(codes, principal_only:)
+        # Record the codes a billed line points at and return them in the
+        # line's pointer order. A fallback line points at the principal only,
+        # so the other encounter diagnoses are not added to the claim.
+        def commit(codes, principal_only:)
           pointed_at = principal_only ? codes.take(1) : codes
-          pointed_at.map { |code| claim_sequence(code) }
+          pointed_at.each { |code| @used << code unless @used.include?(code) }
+          pointed_at
+        end
+
+        # Number the claim diagnoses once every line is known and return
+        # code => sequence. Encounter codes come first in rank order, then
+        # reason-only codes in first-use order.
+        def number
+          ordered = (encounter_order & @used) | @used
+          @items = ordered.each_with_index.map do |code, index|
+            Diagnosis.new(sequence: index + 1, code: code)
+          end
+          ordered.each_with_index.to_h { |code, index| [ code, index + 1 ] }
         end
 
         private
+
+        # Billable codes of the encounter's ranked list. Read without
+        # recording problems: it only orders codes a billed line already uses.
+        def encounter_order
+          @encounter_refs.filter_map do |reference|
+            id = FhirHash.reference_id(reference, "Condition")
+            id && billable_code(id)
+          end.uniq
+        end
 
         def prepare_fallback
           return if @fallback_prepared
@@ -487,26 +594,32 @@ module Corvid
           resolve_id(id)
         end
 
-        # No ICD-10-CM code is unresolved. Two distinct ICD-10-CM codes are
-        # ambiguous and not billable.
         def resolve_id(id)
+          outcome = condition_outcome(id)
+          return block_condition(id, outcome) if outcome.is_a?(Symbol)
+
+          @resolved[id] = outcome
+        end
+
+        def billable_code(id)
+          outcome = condition_outcome(id)
+          outcome.is_a?(String) ? outcome : nil
+        end
+
+        # The billable code for `id`, or the problem code that stops it. No
+        # ICD-10-CM code is unresolved. Two distinct ICD-10-CM codes, two
+        # Conditions with that id, or a non-billable verificationStatus is
+        # not billable.
+        def condition_outcome(id)
+          return :diagnosis_not_billable if @duplicate_ids[id]
+
           condition = @conditions[id]
           code = icd10_code(condition)
-          return block_condition(id, :diagnosis_unresolved) if code.nil?
-          return block_condition(id, :diagnosis_not_billable) if code == AMBIGUOUS
-          return block_condition(id, :diagnosis_not_billable) unless billable?(condition)
+          return :diagnosis_unresolved if code.nil?
+          return :diagnosis_not_billable if code == AMBIGUOUS
+          return :diagnosis_not_billable unless billable?(condition)
 
-          @resolved[id] = code
-        end
-
-        def claim_sequence(code)
-          @by_code[code] ||= append_code(code)
-        end
-
-        def append_code(code)
-          sequence = @items.length + 1
-          @items << Diagnosis.new(sequence: sequence, code: code)
-          sequence
+          code
         end
 
         def block_condition(id, code)
@@ -564,11 +677,16 @@ module Corvid
           index
         end
 
+        # A second Condition with an id already seen marks that id duplicate:
+        # neither copy is billed.
         def store_condition(index, condition)
           return unless condition.is_a?(Hash)
 
           id = condition["id"]
-          index[id] = condition if id.is_a?(String) && !id.empty?
+          return unless id.is_a?(String) && !id.empty?
+
+          @duplicate_ids[id] = true if index.key?(id)
+          index[id] = condition
         end
 
         def icd10_code(condition)
@@ -625,12 +743,12 @@ module Corvid
       def assemble
         @diagnoses = DiagnosisList.new(@conditions)
         ranks = invalid_rank_problems
-        @diagnoses.block_fallback if ranks.any?
+        @diagnoses.block_fallback if ranks.any? || @encounter.list("diagnosis") == MALFORMED
         @diagnoses.use_encounter(ranked_condition_references)
         collect_lines
         rendering, extra = rendering_outcome
         result(
-          lines: @lines,
+          lines: numbered_lines,
           diagnoses: @diagnoses.items,
           problems: @diagnoses.problems + ranks + @problems + extra,
           rendering_provider_npi: rendering
@@ -639,6 +757,7 @@ module Corvid
 
       def collect_lines
         @lines = []
+        @line_codes = []
         @npis = []
         @line_refs = []
         @npi_conflicts = []
@@ -713,17 +832,27 @@ module Corvid
         amount = billable_amount(quoted_price(code))
         return add_problem(:no_price, reference) if amount.nil?
 
-        sequences = @diagnoses.commit_sequences(plan.codes, principal_only: plan.principal_only)
-        append_line(procedure, reference, code, date, sequences, amount)
+        pointed_at = @diagnoses.commit(plan.codes, principal_only: plan.principal_only)
+        append_line(procedure, reference, code, date, pointed_at, amount)
       end
 
-      def append_line(procedure, reference, code, date, sequences, amount)
-        @lines << claim_line(procedure, code, date, sequences, amount)
+      def append_line(procedure, reference, code, date, pointed_at, amount)
+        @lines << claim_line(procedure, code, date, amount)
+        @line_codes << pointed_at
         @npis << line_npi(procedure)
         @line_refs << reference
       end
 
-      def claim_line(procedure, code, date, sequences, amount)
+      # Pointers are set once every line is known, so the claim diagnoses
+      # can be numbered encounter list first.
+      def numbered_lines
+        sequences = @diagnoses.number
+        @lines.zip(@line_codes).map do |line, codes|
+          line.with(diagnosis_sequences: codes.map { |code| sequences.fetch(code) }.freeze)
+        end
+      end
+
+      def claim_line(procedure, code, date, amount)
         ClaimLine.new(
           sequence: @lines.length + 1,
           procedure_code: code,
@@ -735,12 +864,15 @@ module Corvid
           currency: CURRENCY,
           units: UNITS,
           documented_minutes: documented_minutes(procedure),
-          diagnosis_sequences: sequences.freeze
+          diagnosis_sequences: [].freeze
         )
       end
 
+      # A reasonReference present but not an array is unresolved and never
+      # falls back to the encounter.
       def diagnosis_plan(procedure, reference)
         reasons = reason_references(procedure)
+        return reject_diagnosis(reference, :diagnosis_unresolved) if reasons == MALFORMED
         return fallback_plan(reference) if reasons.nil?
 
         reason_plan(reasons, reference)
@@ -767,27 +899,30 @@ module Corvid
       end
 
       def reason_references(procedure)
-        refs = procedure.dig("reasonReference")
-        return nil unless refs.is_a?(Array) && !refs.empty?
+        refs = procedure.list("reasonReference")
+        return MALFORMED if refs == MALFORMED
+        return nil if refs.empty?
 
         refs.map { |item| item.is_a?(Hash) ? item["reference"] : nil }
       end
 
+      # No CPT or HCPCS coding is :procedure_code_missing (could not
+      # determine). Two distinct codes, or one that is present but not a
+      # String, is :procedure_code_ambiguous. One real code outside the set
+      # is :code_not_in_charge_set (determined no).
       def charge_code(procedure, reference)
-        codes = distinct_procedure_codes(procedure)
-        return ambiguous_procedure_code(reference) if codes.length > 1
+        codes = FhirHash.procedure_codes(procedure.dig("code"))
+        return reject_procedure_code(:procedure_code_missing, reference) if codes.empty?
+        if codes.length > 1 || codes.include?(MALFORMED)
+          return reject_procedure_code(:procedure_code_ambiguous, reference)
+        end
         return codes.first if CHARGE_CODES.include?(codes.first)
 
-        add_problem(:code_not_in_charge_set, reference)
-        nil
+        reject_procedure_code(:code_not_in_charge_set, reference)
       end
 
-      def distinct_procedure_codes(procedure)
-        FhirHash.procedure_codes(procedure.dig("code", "coding")).uniq
-      end
-
-      def ambiguous_procedure_code(reference)
-        add_problem(:procedure_code_ambiguous, reference)
+      def reject_procedure_code(code, reference)
+        add_problem(code, reference)
         nil
       end
 
@@ -806,7 +941,11 @@ module Corvid
         procedure.dig("performedPeriod", "start")
       end
 
+      # performed[x] is a choice: minutes come from performedPeriod only when
+      # performedDateTime is absent.
       def documented_minutes(procedure)
+        return nil unless procedure.dig("performedDateTime").nil?
+
         FhirHash.minutes_between(
           procedure.dig("performedPeriod", "start"),
           procedure.dig("performedPeriod", "end")
@@ -831,24 +970,31 @@ module Corvid
       # Practitioner NPIs only. An actor counts when its reference starts with
       # Practitioner/, or when it has no reference and its type is Practitioner.
       # The reference wins over type. An identifier or display alone does not
-      # count. Two different NPIs on one procedure are ambiguous: the line is
-      # built and the NPI is nil.
+      # count. Every Practitioner performer must resolve to one valid NPI: if
+      # any does not, or `performer` is not an array, the line's NPI is
+      # unresolved. Two different NPIs on one procedure, on one actor or
+      # across actors, are ambiguous. Either way the line is built and the
+      # NPI is nil.
       def line_npi(procedure)
-        found = practitioner_npis(procedure).uniq
-        conflict = found.length > 1
+        outcomes = practitioner_outcomes(procedure)
+        unresolved = outcomes.include?(nil)
+        distinct = outcomes.uniq
+        conflict = !unresolved && (distinct.include?(AMBIGUOUS) || distinct.length > 1)
         @npi_conflicts << conflict
-        conflict ? nil : found.first
+        unresolved || conflict ? nil : distinct.first
       end
 
-      def practitioner_npis(procedure)
-        procedure.array("performer").filter_map { |performer| performer_npi(performer) }
-      end
+      # One entry per Practitioner performer: its NPI, nil when it has no
+      # valid NPI, or AMBIGUOUS. [nil] when `performer` is malformed.
+      def practitioner_outcomes(procedure)
+        performers = procedure.list("performer")
+        return [ nil ] if performers == MALFORMED
 
-      def performer_npi(performer)
-        actor = actor_hash(performer)
-        return nil unless actor && practitioner_actor?(actor)
-
-        FhirHash.npi(actor["identifier"])
+        practitioners = performers.filter_map do |performer|
+          actor = actor_hash(performer)
+          actor if actor && practitioner_actor?(actor)
+        end
+        practitioners.map { |actor| FhirHash.npi(actor["identifier"]) }
       end
 
       def actor_hash(performer)
@@ -905,6 +1051,7 @@ module Corvid
         false
       end
 
+      # Procedure.encounter.reference must be exactly Encounter/<id>.
       def in_encounter?(procedure)
         id = encounter_id
         return false if id.nil?
@@ -931,11 +1078,11 @@ module Corvid
         end
       end
 
-      # In person only when no type says audio-only or video, no type is
-      # ambiguous, and no eligible location is home or ambiguous.
+      # In person only when no type states a mode other than PHYSICAL, no
+      # type is ambiguous, and no eligible location is home or unknown.
       def ambulatory_modality
-        return nil unless stated_remote_mode.nil?
-        return nil if %i[home ambiguous].include?(stated_place)
+        return nil unless [ nil, :in_person ].include?(stated_remote_mode)
+        return nil if %i[home unknown].include?(stated_place)
 
         modality_row(:in_person)
       end
@@ -984,44 +1131,70 @@ module Corvid
         codings.is_a?(Array) && codings.length > 1
       end
 
-      # :video, :audio_only, nil when no type states either, or :ambiguous
-      # when a type concept is ambiguous or the types state both.
+      # :video, :audio_only, :in_person, nil when no type states a mode, or
+      # :ambiguous when `type` is not an array, a type concept is ambiguous,
+      # a participation mode is one this builder does not bill, or the
+      # types state more than one mode.
       def stated_remote_mode
-        signals = @encounter.array("type").flat_map { |type| type_signals(type) }.uniq
+        types = @encounter.list("type")
+        return :ambiguous if types == MALFORMED
+
+        signals = types.flat_map { |type| type_signals(type) }.uniq
         return :ambiguous if signals.include?(:ambiguous)
         return :ambiguous if signals.length > 1
 
         signals.first
       end
 
-      # 185317003 counts only in SNOMED CT; PHONE and VIDEOCONF only in
-      # v3-ParticipationMode.
+      # 185317003 counts only in SNOMED CT; PHONE, VIDEOCONF, and PHYSICAL
+      # only in v3-ParticipationMode. Any other participation mode code is
+      # ambiguous.
       def type_signals(type)
         snomed = FhirHash.coded(type, SNOMED_SYSTEM)
         mode = FhirHash.coded(type, PARTICIPATION_MODE_SYSTEM)
         return [ :ambiguous ] if snomed == AMBIGUOUS || mode == AMBIGUOUS
 
         signals = []
-        signals << :audio_only if snomed == TELEPHONE_ENCOUNTER_CODE || mode == PHONE_PARTICIPATION_MODE
-        signals << :video if mode == VIDEO_PARTICIPATION_MODE
+        signals << :audio_only if snomed == TELEPHONE_ENCOUNTER_CODE
+        signals << participation_mode_signal(mode) unless mode.nil?
         signals
       end
 
-      # :home, :other, nil when no eligible location states a place, or
-      # :ambiguous when an eligible location's physical type is ambiguous.
-      # Only the HL7 location-physical-type system counts.
-      def stated_place
-        types = eligible_locations.map do |location|
-          FhirHash.coded(location["physicalType"], LOCATION_PHYSICAL_TYPE_SYSTEM)
+      def participation_mode_signal(mode)
+        case mode
+        when PHONE_PARTICIPATION_MODE then :audio_only
+        when VIDEO_PARTICIPATION_MODE then :video
+        when PHYSICAL_PARTICIPATION_MODE then :in_person
+        else :ambiguous
         end
-        return :ambiguous if types.include?(AMBIGUOUS)
-        return :home if types.include?(HOME_PHYSICAL_TYPE)
-
-        types.compact.empty? ? nil : :other
       end
 
-      def eligible_locations
-        @encounter.array("location").select do |location|
+      # :home, :other, nil when no eligible location states a place, or
+      # :unknown when `location` is not an array, an eligible location's
+      # place is unknown, or eligible locations state both home and another
+      # place. Only the HL7 location-physical-type system counts.
+      def stated_place
+        locations = @encounter.list("location")
+        return :unknown if locations == MALFORMED
+
+        places = eligible_locations(locations).filter_map { |location| location_place(location) }.uniq
+        return :unknown if places.include?(:unknown) || places.length > 1
+
+        places.first
+      end
+
+      # nil when the location states no physical type in the HL7 system,
+      # :unknown when that type is ambiguous or not an R4 code.
+      def location_place(location)
+        code = FhirHash.coded(location["physicalType"], LOCATION_PHYSICAL_TYPE_SYSTEM)
+        return nil if code.nil?
+        return :unknown unless LOCATION_PHYSICAL_TYPE_CODES.include?(code)
+
+        code == HOME_PHYSICAL_TYPE ? :home : :other
+      end
+
+      def eligible_locations(locations)
+        locations.select do |location|
           location.is_a?(Hash) && eligible_location_status?(location["status"])
         end
       end
@@ -1041,8 +1214,14 @@ module Corvid
 
       def invalid_rank_problems
         problems = diagnosis_entries.filter_map { |entry, _index| rank_problem(entry) }
-        problems << ambiguous_rank_problem if duplicate_diagnosis_rank?
+        problems << ambiguous_rank_problem if duplicate_diagnosis_rank? || unranked_diagnoses?
         problems
+      end
+
+      # Two or more encounter diagnoses and none ranked state no principal.
+      def unranked_diagnoses?
+        entries = diagnosis_entries
+        entries.length > 1 && entries.all? { |entry, _index| entry["rank"].nil? }
       end
 
       def ambiguous_rank_problem
@@ -1087,8 +1266,13 @@ module Corvid
         "Condition/#{id}"
       end
 
+      # Encounter.diagnosis present but not an array has no entries; the
+      # caller blocks the fallback.
       def diagnosis_entries
-        @encounter.array("diagnosis").each_with_index.filter_map do |entry, index|
+        entries = @encounter.list("diagnosis")
+        return [] if entries == MALFORMED
+
+        entries.each_with_index.filter_map do |entry, index|
           [ entry, index ] if entry.is_a?(Hash)
         end
       end
@@ -1112,10 +1296,12 @@ module Corvid
       end
 
       # payor[0] only. An Organization reference, or no reference with type
-      # Organization, may supply the identifier. Any other payor is a problem
-      # and its identifier is not copied onto the charge set.
+      # Organization, may supply the identifier. Any other payor, or a payor
+      # element that is not an array, is a problem and its identifier is not
+      # copied onto the charge set.
       def payer_identifier_for(fhir)
-        payor = fhir.array("payor").first
+        payors = fhir.list("payor")
+        payor = payors == MALFORMED ? MALFORMED : payors.first
         return nil if payor.nil?
         return organization_payer_identifier(payor) if organization_payor?(payor)
 
@@ -1138,18 +1324,22 @@ module Corvid
         reference.nil? && payor["type"] == "Organization"
       end
 
-      # A blank extension is no override. A code of exactly two uppercase
-      # letters or digits is kept. Any other text is refused and not copied.
+      # A blank extension is no override. One distinct valueCode of exactly
+      # two uppercase letters or digits is kept; the same value twice is one
+      # value. Two distinct values, a non-String valueCode, another value[x],
+      # an extension element that is not an array, or any other text is
+      # refused and not copied.
       def audio_modifier_for(fhir)
-        text = fhir.extension_code(AUDIO_ONLY_MODIFIER_EXTENSION)
-        return text if acceptable_audio_modifier?(text)
+        values = fhir.extension_codes(AUDIO_ONLY_MODIFIER_EXTENSION)
+        return nil if values == []
+        return values.first if acceptable_audio_modifiers?(values)
 
         @audio_only_modifier_invalid = true
         nil
       end
 
-      def acceptable_audio_modifier?(text)
-        text.nil? || AUDIO_ONLY_MODIFIER_FORMAT.match?(text)
+      def acceptable_audio_modifiers?(values)
+        values != MALFORMED && values.length == 1 && AUDIO_ONLY_MODIFIER_FORMAT.match?(values.first)
       end
 
       def result(lines: [], diagnoses: [], problems: [], rendering_provider_npi: nil)
