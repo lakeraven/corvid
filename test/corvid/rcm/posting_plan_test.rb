@@ -1861,4 +1861,230 @@ class Corvid::Rcm::PostingPlanTest < Minitest::Test
     end
     assert(result.entries.drop(1).all? { |entry| entry.reason_code.frozen? }, "reason codes must be frozen")
   end
+
+  # -- spec gaps closed for #749: hold rule, both balance directions, later elements
+
+  # The refused claim of each own-refusal reason, built with CLM-9500 and the
+  # given payer control number. Every case is [label, reason, difference,
+  # refused claims, twin first?]; the twin is a sound claim sharing CLM-9500.
+  def hold_cases
+    refused = "PAYER-CTL-9501"
+    line_adj = [ adj("CO", "45", d("20.00")) ]
+    shared = { identifier: "CLM-9500", control: refused }
+    [
+      [ "claim not determinable", :claim_not_determinable, nil, false,
+        [ claim("9501", **sound(status: "ABC"), **shared) ] ],
+      [ "claim not unique", :claim_not_unique, nil, true,
+        [ claim("9501", **sound, **shared), claim("9501", **sound, **shared) ] ],
+      [ "status not postable", :claim_status_not_postable, nil, false,
+        [ claim("9501", **sound(status: "5"), **shared) ] ],
+      [ "amount not determinable", :amount_not_determinable, nil, true,
+        [ claim("9501", **sound(paid: 150.0), **shared) ] ],
+      [ "reversal sign ambiguous", :reversal_sign_ambiguous, nil, false,
+        [ claim("9501", **sound_reversal(paid: d("150.00")), **shared) ] ],
+      [ "negative amount not reversal", :negative_amount_not_reversal, nil, true,
+        [ claim("9501", **sound(billed: d("-200.00")), **shared) ] ],
+      [ "claim does not balance", :claim_does_not_balance, d("10.00"), false,
+        [ claim("9501", **sound(paid: d("140.00")), **shared) ] ],
+      [ "service line does not balance", :service_line_does_not_balance, d("30.00"), true,
+        [ claim("9501", billed: d("200.00"), paid: d("150.00"), adjustments: [ adj("CO", "45", d("30.00")) ],
+                        services: [ service("90837", d("200.00"), d("150.00"), line_adj) ], **shared) ] ],
+      [ "service lines do not sum to claim", :service_lines_do_not_sum_to_claim, d("100.00"), false,
+        [ claim("9501", billed: d("200.00"), paid: d("150.00"), adjustments: [ adj("CO", "45", d("25.00")) ],
+                        services: [ service("90837", d("100.00"), d("75.00"), [ adj("CO", "45", d("25.00")) ]) ],
+                        **shared) ] ]
+    ]
+  end
+
+  def test_every_own_refusal_reason_holds_a_sound_claim_sharing_its_identifier
+    hold_cases.each do |label, reason, difference, twin_first, refused|
+      twin = claim("9502", **sound, identifier: "CLM-9500")
+      unrelated = balanced_claim
+      group = twin_first ? [ twin, *refused ] : [ *refused, twin ]
+      result = plan(unrelated, *group)
+
+      expected_group = group.map do |clm|
+        if clm.equal?(twin)
+          [ "CLM-9500", "PAYER-CTL-9502", :related_claim_refused, nil ]
+        else
+          [ "CLM-9500", "PAYER-CTL-9501", reason, difference ]
+        end
+      end
+      assert_equal expected_group, refusals(result), label
+      assert_equal balanced_rows, rows(result.entries), label
+    end
+  end
+
+  def test_a_refusal_holds_its_twin_whichever_comes_first
+    hold_cases.each do |label, reason, difference, _twin_first, refused|
+      [ true, false ].each do |twin_first|
+        twin = claim("9502", **sound, identifier: "CLM-9500")
+        group = twin_first ? [ twin, *refused ] : [ *refused, twin ]
+        result = plan(*group, balanced_claim)
+
+        assert_includes refusals(result), [ "CLM-9500", "PAYER-CTL-9502", :related_claim_refused, nil ], label
+        assert_includes refusals(result), [ "CLM-9500", "PAYER-CTL-9501", reason, difference ], label
+        assert_equal balanced_rows, rows(result.entries), "#{label} twin_first=#{twin_first}"
+      end
+    end
+  end
+
+  # -- service-line checks in both directions
+
+  def test_overexplained_service_line_reports_a_negative_difference_while_the_claim_balances
+    result = plan(
+      claim("9511", billed: d("200.00"), paid: d("150.00"), adjustments: [ adj("PR", "2", d("-10.00")) ],
+                    services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("60.00")) ]) ]),
+      balanced_claim
+    )
+
+    assert_equal [ [ "CLM-9511", "PAYER-CTL-9511", :service_line_does_not_balance, d("-10.00") ] ], refusals(result)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  def test_underexplained_service_line_reports_a_positive_difference_while_the_claim_balances
+    result = plan(
+      claim("9512", billed: d("200.00"), paid: d("150.00"), adjustments: [ adj("PR", "2", d("10.00")) ],
+                    services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("40.00")) ]) ]),
+      balanced_claim
+    )
+
+    assert_equal [ [ "CLM-9512", "PAYER-CTL-9512", :service_line_does_not_balance, d("10.00") ] ], refusals(result)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  def test_overexplained_second_service_line_reports_a_negative_difference
+    result = plan(
+      claim("9513", billed: d("300.00"), paid: d("225.00"), adjustments: [ adj("PR", "2", d("-5.00")) ],
+                    services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]),
+                                service("90834", d("100.00"), d("75.00"), [ adj("CO", "45", d("30.00")) ]) ]),
+      balanced_claim
+    )
+
+    assert_equal [ [ "CLM-9513", "PAYER-CTL-9513", :service_line_does_not_balance, d("-5.00") ] ], refusals(result)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  def test_service_lines_summing_to_more_than_the_claim_billed_amount_report_a_negative_difference
+    result = plan(
+      claim("9514", billed: d("100.00"), paid: d("75.00"), adjustments: [ adj("PR", "2", d("-5.00")) ],
+                    services: [ service("90837", d("60.00"), d("45.00"), [ adj("CO", "45", d("15.00")) ]),
+                                service("90834", d("60.00"), d("45.00"), [ adj("CO", "45", d("15.00")) ]) ]),
+      balanced_claim
+    )
+
+    assert_equal [ [ "CLM-9514", "PAYER-CTL-9514", :service_lines_do_not_sum_to_claim, d("-20.00") ] ],
+                 refusals(result)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  def test_service_lines_summing_to_less_than_the_claim_billed_amount_report_a_positive_difference
+    result = plan(
+      claim("9515", billed: d("200.00"), paid: d("150.00"), adjustments: [ adj("PR", "2", d("25.00")) ],
+                    services: [ service("90837", d("100.00"), d("75.00"), [ adj("CO", "45", d("25.00")) ]) ]),
+      balanced_claim
+    )
+
+    assert_equal [ [ "CLM-9515", "PAYER-CTL-9515", :service_lines_do_not_sum_to_claim, d("100.00") ] ],
+                 refusals(result)
+    assert_equal balanced_rows, rows(result.entries)
+  end
+
+  # -- later elements of every list
+
+  def second_line(billed: d("100.00"), paid: d("75.00"), adjustments: [ adj("CO", "45", d("25.00")) ])
+    service("90834", billed, paid, adjustments)
+  end
+
+  def two_line_claim_attributes(**overrides)
+    { billed: d("300.00"), paid: d("225.00"),
+      services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]), second_line ] }
+      .merge(overrides)
+  end
+
+  def test_non_reversal_with_only_a_negative_second_line_amount_is_refused
+    { "billed" => second_line(billed: d("-100.00")), "paid" => second_line(paid: d("-75.00")) }.each do |label, line|
+      services = [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]), line ]
+      assert_negative_amount_not_reversal("9521", "second line #{label}",
+                                          **two_line_claim_attributes(services: services))
+    end
+  end
+
+  def test_reversal_with_only_a_positive_second_line_amount_is_ambiguous
+    first = service("90837", d("-200.00"), d("-150.00"), [ adj("CO", "45", d("-50.00")) ])
+    negative_line = { billed: d("-100.00"), paid: d("-75.00"), adjustments: [ adj("CO", "45", d("-25.00")) ] }
+    {
+      "billed" => negative_line.merge(billed: d("100.00")),
+      "paid" => negative_line.merge(paid: d("75.00")),
+      "adjustment" => negative_line.merge(adjustments: [ adj("CO", "45", d("25.00")) ])
+    }.each do |label, line|
+      assert_reversal_sign_ambiguous("9522", **two_line_claim_attributes(
+        billed: d("-300.00"), paid: d("-225.00"), services: [ first, second_line(**line) ]
+      ))
+      refute_nil label
+    end
+  end
+
+  def test_reversal_with_only_a_positive_second_adjustment_is_ambiguous
+    negative = adj("CO", "45", d("-25.00"))
+    positive = adj("PR", "2", d("25.00"))
+    assert_reversal_sign_ambiguous("9523", billed: d("-100.00"), paid: d("-50.00"),
+                                           adjustments: [ negative, positive ])
+    line = service("90837", d("-100.00"), d("-50.00"), [ negative, positive ])
+    assert_reversal_sign_ambiguous("9524", billed: d("-100.00"), paid: d("-50.00"), services: [ line ])
+  end
+
+  def test_amount_on_only_a_later_adjustment_or_line_that_is_not_a_finite_decimal_is_not_determinable
+    bad_amounts = { "float" => 1.5, "nil" => nil, "NaN" => BigDecimal("NaN"), "Infinity" => BigDecimal("Infinity"),
+                    "integer" => 5, "string" => "5.00" }
+    good = adj("CO", "45", d("40.00"))
+    bad_amounts.each do |label, amount|
+      assert_amount_not_determinable("9531", billed: d("100.00"), paid: d("60.00"),
+                                             adjustments: [ good, adj("PR", "2", amount) ])
+      line = service("90837", d("100.00"), d("60.00"), [ good, adj("PR", "2", amount) ])
+      assert_amount_not_determinable("9532", billed: d("100.00"), paid: d("60.00"), services: [ line ])
+      assert_amount_not_determinable("9533", **two_line_claim_attributes(
+        services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]),
+                    second_line(billed: amount) ]
+      ))
+      assert_amount_not_determinable("9534", **two_line_claim_attributes(
+        services: [ service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ]),
+                    second_line(paid: amount) ]
+      ))
+      refute_nil label
+    end
+  end
+
+  def test_shape_problem_on_only_a_later_element_is_not_determinable
+    first = service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ])
+    impostor_line = LookalikeService.new("90834", d("100.00"), d("75.00"), Date.new(2026, 9, 2),
+                                         [ adj("CO", "45", d("25.00")) ])
+    impostor_adj = LookalikeAdjustment.new("CO", "45", d("25.00"), nil)
+    good = adj("CO", "45", d("25.00"))
+
+    assert_claim_not_determinable("9541", "second service is not a service",
+                                  **two_line_claim_attributes(services: [ first, impostor_line ]))
+    assert_claim_not_determinable("9542", "second claim adjustment is not an adjustment",
+                                  billed: d("100.00"), paid: d("50.00"), adjustments: [ good, impostor_adj ])
+    line = service("90837", d("100.00"), d("50.00"), [ good, impostor_adj ])
+    assert_claim_not_determinable("9543", "second service adjustment is not an adjustment",
+                                  billed: d("100.00"), paid: d("50.00"), services: [ line ])
+    later_line = second_line(adjustments: [ good, impostor_adj ])
+    assert_claim_not_determinable("9544", "adjustment of the second service is not an adjustment",
+                                  **two_line_claim_attributes(services: [ first, later_line ]))
+  end
+
+  def test_reason_code_that_cannot_be_read_on_only_a_later_adjustment_is_not_determinable
+    first = service("90837", d("200.00"), d("150.00"), [ adj("CO", "45", d("50.00")) ])
+    good = adj("CO", "45", d("25.00"))
+    [ nil, "", "  ", unreadable("4"), 45 ].each do |reason|
+      bad = adj("PR", reason, d("25.00"))
+      label = "reason #{reason.inspect}"
+      assert_claim_not_determinable("9551", label, billed: d("100.00"), paid: d("50.00"), adjustments: [ good, bad ])
+      line = service("90837", d("100.00"), d("50.00"), [ good, bad ])
+      assert_claim_not_determinable("9552", label, billed: d("100.00"), paid: d("50.00"), services: [ line ])
+      assert_claim_not_determinable("9553", label,
+                                    **two_line_claim_attributes(services: [ first, second_line(adjustments: [ bad ]) ]))
+    end
+  end
 end
