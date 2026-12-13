@@ -83,8 +83,28 @@ When("the request workflow state changes to {string}") do |state|
   end
 end
 
-When("I assign reviewer with IEN {string}") do |ien|
-  @referral.update!(current_activity: "Assigned to reviewer #{ien}")
+# Issue #705: the reviewer is a practitioner vault token beside a constrained
+# activity code. No free text is stored.
+When("I assign reviewer {string}") do |reviewer_identifier|
+  @referral.update!(current_activity_code: "assigned_to_reviewer", reviewer_identifier: reviewer_identifier)
+end
+
+When("I try to assign reviewer {string}") do |reviewer_identifier|
+  @assignment_saved = @referral.update(
+    current_activity_code: "assigned_to_reviewer",
+    reviewer_identifier: reviewer_identifier
+  )
+  @assignment_errors = @referral.errors.full_messages
+  @assignment_error_keys = @referral.errors.attribute_names
+end
+
+When("I try to write the current activity text {string}") do |text|
+  @activity_write_error = nil
+  begin
+    @referral.update(current_activity: text)
+  rescue ActiveModel::UnknownAttributeError => e
+    @activity_write_error = e
+  end
 end
 
 Then("the service request status should be {string}") do |status|
@@ -134,12 +154,52 @@ Then("the request should be flagged as overdue") do
   assert overdue_tasks.any?, "Expected overdue tasks"
 end
 
-Then("the request should show assigned reviewer IEN {string}") do |ien|
-  assert_includes @referral.current_activity, ien
+Then("the current activity code should be {string}") do |code|
+  assert_equal code, @referral.reload.current_activity_code
+  assert_includes Corvid::PrcReferral::ACTIVITY_CODES, code
+end
+
+Then("the assigned reviewer identifier should be {string}") do |reviewer_identifier|
+  assert_equal reviewer_identifier, @referral.reload.reviewer_identifier
+end
+
+Then("the current activity should read {string}") do |text|
+  assert_equal text, @referral.reload.current_activity
+end
+
+Then("the current activity text should hold no token") do
+  text = @referral.reload.current_activity
+  refute_nil text
+  refute_includes text, @referral.reviewer_identifier
+  refute_match(/[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}/, text)
+  refute_match(/\d/, text, "display text is derived from the code alone")
 end
 
 Then("the status history should record the assignment") do
+  @referral.reload
+  assert_equal "assigned_to_reviewer", @referral.current_activity_code
   refute_nil @referral.current_activity
+end
+
+Then("the reviewer assignment should be refused without repeating {string}") do |value|
+  assert_equal false, @assignment_saved, "expected the assignment to be refused"
+  assert_includes @assignment_error_keys, :reviewer_identifier
+  @assignment_errors.each do |message|
+    refute_includes message, value, "the refusal must not repeat the rejected value"
+  end
+end
+
+Then("the write should be refused as an unknown attribute") do
+  refute_nil @activity_write_error, "expected current_activity to have no writer"
+  refute @referral.respond_to?(:current_activity=)
+end
+
+Then("no reviewer assignment should be stored") do
+  stored = Corvid::PrcReferral.find(@referral.id)
+  assert_nil stored.current_activity_code
+  assert_nil stored.reviewer_identifier
+  assert_nil stored.current_activity
+  refute_includes Corvid::PrcReferral.column_names, "current_activity"
 end
 
 Then("the authorization should be expired") do

@@ -24,7 +24,7 @@ When("an encounter at {string} with date of service {string} is classified for F
     jurisdiction: "XA",
     facility_authority: @facility_authorities.fetch(facility),
     aian_verified: true,
-    evidence_refs: [ { "supports" => "aian_status", "ref" => "attestation:tok_example_aian" } ]
+    evidence_refs: [ { "supports" => "aian_status", "ref" => "dc_01HK8B7Z9XCQVG3F8N5K0R4MWE" } ]
   )
 end
 
@@ -59,9 +59,56 @@ When("an encounter at {string} with date of service {string} is classified and r
     jurisdiction: "XA",
     facility_authority: @facility_authorities.fetch(facility),
     aian_verified: true,
-    evidence_refs: [ { "supports" => "aian_status", "ref" => "attestation:tok_example_aian" } ],
-    claim_reference: claim
+    evidence_refs: [ { "supports" => "aian_status", "ref" => "dc_01HK8B7Z9XCQVG3F8N5K0R4MWE" } ],
+    claim_identifier: claim
   )
+end
+
+# Issue #705: a write that names evidence or a claim by anything but an
+# opaque token is refused, never stored.
+When("an encounter at {string} with date of service {string} is classified with the evidence reference {string}") do |facility, dos, ref|
+  @classification_error = nil
+  begin
+    Corvid::FmapClassificationService.classify!(
+      encounter_identifier: "enc_#{facility}_#{dos}",
+      facility_identifier: facility,
+      date_of_service: Date.parse(dos),
+      jurisdiction: "XA",
+      facility_authority: @facility_authorities.fetch(facility),
+      aian_verified: true,
+      evidence_refs: [ { "supports" => "aian_status", "ref" => ref } ]
+    )
+  rescue ArgumentError => e
+    @classification_error = e
+  end
+end
+
+When("an encounter at {string} with date of service {string} is classified and referenced by the refused claim {string}") do |facility, dos, claim|
+  @classification_error = nil
+  begin
+    Corvid::FmapClassificationService.classify!(
+      encounter_identifier: "enc_#{facility}_#{dos}",
+      facility_identifier: facility,
+      date_of_service: Date.parse(dos),
+      jurisdiction: "XA",
+      facility_authority: @facility_authorities.fetch(facility),
+      aian_verified: true,
+      evidence_refs: [ { "supports" => "aian_status", "ref" => "dc_01HK8B7Z9XCQVG3F8N5K0R4MWE" } ],
+      claim_identifier: claim
+    )
+  rescue ActiveRecord::RecordInvalid, ArgumentError => e
+    @classification_error = e
+  end
+end
+
+Then("the classification is refused without repeating {string}") do |value|
+  refute_nil @classification_error, "expected the classification to be refused"
+  refute_match(/unknown keyword/, @classification_error.message)
+  refute_includes @classification_error.message, value
+end
+
+Then("no FMAP determination is stored") do
+  assert_equal 0, Corvid::FmapDetermination.unscoped.count
 end
 
 Then("the FMAP category is {string}") do |category|
