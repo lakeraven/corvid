@@ -1180,4 +1180,173 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert later.fetch(0).rejected?
     refute later.fetch(0).accepted?
   end
+
+  # -- #739 review round 4 (identity strings are owned, frozen copies) -------
+  #
+  # An acknowledgment says which claim it is about. If it shares the caller's
+  # String, or hands out a mutable one, a later rejection can be re-attributed
+  # to another claim after the fact. Every identifier here starts as a mutable
+  # String (`+"..."`), because a frozen literal would hide the defect.
+
+  IDENTITY_DELAYED_CLAIM_ID = "CLM-RJ-DELAYED-0001"
+  IDENTITY_ACCEPTED_CLAIM_ID = "CLM-IDENTITY-ACCEPTED-0739"
+  IDENTITY_FRONT_DOOR_CLAIM_ID = "CLM-IDENTITY-FRONTDOOR-0739"
+  IDENTITY_OTHER_CLAIM_ID = "CLM-OTHER-9999"
+
+  # Each in-place mutation a caller could apply to its own identifier String.
+  CALLER_IDENTIFIER_MUTATIONS = {
+    replace: ->(string) { string.replace(IDENTITY_OTHER_CLAIM_ID) },
+    append: ->(string) { string << "-TAMPERED" },
+    clear: ->(string) { string.clear }
+  }.freeze
+
+  # Submits one claim under a mutable copy of `original`. Returns the client,
+  # the caller's own String, and the immediate acknowledgment.
+  def submit_with_mutable_identifier(original, **claim_overrides)
+    client = client_with_advancing_clock
+    caller_identifier = +original
+    immediate = client.submit_claim(Factory.claim(identifier: caller_identifier, **claim_overrides))
+    [ client, caller_identifier, immediate ]
+  end
+
+  def assert_identity_string_refuses_in_place_mutation(string, label)
+    assert_raises(FrozenError, "#{label} must refuse clear") { string.clear }
+    assert_raises(FrozenError, "#{label} must refuse replace") { string.replace(IDENTITY_OTHER_CLAIM_ID) }
+    assert_raises(FrozenError, "#{label} must refuse <<") { string << "-TAMPERED" }
+  end
+
+  # Runs the block once per caller mutation, each against a fresh client. The
+  # block gets the mutation name, the immediate acknowledgment, and the first
+  # later acknowledgment fetched after the caller's String was mutated.
+  def each_caller_identifier_mutation(original, **claim_overrides)
+    CALLER_IDENTIFIER_MUTATIONS.each do |name, mutate|
+      client, caller_identifier, immediate = submit_with_mutable_identifier(original, **claim_overrides)
+      mutate.call(caller_identifier)
+      refute_equal original, caller_identifier, "guard: #{name} must have changed the caller's String"
+
+      yield name, immediate, client.fetch_acknowledgments.fetch(0)
+    end
+  end
+
+  def assert_acknowledgments_still_name(original, name, immediate, later)
+    assert_equal original, immediate.claim_identifier,
+      "immediate claim_identifier followed the caller's #{name}"
+    assert_equal "ACK-#{original}", immediate.trace_number,
+      "immediate trace_number followed the caller's #{name}"
+    assert_equal original, later.claim_identifier,
+      "later claim_identifier followed the caller's #{name}"
+    assert_equal "ACK-#{original}-LATER-1", later.trace_number,
+      "later trace_number followed the caller's #{name}"
+  end
+
+  def test_mutating_the_callers_identifier_after_submit_does_not_reattribute_a_delayed_rejection
+    each_caller_identifier_mutation(IDENTITY_DELAYED_CLAIM_ID) do |name, immediate, later|
+      assert_acknowledgments_still_name(IDENTITY_DELAYED_CLAIM_ID, name, immediate, later)
+      assert immediate.accepted?
+      assert later.rejected?, "the delayed rejection must still read rejected after #{name}"
+      refute later.accepted?
+      assert_equal [ CANNED_DELAYED_CODE ], later.edits.map(&:code)
+    end
+  end
+
+  def test_mutating_the_callers_identifier_after_submit_does_not_change_an_accepted_claims_acknowledgments
+    each_caller_identifier_mutation(IDENTITY_ACCEPTED_CLAIM_ID) do |name, immediate, later|
+      assert_acknowledgments_still_name(IDENTITY_ACCEPTED_CLAIM_ID, name, immediate, later)
+      assert immediate.accepted?
+      assert later.accepted?
+    end
+  end
+
+  def test_mutating_the_callers_identifier_after_submit_does_not_change_a_front_door_rejections_acknowledgments
+    each_caller_identifier_mutation(IDENTITY_FRONT_DOOR_CLAIM_ID, billing_provider_npi: nil) do |name, immediate, later|
+      assert_acknowledgments_still_name(IDENTITY_FRONT_DOOR_CLAIM_ID, name, immediate, later)
+      assert immediate.rejected?
+      assert later.rejected?, "the front-door rejection must still read rejected after #{name}"
+      refute later.accepted?
+    end
+  end
+
+  def test_acknowledgment_claim_identifiers_are_not_the_callers_string_object
+    client, caller_identifier, immediate = submit_with_mutable_identifier(IDENTITY_DELAYED_CLAIM_ID)
+    later = client.fetch_acknowledgments.fetch(0)
+
+    refute_same caller_identifier, immediate.claim_identifier,
+      "the immediate acknowledgment holds the caller's own String"
+    refute_same caller_identifier, later.claim_identifier,
+      "the later acknowledgment holds the caller's own String"
+    assert_equal IDENTITY_DELAYED_CLAIM_ID, immediate.claim_identifier
+    assert_equal IDENTITY_DELAYED_CLAIM_ID, later.claim_identifier
+  end
+
+  def test_immediate_acknowledgment_identity_strings_are_frozen
+    {
+      IDENTITY_DELAYED_CLAIM_ID => {},
+      IDENTITY_ACCEPTED_CLAIM_ID => {},
+      IDENTITY_FRONT_DOOR_CLAIM_ID => { billing_provider_npi: nil }
+    }.each do |original, overrides|
+      _client, _caller_identifier, immediate = submit_with_mutable_identifier(original, **overrides)
+
+      assert_identity_string_refuses_in_place_mutation(immediate.claim_identifier, "immediate claim_identifier")
+      assert_identity_string_refuses_in_place_mutation(immediate.trace_number, "immediate trace_number")
+      assert_predicate immediate.transaction_set, :frozen?
+      assert_equal original, immediate.claim_identifier
+      assert_equal "ACK-#{original}", immediate.trace_number
+    end
+  end
+
+  def test_fetched_later_acknowledgment_claim_identifier_is_frozen_and_a_second_fetch_is_unchanged
+    {
+      IDENTITY_DELAYED_CLAIM_ID => {},
+      IDENTITY_ACCEPTED_CLAIM_ID => {},
+      IDENTITY_FRONT_DOOR_CLAIM_ID => { billing_provider_npi: nil }
+    }.each do |original, overrides|
+      client, _caller_identifier, _immediate = submit_with_mutable_identifier(original, **overrides)
+
+      fetched = client.fetch_acknowledgments.fetch(0)
+      assert_identity_string_refuses_in_place_mutation(fetched.claim_identifier, "later claim_identifier")
+      assert_predicate fetched.transaction_set, :frozen?
+
+      assert_equal original, client.fetch_acknowledgments.fetch(0).claim_identifier
+    end
+  end
+
+  def test_fetched_later_acknowledgment_trace_number_is_frozen_and_a_second_fetch_is_unchanged
+    {
+      IDENTITY_DELAYED_CLAIM_ID => {},
+      IDENTITY_ACCEPTED_CLAIM_ID => {},
+      IDENTITY_FRONT_DOOR_CLAIM_ID => { billing_provider_npi: nil }
+    }.each do |original, overrides|
+      client, _caller_identifier, _immediate = submit_with_mutable_identifier(original, **overrides)
+
+      fetched = client.fetch_acknowledgments.fetch(0)
+      assert_identity_string_refuses_in_place_mutation(fetched.trace_number, "later trace_number")
+
+      assert_equal "ACK-#{original}-LATER-1", client.fetch_acknowledgments.fetch(0).trace_number
+    end
+  end
+
+  # The repro from the review, end to end: whatever a caller does to the
+  # acknowledgment it was handed, the next fetch still reports a rejection
+  # of the original claim.
+  def test_a_fetched_delayed_rejection_cannot_be_reattributed_through_its_own_strings
+    client, _caller_identifier, _immediate = submit_with_mutable_identifier(IDENTITY_DELAYED_CLAIM_ID)
+
+    fetched = client.fetch_acknowledgments.fetch(0)
+    begin
+      fetched.claim_identifier.replace(IDENTITY_OTHER_CLAIM_ID)
+    rescue FrozenError
+      nil
+    end
+    begin
+      fetched.trace_number.clear
+    rescue FrozenError
+      nil
+    end
+
+    again = client.fetch_acknowledgments.fetch(0)
+    assert_equal IDENTITY_DELAYED_CLAIM_ID, again.claim_identifier
+    assert_equal "ACK-#{IDENTITY_DELAYED_CLAIM_ID}-LATER-1", again.trace_number
+    assert again.rejected?
+    refute again.accepted?
+  end
 end
