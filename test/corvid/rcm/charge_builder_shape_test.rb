@@ -264,4 +264,110 @@ class Corvid::Rcm::ChargeBuilderShapeTest < Minitest::Test
     assert_nil charge_set.coverage.payer_identifier
     assert_equal [ [ :coverage_payer_not_organization, "Coverage/cov-synth-1" ] ], problem_tuples(charge_set)
   end
+
+  # Round-4 sweep: each place that read a present value as absent, or
+  # skipped it, now fails closed with a named problem.
+
+  def refute_price_list_called
+    ->(_code, _modifiers) { flunk("price_list must not be called") }
+  end
+
+  def test_encounter_status_in_the_wrong_shape_is_encounter_malformed
+    { "an Integer" => 5, "an empty String" => "", "an Array" => [ "finished" ] }.each do |label, status|
+      enc = Factory.encounter.merge("status" => status)
+      charge_set = build_visit(enc, price_list: refute_price_list_called)
+
+      assert_no_line(charge_set, [ [ :encounter_malformed, nil ] ], "encounter status as #{label}")
+    end
+  end
+
+  def test_coverage_id_outside_the_fhir_id_grammar_is_coverage_malformed
+    [ "cov synth 1", "cov_synth_1", "c" * 65 ].each do |id|
+      charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(id: id),
+                                                  price_list: refute_price_list_called)
+
+      assert_no_line(charge_set, [ [ :coverage_malformed, nil ] ], id)
+      refute_includes charge_set.inspect, id
+    end
+  end
+
+  def test_unreadable_or_logical_reason_reference_is_unresolved_on_the_procedure
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    {
+      "an absolute URL" => { "reference" => "https://ehr.example/fhir/Condition/c1" },
+      "a versioned reference" => { "reference" => "Condition/c1/_history/2" },
+      "a display alone" => { "display" => "SYNTH reason" },
+      "an identifier alone" => { "identifier" => { "value" => "SYNTH-DX-1" } }
+    }.each do |label, element|
+      procedure = visit_procedure(enc).merge("reasonReference" => [ { "reference" => "Condition/c1" }, element ])
+      charge_set = build(encounter: enc, procedures: [ procedure ], price_list: refute_price_list_called)
+
+      assert_no_line(charge_set, [ [ :diagnosis_unresolved, "Procedure/p1" ] ], label)
+      refute_includes charge_set.inspect, "SYNTH reason"
+    end
+  end
+
+  def test_reason_code_in_the_wrong_shape_without_a_reason_reference_is_unresolved
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    { "a Hash" => Factory.reason_code("F41.1"), "a String element" => [ "F41.1" ] }.each do |label, reason_code|
+      procedure = visit_procedure(enc, reasons: []).merge("reasonCode" => reason_code)
+      charge_set = build(encounter: enc, procedures: [ procedure ], price_list: refute_price_list_called)
+
+      assert_no_line(charge_set, [ [ :diagnosis_unresolved, "Procedure/p1" ] ], "reasonCode as #{label}")
+    end
+  end
+
+  def test_empty_reason_code_is_no_stated_reason_and_falls_back
+    enc = Factory.encounter(diagnosis: [ Factory.encounter_diagnosis_ref("c1", rank: 1) ])
+    procedure = visit_procedure(enc, reasons: []).merge("reasonCode" => [])
+    charge_set = build(encounter: enc, procedures: [ procedure ])
+
+    assert_equal 1, charge_set.lines.length
+    assert_empty charge_set.problems
+  end
+
+  def test_encounter_diagnosis_that_is_not_an_array_is_named_unreadable
+    enc = Factory.encounter(id: "enc-r4s").merge("diagnosis" => Factory.encounter_diagnosis_ref("c1", rank: 1))
+    charge_set = build(encounter: enc, procedures: [ visit_procedure(enc, reasons: []) ])
+
+    assert_no_line(charge_set, [ [ :encounter_diagnosis_unreadable, "Encounter/enc-r4s" ],
+                                 [ :no_diagnosis, "Procedure/p1" ] ], "diagnosis as a Hash")
+  end
+
+  def test_organization_payor_without_one_readable_identifier_is_coverage_payer_missing
+    org = "Organization/org-payer-synth-1"
+    {
+      "no identifier" => { "reference" => org },
+      "an identifier with no value" => { "reference" => org, "identifier" => { "system" => "urn:synth" } },
+      "a non-String value" => { "reference" => org, "identifier" => { "value" => 12_345 } },
+      "two distinct values" => { "reference" => org,
+                                 "identifier" => [ { "value" => "PAYER-SYNTH-01" }, { "value" => "PAYER-SYNTH-02" } ] },
+      "a String identifier element" => { "reference" => org, "identifier" => [ "PAYER-SYNTH-01" ] }
+    }.each do |label, payor|
+      charge_set = build_visit(Factory.encounter, coverage: Factory.coverage(payor: [ payor ]))
+
+      assert_equal 1, charge_set.lines.length, label
+      assert_nil charge_set.coverage.payer_identifier, label
+      assert_equal [ [ :coverage_payer_missing, "Coverage/cov-synth-1" ] ], problem_tuples(charge_set), label
+    end
+  end
+
+  def test_actor_with_no_reference_and_no_type_beside_a_practitioner_is_unresolved
+    {
+      "a display alone" => { "actor" => { "display" => "SYNTH clinician" } },
+      "an empty actor" => { "actor" => {} }
+    }.each do |label, performer|
+      assert_rendering_unresolved(build_performers([ rendering_practitioner, performer ]), label)
+    end
+  end
+
+  def test_condition_reference_id_outside_the_fhir_id_grammar_is_unresolved_on_the_procedure
+    enc = Factory.encounter
+    condition = Factory.condition(id: "c_1", icd10: "F41.1")
+    procedure = visit_procedure(enc).merge("reasonReference" => [ { "reference" => "Condition/c_1" } ])
+    charge_set = build(encounter: enc, procedures: [ procedure ], conditions: [ condition ],
+                       price_list: refute_price_list_called)
+
+    assert_no_line(charge_set, [ [ :diagnosis_unresolved, "Procedure/p1" ] ], "Condition/c_1")
+  end
 end

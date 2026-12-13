@@ -59,14 +59,17 @@ module Corvid
     # whose system is not a String, or a coding in the required system
     # whose code is not a non-empty String is ambiguous. A location status
     # that is not a String makes the place unknown. Each fails closed with
-    # a named problem; no bad element is skipped. References are read only
-    # as the relative "<type>/<id>"; an absolute URL, a versioned
+    # a named problem; no bad element is skipped. Ids follow the FHIR id
+    # grammar (FHIR_ID); an id outside it, free text included, is
+    # unreadable and never copied. References are read only as the
+    # relative "<type>/<id>" with such an id; an absolute URL, a versioned
     # reference, "", or a non-String is unreadable, never absent. Top-level
-    # inputs follow the same rule: an encounter that is not a Hash is
-    # :encounter_malformed, procedures that are not an Array (nil included)
-    # are :procedures_malformed, and a coverage present but not a Hash, or
-    # whose id or status is present but not a non-empty String, is
-    # :coverage_malformed. Each is the only problem and no line is built.
+    # inputs follow the same rule: an encounter or coverage that is not a
+    # Hash, or whose id is present but outside the FHIR id grammar, or
+    # whose status is present but not a non-empty String, is
+    # :encounter_malformed or :coverage_malformed, and procedures that are
+    # not an Array (nil included) are :procedures_malformed. Each is the
+    # only problem and no line is built.
     #
     # Only Encounter.status "finished" produces lines. An unknown,
     # ambiguous, or contradictory modality stops the build with
@@ -76,7 +79,8 @@ module Corvid
     # video with VIDEOCONF, and in person with PHYSICAL there; any other
     # participation mode is ambiguous, and the same codes in another system
     # do not count. A location is eligible when its status is absent,
-    # "active", or "completed". Only the HL7 R4 location-physical-type codes
+    # "active", or "completed", and ignored when it is "planned" or
+    # "reserved"; any other status makes the place unknown. Only the HL7 R4 location-physical-type codes
     # state a place: "ho" is home and any other R4 code is another place.
     # Any other code in that system makes the place unknown, and eligible
     # locations stating both home and another place contradict. Ambulatory
@@ -87,10 +91,10 @@ module Corvid
     # guessed from what the encounter leaves out.
     #
     # A line is emitted when the procedure
-    # has an id, is completed, belongs to this encounter (its
+    # has a readable id, is completed, belongs to this encounter (its
     # encounter.reference is exactly Encounter/<id>), is the first copy
     # of its id, carries one charge-set code from CPT or HCPCS in
-    # Procedure.code.coding, has a valid
+    # Procedure.code by the coded-lookup rule (a bare coding included), has a valid
     # serviced date, every diagnosis it uses resolves to a billable
     # ICD-10-CM condition, and has a positive finite price from the injected
     # price list. A BigDecimal is kept and a positive Integer is converted to
@@ -100,29 +104,36 @@ module Corvid
     # the set is :code_not_in_charge_set (determined no). Two different CPT
     # or HCPCS codes on one procedure, or one whose code is not a String,
     # are :procedure_code_ambiguous and not a line. The same code
-    # repeated is one code. A missing id is one :procedure_missing_id and
-    # not a line. Anything short of a line is a ChargeProblem.
+    # repeated is one code. A missing or unreadable id is one
+    # :procedure_missing_id and not a line. Anything short of a line is a
+    # ChargeProblem.
     #
     # Claim diagnoses are only the diagnoses a billed line points at.
     # Those on the encounter's diagnosis list come first, in rank order;
     # those only a reasonReference names follow, in the order billed lines
     # first use them. Pointers follow that numbering. A procedure that does
-    # not bill adds none. Encounter diagnoses
+    # not bill adds none. More than MAX_CLAIM_DIAGNOSES claim diagnoses is
+    # :too_many_claim_diagnoses and the set has no lines. Encounter diagnoses
     # are listed in positive-integer rank order. A missing rank sorts last;
     # any other rank (a Float or String included) is invalid and the
     # encounter list is not a fallback.
     # The same positive rank on two diagnoses, or two or more diagnoses with
-    # no rank at all, is :diagnosis_rank_ambiguous and not a fallback; one
-    # unranked diagnosis alone is the principal. An encounter list with an
-    # element that is not a Hash, or whose condition is not a readable
-    # Condition/<id>, is not a fallback either. When the list is not a
+    # no rank (even beside ranked ones), is :diagnosis_rank_ambiguous and
+    # not a fallback; one unranked diagnosis is ranked last, and alone it is
+    # the principal. An encounter list that is not an array, or has an
+    # element that is not a Hash or whose condition is not a readable
+    # Condition/<id>, is :encounter_diagnosis_unreadable (the Encounter
+    # reference) and not a fallback either. When the list is not a
     # fallback it imposes no claim order: claim diagnoses follow first-use
     # order across billed lines. Procedure.reasonReference,
     # in that order, supplies
     # the line's diagnosis pointers, and only when every reference resolves.
-    # A procedure that names its own reasons never falls back to the
-    # encounter; a reasonReference that is not an array is
-    # :diagnosis_unresolved. With no reasonReference the line points at the
+    # A procedure that states its own reasons never falls back to the
+    # encounter. A reasonReference that is not an array of Hashes, or holds
+    # an element with no readable relative reference (a logical reference
+    # or free text included), is :diagnosis_unresolved on the Procedure,
+    # and so is a reasonCode stated with no reasonReference: a code is not
+    # a Condition this builder can resolve. With no reason at all the line points at the
     # principal (lowest rank) only, and only when every encounter diagnosis
     # resolves to a billable code. That principal is the only fallback
     # diagnosis added to the claim. A later diagnosis is never promoted. One
@@ -156,10 +167,11 @@ module Corvid
     # its reference is the relative Practitioner/<id>, or when it has no
     # reference and its type is "Practitioner". A readable reference to
     # another resource does not count, even if the type says Practitioner.
-    # An identifier or display alone does not count, and an identifier in
-    # another system is not an NPI. A performer the builder cannot classify
-    # (not a Hash, no actor Hash, an unreadable reference, or a type that is
-    # not a String) makes the line's NPI unresolved. Every Practitioner
+    # An identifier in another system is not an NPI. A performer the
+    # builder cannot classify (not a Hash, no actor Hash, an unreadable
+    # reference, or no reference and no String type, as a logical
+    # reference by identifier or display alone) makes the line's NPI
+    # unresolved. Every Practitioner
     # performer must resolve to a valid NPI, or the line's NPI
     # is unresolved. Two distinct Practitioner NPIs on one procedure, on one
     # actor or across actors, are ambiguous. Coverage is the
@@ -170,6 +182,9 @@ module Corvid
     # unreadable, or untyped payor
     # leaves the payer identifier nil, records
     # :coverage_payer_not_organization, and its identifier is not copied.
+    # An Organization payor supplies it only when its identifier states
+    # exactly one value matching PAYER_IDENTIFIER_FORMAT; otherwise it is
+    # nil, :coverage_payer_missing, and nothing is copied.
     # Audio-only uses modifier 93 unless the coverage names one distinct
     # valueCode of exactly two uppercase letters or digits. Blank or
     # whitespace is no override. Two distinct values, a valueCode that is
@@ -204,6 +219,16 @@ module Corvid
       # lowercase code, or any other text is not billable.
       ICD10_CM_FORMAT = /\A[A-Z][0-9][0-9A-Z](\.[0-9A-Z]{1,4})?\z/
       MAX_DIAGNOSIS_POINTERS = 4
+      # A professional claim carries at most twelve diagnoses. More is
+      # :too_many_claim_diagnoses and the set has no lines.
+      MAX_CLAIM_DIAGNOSES = 12
+      # The FHIR id grammar. An id, or the id of a reference, outside it is
+      # unreadable: free text in an id is never copied.
+      FHIR_ID = /\A[A-Za-z0-9\-.]{1,64}\z/
+      # A payer identifier the charge set may carry: letters, digits, and
+      # hyphens, at most 80. Anything else (spaces, names, narrative) is
+      # :coverage_payer_missing and not copied.
+      PAYER_IDENTIFIER_FORMAT = /\A[A-Za-z0-9\-]{1,80}\z/
 
       PROCEDURE_CODE_SYSTEMS = [ CPT_SYSTEM, HCPCS_SYSTEM ].freeze
       # Audio-only: SNOMED CT telephone encounter, or PHONE participation mode.
@@ -234,9 +259,11 @@ module Corvid
       FINISHED_STATUS = "finished"
       COMPLETED_STATUS = "completed"
       # No status, active, or completed makes a location eligible to state
-      # where the patient was, at home or elsewhere. planned and every other
-      # status cannot.
+      # where the patient was, at home or elsewhere. planned and reserved are
+      # ignored. Any other value is not an EncounterLocationStatus code and
+      # makes the place unknown.
       ELIGIBLE_LOCATION_STATUSES = %w[active completed].freeze
+      IGNORED_LOCATION_STATUSES = %w[planned reserved].freeze
 
       # First behavioral-health charge set. Any other code is
       # :code_not_in_charge_set and does not become a line.
@@ -317,9 +344,18 @@ module Corvid
           value.is_a?(String) && !value.empty? ? value : nil
         end
 
+        # The resource id when it follows the FHIR id grammar, else nil.
+        def id
+          self.class.fhir_id(dig("id"))
+        end
+
         def reference(type)
-          id = string_at("id")
-          id.nil? ? nil : "#{type}/#{id}"
+          resource_id = id
+          resource_id.nil? ? nil : "#{type}/#{resource_id}"
+        end
+
+        def self.fhir_id(value)
+          value.is_a?(String) && FHIR_ID.match?(value) ? value : nil
         end
 
         def self.dig_at(value, *keys)
@@ -387,27 +423,31 @@ module Corvid
           bare + listed
         end
 
-        # Distinct CPT and HCPCS codes on Procedure.code.coding. Any coding
-        # the coded-lookup rule reads as malformed, a Procedure.code that is
-        # present but not a Hash, or a `coding` that is not an array of
-        # Hashes is [MALFORMED], a value distinct from every code.
+        # Distinct CPT and HCPCS codes on Procedure.code by the coded-lookup
+        # rule: a bare {system, code} on the concept is one coding beside
+        # every element of `coding`. Any coding the rule reads as malformed,
+        # a Procedure.code that is present but not a Hash, or a `coding` that
+        # is not an array of Hashes is [MALFORMED], a value distinct from
+        # every code.
         def self.procedure_codes(code)
-          return [ MALFORMED ] unless code.nil? || code.is_a?(Hash)
+          return [] if code.nil?
 
-          codings = list_value(dig_at(code, "coding"))
+          codings = concept_codings(code)
           return [ MALFORMED ] if codings == MALFORMED
 
           codes = system_codes(codings, PROCEDURE_CODE_SYSTEMS)
           codes == MALFORMED ? [ MALFORMED ] : codes
         end
 
-        # "<Type>/<id>": a capitalised resource type and one path segment.
-        RELATIVE_REFERENCE = %r{\A([A-Z][A-Za-z]*)/([^/]+)\z}
+        # "<Type>/<id>": a capitalised resource type and an id in the FHIR
+        # id grammar.
+        RELATIVE_REFERENCE = %r{\A([A-Z][A-Za-z]*)/([A-Za-z0-9\-.]{1,64})\z}
 
         # [type, id] of a relative reference written exactly "<type>/<id>",
         # nil when absent, and MALFORMED when present any other way: an
-        # absolute URL, a versioned reference, "", or a non-String. A
-        # resource on another server is not the one held in memory.
+        # absolute URL, a versioned reference, an id outside the FHIR id
+        # grammar (free text included), "", or a non-String. A resource on
+        # another server is not the one held in memory.
         def self.relative_reference(value)
           return nil if value.nil?
 
@@ -424,9 +464,9 @@ module Corvid
         # How a Reference names `type`: :match, :other, or :unreadable. The
         # reference wins over type. :unreadable when the node is not a Hash,
         # its reference is present but not a relative "<type>/<id>", or it
-        # has no reference and its type is present but not a String. No
-        # reference and no type is :other: an identifier alone does not
-        # count.
+        # has no reference and its type is absent or not a String. A logical
+        # reference (an identifier or display alone) names no resource type
+        # and cannot be classified.
         def self.reference_kind(node, type)
           return :unreadable unless node.is_a?(Hash)
 
@@ -438,22 +478,25 @@ module Corvid
         end
 
         def self.stated_type_kind(stated, type)
-          return :other if stated.nil?
           return :unreadable unless stated.is_a?(String)
 
           stated == type ? :match : :other
         end
         private_class_method :stated_type_kind
 
-        def self.identifier_value(identifier)
+        # The one payer identifier value: every identifier's value counts,
+        # and there must be exactly one distinct value matching
+        # PAYER_IDENTIFIER_FORMAT. None, two, a value that is not a String,
+        # one outside the format, or a malformed identifier element is nil.
+        def self.payer_identifier_value(identifier)
           items = identifier_items(identifier)
           return nil if items == MALFORMED
 
-          items.each do |item|
-            value = item["value"]
-            return value if value.is_a?(String) && !value.empty?
-          end
-          nil
+          values = items.map { |item| item["value"] }.compact.uniq
+          return nil unless values.length == 1
+
+          value = values.first
+          value.is_a?(String) && PAYER_IDENTIFIER_FORMAT.match?(value) ? value : nil
         end
 
         # Only the HL7 US NPI system counts. A staff id on the same
@@ -776,8 +819,8 @@ module Corvid
         def store_condition(index, condition)
           return unless condition.is_a?(Hash)
 
-          id = condition["id"]
-          return unless id.is_a?(String) && !id.empty?
+          id = FhirHash.fhir_id(condition["id"])
+          return if id.nil?
 
           @duplicate_ids[id] = true if index.key?(id)
           index[id] = condition
@@ -823,24 +866,28 @@ module Corvid
       # A top-level input in the wrong shape is a named problem, never an
       # empty input: an encounter that is not a Hash, procedures that are
       # not an Array (nil included), or a coverage that is present but not
-      # a Hash or whose id or status is present but not a non-empty String.
-      # No coverage at all is allowed. Conditions that are not an Array
-      # resolve nothing, which already fails closed per diagnosis.
+      # a Hash. An encounter or coverage whose id is present but outside the
+      # FHIR id grammar, or whose status is present but not a non-empty
+      # String, is malformed too. No coverage at all is allowed. Conditions
+      # that are not an Array resolve nothing, which already fails closed
+      # per diagnosis.
       def malformed_input(encounter, procedures, coverage)
-        return :encounter_malformed unless encounter.is_a?(Hash)
+        return :encounter_malformed if malformed_resource?(encounter)
         return :procedures_malformed unless procedures.is_a?(Array)
 
-        :coverage_malformed if malformed_coverage?(coverage)
+        :coverage_malformed if !coverage.nil? && malformed_resource?(coverage)
       end
 
-      def malformed_coverage?(coverage)
-        return false if coverage.nil?
-        return true unless coverage.is_a?(Hash)
+      def malformed_resource?(resource)
+        return true unless resource.is_a?(Hash)
 
-        %w[id status].any? do |key|
-          value = coverage[key]
-          !value.nil? && !(value.is_a?(String) && !value.empty?)
-        end
+        unreadable_present?(resource["id"]) { |id| FhirHash.fhir_id(id) } ||
+          unreadable_present?(resource["status"]) { |status| status.is_a?(String) && !status.empty? }
+      end
+
+      # Present and not readable: the block says whether the value reads.
+      def unreadable_present?(value)
+        !value.nil? && !yield(value)
       end
 
       def unfinished_result
@@ -861,24 +908,45 @@ module Corvid
 
       def assemble
         @diagnoses = DiagnosisList.new(@conditions)
-        ranks = invalid_rank_problems
-        use_encounter_list(ranks)
+        list_problems = encounter_list_problems
+        use_encounter_list(list_problems)
         collect_lines
+        lines = numbered_lines
+        return too_many_claim_diagnoses_result(list_problems) if @diagnoses.items.length > MAX_CLAIM_DIAGNOSES
+
         rendering, extra = rendering_outcome
         result(
-          lines: numbered_lines,
+          lines: lines,
           diagnoses: @diagnoses.items,
-          problems: @diagnoses.problems + ranks + @problems + extra,
+          problems: @diagnoses.problems + list_problems + @problems + extra,
           rendering_provider_npi: rendering
         )
+      end
+
+      # More claim diagnoses than one claim carries: no line and no
+      # diagnosis is kept, and no diagnosis is dropped to make it fit.
+      def too_many_claim_diagnoses_result(list_problems)
+        result(problems: @diagnoses.problems + list_problems + @problems +
+                         [ problem(:too_many_claim_diagnoses) ])
+      end
+
+      # Problems that stop the encounter's diagnosis list from ordering the
+      # claim or being the fallback: invalid or ambiguous ranks, and an
+      # element the builder cannot read.
+      def encounter_list_problems
+        problems = invalid_rank_problems
+        unless readable_encounter_diagnoses?
+          problems << problem(:encounter_diagnosis_unreadable, @encounter.reference("Encounter"))
+        end
+        problems
       end
 
       # The encounter's diagnosis list orders the claim and is the fallback
       # only when every element is readable and its ranks state one
       # principal. Otherwise it is neither: the fallback is blocked and the
       # claim follows first-use order across billed lines.
-      def use_encounter_list(rank_problems)
-        if rank_problems.empty? && readable_encounter_diagnoses?
+      def use_encounter_list(list_problems)
+        if list_problems.empty?
           @diagnoses.use_encounter(ranked_condition_references)
         else
           @diagnoses.block_fallback
@@ -927,13 +995,14 @@ module Corvid
         end
 
         procedure = FhirHash.new(raw)
-        return procedure if procedure.string_at("id")
+        return procedure if procedure.id
 
         record_missing_procedure_id
         nil
       end
 
-      # No id, so no FHIR reference. One problem covers every such procedure.
+      # No readable id (absent, or outside the FHIR id grammar), so no FHIR
+      # reference. One problem covers every such procedure.
       def record_missing_procedure_id
         return if @missing_procedure_id
 
@@ -998,8 +1067,9 @@ module Corvid
         )
       end
 
-      # A reasonReference present but not an array is unresolved and never
-      # falls back to the encounter.
+      # Reasons the builder cannot read are unresolved and never fall back
+      # to the encounter: a reasonReference that is malformed or holds an
+      # unreadable reference, or a reasonCode stated with no reasonReference.
       def diagnosis_plan(procedure, reference)
         reasons = reason_references(procedure)
         return reject_diagnosis(reference, :diagnosis_unresolved) if reasons == MALFORMED
@@ -1028,12 +1098,23 @@ module Corvid
         nil
       end
 
+      # The reasonReference references; nil when the procedure states no
+      # reason at all, and MALFORMED when it states one the builder cannot
+      # read: an element with no reference (a logical reference by
+      # identifier or display) or an unreadable one. A reasonCode is a
+      # stated reason, not silence, and it is not a reference to a
+      # Condition this builder can bill.
       def reason_references(procedure)
         refs = procedure.list("reasonReference")
         return MALFORMED if refs == MALFORMED
-        return nil if refs.empty?
+        return stated_reason_code?(procedure) ? MALFORMED : nil if refs.empty?
 
-        refs.map { |item| item["reference"] }
+        references = refs.map { |item| item["reference"] }
+        references.all? { |ref| FhirHash.relative_reference(ref).is_a?(Array) } ? references : MALFORMED
+      end
+
+      def stated_reason_code?(procedure)
+        procedure.list("reasonCode") != []
       end
 
       # No CPT or HCPCS coding is :procedure_code_missing (could not
@@ -1103,13 +1184,14 @@ module Corvid
 
       # Practitioner NPIs only. An actor counts when its reference is the
       # relative Practitioner/<id>, or when it has no reference and its type
-      # is Practitioner. The reference wins over type. An identifier or
-      # display alone does not count, and a readable reference to another
-      # resource is ignored. Every Practitioner performer must resolve to one
-      # valid NPI: if any does not, if `performer` is not an array of Hashes,
-      # or if any performer cannot be classified (its actor is not a Hash,
-      # its reference is present but not a relative <type>/<id>, or its type
-      # is not a String), the line's NPI is unresolved. Two different NPIs on
+      # is Practitioner. The reference wins over type. A readable reference
+      # to another resource is ignored. Every Practitioner performer must
+      # resolve to one valid NPI: if any does not, if `performer` is not an
+      # array of Hashes, or if any performer cannot be classified (its actor
+      # is not a Hash, its reference is present but not a relative
+      # <type>/<id>, or it has no reference and no String type, as a logical
+      # reference by identifier or display alone), the line's NPI is
+      # unresolved. Two different NPIs on
       # one procedure, on one actor or across actors, are ambiguous. Either
       # way the line is built and the NPI is nil.
       def line_npi(procedure)
@@ -1167,7 +1249,7 @@ module Corvid
       end
 
       def duplicate_procedure?(procedure)
-        id = procedure.string_at("id")
+        id = procedure.id
         return false if id.nil?
         return true if @seen_procedure_ids[id]
 
@@ -1192,7 +1274,7 @@ module Corvid
       end
 
       def encounter_id
-        @encounter.string_at("id")
+        @encounter.id
       end
 
       def resolve_modality
@@ -1295,13 +1377,14 @@ module Corvid
 
       # :home, :other, nil when no eligible location states a place, or
       # :unknown when `location` is not an array of Hashes, a location's
-      # status is present but not a String, an eligible location's place is
-      # unknown, or eligible locations state both home and another place.
-      # Only the HL7 location-physical-type system counts.
+      # status is present but not an EncounterLocationStatus code, an
+      # eligible location's place is unknown, or eligible locations state
+      # both home and another place. Only the HL7 location-physical-type
+      # system counts.
       def stated_place
         locations = @encounter.list("location")
         return :unknown if locations == MALFORMED
-        return :unknown unless locations.all? { |location| readable_status?(location["status"]) }
+        return :unknown unless locations.all? { |location| known_location_status?(location["status"]) }
 
         places = eligible_locations(locations).filter_map { |location| location_place(location) }.uniq
         return :unknown if places.include?(:unknown) || places.length > 1
@@ -1309,8 +1392,8 @@ module Corvid
         places.first
       end
 
-      def readable_status?(status)
-        status.nil? || status.is_a?(String)
+      def known_location_status?(status)
+        eligible_location_status?(status) || IGNORED_LOCATION_STATUSES.include?(status)
       end
 
       # nil when the location states no physical type in the HL7 system,
@@ -1332,7 +1415,8 @@ module Corvid
         status.nil? || ELIGIBLE_LOCATION_STATUSES.include?(status)
       end
 
-      # Called only when no rank is invalid or ambiguous.
+      # Called only when no rank is invalid or ambiguous and every element
+      # is readable.
       def ranked_condition_references
         diagnosis_entries.sort_by { |entry, index| rank_key(entry, index) }
                          .map { |entry, _index| condition_reference(entry) }
@@ -1352,10 +1436,10 @@ module Corvid
         problems
       end
 
-      # Two or more encounter diagnoses and none ranked state no principal.
+      # Two or more encounter diagnoses with no rank state no principal
+      # among them, even beside a ranked one.
       def unranked_diagnoses?
-        entries = diagnosis_entries
-        entries.length > 1 && entries.all? { |entry, _index| entry["rank"].nil? }
+        diagnosis_entries.count { |entry, _index| entry["rank"].nil? } > 1
       end
 
       def ambiguous_rank_problem
@@ -1430,20 +1514,24 @@ module Corvid
       # payor[0] only. A relative Organization/<id> reference, or no
       # reference with type Organization, may supply the identifier. Any
       # other payor, an unreadable one, or a payor element that is not an
-      # array of Hashes, is a problem and its identifier is not copied onto
-      # the charge set.
+      # array of Hashes, is :coverage_payer_not_organization and its
+      # identifier is not copied onto the charge set. An Organization payor
+      # without exactly one identifier value in PAYER_IDENTIFIER_FORMAT is
+      # :coverage_payer_missing, and nothing is copied.
       def payer_identifier_for(fhir)
         payors = fhir.list("payor")
         payor = payors == MALFORMED ? MALFORMED : payors.first
         return nil if payor.nil?
-        return organization_payer_identifier(payor) if organization_payor?(payor)
+        return organization_payer_identifier(payor, fhir) if organization_payor?(payor)
 
         @coverage_payer_problem = problem(:coverage_payer_not_organization, fhir.reference("Coverage"))
         nil
       end
 
-      def organization_payer_identifier(payor)
-        FhirHash.identifier_value(payor["identifier"])
+      def organization_payer_identifier(payor, fhir)
+        value = FhirHash.payer_identifier_value(payor["identifier"])
+        @coverage_payer_problem = problem(:coverage_payer_missing, fhir.reference("Coverage")) if value.nil?
+        value
       end
 
       def organization_payor?(payor)
