@@ -1,0 +1,972 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "csv"
+
+# Issue #183: read-only program reimbursement report over paid claim
+# submissions. Stored amounts are restated, shares come from a configured,
+# dated Corvid::ProgramShareRule, and anything the report cannot determine is
+# reported as such -- never as 0 and never as a default split.
+# Synthetic data only.
+class Corvid::ProgramReimbursementReportServiceTest < ActiveSupport::TestCase
+  TENANT = "tnt_example"
+  OTHER_TENANT = "tnt_other_example"
+  PROGRAM = "state_aid_example"
+  OTHER_PROGRAM = "other_aid_example"
+  FACILITY = "fac_example"
+
+  Q1_START = Date.new(2026, 1, 1)
+  Q1_END = Date.new(2026, 3, 31)
+  Q2_START = Date.new(2026, 4, 1)
+  Q2_END = Date.new(2026, 6, 30)
+  YEAR_END = Date.new(2026, 12, 31)
+
+  CSV_HEADER = "group,currency,claim_count,billed,paid,state_share,local_share"
+  COULD_NOT_DETERMINE = "could not determine"
+
+  setup do
+    # Not covered by clean_corvid_tables!.
+    Corvid::ProgramShareRule.unscoped.delete_all
+    @claim_sequence = 0
+  end
+
+  teardown do
+    Corvid::ProgramShareRule.unscoped.delete_all if Corvid.const_defined?(:ProgramShareRule)
+  end
+
+  # --- The issue's three-claim scenario --------------------------------------
+
+  test "summary restates billed 180.00 and paid 155.00 with 77.50 / 77.50 shares" do
+    seed_issue_scenario!
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal [ "USD" ], report.summary.keys
+    assert_equal 3, usd.claim_count
+    assert_equal 18_000, usd.billed_cents
+    assert_equal 15_500, usd.paid_cents
+    assert_equal 7_750, usd.state_share_cents
+    assert_equal 7_750, usd.local_share_cents
+    assert_equal true, usd.shares_determined?
+    assert_nil usd.shares_reason
+    assert_equal :determined, report.shares_status
+    assert_nil report.shares_reason
+  end
+
+  test "grouped by provider: Provider A shows billed 130.00 and paid 105.00" do
+    seed_issue_scenario!
+
+    by_provider = run_report.by_provider
+
+    assert_equal [ [ "Provider A", "USD" ], [ "Provider B", "USD" ] ], by_provider.keys.sort
+    provider_a = by_provider.fetch([ "Provider A", "USD" ])
+    assert_equal 2, provider_a.claim_count
+    assert_equal 13_000, provider_a.billed_cents
+    assert_equal 10_500, provider_a.paid_cents
+    assert_equal 5_250, provider_a.state_share_cents
+    assert_equal 5_250, provider_a.local_share_cents
+
+    provider_b = by_provider.fetch([ "Provider B", "USD" ])
+    assert_equal 1, provider_b.claim_count
+    assert_equal 5_000, provider_b.billed_cents
+    assert_equal 5_000, provider_b.paid_cents
+    assert_equal 2_500, provider_b.state_share_cents
+    assert_equal 2_500, provider_b.local_share_cents
+  end
+
+  test "grouped by quarter: 2026-Q1 shows paid 130.00" do
+    seed_issue_scenario!
+
+    by_quarter = run_report.by_quarter
+
+    assert_equal [ [ "2026-Q1", "USD" ], [ "2026-Q2", "USD" ] ], by_quarter.keys.sort
+    q1 = by_quarter.fetch([ "2026-Q1", "USD" ])
+    assert_equal 2, q1.claim_count
+    assert_equal 15_000, q1.billed_cents
+    assert_equal 13_000, q1.paid_cents
+    assert_equal 6_500, q1.state_share_cents
+    assert_equal 6_500, q1.local_share_cents
+
+    q2 = by_quarter.fetch([ "2026-Q2", "USD" ])
+    assert_equal 1, q2.claim_count
+    assert_equal 3_000, q2.billed_cents
+    assert_equal 2_500, q2.paid_cents
+  end
+
+  test "quarter keys follow the calendar quarter of service_date" do
+    create_rule!
+    create_claim!(service_date: Date.new(2026, 3, 31), paid_cents: 100)
+    create_claim!(service_date: Date.new(2026, 4, 1), paid_cents: 200)
+    create_claim!(service_date: Date.new(2026, 7, 1), paid_cents: 300)
+    create_claim!(service_date: Date.new(2026, 12, 31), paid_cents: 400)
+
+    by_quarter = run_report(service_to: YEAR_END).by_quarter
+
+    assert_equal(
+      { "2026-Q1" => 100, "2026-Q2" => 200, "2026-Q3" => 300, "2026-Q4" => 400 },
+      by_quarter.to_h { |(quarter, _currency), totals| [ quarter, totals.paid_cents ] }
+    )
+  end
+
+  test "every total equals the sum of the stored claim amounts" do
+    seed_issue_scenario!
+
+    report = run_report
+    stored = with_tenant(TENANT) do
+      Corvid::ClaimSubmission.where(status: "paid", service_date: Q1_START..Q2_END)
+                             .pluck(:provider_identifier, :billed_amount_cents, :paid_amount_cents)
+    end
+
+    assert_equal stored.sum { |row| row[1] }, report.summary.fetch("USD").billed_cents
+    assert_equal stored.sum { |row| row[2] }, report.summary.fetch("USD").paid_cents
+    stored.group_by(&:first).each do |provider, rows|
+      totals = report.by_provider.fetch([ provider, "USD" ])
+      assert_equal rows.sum { |row| row[1] }, totals.billed_cents
+      assert_equal rows.sum { |row| row[2] }, totals.paid_cents
+    end
+  end
+
+  test "the report object is frozen" do
+    seed_issue_scenario!
+
+    assert_predicate run_report, :frozen?
+  end
+
+  test "no matching claims gives empty summary and groups" do
+    create_rule!
+
+    report = run_report
+
+    assert_equal({}, report.summary)
+    assert_equal({}, report.by_provider)
+    assert_equal({}, report.by_quarter)
+  end
+
+  # --- Which claims are read -------------------------------------------------
+
+  test "service_date boundaries are inclusive and one day outside is excluded" do
+    create_rule!
+    from = Date.new(2026, 2, 1)
+    to = Date.new(2026, 2, 28)
+    create_claim!(provider: "Provider A", service_date: from, billed_cents: 1_000, paid_cents: 700)
+    create_claim!(provider: "Provider B", service_date: to, billed_cents: 2_000, paid_cents: 1_100)
+    create_claim!(provider: "Provider C", service_date: from - 1, billed_cents: 40_000, paid_cents: 30_000)
+    create_claim!(provider: "Provider C", service_date: to + 1, billed_cents: 50_000, paid_cents: 20_000)
+
+    report = run_report(service_from: from, service_to: to)
+    usd = report.summary.fetch("USD")
+
+    assert_equal 2, usd.claim_count
+    assert_equal 3_000, usd.billed_cents
+    assert_equal 1_800, usd.paid_cents
+    assert_equal [ [ "Provider A", "USD" ], [ "Provider B", "USD" ] ], report.by_provider.keys.sort
+  end
+
+  test "a single-day range is accepted and reads that day only" do
+    create_rule!
+    day = Date.new(2026, 2, 14)
+    create_claim!(service_date: day, billed_cents: 900, paid_cents: 600)
+    create_claim!(service_date: day + 1, billed_cents: 7_000, paid_cents: 5_000)
+
+    usd = run_report(service_from: day, service_to: day).summary.fetch("USD")
+
+    assert_equal 1, usd.claim_count
+    assert_equal 600, usd.paid_cents
+  end
+
+  test "a claim paid inside the range for a service outside it is excluded" do
+    create_rule!
+    from = Date.new(2026, 2, 1)
+    to = Date.new(2026, 2, 28)
+    create_claim!(service_date: Date.new(2026, 2, 10), paid_date: Date.new(2026, 2, 20),
+                  billed_cents: 1_000, paid_cents: 800)
+    create_claim!(service_date: Date.new(2026, 1, 15), paid_date: Date.new(2026, 2, 15),
+                  billed_cents: 60_000, paid_cents: 60_000)
+
+    usd = run_report(service_from: from, service_to: to).summary.fetch("USD")
+
+    assert_equal 1, usd.claim_count
+    assert_equal 1_000, usd.billed_cents
+    assert_equal 800, usd.paid_cents
+  end
+
+  test "a claim serviced inside the range but paid after it is still included" do
+    create_rule!
+    create_claim!(service_date: Date.new(2026, 2, 10), paid_date: Date.new(2026, 9, 1),
+                  billed_cents: 1_000, paid_cents: 800)
+
+    usd = run_report(service_from: Date.new(2026, 2, 1), service_to: Date.new(2026, 2, 28)).summary.fetch("USD")
+
+    assert_equal 1, usd.claim_count
+    assert_equal 800, usd.paid_cents
+  end
+
+  test "every status other than paid is excluded even with amounts set" do
+    create_rule!
+    create_claim!(billed_cents: 1_000, paid_cents: 800)
+    non_paid = Corvid::ClaimSubmission::STATUSES - [ "paid" ]
+    non_paid.each do |status|
+      create_claim!(status: status, provider: "Provider C", billed_cents: 70_000, paid_cents: 70_000)
+    end
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal 7, non_paid.size
+    assert_equal 1, usd.claim_count
+    assert_equal 1_000, usd.billed_cents
+    assert_equal 800, usd.paid_cents
+    assert_equal [ [ "Provider A", "USD" ] ], report.by_provider.keys
+  end
+
+  # --- Tenant isolation ------------------------------------------------------
+
+  test "another tenant's paid claim is never counted" do
+    seed_issue_scenario!
+    create_claim!(tenant: OTHER_TENANT, provider: "Provider A", billed_cents: 900_000, paid_cents: 900_000)
+
+    usd = run_report.summary.fetch("USD")
+
+    assert_equal 3, usd.claim_count
+    assert_equal 18_000, usd.billed_cents
+    assert_equal 15_500, usd.paid_cents
+  end
+
+  test "the tenant filter is explicit: the ambient tenant context does not change the report" do
+    seed_issue_scenario!
+    create_claim!(tenant: OTHER_TENANT, provider: "Provider A", billed_cents: 900_000, paid_cents: 900_000)
+    create_rule!(tenant: OTHER_TENANT, state_bp: 9_000, local_bp: 1_000)
+
+    [ TENANT, OTHER_TENANT ].each do |ambient|
+      report = run_report(ambient: ambient)
+      usd = report.summary.fetch("USD")
+
+      assert_equal 3, usd.claim_count, "ambient tenant #{ambient}"
+      assert_equal 18_000, usd.billed_cents, "ambient tenant #{ambient}"
+      assert_equal 15_500, usd.paid_cents, "ambient tenant #{ambient}"
+      assert_equal 7_750, usd.state_share_cents, "ambient tenant #{ambient}"
+      assert_equal 7_750, usd.local_share_cents, "ambient tenant #{ambient}"
+      assert_equal TENANT, report.share_rule.tenant_identifier, "ambient tenant #{ambient}"
+      assert_equal 10_500, report.by_provider.fetch([ "Provider A", "USD" ]).paid_cents, "ambient tenant #{ambient}"
+    end
+  end
+
+  test "the ambient tenant's own data is not reported when another tenant is asked for" do
+    seed_issue_scenario!
+    create_claim!(tenant: OTHER_TENANT, provider: "Provider B", billed_cents: 4_000, paid_cents: 3_000)
+    create_rule!(tenant: OTHER_TENANT, state_bp: 9_000, local_bp: 1_000)
+
+    report = run_report(tenant: OTHER_TENANT, ambient: TENANT)
+    usd = report.summary.fetch("USD")
+
+    assert_equal 1, usd.claim_count
+    assert_equal 4_000, usd.billed_cents
+    assert_equal 3_000, usd.paid_cents
+    assert_equal 2_700, usd.state_share_cents
+    assert_equal 300, usd.local_share_cents
+    assert_equal [ [ "Provider B", "USD" ] ], report.by_provider.keys
+  end
+
+  test "another tenant's share rule is never used" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(tenant: OTHER_TENANT)
+
+    [ TENANT, OTHER_TENANT ].each do |ambient|
+      report = run_report(ambient: ambient)
+
+      assert_undetermined_shares report, :no_share_rule
+      assert_equal 15_500, report.summary.fetch("USD").paid_cents
+    end
+  end
+
+  # --- Share rule selection --------------------------------------------------
+
+  test "the selected rule is exposed and its split is applied" do
+    seed_issue_scenario!(rule: false)
+    rule = create_rule!(state_bp: 6_000, local_bp: 4_000)
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal rule.id, report.share_rule.id
+    assert_equal :determined, report.shares_status
+    assert_equal 9_300, usd.state_share_cents
+    assert_equal 6_200, usd.local_share_cents
+  end
+
+  test "a rule exactly as wide as the range covers it" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Q1_START, effective_until: Q2_END)
+
+    report = run_report
+
+    assert_equal :determined, report.shares_status
+    assert_equal 7_750, report.summary.fetch("USD").state_share_cents
+  end
+
+  test "no share rule: totals are shown and shares could not be determined" do
+    seed_issue_scenario!(rule: false)
+
+    report = run_report
+
+    assert_undetermined_shares report, :no_share_rule
+    assert_nil report.share_rule
+    usd = report.summary.fetch("USD")
+    assert_equal 3, usd.claim_count
+    assert_equal 18_000, usd.billed_cents
+    assert_equal 15_500, usd.paid_cents
+    assert_equal 10_500, report.by_provider.fetch([ "Provider A", "USD" ]).paid_cents
+    assert_equal 13_000, report.by_quarter.fetch([ "2026-Q1", "USD" ]).paid_cents
+  end
+
+  test "a rule that ended before the range or starts after it is no rule" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Date.new(2025, 1, 1), effective_until: Date.new(2025, 12, 31))
+    create_rule!(effective_on: Date.new(2026, 7, 1), effective_until: YEAR_END)
+
+    report = run_report
+
+    assert_undetermined_shares report, :no_share_rule
+    assert_equal 15_500, report.summary.fetch("USD").paid_cents
+  end
+
+  test "another program's rule is ignored" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(program: OTHER_PROGRAM)
+
+    report = run_report
+
+    assert_undetermined_shares report, :no_share_rule
+    assert_nil report.share_rule
+  end
+
+  test "another program's rule does not make the program's own rule ambiguous" do
+    seed_issue_scenario!
+    create_rule!(program: OTHER_PROGRAM, state_bp: 9_000, local_bp: 1_000)
+
+    report = run_report
+
+    assert_equal :determined, report.shares_status
+    assert_equal PROGRAM, report.share_rule.program_identifier
+    assert_equal 7_750, report.summary.fetch("USD").state_share_cents
+  end
+
+  test "two rules overlapping the range are ambiguous, even when together they cover it" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Q1_START, effective_until: Q1_END)
+    create_rule!(effective_on: Q2_START, effective_until: Q2_END, state_bp: 6_000, local_bp: 4_000)
+
+    report = run_report
+
+    assert_undetermined_shares report, :ambiguous_share_rule
+    assert_nil report.share_rule
+    usd = report.summary.fetch("USD")
+    assert_equal 18_000, usd.billed_cents
+    assert_equal 15_500, usd.paid_cents
+  end
+
+  test "a rule covering only the start of the range does not determine shares" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Q1_START, effective_until: Q1_END)
+
+    report = run_report
+
+    assert_undetermined_shares report, :share_rule_does_not_cover_range
+    usd = report.summary.fetch("USD")
+    assert_equal 18_000, usd.billed_cents
+    assert_equal 15_500, usd.paid_cents
+  end
+
+  test "a rule covering only the end of the range does not determine shares" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Date.new(2026, 1, 2), effective_until: YEAR_END)
+
+    report = run_report
+
+    assert_undetermined_shares report, :share_rule_does_not_cover_range
+    assert_equal 15_500, report.summary.fetch("USD").paid_cents
+  end
+
+  test "a rule one day short at the end of the range does not determine shares" do
+    seed_issue_scenario!(rule: false)
+    create_rule!(effective_on: Q1_START, effective_until: Q2_END - 1)
+
+    assert_undetermined_shares run_report, :share_rule_does_not_cover_range
+  end
+
+  # --- Share arithmetic ------------------------------------------------------
+
+  test "stored state and county share columns are not read" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: 10_000, paid_cents: 8_000,
+                  state_share_cents: 999_999, county_share_cents: 1)
+    create_claim!(provider: "Provider B", billed_cents: 5_000, paid_cents: 5_000,
+                  state_share_cents: 0, county_share_cents: 0)
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal 6_500, usd.state_share_cents
+    assert_equal 6_500, usd.local_share_cents
+    assert_equal 4_000, report.by_provider.fetch([ "Provider A", "USD" ]).state_share_cents
+    assert_equal 4_000, report.by_provider.fetch([ "Provider A", "USD" ]).local_share_cents
+    assert_equal 2_500, report.by_provider.fetch([ "Provider B", "USD" ]).state_share_cents
+    assert_equal 2_500, report.by_provider.fetch([ "Provider B", "USD" ]).local_share_cents
+  end
+
+  test "stored share columns do not stand in for a missing rule" do
+    create_claim!(billed_cents: 10_000, paid_cents: 8_000, state_share_cents: 4_800, county_share_cents: 3_200)
+
+    report = run_report
+
+    assert_undetermined_shares report, :no_share_rule
+  end
+
+  test "a 3333 / 6667 split rounds each claim half up and gives the remainder to local" do
+    create_rule!(state_bp: 3_333, local_bp: 6_667)
+    create_claim!(provider: "Provider A", billed_cents: 1, paid_cents: 1)
+    create_claim!(provider: "Provider B", billed_cents: 3, paid_cents: 3)
+    create_claim!(provider: "Provider C", billed_cents: 101, paid_cents: 101)
+
+    report = run_report
+
+    assert_shares report.by_provider.fetch([ "Provider A", "USD" ]), state: 0, local: 1
+    assert_shares report.by_provider.fetch([ "Provider B", "USD" ]), state: 1, local: 2
+    assert_shares report.by_provider.fetch([ "Provider C", "USD" ]), state: 34, local: 67
+    assert_shares report.summary.fetch("USD"), state: 35, local: 70
+    assert_shares_sum_to_paid report
+  end
+
+  test "a 50 / 50 split on an odd paid amount rounds the state share half up" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: 155, paid_cents: 155)
+    create_claim!(provider: "Provider B", billed_cents: 5, paid_cents: 5)
+
+    report = run_report
+
+    assert_shares report.by_provider.fetch([ "Provider A", "USD" ]), state: 78, local: 77
+    assert_shares report.by_provider.fetch([ "Provider B", "USD" ]), state: 3, local: 2
+    assert_shares report.summary.fetch("USD"), state: 81, local: 79
+    assert_shares_sum_to_paid report
+  end
+
+  test "group shares are sums of per-claim shares, not a split of the group total" do
+    create_rule!
+    3.times { create_claim!(provider: "Provider A", service_date: Date.new(2026, 2, 10), billed_cents: 1, paid_cents: 1) }
+
+    report = run_report
+
+    # Per claim: 1 cent -> state 1, local 0. Splitting the 3-cent total would give 2 / 1.
+    assert_shares report.summary.fetch("USD"), state: 3, local: 0
+    assert_shares report.by_provider.fetch([ "Provider A", "USD" ]), state: 3, local: 0
+    assert_shares report.by_quarter.fetch([ "2026-Q1", "USD" ]), state: 3, local: 0
+    assert_shares_sum_to_paid report
+  end
+
+  test "state plus local equals paid at every level across mixed groups" do
+    create_rule!(state_bp: 3_333, local_bp: 6_667)
+    [ 1, 3, 101, 155, 7_777, 12_345 ].each_with_index do |paid, index|
+      create_claim!(provider: "Provider #{%w[A B C][index % 3]}",
+                    service_date: index.even? ? Date.new(2026, 2, 10) : Date.new(2026, 5, 10),
+                    billed_cents: paid + 10, paid_cents: paid)
+    end
+
+    report = run_report
+
+    assert_equal 6, report.summary.fetch("USD").claim_count
+    assert_shares_sum_to_paid report
+  end
+
+  test "a 0 / 100 rule gives the state nothing and local everything" do
+    create_rule!(state_bp: 0, local_bp: 10_000)
+    create_claim!(billed_cents: 155, paid_cents: 155)
+
+    usd = run_report.summary.fetch("USD")
+
+    assert_shares usd, state: 0, local: 155
+    assert_equal true, usd.shares_determined?
+  end
+
+  test "amounts are Integers, never Floats" do
+    seed_issue_scenario!
+
+    report = run_report
+    all_totals(report).each do |totals|
+      %i[claim_count billed_cents paid_cents state_share_cents local_share_cents].each do |field|
+        assert_kind_of Integer, totals.public_send(field), field.to_s
+      end
+    end
+  end
+
+  # --- Missing amounts -------------------------------------------------------
+
+  test "a paid claim with no paid amount makes paid and shares undetermined, never 0" do
+    create_rule!
+    create_claim!(provider: "Provider A", service_date: Date.new(2026, 2, 10), billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider B", service_date: Date.new(2026, 5, 10), billed_cents: 5_000, paid_cents: nil)
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal 2, usd.claim_count
+    assert_equal 15_000, usd.billed_cents
+    assert_nil usd.paid_cents
+    assert_nil usd.state_share_cents
+    assert_nil usd.local_share_cents
+    assert_equal false, usd.shares_determined?
+    assert_equal :missing_paid_amount, usd.shares_reason
+    # The rule itself was found; the gap is in the claim data.
+    assert_equal :determined, report.shares_status
+    assert_nil report.shares_reason
+
+    provider_b = report.by_provider.fetch([ "Provider B", "USD" ])
+    assert_equal 1, provider_b.claim_count
+    assert_equal 5_000, provider_b.billed_cents
+    assert_nil provider_b.paid_cents
+    assert_nil provider_b.state_share_cents
+    assert_nil provider_b.local_share_cents
+    assert_equal false, provider_b.shares_determined?
+    assert_equal :missing_paid_amount, provider_b.shares_reason
+
+    q2 = report.by_quarter.fetch([ "2026-Q2", "USD" ])
+    assert_nil q2.paid_cents
+    assert_equal :missing_paid_amount, q2.shares_reason
+  end
+
+  test "a missing paid amount does not hide the groups that have every amount" do
+    create_rule!
+    create_claim!(provider: "Provider A", service_date: Date.new(2026, 2, 10), billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider B", service_date: Date.new(2026, 5, 10), billed_cents: 5_000, paid_cents: nil)
+
+    report = run_report
+
+    provider_a = report.by_provider.fetch([ "Provider A", "USD" ])
+    assert_equal 8_000, provider_a.paid_cents
+    assert_shares provider_a, state: 4_000, local: 4_000
+    assert_equal true, provider_a.shares_determined?
+    assert_nil provider_a.shares_reason
+    assert_equal 8_000, report.by_quarter.fetch([ "2026-Q1", "USD" ]).paid_cents
+  end
+
+  test "a paid claim with no billed amount makes billed undetermined but keeps paid and shares" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider B", billed_cents: nil, paid_cents: 5_000)
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+
+    assert_equal 2, usd.claim_count
+    assert_nil usd.billed_cents
+    assert_equal 13_000, usd.paid_cents
+    assert_shares usd, state: 6_500, local: 6_500
+    assert_equal true, usd.shares_determined?
+
+    provider_b = report.by_provider.fetch([ "Provider B", "USD" ])
+    assert_equal 1, provider_b.claim_count
+    assert_nil provider_b.billed_cents
+    assert_equal 5_000, provider_b.paid_cents
+    assert_equal 10_000, report.by_provider.fetch([ "Provider A", "USD" ]).billed_cents
+  end
+
+  test "a missing paid amount in one currency leaves the other currency determined" do
+    create_rule!
+    create_claim!(provider: "Provider A", currency: "USD", billed_cents: 10_000, paid_cents: nil)
+    create_claim!(provider: "Provider A", currency: "JOD", billed_cents: 12_345, paid_cents: 10_000)
+
+    report = run_report
+
+    assert_nil report.summary.fetch("USD").paid_cents
+    assert_equal :missing_paid_amount, report.summary.fetch("USD").shares_reason
+    jod = report.summary.fetch("JOD")
+    assert_equal 10_000, jod.paid_cents
+    assert_shares jod, state: 5_000, local: 5_000
+    assert_equal true, jod.shares_determined?
+  end
+
+  # --- Currencies ------------------------------------------------------------
+
+  test "USD and JOD are reported side by side and never summed together" do
+    create_rule!
+    create_claim!(provider: "Provider A", currency: "USD", service_date: Date.new(2026, 2, 10),
+                  billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider A", currency: "JOD", service_date: Date.new(2026, 2, 11),
+                  billed_cents: 12_345, paid_cents: 10_001)
+    create_claim!(provider: "Provider B", currency: "JOD", service_date: Date.new(2026, 5, 10),
+                  billed_cents: 2_000, paid_cents: 1_000)
+
+    report = run_report
+
+    assert_equal %w[JOD USD], report.summary.keys.sort
+    usd = report.summary.fetch("USD")
+    assert_equal 1, usd.claim_count
+    assert_equal 10_000, usd.billed_cents
+    assert_equal 8_000, usd.paid_cents
+    assert_shares usd, state: 4_000, local: 4_000
+
+    jod = report.summary.fetch("JOD")
+    assert_equal 2, jod.claim_count
+    assert_equal 14_345, jod.billed_cents
+    assert_equal 11_001, jod.paid_cents
+    assert_shares jod, state: 5_501, local: 5_500
+
+    assert_equal(
+      [ [ "Provider A", "JOD" ], [ "Provider A", "USD" ], [ "Provider B", "JOD" ] ],
+      report.by_provider.keys.sort
+    )
+    assert_equal 8_000, report.by_provider.fetch([ "Provider A", "USD" ]).paid_cents
+    assert_equal 10_001, report.by_provider.fetch([ "Provider A", "JOD" ]).paid_cents
+    assert_equal(
+      [ [ "2026-Q1", "JOD" ], [ "2026-Q1", "USD" ], [ "2026-Q2", "JOD" ] ],
+      report.by_quarter.keys.sort
+    )
+    assert_equal 10_001, report.by_quarter.fetch([ "2026-Q1", "JOD" ]).paid_cents
+    assert_shares_sum_to_paid report
+  end
+
+  # --- Arguments -------------------------------------------------------------
+
+  test "blank tenant_identifier raises ArgumentError" do
+    [ nil, "", "  " ].each do |blank|
+      assert_raises(ArgumentError, "tenant #{blank.inspect}") { run_report(tenant: blank) }
+    end
+  end
+
+  test "blank program_identifier raises ArgumentError" do
+    [ nil, "", "  " ].each do |blank|
+      assert_raises(ArgumentError, "program #{blank.inspect}") { run_report(program: blank) }
+    end
+  end
+
+  test "nil service_from raises ArgumentError" do
+    assert_raises(ArgumentError) { run_report(service_from: nil) }
+  end
+
+  test "nil service_to raises ArgumentError" do
+    assert_raises(ArgumentError) { run_report(service_to: nil) }
+  end
+
+  test "service_from after service_to raises ArgumentError" do
+    assert_raises(ArgumentError) { run_report(service_from: Q2_END, service_to: Q1_START) }
+    assert_raises(ArgumentError) { run_report(service_from: Q1_START + 1, service_to: Q1_START) }
+  end
+
+  # --- CSV -------------------------------------------------------------------
+
+  test "summary CSV has the reimbursement header and the same totals" do
+    seed_issue_scenario!
+
+    csv = run_report.to_csv(group_by: :summary)
+
+    assert_kind_of String, csv
+    assert_equal CSV_HEADER, csv.lines.first.chomp
+    assert_equal(
+      [ CSV_HEADER.split(","), %w[all USD 3 180.00 155.00 77.50 77.50] ],
+      CSV.parse(csv)
+    )
+  end
+
+  test "to_csv defaults to the summary" do
+    seed_issue_scenario!
+    report = run_report
+
+    assert_equal report.to_csv(group_by: :summary), report.to_csv
+  end
+
+  test "provider CSV has one row per provider" do
+    seed_issue_scenario!
+
+    rows = CSV.parse(run_report.to_csv(group_by: :provider))
+
+    assert_equal(
+      [
+        CSV_HEADER.split(","),
+        [ "Provider A", "USD", "2", "130.00", "105.00", "52.50", "52.50" ],
+        [ "Provider B", "USD", "1", "50.00", "50.00", "25.00", "25.00" ]
+      ],
+      rows
+    )
+  end
+
+  test "quarter CSV has one row per quarter" do
+    seed_issue_scenario!
+
+    rows = CSV.parse(run_report.to_csv(group_by: :quarter))
+
+    assert_equal(
+      [
+        CSV_HEADER.split(","),
+        %w[2026-Q1 USD 2 150.00 130.00 65.00 65.00],
+        %w[2026-Q2 USD 1 30.00 25.00 12.50 12.50]
+      ],
+      rows
+    )
+  end
+
+  test "CSV rows are ordered by group then currency whatever the insert order" do
+    create_rule!
+    create_claim!(provider: "Provider C", currency: "USD", billed_cents: 300, paid_cents: 300)
+    create_claim!(provider: "Provider B", currency: "USD", billed_cents: 200, paid_cents: 200)
+    create_claim!(provider: "Provider A", currency: "USD", billed_cents: 100, paid_cents: 100)
+    create_claim!(provider: "Provider B", currency: "JOD", billed_cents: 2_000, paid_cents: 2_000)
+    create_claim!(provider: "Provider A", currency: "JOD", billed_cents: 1_000, paid_cents: 1_000)
+
+    report = run_report
+    provider_rows = CSV.parse(report.to_csv(group_by: :provider)).drop(1)
+    summary_rows = CSV.parse(report.to_csv(group_by: :summary)).drop(1)
+
+    assert_equal(
+      [ [ "Provider A", "JOD" ], [ "Provider A", "USD" ], [ "Provider B", "JOD" ], [ "Provider B", "USD" ],
+        [ "Provider C", "USD" ] ],
+      provider_rows.map { |row| row.first(2) }
+    )
+    assert_equal [ %w[all JOD], %w[all USD] ], summary_rows.map { |row| row.first(2) }
+  end
+
+  test "quarter CSV rows are in quarter order" do
+    create_rule!
+    create_claim!(service_date: Date.new(2026, 11, 5), billed_cents: 400, paid_cents: 400)
+    create_claim!(service_date: Date.new(2026, 5, 5), billed_cents: 200, paid_cents: 200)
+    create_claim!(service_date: Date.new(2026, 8, 5), billed_cents: 300, paid_cents: 300)
+    create_claim!(service_date: Date.new(2026, 2, 5), billed_cents: 100, paid_cents: 100)
+
+    rows = CSV.parse(run_report(service_to: YEAR_END).to_csv(group_by: :quarter)).drop(1)
+
+    assert_equal %w[2026-Q1 2026-Q2 2026-Q3 2026-Q4], rows.map(&:first)
+    assert_equal %w[1.00 2.00 3.00 4.00], rows.map { |row| row[4] }
+  end
+
+  test "money cells are plain fixed-point decimals in the currency's minor unit" do
+    create_rule!
+    create_claim!(provider: "Provider A", currency: "USD", billed_cents: 123_456_789, paid_cents: 18_000)
+    create_claim!(provider: "Provider B", currency: "USD", billed_cents: 5, paid_cents: 5)
+    create_claim!(provider: "Provider C", currency: "JOD", billed_cents: 12_345, paid_cents: 12_345)
+
+    rows = CSV.parse(run_report.to_csv(group_by: :provider)).drop(1)
+
+    assert_equal(
+      [
+        [ "Provider A", "USD", "1", "1234567.89", "180.00", "90.00", "90.00" ],
+        [ "Provider B", "USD", "1", "0.05", "0.05", "0.03", "0.02" ],
+        [ "Provider C", "JOD", "1", "12.345", "12.345", "6.173", "6.172" ]
+      ],
+      rows
+    )
+  end
+
+  test "negative amounts keep their sign and their leading zero" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: -7, paid_cents: -7)
+
+    report = run_report
+    usd = report.summary.fetch("USD")
+    rows = CSV.parse(report.to_csv(group_by: :summary)).drop(1)
+
+    # Rational(-35_000, 10_000).round(half: :up) is -4; local takes the rest.
+    assert_shares usd, state: -4, local: -3
+    assert_equal [ %w[all USD 1 -0.07 -0.07 -0.04 -0.03] ], rows
+  end
+
+  test "undetermined shares are the literal cell could not determine, not 0" do
+    seed_issue_scenario!(rule: false)
+    report = run_report
+
+    assert_equal(
+      [ [ "all", "USD", "3", "180.00", "155.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ] ],
+      CSV.parse(report.to_csv(group_by: :summary)).drop(1)
+    )
+    assert_equal(
+      [
+        [ "Provider A", "USD", "2", "130.00", "105.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ],
+        [ "Provider B", "USD", "1", "50.00", "50.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ]
+      ],
+      CSV.parse(report.to_csv(group_by: :provider)).drop(1)
+    )
+    assert_equal(
+      [
+        [ "2026-Q1", "USD", "2", "150.00", "130.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ],
+        [ "2026-Q2", "USD", "1", "30.00", "25.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ]
+      ],
+      CSV.parse(report.to_csv(group_by: :quarter)).drop(1)
+    )
+  end
+
+  test "a missing paid amount is could not determine in the paid and share cells" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider B", billed_cents: 5_000, paid_cents: nil)
+
+    report = run_report
+
+    assert_equal(
+      [ [ "all", "USD", "2", "150.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ] ],
+      CSV.parse(report.to_csv(group_by: :summary)).drop(1)
+    )
+    assert_equal(
+      [
+        [ "Provider A", "USD", "1", "100.00", "80.00", "40.00", "40.00" ],
+        [ "Provider B", "USD", "1", "50.00", COULD_NOT_DETERMINE, COULD_NOT_DETERMINE, COULD_NOT_DETERMINE ]
+      ],
+      CSV.parse(report.to_csv(group_by: :provider)).drop(1)
+    )
+  end
+
+  test "a missing billed amount is could not determine in the billed cell only" do
+    create_rule!
+    create_claim!(provider: "Provider A", billed_cents: nil, paid_cents: 8_000)
+
+    rows = CSV.parse(run_report.to_csv(group_by: :summary)).drop(1)
+
+    assert_equal [ [ "all", "USD", "1", COULD_NOT_DETERMINE, "80.00", "40.00", "40.00" ] ], rows
+  end
+
+  test "a group cell that could be read as a formula is prefixed with a single quote" do
+    create_rule!
+    risky = [ "=Provider C", "+Provider C", "-Provider C", "@Provider C", "\tProvider C", "\rProvider C" ]
+    risky.each { |provider| create_claim!(provider: provider, billed_cents: 100, paid_cents: 100) }
+    create_claim!(provider: "Provider A", billed_cents: 100, paid_cents: 100)
+
+    report = run_report
+    groups = CSV.parse(report.to_csv(group_by: :provider)).drop(1).map(&:first)
+
+    expected = risky.map { |provider| "'#{provider}" } + [ "Provider A" ]
+    assert_equal expected.sort, groups.sort
+    # The report data itself keeps the stored identifier.
+    assert_includes report.by_provider.keys, [ "=Provider C", "USD" ]
+  end
+
+  test "an ordinary group cell is not prefixed" do
+    seed_issue_scenario!
+
+    groups = CSV.parse(run_report.to_csv(group_by: :provider)).drop(1).map(&:first)
+
+    assert_equal [ "Provider A", "Provider B" ], groups
+  end
+
+  test "an unknown group_by raises ArgumentError" do
+    seed_issue_scenario!
+    report = run_report
+
+    [ :payer, :providers, :all, nil ].each do |group_by|
+      assert_raises(ArgumentError, "group_by #{group_by.inspect}") { report.to_csv(group_by: group_by) }
+    end
+  end
+
+  # --- Read-only -------------------------------------------------------------
+
+  test "running and exporting the report writes nothing" do
+    seed_issue_scenario!
+    create_claim!(provider: "Provider C", billed_cents: 4_000, paid_cents: nil)
+    create_claim!(tenant: OTHER_TENANT, billed_cents: 900, paid_cents: 900)
+    before = stored_state
+
+    report = run_report
+    %i[summary provider quarter].each { |group_by| report.to_csv(group_by: group_by) }
+    run_report(ambient: OTHER_TENANT)
+
+    assert_equal before, stored_state
+  end
+
+  private
+
+  # The issue's Background: three paid claims and a 50 / 50 rule for 2026.
+  def seed_issue_scenario!(rule: true)
+    create_rule! if rule
+    create_claim!(provider: "Provider A", service_date: Date.new(2026, 2, 10), billed_cents: 10_000, paid_cents: 8_000)
+    create_claim!(provider: "Provider B", service_date: Date.new(2026, 3, 31), billed_cents: 5_000, paid_cents: 5_000)
+    create_claim!(provider: "Provider A", service_date: Date.new(2026, 4, 1), billed_cents: 3_000, paid_cents: 2_500)
+  end
+
+  def create_rule!(tenant: TENANT, program: PROGRAM, state_bp: 5_000, local_bp: 5_000,
+                   effective_on: Q1_START, effective_until: YEAR_END)
+    with_tenant(tenant) do
+      Corvid::ProgramShareRule.create!(
+        tenant_identifier: tenant,
+        program_identifier: program,
+        state_share_basis_points: state_bp,
+        local_share_basis_points: local_bp,
+        effective_on: effective_on,
+        effective_until: effective_until
+      )
+    end
+  end
+
+  def create_claim!(tenant: TENANT, provider: "Provider A", status: "paid", currency: "USD",
+                    service_date: Date.new(2026, 2, 10), paid_date: nil,
+                    billed_cents: 1_000, paid_cents: 1_000, state_share_cents: nil, county_share_cents: nil)
+    @claim_sequence += 1
+    with_tenant(tenant) do
+      Corvid::ClaimSubmission.create!(
+        tenant_identifier: tenant,
+        facility_identifier: FACILITY,
+        patient_identifier: "pt_example_#{@claim_sequence}",
+        claim_identifier: "CLM_EXAMPLE_#{@claim_sequence}",
+        claim_type: "professional",
+        status: status,
+        billed_amount_cents: billed_cents,
+        paid_amount_cents: paid_cents,
+        state_share_cents: state_share_cents,
+        county_share_cents: county_share_cents,
+        service_date: service_date,
+        paid_date: paid_date || service_date,
+        provider_identifier: provider,
+        submitted_at: Time.utc(2026, 1, 1, 12),
+        currency_iso: currency
+      )
+    end
+  end
+
+  def run_report(tenant: TENANT, program: PROGRAM, service_from: Q1_START, service_to: Q2_END, ambient: TENANT)
+    with_tenant(ambient) do
+      Corvid::ProgramReimbursementReportService.call(
+        tenant_identifier: tenant,
+        program_identifier: program,
+        service_from: service_from,
+        service_to: service_to
+      )
+    end
+  end
+
+  def all_totals(report)
+    report.summary.values + report.by_provider.values + report.by_quarter.values
+  end
+
+  def assert_shares(totals, state:, local:)
+    assert_equal state, totals.state_share_cents, "state share"
+    assert_equal local, totals.local_share_cents, "local share"
+  end
+
+  def assert_shares_sum_to_paid(report)
+    totals = all_totals(report)
+    refute_empty totals
+    totals.each do |entry|
+      assert_equal entry.paid_cents, entry.state_share_cents + entry.local_share_cents
+    end
+  end
+
+  # Shares are nil (never 0, never a default split) at every level, with the
+  # rule-level reason, and the totals are still present.
+  def assert_undetermined_shares(report, reason)
+    assert_equal :could_not_determine, report.shares_status
+    assert_equal reason, report.shares_reason
+    totals = all_totals(report)
+    refute_empty totals
+    totals.each do |entry|
+      assert_nil entry.state_share_cents
+      assert_nil entry.local_share_cents
+      assert_equal false, entry.shares_determined?
+      assert_equal reason, entry.shares_reason
+      assert_kind_of Integer, entry.claim_count
+      assert_kind_of Integer, entry.billed_cents
+      assert_kind_of Integer, entry.paid_cents
+    end
+  end
+
+  def stored_state
+    {
+      claims: Corvid::ClaimSubmission.unscoped.order(:id).pluck(:id, :updated_at, :paid_amount_cents, :status),
+      rules: Corvid::ProgramShareRule.unscoped.order(:id).pluck(:id, :updated_at, :state_share_basis_points)
+    }
+  end
+end
