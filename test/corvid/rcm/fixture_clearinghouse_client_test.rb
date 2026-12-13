@@ -926,4 +926,126 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
       assert_equal expected_row.fetch("edits").fetch(0).fetch("description"), edit.description
     end
   end
+
+  # -- since: sub-second precision (#739) ------------------------------------
+  #
+  # Every reading falls inside the same whole second, 12:00:00. The client
+  # reads the clock twice per submit, immediate then later, so the later
+  # `received_at` values are the second reading of each pair. A filter that
+  # compared whole seconds would see every reading as equal.
+
+  SUB_SECOND_DELAYED_CLAIM_ID = "CLM-RJ-DELAYED-0001"
+  SUB_SECOND_CLAIM_IDS = [ "CLM-SUBSEC-A-739", "CLM-SUBSEC-B-739", SUB_SECOND_DELAYED_CLAIM_ID ].freeze
+  SUB_SECOND_IMMEDIATE_MILLISECONDS = [ 100, 300, 600 ].freeze
+  SUB_SECOND_LATER_MILLISECONDS = [ 250, 500, 750 ].freeze
+  ONE_NANOSECOND = Rational(1, 1_000_000_000)
+
+  def sub_second_time(milliseconds)
+    Time.utc(2026, 9, 1, 12, 0, Rational(milliseconds, 1000))
+  end
+
+  def sub_second_clock
+    sequence = SUB_SECOND_IMMEDIATE_MILLISECONDS.zip(SUB_SECOND_LATER_MILLISECONDS).flatten.map do |milliseconds|
+      sub_second_time(milliseconds)
+    end
+    index = 0
+    lambda do
+      reading = sequence.fetch(index)
+      index += 1
+      reading
+    end
+  end
+
+  # Two clean claims, then the canned delayed rejection, all submitted and
+  # acknowledged within one whole second.
+  def client_with_sub_second_submissions
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: sub_second_clock)
+    SUB_SECOND_CLAIM_IDS.each { |identifier| client.submit_claim(Factory.claim(identifier: identifier)) }
+    client
+  end
+
+  def test_sub_second_later_acknowledgments_share_one_whole_second_and_keep_their_fractions
+    all_later = client_with_sub_second_submissions.fetch_acknowledgments
+
+    assert_equal SUB_SECOND_CLAIM_IDS, all_later.map(&:claim_identifier)
+    assert_equal SUB_SECOND_LATER_MILLISECONDS.map { |ms| sub_second_time(ms) }, all_later.map(&:received_at)
+    assert_equal [ Time.utc(2026, 9, 1, 12, 0, 0).to_i ], all_later.map { |later| later.received_at.to_i }.uniq
+  end
+
+  def test_fetch_acknowledgments_since_between_sub_second_received_ats_returns_only_the_later_ones
+    client = client_with_sub_second_submissions
+    all_later = client.fetch_acknowledgments
+
+    after_b = client.fetch_acknowledgments(since: sub_second_time(625))
+
+    assert_equal [ SUB_SECOND_DELAYED_CLAIM_ID ], after_b.map(&:claim_identifier)
+    assert_equal [ sub_second_time(750) ], after_b.map(&:received_at)
+    assert_equal all_later.drop(2), after_b
+
+    after_a = client.fetch_acknowledgments(since: sub_second_time(400))
+
+    assert_equal SUB_SECOND_CLAIM_IDS.drop(1), after_a.map(&:claim_identifier)
+    assert_equal [ sub_second_time(500), sub_second_time(750) ], after_a.map(&:received_at)
+    assert_equal all_later.drop(1), after_a
+  end
+
+  def test_sub_second_since_filter_keeps_the_delayed_rejection_and_it_is_never_accepted
+    client = client_with_sub_second_submissions
+
+    filtered = client.fetch_acknowledgments(since: sub_second_time(625))
+
+    assert_equal 1, filtered.length
+    delayed = filtered.fetch(0)
+    assert_equal SUB_SECOND_DELAYED_CLAIM_ID, delayed.claim_identifier
+    assert delayed.rejected?
+    refute delayed.accepted?
+    assert_equal :fix_and_resubmit, delayed.disposition
+    refute_empty delayed.edits
+    assert_operator delayed.received_at, :>=, sub_second_time(625)
+    assert(filtered.all? { |later| later.received_at >= sub_second_time(625) })
+  end
+
+  def test_fetch_acknowledgments_since_equal_to_a_sub_second_received_at_is_inclusive
+    client = client_with_sub_second_submissions
+    all_later = client.fetch_acknowledgments
+
+    from_b = client.fetch_acknowledgments(since: sub_second_time(500))
+
+    assert_equal SUB_SECOND_CLAIM_IDS.drop(1), from_b.map(&:claim_identifier)
+    assert_equal all_later.drop(1), from_b
+
+    from_delayed = client.fetch_acknowledgments(since: all_later.last.received_at)
+
+    assert_equal [ SUB_SECOND_DELAYED_CLAIM_ID ], from_delayed.map(&:claim_identifier)
+    assert from_delayed.fetch(0).rejected?
+    refute from_delayed.fetch(0).accepted?
+
+    assert_equal all_later, client.fetch_acknowledgments(since: sub_second_time(250))
+  end
+
+  def test_fetch_acknowledgments_since_one_nanosecond_after_the_last_received_at_returns_empty
+    client = client_with_sub_second_submissions
+    last_received_at = client.fetch_acknowledgments.last.received_at
+    just_after = last_received_at + ONE_NANOSECOND
+
+    assert_equal last_received_at.to_i, just_after.to_i
+    assert_operator just_after, :>, last_received_at
+    assert_empty client.fetch_acknowledgments(since: just_after)
+  end
+
+  def test_fetch_acknowledgments_since_one_nanosecond_before_the_last_received_at_returns_only_it
+    client = client_with_sub_second_submissions
+    last_received_at = client.fetch_acknowledgments.last.received_at
+    just_before = last_received_at - ONE_NANOSECOND
+
+    assert_equal last_received_at.to_i, just_before.to_i
+    assert_operator just_before, :<, last_received_at
+
+    filtered = client.fetch_acknowledgments(since: just_before)
+
+    assert_equal [ SUB_SECOND_DELAYED_CLAIM_ID ], filtered.map(&:claim_identifier)
+    assert_equal [ last_received_at ], filtered.map(&:received_at)
+    assert filtered.fetch(0).rejected?
+    refute filtered.fetch(0).accepted?
+  end
 end
