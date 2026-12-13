@@ -1349,4 +1349,191 @@ class Corvid::Rcm::FixtureClearinghouseClientTest < Minitest::Test
     assert again.rejected?
     refute again.accepted?
   end
+
+  # -- #739 review round 5 (received_at and a single identifier read) --------
+  #
+  # Two ways a recorded acknowledgment could still be changed or mis-built.
+  # A Time is mutable in place (`localtime` rewrites its offset, and with it
+  # the calendar date it reports), so `received_at` must be a frozen copy
+  # that is neither the clock's object nor shared between fetches. And the
+  # claim's identifier must be read once per submit: the reading that was
+  # checked is the reading that is used.
+
+  RECEIVED_AT_LATE_EVENING = Time.utc(2026, 9, 1, 23, 30).freeze
+  RECEIVED_AT_DATE = Date.new(2026, 9, 1)
+  RECEIVED_AT_OTHER_OFFSET = "+09:00"
+  SINGLE_READ_REJECTED_CLAIM_ID = "CLM-RJ-0001"
+
+  # A claim-shaped stand-in. Everything but `identifier` is delegated to a
+  # synthetic factory claim; `identifier` hands out the given readings in
+  # order (the last one repeats) and counts how often it was asked.
+  class CountingIdentifierClaim
+    attr_reader :identifier_reads
+
+    def initialize(readings, claim: Factory.claim)
+      @readings = readings
+      @claim = claim
+      @identifier_reads = 0
+    end
+
+    def identifier
+      reading = @readings.fetch(@identifier_reads) { @readings.last }
+      @identifier_reads += 1
+      reading
+    end
+
+    def respond_to_missing?(name, include_private = false)
+      @claim.respond_to?(name, include_private) || super
+    end
+
+    def method_missing(name, ...)
+      return super unless @claim.respond_to?(name)
+
+      @claim.public_send(name, ...)
+    end
+  end
+
+  def late_evening_client
+    Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { Time.utc(2026, 9, 1, 23, 30) })
+  end
+
+  def test_a_fetched_later_acknowledgment_received_at_cannot_be_moved_to_another_offset
+    client = late_evening_client
+    client.submit_claim(Factory.claim(identifier: IDENTITY_DELAYED_CLAIM_ID))
+
+    assert_raises(FrozenError, "the later received_at must refuse localtime") do
+      client.fetch_acknowledgments.fetch(0).received_at.localtime(RECEIVED_AT_OTHER_OFFSET)
+    end
+
+    again = client.fetch_acknowledgments.fetch(0)
+    assert_equal 0, again.received_at.utc_offset
+    assert_equal RECEIVED_AT_DATE, again.received_at.to_date
+    assert_equal RECEIVED_AT_LATE_EVENING, again.received_at
+  end
+
+  def test_a_fetched_later_acknowledgment_received_at_is_frozen
+    client = late_evening_client
+    client.submit_claim(Factory.claim(identifier: IDENTITY_DELAYED_CLAIM_ID))
+
+    assert_predicate client.fetch_acknowledgments.fetch(0).received_at, :frozen?
+  end
+
+  def test_the_immediate_acknowledgment_received_at_cannot_be_moved_to_another_offset
+    immediate = late_evening_client.submit_claim(Factory.claim(identifier: IDENTITY_DELAYED_CLAIM_ID))
+
+    assert_predicate immediate.received_at, :frozen?
+    assert_raises(FrozenError, "the immediate received_at must refuse localtime") do
+      immediate.received_at.localtime(RECEIVED_AT_OTHER_OFFSET)
+    end
+    assert_equal 0, immediate.received_at.utc_offset
+    assert_equal RECEIVED_AT_DATE, immediate.received_at.to_date
+  end
+
+  def test_a_clock_that_returns_the_same_time_object_does_not_share_it_with_acknowledgments
+    shared = Time.utc(2026, 9, 1, 23, 30)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { shared })
+    immediate = client.submit_claim(Factory.claim(identifier: IDENTITY_DELAYED_CLAIM_ID))
+
+    shared.localtime(RECEIVED_AT_OTHER_OFFSET)
+
+    later = client.fetch_acknowledgments.fetch(0)
+    refute_same shared, immediate.received_at, "the immediate acknowledgment holds the clock's own Time"
+    refute_same shared, later.received_at, "the later acknowledgment holds the clock's own Time"
+    assert_equal 0, immediate.received_at.utc_offset, "the immediate received_at followed the clock's Time"
+    assert_equal 0, later.received_at.utc_offset, "the later received_at followed the clock's Time"
+    assert_equal RECEIVED_AT_DATE, immediate.received_at.to_date
+    assert_equal RECEIVED_AT_DATE, later.received_at.to_date
+  end
+
+  def test_a_clock_time_object_is_not_frozen_by_the_client
+    shared = Time.utc(2026, 9, 1, 23, 30)
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: -> { shared })
+    client.submit_claim(Factory.claim(identifier: IDENTITY_DELAYED_CLAIM_ID))
+
+    refute_predicate shared, :frozen?, "the clock's own Time was frozen in place"
+  end
+
+  def test_submit_claim_reads_the_identifier_exactly_once
+    claim = CountingIdentifierClaim.new([ SINGLE_READ_REJECTED_CLAIM_ID ])
+
+    client_with_advancing_clock.submit_claim(claim)
+
+    assert_equal 1, claim.identifier_reads, "submit_claim must read claim.identifier once"
+  end
+
+  # The reviewer's repro: a listed rejection on the first reading and nil on
+  # every reading after it. The first reading is the one that was checked, so
+  # it is the one that decides the outcome. Never accepted, never nil.
+  def test_an_identifier_that_changes_after_the_first_read_is_still_rejected_as_first_read
+    client = client_with_advancing_clock
+    claim = CountingIdentifierClaim.new([ SINGLE_READ_REJECTED_CLAIM_ID, nil ])
+
+    immediate = client.submit_claim(claim)
+    later = client.fetch_acknowledgments.fetch(0)
+
+    assert_equal SINGLE_READ_REJECTED_CLAIM_ID, immediate.claim_identifier
+    assert immediate.rejected?, "a listed rejection was accepted at the front door"
+    refute immediate.accepted?
+    assert_equal SINGLE_READ_REJECTED_CLAIM_ID, later.claim_identifier
+    assert later.rejected?, "a listed rejection was accepted on the later acknowledgment"
+    refute later.accepted?
+    assert_equal "ACK-#{SINGLE_READ_REJECTED_CLAIM_ID}", immediate.trace_number
+    assert_equal "ACK-#{SINGLE_READ_REJECTED_CLAIM_ID}-LATER-1", later.trace_number
+    assert_equal 1, claim.identifier_reads
+  end
+
+  def test_an_identifier_that_reads_as_another_listed_claim_after_the_first_read_does_not_switch
+    client = client_with_advancing_clock
+    claim = CountingIdentifierClaim.new([ SINGLE_READ_REJECTED_CLAIM_ID, IDENTITY_ACCEPTED_CLAIM_ID ])
+
+    immediate = client.submit_claim(claim)
+    later = client.fetch_acknowledgments.fetch(0)
+
+    assert_equal SINGLE_READ_REJECTED_CLAIM_ID, immediate.claim_identifier
+    assert immediate.rejected?
+    assert_equal SINGLE_READ_REJECTED_CLAIM_ID, later.claim_identifier
+    assert later.rejected?
+  end
+
+  # The other order: the first reading is the unusable one. A usable second
+  # reading must not rescue it; the submit raises and records nothing.
+  def test_an_identifier_that_is_blank_on_the_first_read_is_refused_and_records_nothing
+    [ nil, "   " ].each do |first_reading|
+      client = client_with_advancing_clock
+      claim = CountingIdentifierClaim.new([ first_reading, SINGLE_READ_REJECTED_CLAIM_ID ])
+
+      error = assert_raises(ArgumentError) { client.submit_claim(claim) }
+
+      assert_equal BLANK_CLAIM_IDENTIFIER_MESSAGE, error.message
+      assert_equal 1, claim.identifier_reads, "a refused submit must still read claim.identifier once"
+      assert_empty client.submitted
+      assert_empty client.fetch_acknowledgments
+    end
+  end
+
+  # Regression guard for the in-submit snapshot: the clock runs inside
+  # `submit_claim`, after the identifier was copied, so a clock that rewrites
+  # the caller's String mid-submit must not reach the later acknowledgment.
+  def test_a_clock_that_mutates_the_callers_identifier_mid_submit_does_not_change_the_later_acknowledgment
+    caller_identifier = +IDENTITY_DELAYED_CLAIM_ID
+    readings = 0
+    clock = lambda do
+      readings += 1
+      caller_identifier.replace(IDENTITY_OTHER_CLAIM_ID) if readings == 1
+      Time.utc(2026, 9, 1, 12, 0, readings)
+    end
+    client = Corvid::Rcm::FixtureClearinghouseClient.new(clock: clock)
+
+    immediate = client.submit_claim(Factory.claim(identifier: caller_identifier))
+    later = client.fetch_acknowledgments.fetch(0)
+
+    assert_equal IDENTITY_OTHER_CLAIM_ID, caller_identifier, "the clock did not mutate the caller's String"
+    assert_equal IDENTITY_DELAYED_CLAIM_ID, immediate.claim_identifier
+    assert immediate.accepted?
+    assert_equal IDENTITY_DELAYED_CLAIM_ID, later.claim_identifier
+    assert_equal "ACK-#{IDENTITY_DELAYED_CLAIM_ID}-LATER-1", later.trace_number
+    assert later.rejected?
+    refute later.accepted?
+    assert_equal [ CANNED_DELAYED_CODE ], later.edits.map(&:code)
+  end
 end

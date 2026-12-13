@@ -118,4 +118,55 @@ class Corvid::Rcm::AcknowledgmentTest < Minitest::Test
       refute_predicate value, :frozen?, "the caller's #{field} String was frozen in place"
     end
   end
+
+  # -- #739 review round 5 (received_at and a single identifier read) --------
+  #
+  # A Time can be changed in place: `localtime` rewrites its offset, and with
+  # it the calendar date it reports. `received_at` is therefore stored like
+  # the identity strings: a frozen copy, never the caller's own object.
+
+  def acknowledgment_received_at(received_at)
+    Corvid::Rcm::Acknowledgment.new(
+      claim_identifier: "CLM-RECEIVED-0739",
+      trace_number: "ACK-CLM-RECEIVED-0739",
+      outcome: :rejected,
+      received_at: received_at
+    )
+  end
+
+  def test_received_at_is_stored_frozen
+    ack = acknowledgment_received_at(Time.utc(2026, 9, 1, 23, 30))
+
+    assert_predicate ack.received_at, :frozen?
+    assert_raises(FrozenError) { ack.received_at.localtime("+09:00") }
+  end
+
+  def test_received_at_is_not_the_callers_time_object
+    given = Time.utc(2026, 9, 1, 23, 30)
+    ack = acknowledgment_received_at(given)
+
+    refute_same given, ack.received_at, "received_at is the caller's own Time"
+    assert_equal given, ack.received_at
+  end
+
+  def test_received_at_does_not_follow_the_callers_time
+    given = Time.utc(2026, 9, 1, 23, 30)
+    ack = acknowledgment_received_at(given)
+
+    given.localtime("+09:00")
+
+    assert_equal 0, ack.received_at.utc_offset
+    assert_equal Date.new(2026, 9, 1), ack.received_at.to_date
+  end
+
+  def test_freezing_received_at_does_not_freeze_the_callers_time
+    given = Time.utc(2026, 9, 1, 23, 30)
+    acknowledgment_received_at(given)
+
+    refute_predicate given, :frozen?, "the caller's Time was frozen in place"
+  end
+
+  def test_a_nil_received_at_stays_nil
+    assert_nil acknowledgment_received_at(nil).received_at
+  end
 end
