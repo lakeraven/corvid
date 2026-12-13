@@ -4,6 +4,7 @@ require "bigdecimal"
 require "date"
 require "time"
 require_relative "claim"
+require_relative "npi"
 
 module Corvid
   module Rcm
@@ -45,19 +46,35 @@ module Corvid
     # Inputs are resource hashes. Nothing is read from an adapter and nothing
     # is persisted.
     #
-    # Only Encounter.status "finished" produces lines. An unknown or
-    # contradictory modality stops the build. Class must come from v3-ActCode
-    # as one coding; more than one coding does not resolve. Ambulatory
-    # together with a telephone type or a home location does not resolve.
-    # Home is physical type "ho" only in the HL7 location physical type
-    # system, and only on a location whose status is absent, "active", or
-    # "completed". Audio-only is SNOMED CT 185317003; the same code in
-    # another system does not count. A line is emitted when the procedure
+    # Every coded lookup follows one rule: within one CodeableConcept, every
+    # coding in the required system counts (a bare {system, code} hash is one
+    # coding). None is absent, one distinct code is that code, and two or
+    # more distinct codes are ambiguous. The first coding never wins.
+    #
+    # Only Encounter.status "finished" produces lines. An unknown,
+    # ambiguous, or contradictory modality stops the build with
+    # :encounter_modality_unknown. Class must come from v3-ActCode as one
+    # coding; more than one coding does not resolve. Encounter.type states
+    # audio-only with SNOMED CT 185317003 or PHONE in v3-ParticipationMode,
+    # and video with VIDEOCONF in v3-ParticipationMode; the same codes in
+    # another system do not count. A location is eligible when its status
+    # is absent, "active", or "completed". Home is an eligible location
+    # whose physical type in the HL7 location physical type system is "ho";
+    # other is an eligible location with one other code in that system and
+    # no eligible location at home. Ambulatory is in person, POS 11, and
+    # does not resolve with an audio-only or video type, a home location, or
+    # an ambiguous type or location. Virtual must state exactly one of video
+    # and audio-only, and must state home or other; anything else does not
+    # resolve. Nothing is guessed from what the encounter leaves out.
+    #
+    # A line is emitted when the procedure
     # has an id, is completed, belongs to this encounter, is the first copy
     # of its id, carries one charge-set code from CPT or HCPCS, has a valid
     # serviced date, every diagnosis it uses resolves to a billable
-    # ICD-10-CM condition, and has a finite non-negative BigDecimal price
-    # from the injected price list. Two different CPT or HCPCS codes on one
+    # ICD-10-CM condition, and has a positive finite price from the injected
+    # price list. A BigDecimal is kept and a positive Integer is converted to
+    # BigDecimal. nil, a Float, a String, zero, a negative, NaN, or Infinity
+    # is :no_price and not a line. Two different CPT or HCPCS codes on one
     # procedure are :procedure_code_ambiguous and not a line. The same code
     # repeated is one code. A missing id is one :procedure_missing_id and
     # not a line. Anything short of a line is a ChargeProblem.
@@ -75,7 +92,8 @@ module Corvid
     # (lowest rank) only, and only when every encounter diagnosis resolves
     # to a billable code. That principal is the only fallback diagnosis
     # added to the claim. A later diagnosis is never promoted. One ICD-10-CM
-    # code is one diagnosis, and a line cannot point at more than four.
+    # code is one diagnosis, and a line cannot point at more than four. A
+    # condition with two distinct ICD-10-CM codes is :diagnosis_not_billable.
     # verificationStatus is billable when it is absent, or when every coding
     # is in condition-ver-status and the code is confirmed, provisional, or
     # differential. Any other code, or a coding from another system, is not
@@ -88,7 +106,9 @@ module Corvid
     # A present performedDateTime that does not parse does not fall through
     # to the period. Units stay 1; performedPeriod length is
     # documented_minutes, not units. Rendering provider is a Practitioner
-    # NPI in the US NPI system. An actor counts when its reference starts
+    # NPI in the US NPI system that is ten digits and passes the NPI check
+    # digit (Corvid::Rcm::Npi). A malformed value is no NPI on that line and
+    # is not copied. An actor counts when its reference starts
     # with "Practitioner/", or when it has no reference and its type is
     # "Practitioner". A reference to another resource does not count, even
     # if the type says Practitioner. An identifier or display alone does not
@@ -116,6 +136,7 @@ module Corvid
       ACT_CODE_SYSTEM = "http://terminology.hl7.org/CodeSystem/v3-ActCode"
       LOCATION_PHYSICAL_TYPE_SYSTEM = "http://terminology.hl7.org/CodeSystem/location-physical-type"
       SNOMED_SYSTEM = "http://snomed.info/sct"
+      PARTICIPATION_MODE_SYSTEM = "http://terminology.hl7.org/CodeSystem/v3-ParticipationMode"
       CONDITION_VER_STATUS_SYSTEM = "http://terminology.hl7.org/CodeSystem/condition-ver-status"
       AUDIO_ONLY_MODIFIER_EXTENSION = "https://corvid.example/fhir/StructureDefinition/audio-only-modifier"
       # Exactly two uppercase letters or digits, such as "FQ" or "93".
@@ -129,15 +150,23 @@ module Corvid
       MAX_DIAGNOSIS_POINTERS = 4
 
       PROCEDURE_CODE_SYSTEMS = [ CPT_SYSTEM, HCPCS_SYSTEM ].freeze
+      # Audio-only: SNOMED CT telephone encounter, or PHONE participation mode.
       TELEPHONE_ENCOUNTER_CODE = "185317003"
+      PHONE_PARTICIPATION_MODE = "PHONE"
+      # Video: VIDEOCONF participation mode.
+      VIDEO_PARTICIPATION_MODE = "VIDEOCONF"
       HOME_PHYSICAL_TYPE = "ho"
+      # What FhirHash.coded returns for two or more distinct codes in the
+      # required system. It never equals a code.
+      AMBIGUOUS = :ambiguous
       AMBULATORY_CLASS = "AMB"
       VIRTUAL_CLASS = "VR"
       FINISHED_STATUS = "finished"
       COMPLETED_STATUS = "completed"
-      # No status, active, or completed can place the patient at home.
-      # planned and every other status cannot.
-      HOME_LOCATION_STATUSES = %w[active completed].freeze
+      # No status, active, or completed makes a location eligible to state
+      # where the patient was, at home or elsewhere. planned and every other
+      # status cannot.
+      ELIGIBLE_LOCATION_STATUSES = %w[active completed].freeze
 
       # First behavioral-health charge set. Any other code is
       # :code_not_in_charge_set and does not become a line.
@@ -149,12 +178,14 @@ module Corvid
       # Place of service and modifiers for each ClaimLine modality. Kept in
       # step with place_of_service_matches_encounter_modality in
       # data/scrub_rules.yml. Audio-only uses POS 10 when the encounter
-      # location physical type is home and POS 02 otherwise. Its modifier is
+      # states home and POS 02 when it states another place. Its modifier is
       # 93 unless Coverage#audio_only_modifier is exactly two uppercase
       # letters or digits. Blank or whitespace is no override. Any other
       # value is invalid and produces no audio-only line. Video uses
       # modifier 95, POS 10 at home (physical type ho on a location whose
-      # status is absent, active, or completed) and POS 02 otherwise.
+      # status is absent, active, or completed) and POS 02 when the encounter
+      # states another place. A virtual visit that states no place does not
+      # resolve.
       MODALITY_BILLING = {
         in_person: { place_of_service: "11", modifiers: [].freeze }.freeze,
         telehealth_patient_home: { place_of_service: "10", modifiers: [ "95" ].freeze }.freeze,
@@ -208,20 +239,32 @@ module Corvid
           nil
         end
 
+        # The one coded-lookup rule. Every coding of one CodeableConcept in
+        # `system` counts; a bare {system, code} hash is one coding. nil when
+        # there is none, the code when there is one distinct code, and
+        # AMBIGUOUS when there are two or more. The first never wins.
         def self.coded(node, system)
-          return nil unless node.is_a?(Hash)
-          return node["code"] if matching_code?(node, system)
+          found = codes_in(node, system)
+          return nil if found.empty?
 
-          codes = node["coding"]
-          return nil unless codes.is_a?(Array)
-
-          codes.each do |coding|
-            next unless coding.is_a?(Hash) && matching_code?(coding, system)
-
-            return coding["code"]
-          end
-          nil
+          found.length == 1 ? found.first : AMBIGUOUS
         end
+
+        def self.codes_in(node, system)
+          concept_codings(node).filter_map do |coding|
+            coding["code"] if matching_code?(coding, system)
+          end.uniq
+        end
+        private_class_method :codes_in
+
+        def self.concept_codings(node)
+          return [] unless node.is_a?(Hash)
+
+          listed = node["coding"]
+          listed = listed.is_a?(Array) ? listed.select { |coding| coding.is_a?(Hash) } : []
+          [ node ] + listed
+        end
+        private_class_method :concept_codings
 
         def self.procedure_codes(codings)
           return [] unless codings.is_a?(Array)
@@ -260,15 +303,15 @@ module Corvid
         end
 
         # Only the HL7 US NPI system counts. A staff id on the same
-        # Practitioner is not an NPI, whichever identifier comes first.
+        # Practitioner is not an NPI, whichever identifier comes first. The
+        # first non-empty value in that system must be ten digits with a
+        # valid check digit; otherwise there is no NPI and nothing is copied.
         def self.npi(identifier)
-          identifier_items(identifier).each do |item|
-            next unless item["system"] == NPI_SYSTEM
-
-            value = item["value"]
-            return value if value.is_a?(String) && !value.empty?
+          item = identifier_items(identifier).find do |candidate|
+            candidate["system"] == NPI_SYSTEM && matching_code_text?(candidate["value"])
           end
-          nil
+          value = item && item["value"]
+          Npi.valid?(value) ? value : nil
         end
 
         # Calendar date as written on a FHIR date or dateTime. The offset is
@@ -444,10 +487,13 @@ module Corvid
           resolve_id(id)
         end
 
+        # No ICD-10-CM code is unresolved. Two distinct ICD-10-CM codes are
+        # ambiguous and not billable.
         def resolve_id(id)
           condition = @conditions[id]
           code = icd10_code(condition)
           return block_condition(id, :diagnosis_unresolved) if code.nil?
+          return block_condition(id, :diagnosis_not_billable) if code == AMBIGUOUS
           return block_condition(id, :diagnosis_not_billable) unless billable?(condition)
 
           @resolved[id] = code
@@ -664,9 +710,8 @@ module Corvid
       end
 
       def build_priced_line(procedure, reference, code, date, plan)
-        amount = quoted_price(code)
-        problem_code = price_problem(amount)
-        return add_problem(problem_code, reference) if problem_code
+        amount = billable_amount(quoted_price(code))
+        return add_problem(:no_price, reference) if amount.nil?
 
         sequences = @diagnoses.commit_sequences(plan.codes, principal_only: plan.principal_only)
         append_line(procedure, reference, code, date, sequences, amount)
@@ -774,15 +819,13 @@ module Corvid
         @price_list.call(code, @modality.modifiers.dup)
       end
 
-      def price_problem(amount)
-        return :no_price if amount.nil?
-        return nil if money?(amount)
-
-        :invalid_price
-      end
-
-      def money?(amount)
-        amount.is_a?(BigDecimal) && amount.finite? && amount >= 0
+      # A positive finite BigDecimal, or a positive Integer as BigDecimal.
+      # Anything else, zero and Floats included, is no price.
+      def billable_amount(amount)
+        case amount
+        when BigDecimal then amount if amount.finite? && amount.positive?
+        when Integer then BigDecimal(amount) if amount.positive?
+        end
       end
 
       # Practitioner NPIs only. An actor counts when its reference starts with
@@ -888,29 +931,32 @@ module Corvid
         end
       end
 
+      # In person only when no type says audio-only or video, no type is
+      # ambiguous, and no eligible location is home or ambiguous.
       def ambulatory_modality
-        return nil if ambulatory_contradiction?
+        return nil unless stated_remote_mode.nil?
+        return nil if %i[home ambiguous].include?(stated_place)
 
         modality_row(:in_person)
       end
 
-      def ambulatory_contradiction?
-        audio_only? || patient_home?
-      end
-
+      # Exactly one of video and audio-only, and home or another place.
       def virtual_modality
-        return audio_modality if audio_only?
-        return modality_row(:telehealth_patient_home) if patient_home?
+        mode = stated_remote_mode
+        place = stated_place
+        return nil unless %i[video audio_only].include?(mode) && %i[home other].include?(place)
 
-        modality_row(:telehealth_other)
+        home = place == :home
+        return audio_modality(home) if mode == :audio_only
+
+        modality_row(home ? :telehealth_patient_home : :telehealth_other)
       end
 
-      def audio_modality
+      def audio_modality(home)
         row = MODALITY_BILLING.fetch(:audio_only)
-        place = patient_home? ? row[:home_place_of_service] : row[:place_of_service]
+        place = home ? row[:home_place_of_service] : row[:place_of_service]
         Modality.new(name: :audio_only, place_of_service: place, modifiers: audio_modifiers(row))
       end
-
       def modality_row(name)
         row = MODALITY_BILLING.fetch(name)
         Modality.new(
@@ -938,28 +984,50 @@ module Corvid
         codings.is_a?(Array) && codings.length > 1
       end
 
-      # 185317003 counts only in SNOMED CT.
-      def audio_only?
-        @encounter.array("type").any? do |type|
-          FhirHash.coded(type, SNOMED_SYSTEM) == TELEPHONE_ENCOUNTER_CODE
+      # :video, :audio_only, nil when no type states either, or :ambiguous
+      # when a type concept is ambiguous or the types state both.
+      def stated_remote_mode
+        signals = @encounter.array("type").flat_map { |type| type_signals(type) }.uniq
+        return :ambiguous if signals.include?(:ambiguous)
+        return :ambiguous if signals.length > 1
+
+        signals.first
+      end
+
+      # 185317003 counts only in SNOMED CT; PHONE and VIDEOCONF only in
+      # v3-ParticipationMode.
+      def type_signals(type)
+        snomed = FhirHash.coded(type, SNOMED_SYSTEM)
+        mode = FhirHash.coded(type, PARTICIPATION_MODE_SYSTEM)
+        return [ :ambiguous ] if snomed == AMBIGUOUS || mode == AMBIGUOUS
+
+        signals = []
+        signals << :audio_only if snomed == TELEPHONE_ENCOUNTER_CODE || mode == PHONE_PARTICIPATION_MODE
+        signals << :video if mode == VIDEO_PARTICIPATION_MODE
+        signals
+      end
+
+      # :home, :other, nil when no eligible location states a place, or
+      # :ambiguous when an eligible location's physical type is ambiguous.
+      # Only the HL7 location-physical-type system counts.
+      def stated_place
+        types = eligible_locations.map do |location|
+          FhirHash.coded(location["physicalType"], LOCATION_PHYSICAL_TYPE_SYSTEM)
+        end
+        return :ambiguous if types.include?(AMBIGUOUS)
+        return :home if types.include?(HOME_PHYSICAL_TYPE)
+
+        types.compact.empty? ? nil : :other
+      end
+
+      def eligible_locations
+        @encounter.array("location").select do |location|
+          location.is_a?(Hash) && eligible_location_status?(location["status"])
         end
       end
 
-      # "ho" counts only in the HL7 location-physical-type system, and only
-      # on a location whose status is absent, active, or completed.
-      def patient_home?
-        @encounter.array("location").any? { |location| home_location?(location) }
-      end
-
-      def home_location?(location)
-        return false unless location.is_a?(Hash)
-        return false unless home_location_status?(location["status"])
-
-        FhirHash.coded(location["physicalType"], LOCATION_PHYSICAL_TYPE_SYSTEM) == HOME_PHYSICAL_TYPE
-      end
-
-      def home_location_status?(status)
-        status.nil? || HOME_LOCATION_STATUSES.include?(status)
+      def eligible_location_status?(status)
+        status.nil? || ELIGIBLE_LOCATION_STATUSES.include?(status)
       end
 
       def ranked_condition_references
