@@ -57,8 +57,10 @@ module Corvid
   # category. Only F1 is paid. A4, F0, F3, F3F, F3N, F4, and the E-codes are
   # undetermined: a human decides. A category code that is not in the table is
   # undetermined too, and so is a category code with a status code that
-  # contradicts it (F1 with 585, F2 with 65) — never paid, never denied. No
-  # code means :not_found; it is only an answer that carries no category code.
+  # contradicts it (F1 with 585, F2 with 65) or is not canonical digits —
+  # never paid, never denied. No
+  # code means :not_found; it is only an answer with no codes and no payer
+  # control number.
   module Rcm
   end
 end

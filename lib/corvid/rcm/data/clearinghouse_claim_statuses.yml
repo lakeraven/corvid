@@ -4,10 +4,13 @@
 # fractional digits (never a YAML float). paid_date is a calendar date,
 # YYYY-MM-DD, parsed strictly. A row whose category does not agree with its
 # pair of codes (ClaimStatus.category_for(category_code, status_code)) is
-# refused when this file is loaded. Only a not_found row may leave
+# refused when this file is loaded, and so is a status code that is not
+# canonical digits on a paid or denied row. Only a not_found row may leave
 # category_code and status_code null, and a not_found row must leave
-# category_code null. Lookup is an exact match on the identifier; an
-# identifier with no row answers undetermined, never not_found.
+# category_code, status_code and payer_control_number all null. A claim
+# identifier listed twice, or a field repeated within a row, is refused.
+# Lookup is an exact match on the identifier; an identifier with no row
+# answers undetermined, never not_found.
 #
 # These are status inquiries, not acknowledgments and not 835s.
 # CLM-ST-REJECTED is a front-end rejection (A7). CLM-ST-DENIED is an

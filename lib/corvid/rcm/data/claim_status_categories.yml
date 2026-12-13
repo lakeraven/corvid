@@ -14,15 +14,16 @@
 #
 # Lookup is an exact match on the code as written. Nothing is case-folded or
 # stripped. A code that is not in this table is undetermined, never paid and
-# never denied. A status code (STC01-2) listed in
-# claim_status_conflicting_status_codes.yml against the category a code maps
-# to makes that pair undetermined as well.
+# never denied. A status code (STC01-2) that is not canonical digits, or that
+# is listed in claim_status_conflicting_status_codes.yml against the category
+# a code maps to, makes that pair undetermined as well. A code listed twice
+# is refused when the table loads.
 #
 # Each entry is one code, its category, and a short description of the X12
 # meaning.
 
 A0: acknowledged # Forwarded to another entity.
-A1: acknowledged # Received. Not accepted for adjudication.
+A1: acknowledged # Received; not yet accepted for adjudication (receipt only, not a refusal).
 A2: acknowledged # Accepted into the adjudication system.
 A3: rejected # Returned as unprocessable. Front-end rejection, not a denial.
 A4: undetermined # Not found in the adjudication system. Not proof the payer has no claim. A human decides.

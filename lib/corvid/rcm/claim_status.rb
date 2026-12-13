@@ -4,6 +4,8 @@ require "bigdecimal"
 require "date"
 require "yaml"
 
+require_relative "yaml_table"
+
 module Corvid
   module Rcm
     # One answer to a 276 claim-status request (the 277). This is not an
@@ -15,21 +17,33 @@ module Corvid
     # `category_code` and `status_code` are the raw STC composite values
     # (STC01-1 and STC01-2), nil or a String, stored as the payer sent them.
     # The category must be what `category_for(category_code, status_code)`
-    # says that pair means. A status code that the table lists as conflicting
-    # with the category code (a paid code with a denied-charge status, a
-    # denied code with a paid status) makes the pair :undetermined. Nothing
-    # maps to :not_found: it is valid only with a nil category code, when the
-    # payer answered that the claim is not on file and sent no STC01-1.
+    # says that pair means. A status code that is not canonical (ASCII
+    # digits, no leading zero, at most four digits, in a UTF-8 or US-ASCII
+    # String) makes the pair :undetermined, for every category code: a
+    # garbled STC is never trusted. So does a status code the conflict table
+    # lists against the mapped category (a paid code with a denied-charge
+    # status, a denied code with a paid status). Nothing maps to :not_found:
+    # it is valid only with a nil category code, a nil status code and a nil
+    # payer control number, when the payer answered that the claim is not on
+    # file.
     #
-    # `claim_identifier` is a String that is not blank once Unicode whitespace
-    # and invisible format characters are removed (see `claim_identifier?`).
+    # `claim_identifier` is a String that is not blank by `non_blank_string?`:
+    # something is left once Unicode whitespace, control, format, nonspacing
+    # and enclosing mark, default-ignorable and blank-looking characters are
+    # removed. `payer_control_number` and `raw_reference` are nil or a String
+    # that passes the same test. Strings are stored as frozen copies.
     #
     # Money and dates are exact. `paid_amount`, when present, is a finite,
-    # non-negative BigDecimal with at most two decimal places, and only
-    # `:finalized_paid` may carry one. `paid_date` is a Date, and only
-    # `:finalized_paid` may carry one. `as_of` is nil or a Time. Each refusal
-    # is an ArgumentError with a fixed message that echoes no claim data.
-    # `Data#with` builds through `initialize`, so it runs the same checks.
+    # non-negative (not negative zero) BigDecimal with at most two decimal
+    # places, and only `:finalized_paid` may carry one. `paid_date` is a Date,
+    # and only `:finalized_paid` may carry one. `as_of` is nil or a Time,
+    # stored as a frozen copy. Each refusal is an ArgumentError with a fixed
+    # message that echoes no claim data.
+    #
+    # Members are passed as Symbol keywords. A String key or an unknown key is
+    # refused before anything else, so neither `new` nor `with` can slip a
+    # value past these checks. `Data#with` builds through `initialize`, so it
+    # runs the same checks.
     class ClaimStatus < Data.define(
       :claim_identifier,
       :payer_control_number,
@@ -61,12 +75,24 @@ module Corvid
       CONFLICT_TABLE_PATH =
         File.expand_path("data/claim_status_conflicting_status_codes.yml", __dir__).freeze
 
-      # Removed before deciding whether a claim identifier is blank: Unicode
-      # whitespace, format characters (zero-width space, byte order mark, ...),
-      # and the blank-looking letters U+2800, U+3164, U+115F, U+1160, U+FFA0.
-      INVISIBLE_CHARACTERS = /[[:space:]\p{Cf}⠀ㅤᅟᅠﾠ]/
+      # Removed before deciding whether a String is blank: Unicode whitespace,
+      # control characters, format characters (zero-width space, byte order
+      # mark, tags, ...), nonspacing and enclosing marks (variation selectors
+      # among them), every other default-ignorable code point (combining
+      # grapheme joiner, Khmer inherent vowels, ...), and the blank-looking
+      # characters U+2800, U+3164, U+115F, U+1160, U+FFA0 and U+1D159.
+      INVISIBLE_CHARACTERS =
+        /[[:space:]\p{Cc}\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}\u2800\u3164\u115F\u1160\uFFA0\u{1D159}]/
 
+      # STC01-2 as a payer sends it: ASCII digits, no padding, no leading zero.
+      CANONICAL_STATUS_CODE = /\A(?:0|[1-9][0-9]{0,3})\z/
+      STATUS_CODE_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
+
+      INVALID_MEMBER_KEY = "claim status members must be known Symbol keywords"
       INVALID_CLAIM_IDENTIFIER = "claim_identifier must be a non-blank String"
+      INVALID_PAYER_CONTROL_NUMBER = "payer_control_number must be nil or a non-blank String"
+      INVALID_RAW_REFERENCE = "raw_reference must be nil or a non-blank String"
+      NOT_FOUND_CARRIES_DETAILS = "not_found carries no status code and no payer control number"
       INVALID_CATEGORY_CODE = "category_code must be nil or a String"
       INVALID_STATUS_CODE = "status_code must be nil or a String"
       UNKNOWN_CATEGORY = "unknown claim status category"
@@ -93,12 +119,13 @@ module Corvid
         # Exact match on the STC01-1 code and on the STC01-2 status code. No
         # case folding and no stripping. Nil, a non-String, and any category
         # code absent from the table are :undetermined. A status code that is
-        # neither nil nor a String cannot be checked for a conflict, so it is
-        # :undetermined too. A status code listed as conflicting with the
-        # mapped category makes the pair :undetermined. Never :not_found.
+        # neither nil nor canonical (`canonical_status_code?`) is
+        # :undetermined whatever the category code. A status code listed as
+        # conflicting with the mapped category makes the pair :undetermined.
+        # Never :not_found.
         def category_for(category_code, status_code = nil)
           return :undetermined unless category_code.instance_of?(String)
-          return :undetermined unless status_code.nil? || status_code.instance_of?(String)
+          return :undetermined unless status_code.nil? || canonical_status_code?(status_code)
 
           category = category_table[category_code]
           return :undetermined if category.nil?
@@ -107,10 +134,17 @@ module Corvid
           category
         end
 
-        # The one blank test for claim identifiers. True for a String with a
-        # valid encoding that still has a character once Unicode whitespace
-        # and invisible characters (INVISIBLE_CHARACTERS) are removed.
-        def claim_identifier?(value)
+        # A String with a valid UTF-8 or US-ASCII encoding that matches
+        # CANONICAL_STATUS_CODE exactly.
+        def canonical_status_code?(value)
+          value.instance_of?(String) && value.valid_encoding? &&
+            STATUS_CODE_ENCODINGS.include?(value.encoding) && CANONICAL_STATUS_CODE.match?(value)
+        end
+
+        # The one blank test, for claim identifiers and for the payer control
+        # number and raw reference. True for a String with a valid encoding
+        # that still has a character once INVISIBLE_CHARACTERS are removed.
+        def non_blank_string?(value)
           return false unless value.is_a?(String) && value.valid_encoding?
 
           !value.encode(Encoding::UTF_8).gsub(INVISIBLE_CHARACTERS, "").empty?
@@ -133,8 +167,8 @@ module Corvid
         # Both tables load and validate together, so a bad conflict table
         # fails the first lookup instead of being silently ignored.
         def load_tables!
-          categories = build_category_table(YAML.safe_load_file(CATEGORY_TABLE_PATH, freeze: true))
-          conflicts = build_conflict_table(YAML.safe_load_file(CONFLICT_TABLE_PATH, freeze: true))
+          categories = build_category_table(YamlTable.load_file(CATEGORY_TABLE_PATH))
+          conflicts = build_conflict_table(YamlTable.load_file(CONFLICT_TABLE_PATH))
           @conflict_table = conflicts
           @category_table = categories
         end
@@ -172,8 +206,8 @@ module Corvid
         end
 
         def conflict_codes!(codes)
-          valid = codes.is_a?(Array) && !codes.empty? && codes.all? { |code| code.is_a?(String) && !code.empty? }
-          raise ArgumentError, "conflicting status codes must be a list of non-blank Strings" unless valid
+          valid = codes.is_a?(Array) && !codes.empty? && codes.all? { |code| canonical_status_code?(code) }
+          raise ArgumentError, "conflicting status codes must be a list of canonical status codes" unless valid
           raise ArgumentError, "conflicting status codes must not repeat" unless codes.uniq.size == codes.size
 
           codes.freeze
@@ -187,10 +221,10 @@ module Corvid
       end
 
       def initialize(**members)
+        refuse_unknown_keys!(members)
         members = OPTIONAL_MEMBERS.merge(members)
         validate!(members)
-        super(**freeze_strings(members))
-        freeze
+        super(**frozen_copies(members))
       end
 
       def paid?
@@ -218,14 +252,27 @@ module Corvid
 
       private
 
+      # Data would accept "category" as well as :category, so a String key
+      # could replace a value after it was checked. Only the members, as
+      # Symbols, get through.
+      def refuse_unknown_keys!(members)
+        allowed = self.class.members
+        return if members.each_key.all? { |key| key.instance_of?(Symbol) && allowed.include?(key) }
+
+        raise ArgumentError, INVALID_MEMBER_KEY
+      end
+
       def validate!(members)
         validate_category!(members[:category])
         validate_claim_identifier!(members[:claim_identifier])
+        validate_reference!(members[:payer_control_number], INVALID_PAYER_CONTROL_NUMBER)
+        validate_reference!(members[:raw_reference], INVALID_RAW_REFERENCE)
         validate_paid_amount!(members[:paid_amount])
         validate_paid_date!(members[:paid_date])
         validate_as_of!(members[:as_of])
         validate_codes!(members[:category_code], members[:status_code])
         validate_agreement!(members[:category], members[:category_code], members[:status_code])
+        validate_not_found_details!(members)
         validate_paid_amount_allowed!(members[:category], members[:paid_amount])
         validate_paid_date_allowed!(members[:category], members[:paid_date])
       end
@@ -237,9 +284,15 @@ module Corvid
       end
 
       def validate_claim_identifier!(claim_identifier)
-        return if self.class.claim_identifier?(claim_identifier)
+        return if self.class.non_blank_string?(claim_identifier)
 
         raise ArgumentError, INVALID_CLAIM_IDENTIFIER
+      end
+
+      def validate_reference!(value, message)
+        return if value.nil? || self.class.non_blank_string?(value)
+
+        raise ArgumentError, message
       end
 
       def validate_codes!(category_code, status_code)
@@ -256,7 +309,8 @@ module Corvid
       end
 
       def acceptable_paid_amount?(paid_amount)
-        paid_amount.finite? && paid_amount >= 0 && paid_amount.scale <= 2
+        paid_amount.finite? && paid_amount >= 0 && paid_amount.scale <= 2 &&
+          paid_amount.sign != BigDecimal::SIGN_NEGATIVE_ZERO
       end
 
       def validate_paid_date!(paid_date)
@@ -271,14 +325,23 @@ module Corvid
         raise ArgumentError, INVALID_AS_OF
       end
 
-      # :not_found is valid only with a nil category code: the claim was not
-      # on file, so there is no STC01-1 to agree with, and no code maps to it.
-      # Every other category must be what category_for says the pair means.
+      # :not_found needs a nil category code: the claim was not on file, so
+      # there is no STC01-1 to agree with, and no code maps to it. Every other
+      # category must be what category_for says the pair means.
       def validate_agreement!(category, category_code, status_code)
         return if category == :not_found && category_code.nil?
         return if category == self.class.category_for(category_code, status_code)
 
         raise ArgumentError, CATEGORY_DISAGREES
+      end
+
+      # Runs after the agreement check, so a :not_found with a category code
+      # is refused as a disagreement first.
+      def validate_not_found_details!(members)
+        return unless members[:category] == :not_found
+        return if members[:status_code].nil? && members[:payer_control_number].nil?
+
+        raise ArgumentError, NOT_FOUND_CARRIES_DETAILS
       end
 
       def validate_paid_amount_allowed!(category, paid_amount)
@@ -295,8 +358,16 @@ module Corvid
         raise ArgumentError, PAID_DATE_NOT_ALLOWED
       end
 
-      def freeze_strings(members)
-        members.transform_values { |value| value.is_a?(String) ? -value : value }
+      # Strings and the as_of Time are frozen copies, so a caller changing its
+      # own object cannot change the status.
+      def frozen_copies(members)
+        members.transform_values do |value|
+          case value
+          when String then value.dup.freeze
+          when Time then value.dup.freeze
+          else value
+          end
+        end
       end
     end
   end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "tempfile"
 require "yaml"
 require "corvid/rcm"
 
@@ -19,14 +20,14 @@ class Corvid::Rcm::ClaimStatusRulesTest < Minitest::Test
 
   def test_hangul_fillers_alone_are_blank_identifiers
     [ "ᅟ", "ᅠ", "ﾠ", "ᅟᅠﾠ⁠" ].each do |blank|
-      refute ClaimStatus.claim_identifier?(blank), blank.inspect
+      refute ClaimStatus.non_blank_string?(blank), blank.inspect
       error = assert_raises(ArgumentError) { status(claim_identifier: blank) }
       assert_equal ClaimStatus::INVALID_CLAIM_IDENTIFIER, error.message
     end
   end
 
   def test_an_identifier_with_an_invalid_encoding_is_refused_without_raising_another_error
-    refute ClaimStatus.claim_identifier?((+"CLM-\xFF").force_encoding(Encoding::UTF_8))
+    refute ClaimStatus.non_blank_string?((+"CLM-\xFF").force_encoding(Encoding::UTF_8))
   end
 
   def test_the_fixture_uses_the_same_blank_rule
@@ -48,6 +49,36 @@ class Corvid::Rcm::ClaimStatusRulesTest < Minitest::Test
     error = assert_raises(ArgumentError) { status.with(claim_identifier: "ㅤ") }
 
     assert_equal ClaimStatus::INVALID_CLAIM_IDENTIFIER, error.message
+  end
+
+  def test_the_shipped_conflict_codes_are_canonical_status_codes
+    YAML.safe_load_file(ClaimStatus::CONFLICT_TABLE_PATH).each_value do |codes|
+      codes.each { |code| assert ClaimStatus.canonical_status_code?(code), code }
+    end
+  end
+
+  def test_a_yaml_table_with_a_repeated_key_is_refused_without_naming_it
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("SYN-KEY-1: a\nnested:\n  x: 1\n  x: 2\n")
+      file.flush
+
+      error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+      assert_equal Corvid::Rcm::YamlTable::DUPLICATE_KEY, error.message
+    end
+  end
+
+  def test_a_string_key_is_refused_with_a_fixed_message
+    error = assert_raises(ArgumentError) { status.with("raw_reference" => "REF-SYN") }
+
+    assert_equal ClaimStatus::INVALID_MEMBER_KEY, error.message
+  end
+
+  def test_an_unknown_symbol_key_is_refused
+    assert_raises(ArgumentError) { status(paid: true) }
+  end
+
+  def test_a_status_is_frozen
+    assert status.frozen?
   end
 
   private

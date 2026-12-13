@@ -6,6 +6,7 @@ require "yaml"
 
 require_relative "clearinghouse_client"
 require_relative "edi_835_reader"
+require_relative "yaml_table"
 
 module Corvid
   module Rcm
@@ -176,16 +177,18 @@ module Corvid
       # identifier with no row is :undetermined with nil codes, amounts and
       # dates: the fixture could not determine the status, and a missing row
       # is not an answer that the payer has no such claim. Only an explicit
-      # not_found row (CLM-ST-UNKNOWN) answers :not_found. `as_of` is the
-      # injected clock. `raw_reference` is always nil. A claim identifier
-      # that ClaimStatus.claim_identifier? refuses raises before the clock is
-      # read, with a message that does not echo it.
+      # not_found row (CLM-ST-UNKNOWN) answers :not_found. `as_of` is one
+      # reading of the injected clock through `read_clock`, so a reading that
+      # is not a Time is refused; ClaimStatus stores a frozen copy of it.
+      # `raw_reference` is always nil. A claim identifier that
+      # ClaimStatus.non_blank_string? refuses raises before the clock is read,
+      # with a message that does not echo it.
       def check_claim_status(claim_identifier)
         reject_bad_identifier!(claim_identifier)
         canned = @claim_statuses[claim_identifier]
         return undetermined_status(claim_identifier) if canned.nil?
 
-        canned.with(as_of: @clock.call, raw_reference: nil)
+        canned.with(as_of: read_clock, raw_reference: nil)
       end
 
       # One scenario by name, e.g. `client.remittance("denial_duplicate_co18")`.
@@ -418,8 +421,9 @@ module Corvid
         "ACK-#{claim.identifier}-LATER-#{@later_trace_count + 1}"
       end
 
-      # Only call site for the injected clock. Each reading must be a Time;
-      # `submit_claim` takes both readings before it records anything.
+      # Every reading of the injected clock goes through here (submit and
+      # claim-status checks). Each reading must be a Time; `submit_claim`
+      # takes both readings before it records anything.
       def read_clock
         reading = @clock.call
         return reading if reading.is_a?(Time)
@@ -440,7 +444,7 @@ module Corvid
       end
 
       def reject_bad_identifier!(claim_identifier)
-        return if ClaimStatus.claim_identifier?(claim_identifier)
+        return if ClaimStatus.non_blank_string?(claim_identifier)
 
         raise ArgumentError, ClaimStatus::INVALID_CLAIM_IDENTIFIER
       end
@@ -453,15 +457,18 @@ module Corvid
           status_code: nil,
           paid_amount: nil,
           paid_date: nil,
-          as_of: @clock.call,
+          as_of: read_clock,
           raw_reference: nil
         )
       end
 
       # Building each row runs ClaimStatus's checks, so a category that does
-      # not agree with its category code fails here, when the table is loaded.
+      # not agree with its pair of codes, or a not_found row that carries a
+      # code or a payer control number, fails here, when the table is loaded.
+      # A repeated claim identifier, or a field repeated within a row, is
+      # refused before any row is built (YamlTable).
       def load_claim_statuses(path)
-        table = YAML.safe_load_file(path, freeze: true)
+        table = YamlTable.load_file(path)
         raise ArgumentError, "claim status table must be a mapping" unless table.is_a?(Hash)
 
         table.to_h { |identifier, row| [ identifier, build_canned_status(identifier, row) ] }.freeze
@@ -495,7 +502,8 @@ module Corvid
 
       # Only a not_found row may leave its codes null: the payer sent no
       # STC01-1 for a claim it does not have. Every other row names both.
-      # ClaimStatus then checks that the category agrees with the pair.
+      # ClaimStatus then checks that the category agrees with the pair, and
+      # that a not_found row carries no code and no payer control number.
       def row_category_code(category, value)
         return nil if value.nil? && category == :not_found
         raise ArgumentError, "category_code must be a String" unless value.is_a?(String)
