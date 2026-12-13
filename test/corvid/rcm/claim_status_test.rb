@@ -345,7 +345,7 @@ class Corvid::Rcm::ClaimStatusTest < Minitest::Test
       error = assert_raises(ArgumentError) { valid_status(claim_identifier: blank) }
 
       assert_equal INVALID_CLAIM_IDENTIFIER_MESSAGE, error.message
-      refute_includes error.message, blank unless blank.empty?
+      refute_includes error.message, blank unless blank.delete(" ").empty?
     end
   end
 
