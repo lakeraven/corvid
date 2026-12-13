@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "corvid/adapters/unsupported_operation"
+
 module Corvid
   module Adapters
     module Ports

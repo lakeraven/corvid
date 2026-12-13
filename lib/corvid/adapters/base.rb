@@ -47,7 +47,15 @@ module Corvid
       # Declare the ports this adapter class backs. An unknown port name
       # raises ArgumentError and records nothing.
       def self.claims_ports(*names)
-        names = names.flatten.map(&:to_sym)
+        raise ArgumentError, "claims_ports needs at least one port name, got nil" if names.any?(&:nil?)
+
+        names = names.flatten
+        raise ArgumentError, "claims_ports needs at least one port name" if names.empty?
+
+        bad = names.reject { |n| n.is_a?(Symbol) || n.is_a?(String) }
+        raise ArgumentError, "port names must be Symbols or Strings, got #{bad.inspect}" unless bad.empty?
+
+        names = names.map(&:to_sym)
         unknown = names - Ports::ALL.keys
         unless unknown.empty?
           raise ArgumentError, "unknown adapter port(s): #{unknown.inspect}; known: #{Ports::ALL.keys.sort.inspect}"
