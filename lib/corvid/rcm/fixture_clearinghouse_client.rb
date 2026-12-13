@@ -50,8 +50,7 @@ module Corvid
         @scenarios = Array(scenarios)
         @fixture_dir = fixture_dir
         @clock = clock
-        @table = YAML.safe_load_file(acknowledgment_table)
-        @rejections = string_keyed_rejections(@table, acknowledgment_table)
+        @table, @rejections = load_table(acknowledgment_table)
         @submitted = []
       end
 
@@ -91,12 +90,13 @@ module Corvid
 
       def submit_claim(claim)
         edits = rejection_edits(claim)
+        ack = if edits.empty?
+          acknowledgment(claim, :accepted, transaction_set: default_transaction_set)
+        else
+          acknowledgment(claim, :rejected, transaction_set: transaction_set_for(claim), edits: edits)
+        end
         @submitted << claim
-        return acknowledgment(claim, :accepted, transaction_set: default_transaction_set) if edits.empty?
-
-        acknowledgment(claim, :rejected,
-                       transaction_set: transaction_set_for(claim),
-                       edits: edits)
+        ack
       end
 
       # An undated remittance is kept rather than filtered out: dropping one
@@ -129,89 +129,65 @@ module Corvid
         @rejections
       end
 
-      # Index `rejections` by each key's literal text as written in the YAML
-      # file, so an unquoted `0012345`, `12_345`, `0x1F`, `1.50`, `NO` or `~`
-      # matches a claim identifier spelled exactly that way and is never
-      # re-read as an octal, a hex number, a float, a boolean or nil. The
-      # values come from the safe-loaded table; the key texts come from the
-      # parsed node tree, paired in file order.
+      # Read the table once and index `rejections` by claim identifier.
       #
-      # Rules:
-      # - A table that is not a hash, or a `rejections` value that is not a
-      #   hash, is returned as it is, so `validate_claim` answers incomplete
-      #   and `submit_claim` raises when a claim is looked up in it.
-      # - A root mapping with no `rejections` key lists no claim: `{}`, but
-      #   only when the safe-loaded table has no `rejections` key either; if
-      #   the loaded table has one that the node walk did not find as a plain
-      #   key, the table is refused (the key text cannot be trusted).
-      # - Construction raises ArgumentError, with a fixed message that names
-      #   no key, when the table cannot be indexed unambiguously: a key of
-      #   the `rejections` mapping is `<<` (plain or quoted) or carries an
-      #   explicit tag; the root mapping has more than one `rejections` key,
-      #   has a `<<` key, or has any key with an explicit tag; a key is not a plain scalar (non-scalar key or
-      #   alias); the key count differs from the loaded value count; or two
-      #   keys have the same literal text.
-      def string_keyed_rejections(table, path)
-        raw = table.is_a?(Hash) ? table.fetch("rejections", {}) : nil
-        return raw unless raw.is_a?(Hash)
+      # Every key under `rejections` must be a quoted, untagged string
+      # (`"CLM-RJ-0001":`), so the safe loader returns it as written and never
+      # re-reads an unquoted `0012345`, `0x1F`, `1.50`, `NO` or `~` as a number,
+      # boolean or nil. Claims are looked up by key, never by position.
+      #
+      # The table is refused at construction with `ArgumentError` and one fixed
+      # message (no key, value or path) when: the root is not an untagged
+      # mapping; a root key is `<<`, tagged, not a scalar, or a repeated
+      # `rejections`; the `rejections` value is not an untagged mapping; or a
+      # `rejections` key is unquoted, tagged, `<<`, not a scalar, or repeated;
+      # or the text uses an alias or an object tag. A missing `rejections` key,
+      # or an empty mapping, lists no claim.
+      def load_table(path)
+        text = File.read(path)
+        document = Psych.parse(text)
+        root = document && document.root
+        loaded = YAML.safe_load(text)
+        refuse_table! unless plain_mapping?(root) && loaded.is_a?(Hash)
 
-        key_texts = literal_rejection_keys(path)
-        if key_texts == :absent
-          refuse_unindexable_table! if table.key?("rejections")
-          return {}
-        end
+        keys = root.children.each_slice(2).map(&:first)
+        refuse_table! unless keys.all? { |key| plain_scalar?(key) && key.value != "<<" }
 
-        unless key_texts && key_texts.size == raw.size
-          raise ArgumentError, "rejection table cannot be indexed unambiguously"
-        end
+        entries = keys.each_index.select { |i| keys[i].value == "rejections" }
+        refuse_table! if entries.size > 1
+        return [ loaded, {} ] if entries.empty?
 
-        indexed = {}
-        key_texts.zip(raw.values) do |name, entry|
-          raise ArgumentError, "rejection keys collide" if indexed.key?(name)
-
-          indexed[name] = entry
-        end
-        indexed
+        [ loaded, index_rejections(root.children[(entries.first * 2) + 1], loaded["rejections"]) ]
+      rescue Psych::Exception
+        refuse_table!
       end
 
-      # Literal key texts of the root `rejections` mapping, in file order;
-      # `:absent` when the root mapping has no plain `rejections` key; nil
-      # when the keys cannot be read as plain scalars. Raises ArgumentError
-      # (fixed message) for a root `<<` key, a tagged root key, a repeated
-      # root `rejections` key, or a `rejections` key that is `<<` or tagged.
-      def literal_rejection_keys(path)
-        root = Psych.parse_file(path).root
-        return nil unless root.is_a?(Psych::Nodes::Mapping)
+      def index_rejections(node, rejections)
+        refuse_table! unless plain_mapping?(node) && rejections.is_a?(Hash)
 
-        root_keys = root.children.each_slice(2).map(&:first)
-        refuse_unindexable_table! if root_keys.any? { |key| merge_key?(key) || tagged?(key) }
+        keys = node.children.each_slice(2).map(&:first)
+        refuse_table! unless keys.all? { |key| quoted_scalar?(key) && key.value != "<<" }
 
-        matches = root.children.each_slice(2).select do |key, _|
-          key.is_a?(Psych::Nodes::Scalar) && key.value == "rejections"
-        end
-        refuse_unindexable_table! if matches.size > 1
-        return :absent if matches.empty?
-
-        value = matches.first.last
-        return nil unless value.is_a?(Psych::Nodes::Mapping)
-
-        keys = value.children.each_slice(2).map(&:first)
-        refuse_unindexable_table! if keys.any? { |key| merge_key?(key) || tagged?(key) }
-        return nil unless keys.all?(Psych::Nodes::Scalar)
-
-        keys.map(&:value)
+        names = keys.map(&:value)
+        refuse_table! unless names.uniq.size == names.size
+        refuse_table! unless rejections.keys.all?(String) && rejections.keys.sort == names.sort
+        rejections
       end
 
-      def tagged?(node)
-        node.respond_to?(:tag) && !node.tag.nil?
+      def plain_mapping?(node)
+        node.is_a?(Psych::Nodes::Mapping) && node.tag.nil?
       end
 
-      def merge_key?(node)
-        node.is_a?(Psych::Nodes::Scalar) && node.value == "<<"
+      def plain_scalar?(node)
+        node.is_a?(Psych::Nodes::Scalar) && node.tag.nil?
       end
 
-      def refuse_unindexable_table!
-        raise ArgumentError, "rejection table cannot be indexed unambiguously"
+      def quoted_scalar?(node)
+        plain_scalar?(node) && [ Psych::Nodes::Scalar::SINGLE_QUOTED, Psych::Nodes::Scalar::DOUBLE_QUOTED ].include?(node.style)
+      end
+
+      def refuse_table!
+        raise ArgumentError, "rejection table cannot be read"
       end
 
       def default_transaction_set
@@ -225,8 +201,7 @@ module Corvid
       # One edit list for `validate_claim` and `submit_claim`: the two share
       # it, but where it cannot be computed `validate_claim` answers incomplete
       # and `submit_claim` raises. A claim is listed when its identifier's
-      # string form equals a table key's literal text, indexed when the
-      # client is built.
+      # string form equals a table key, indexed when the client is built.
       #
       # A claim listed under `rejections` — the key is present, whatever its
       # value — must yield at least one edit, and every canned edit must
