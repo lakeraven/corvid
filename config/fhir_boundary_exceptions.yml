@@ -7,7 +7,10 @@
 #   location:      "<file>#<method>", e.g. "lib/corvid/adapters/fhir_adapter.rb#vendor_flowsheet"
 #                  ("(top)" for code outside any def)
 #   kind:          resource_type | operation | transport | request_sink | endpoint | require |
-#                  dynamic_dispatch | constant
+#                  dynamic_dispatch | constant | plumbing | state
+#                  (plumbing: a pinned request-plumbing def changed or is defined elsewhere, see
+#                  config/fhir_boundary_plumbing.yml; state: an instance variable, global or
+#                  attribute outside the adapter's recorded set)
 #   justification: why there is no stock-FHIR way to do this (non-blank)
 #   sunset:        ISO date (YYYY-MM-DD); the exception expires ON this date (a sunset on or
 #                  before today fails)

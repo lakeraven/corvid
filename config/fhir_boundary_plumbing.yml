@@ -1,0 +1,32 @@
+# Pinned fingerprints of the generic FHIR adapter's request plumbing (tools/fhir_boundary.rb, #551).
+#
+# Each value is the SHA256 of one plumbing def's lexer tokens in lib/corvid/adapters/fhir_adapter.rb
+# (comments, newlines and whitespace dropped), so a comment or formatting edit does not change it
+# and any other edit does. Changing plumbing is a reviewed act: a def whose fingerprint differs
+# fails the boundary check (kind `plumbing`). After the change is reviewed, regenerate this file
+# with `ruby tools/fhir_boundary.rb --fingerprints` (it prints YAML to stdout and writes nothing)
+# and review the diff of this file in the same PR.
+---
+plumbing:
+  fhir_read: 965fed19fa2d65b770acd00c5352588692a5d727e2e71249e86d560777011fe5
+  fhir_search: 7dac5a3739e08402fd24fca40993dc20222e0e1116fc0c3b94f73b5bfc251e67
+  collect_search_pages: 19c784489fd0fbee02b93c7682408f4e50797166fadb6b4b44b2d776ff715217
+  fetch_bundle_page: 498f1c68d4c073bba81b25a4ebaa12960fad064726744218a52b45fe09ce879b
+  next_search_url: 60cc0bd9edf554f1181e99033c386b361e4f9da1e0d819447fb89ce31edc273f
+  next_link_href: 4dd07d768e98c75714c28cf2720fc37422cee7240779dddce048f4625a83726f
+  resolve_search_url: e2f98898e9db936c93ede09efd6e421b46381620c76fb8c4d643ee887543f321
+  same_origin_url?: 6ede1210b68bb3a175e25f3717e9438035e9222b5bf6d77f46f870563a6058ee
+  path_under_base?: ab05651e0b8fa09deb966b8a1ad20a9c0660ef0e5678093f43d80d5728306738
+  dot_segment_path?: 2170794ceef0c7bed5d74cea93424439689379efc9d62496192cfb34bbdccf79
+  forbidden_next_path?: b0d1067787ef31bc6b456d4e549328a2c168fcbb19992c2fa9e1b8b2c0b3cf37
+  fhir_create: cd4d2bce941e9ab48b85116a0d18d331667c70f7d8b029f8f0bf3836e36b5cee
+  fhir_update: 027c2a99ff956c08a41a0ba6b8d657b0114e291142b4366f5036a02d92683174
+  http_get: 01fe37f4af0c09cfa482d9534e0292f5ed0604f68b3aae46001b4e11118ab6f8
+  http_post: bd5b67f7d2a2c2ece304fbd298cf3cab31c39dd945e4fa20a1680d05961e7de6
+  http_put: e71fb50edb4c20bf8f5541b958505985b93fa12b5f8ce7de42bfc35def6023bd
+  execute_http: e0edf8a6d01259e0f1e603021f4871dcbda68124a2775329b359a8f68454fae3
+  build_http: 95c06c61e3a9f6f474349086b2c24a4aa7197d900985fa33d548c3b2a7981394
+  require_credential_scope!: a5bdbffe1943de2df0e9485473a960485a3e33768bbb14c03c33b84384524032
+  require_secure_transport!: 9369863f430cc153f7c4d92c1816a387da5e057b310beac20b764067e6a41edb
+  resolve_bearer_token: eeeaa1ed0a07f18fe8792aad41cdddb104ab86e1f7bcef42c64afe9d9781dbf4
+  initialize: e6e27312e58be6aa5006002ed0ace7bf7a2df388c0984c023a092a5778d470a0
