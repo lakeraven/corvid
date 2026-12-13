@@ -7,6 +7,7 @@ require "date"
 require "yaml"
 require "open3"
 require "rbconfig"
+require "digest"
 require_relative "../../tools/fhir_boundary"
 
 # The stock-FHIR boundary: the generic adapter path may reach only the certified-API surface
@@ -268,7 +269,8 @@ class FhirBoundaryTest < Minitest::Test
       end
     BODY
     result = check
-    assert_only_finding result, "vendor_match", :operation
+    # Round 4 (A.c): a static part other than `/$<standard operation>` is :endpoint as well.
+    assert_findings result, { "vendor_match" => %i[endpoint operation] }
     assert_includes result.message, "#{ADAPTER}:#{line_of(ADAPTER, '$vendor-match')}"
   end
 
@@ -891,7 +893,8 @@ class FhirBoundaryTest < Minitest::Test
 
   def test_checked_in_plumbing_file_records_the_current_fingerprints
     recorded = recorded_plumbing(REPO_ROOT)
-    assert_equal PINNED_PLUMBING.sort, recorded.keys.sort
+    # Round 4 (B): the file records the pinned closure, not only the PLUMBING roots.
+    assert_equal FhirBoundary.pinned_names(root: REPO_ROOT).sort, recorded.keys.sort
     recorded.each_value { |sha| assert_match(/\A\h{64}\z/, sha) }
     assert_equal recorded, FhirBoundary.fingerprints(root: REPO_ROOT)
   end
@@ -1342,6 +1345,13 @@ class FhirBoundaryTest < Minitest::Test
       end
     BODY
 
+    # Round 4 (A) reverses round 3 here: a block parameter is no longer an acceptable id.
+    "block_parameter_as_id" => [ { "ok_ids" => %i[endpoint] }, <<~BODY ],
+      def ok_ids(ids)
+        ids.map { |i| fhir_read("Patient", i) }
+      end
+    BODY
+
     # Wrapper calls are checked whatever their receiver.
     "wrapper_called_on_a_receiver" => [ { "vendor_recv" => %i[resource_type] }, <<~BODY ]
       def vendor_recv(id)
@@ -1478,11 +1488,6 @@ class FhirBoundaryTest < Minitest::Test
   # --- round 3: what stays clean -------------------------------------------------------------
 
   ROUND_THREE_CLEAN = {
-    "block_parameter_as_id" => <<~BODY,
-      def ok_ids(ids)
-        ids.map { |i| fhir_read("Patient", i) }
-      end
-    BODY
     "forwarded_parameter_as_id" => <<~BODY,
       def ok_patient(patient_identifier)
         verification_patient_read(patient_identifier)
@@ -1539,5 +1544,767 @@ class FhirBoundaryTest < Minitest::Test
     result = check
     refute result.ok?, "a file that cannot be scanned must fail, not be skipped"
     assert(result.errors.any? { |error| error.include?("lib/corvid/fhir_reference.rb") }, result.message)
+  end
+
+  # --- round 4: helpers ----------------------------------------------------------------------
+
+  BASE = "lib/corvid/adapters/base.rb"
+  REFERENCE = "lib/corvid/fhir_reference.rb"
+
+  # Re-opens Corvid::Adapters::Base at the end of a copied file and adds the given method(s).
+  def inject_base(body, rel: BASE)
+    indented = body.lines.map { |line| line.strip.empty? ? line : "      #{line}" }.join
+    append(rel, "\nmodule Corvid\n  module Adapters\n    class Base\n#{indented}    end\n  end\nend\n")
+  end
+
+  # A constant has no def to be reported at: the contract does not say whether its :plumbing
+  # finding sits at the class body or under the constant's name, so either is accepted, and
+  # nothing else may be reported anywhere.
+  def assert_constant_plumbing(result, constant)
+    refute result.ok?, "expected a plumbing finding for #{constant}"
+    assert_empty result.errors
+    assert_equal [ :plumbing ], result.findings.map(&:kind).uniq
+    assert_empty result.findings.map(&:location).uniq - [ "#{ADAPTER}#(top)", "#{ADAPTER}##{constant}" ]
+  end
+
+  # --- round 4 (B): the pinned closure -------------------------------------------------------
+
+  def test_r4_pinned_names_closes_over_called_defs_and_read_constants
+    names = FhirBoundary.pinned_names(root: REPO_ROOT)
+    assert_equal names.uniq, names
+    assert_empty PINNED_PLUMBING - names, "PLUMBING stays the root list"
+    %w[credentialed? bundle_links MAX_SEARCH_PAGES SEARCH_REJECTED].each { |name| assert_includes names, name }
+    # Transitive: fhir_read -> unreadable_medication_id? -> fhir_id? -> FHIR_ID, and
+    # execute_http -> credentialed? -> preset_authorization_header?.
+    %w[unreadable_medication_id? fhir_id? FHIR_ID preset_authorization_header?].each do |name|
+      assert_includes names, name
+    end
+    # Callers of plumbing are not pinned, only what plumbing calls and reads.
+    refute_includes names, "find_patient"
+  end
+
+  def test_r4_fingerprints_cover_exactly_the_pinned_names
+    assert_equal FhirBoundary.pinned_names(root: REPO_ROOT).sort, FhirBoundary.fingerprints(root: REPO_ROOT).keys.sort
+    assert_equal FhirBoundary.pinned_names(root: @root).sort, recorded_plumbing.keys.sort
+  end
+
+  def test_r4_constant_fingerprint_is_the_sha_of_its_write_tokens
+    assert_equal Digest::SHA256.hexdigest("MAX_SEARCH_PAGES = 100"),
+                 FhirBoundary.fingerprints(root: REPO_ROOT)["MAX_SEARCH_PAGES"]
+  end
+
+  def test_r4_fingerprints_change_only_for_the_edited_constant
+    before = FhirBoundary.fingerprints(root: @root)
+    substitute(ADAPTER, "MAX_SEARCH_PAGES = 100", "MAX_SEARCH_PAGES = 100_000")
+    after = FhirBoundary.fingerprints(root: @root)
+    assert_equal [ "MAX_SEARCH_PAGES" ], (before.keys | after.keys).reject { |name| before[name] == after[name] }
+  end
+
+  # Edits no other rule can see, in helpers the round-3 root list did not pin.
+  def test_r4_edit_inside_credentialed_is_only_plumbing
+    substitute(ADAPTER, "!@token_source.nil? || ", "false || ")
+    assert_findings check, { "credentialed?" => %i[plumbing] }
+  end
+
+  def test_r4_edit_inside_bundle_links_is_only_plumbing
+    substitute(ADAPTER, "return [] if links.nil?", "return [] unless links")
+    assert_findings check, { "bundle_links" => %i[plumbing] }
+  end
+
+  def test_r4_edit_of_a_pinned_constant_is_plumbing
+    substitute(ADAPTER, "MAX_SEARCH_PAGES = 100", "MAX_SEARCH_PAGES = 100_000")
+    assert_constant_plumbing check, "MAX_SEARCH_PAGES"
+  end
+
+  def test_r4_plumbing_file_missing_a_closure_def_is_an_error
+    recorded = recorded_plumbing
+    assert_includes recorded.keys, "credentialed?"
+    write_plumbing(recorded.except("credentialed?"))
+    assert_plumbing_error check
+  end
+
+  def test_r4_plumbing_file_missing_a_closure_constant_is_an_error
+    recorded = recorded_plumbing
+    assert_includes recorded.keys, "SEARCH_REJECTED"
+    write_plumbing(recorded.except("SEARCH_REJECTED"))
+    assert_plumbing_error check
+  end
+
+  def test_r4_tampered_fingerprint_of_a_closure_def_is_only_plumbing
+    recorded = recorded_plumbing
+    assert_includes recorded.keys, "bundle_links"
+    write_plumbing(recorded.merge("bundle_links" => "0" * 64))
+    assert_findings check, { "bundle_links" => %i[plumbing] }
+  end
+
+  # A second write of a constant of the adapter, pinned (FHIR_ID) or not (CPT_SYSTEM).
+  def test_r4_pinned_constant_written_twice_is_plumbing
+    inject("FHIR_ID = /.*/\n")
+    assert_constant_plumbing check, "FHIR_ID"
+  end
+
+  def test_r4_unpinned_constant_written_twice_is_plumbing
+    inject("CPT_SYSTEM = \"urn:example:vendor\"\n")
+    assert_constant_plumbing check, "CPT_SYSTEM"
+  end
+
+  def test_r4_base_def_defined_twice_is_only_plumbing
+    inject_base("def get_site_params\n  {}\nend\n")
+    assert_findings check, { "get_site_params" => %i[plumbing] }, file: BASE
+  end
+
+  # The second definition is in another file. Whether the first one is reported too is not
+  # specified, so only the kind, the def name and the second location are pinned.
+  def test_r4_base_def_redefined_from_another_generic_file_is_plumbing
+    inject_base("def get_site_params\n  {}\nend\n", rel: REFERENCE)
+    result = check
+    refute result.ok?, "a def of Base defined twice across the generic path must fail"
+    assert_empty result.errors
+    assert_equal [ :plumbing ], result.findings.map(&:kind).uniq
+    assert_equal [ "get_site_params" ], result.findings.map(&:method).uniq
+    assert_includes result.findings.map(&:location), "#{REFERENCE}#get_site_params"
+  end
+
+  # --- round 4: one rule per snippet ---------------------------------------------------------
+  # scenario => [ { "method" => exact kinds }, code ], injected into the re-opened FhirAdapter.
+
+  ROUND_FOUR_INJECTED = {
+    # (A) forwarders: the argument bound to a forwarded parameter is an id position.
+    "keyword_forwarder_call_site" => [ { "vendor_flowsheet" => %i[endpoint] }, <<~'BODY' ],
+      def read_patient_document(patient_identifier:)
+        fhir_read("Patient", patient_identifier)
+      end
+
+      def vendor_flowsheet(pid)
+        read_patient_document(patient_identifier: "#{pid}/flowsheets/vitals")
+      end
+    BODY
+    "interpolating_forwarder_call_site" => [ { "v" => %i[endpoint] }, <<~'BODY' ],
+      def read_patient_raw(id)
+        fhir_read("Patient", "#{id}")
+      end
+
+      def v(pid)
+        read_patient_raw("#{pid}/vendor/flowsheets")
+      end
+    BODY
+    "operation_suffix_forwarder_call_site" => [ { "ve" => %i[endpoint] }, <<~'BODY' ],
+      def ok_everything(id)
+        fhir_read("Patient", "#{id}/$everything")
+      end
+
+      def ve(pid)
+        ok_everything("#{pid}/_vendor")
+      end
+    BODY
+    "transitive_forwarder_call_site" => [ { "vt" => %i[endpoint] }, <<~'BODY' ],
+      def read_one(id)
+        find_patient(id)
+      end
+
+      def vt(pid)
+        read_one("#{pid}/_vendor/flowsheets")
+      end
+    BODY
+    "forwarder_called_on_a_receiver" => [ { "vo" => %i[endpoint] }, <<~'BODY' ],
+      def vo(other, pid)
+        other.find_patient("#{pid}/_vendor/flowsheets")
+      end
+    BODY
+    "splat_at_a_forwarder_call_site" => [ { "vs" => %i[endpoint] }, <<~BODY ],
+      def vs(*a)
+        find_patient(*a)
+      end
+    BODY
+    "double_splat_at_a_forwarder_call_site" => [ { "vs" => %i[endpoint] }, <<~BODY ],
+      def vs(**o)
+        find_patient(**o)
+      end
+    BODY
+    "block_pass_at_a_forwarder_call_site" => [ { "vs" => %i[endpoint] }, <<~BODY ],
+      def vs(id, &blk)
+        find_patient(id, &blk)
+      end
+    BODY
+    "argument_forwarding_at_a_forwarder_call_site" => [ { "vs" => %i[endpoint] }, <<~BODY ],
+      def vs(...)
+        find_patient(...)
+      end
+    BODY
+
+    # (A) parameters that are not required positional or required keyword.
+    "positional_default_as_id" => [ { "vr" => %i[endpoint] }, <<~'BODY' ],
+      def vr(pid, id = "#{pid}/_vendor/flowsheets")
+        fhir_read("Patient", id)
+      end
+    BODY
+    "keyword_default_as_id" => [ { "vr" => %i[endpoint] }, <<~'BODY' ],
+      def vr(pid, id: "#{pid}/_vendor/flowsheets")
+        fhir_read("Patient", id)
+      end
+    BODY
+    "optional_positional_with_a_nil_default_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(id = nil)
+        fhir_read("Patient", id)
+      end
+    BODY
+    "optional_keyword_with_a_nil_default_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(id: nil)
+        fhir_read("Patient", id)
+      end
+    BODY
+    "rest_parameter_elements_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(*ids)
+        ids.map { |i| fhir_read("Patient", i) }
+      end
+    BODY
+    "rest_parameter_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(*ids)
+        fhir_read("Patient", ids)
+      end
+    BODY
+    "keyword_rest_parameter_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(**opts)
+        fhir_read("Patient", opts)
+      end
+    BODY
+    "post_parameter_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(*rest, id)
+        rest
+        fhir_read("Patient", id)
+      end
+    BODY
+    "block_parameter_of_the_def_as_id" => [ { "vr" => %i[endpoint] }, <<~BODY ],
+      def vr(&id)
+        fhir_read("Patient", id)
+      end
+    BODY
+
+    # (A) block, lambda, numbered and `it` parameters.
+    "block_over_a_built_list" => [ { "vl" => %i[endpoint] }, <<~'BODY' ],
+      def vl(pid)
+        %w[a b].map { |k| "#{pid}/x/#{k}" }.filter_map { |id| fhir_read("Patient", id) }
+      end
+    BODY
+    "lambda_parameter_as_id" => [ { "vl" => %i[endpoint] }, <<~BODY ],
+      def vl
+        ->(id) { fhir_read("Patient", id) }
+      end
+    BODY
+    "numbered_block_parameter_as_id" => [ { "vl" => %i[endpoint] }, <<~BODY ],
+      def vl(ids)
+        ids.map { fhir_read("Patient", _1) }
+      end
+    BODY
+    "it_block_parameter_as_id" => [ { "vl" => %i[endpoint] }, <<~BODY ],
+      def vl(ids)
+        ids.map { fhir_read("Patient", it) }
+      end
+    BODY
+    "block_parameter_shadowing_a_required_parameter_as_id" => [ { "vl" => %i[endpoint] }, <<~BODY ],
+      def vl(id)
+        [ id ].map { |id| fhir_read("Patient", id) }
+      end
+    BODY
+
+    # (A) literals and interpolations.
+    "composite_interpolation_as_id" => [ { "patient_sub" => %i[endpoint] }, <<~'BODY' ],
+      def patient_sub(id, suffix)
+        fhir_read("Patient", "#{id}#{suffix}")
+      end
+    BODY
+    "string_literal_as_id" => [ { "vi" => %i[endpoint] }, <<~BODY ],
+      def vi
+        fhir_read("Patient", "vendor-flowsheets")
+      end
+    BODY
+    "listed_ivar_as_id" => [ { "vi" => %i[endpoint] }, <<~BODY ],
+      def vi
+        fhir_read("Patient", @bearer_token)
+      end
+    BODY
+    "operation_suffix_alone_as_id" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi
+        fhir_read("Patient", "/$everything")
+      end
+    BODY
+    "static_prefix_before_the_id" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi(id)
+        fhir_read("Patient", "vendor-#{id}")
+      end
+    BODY
+    "standard_operation_followed_by_more_path" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi(id)
+        fhir_read("Patient", "#{id}/$everything/../x")
+      end
+    BODY
+    "standard_operation_followed_by_a_query" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi(id)
+        fhir_read("Patient", "#{id}/$everything?_vendor=1")
+      end
+    BODY
+    "history_suffix_as_id" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi(id)
+        fhir_read("Patient", "#{id}/_history")
+      end
+    BODY
+    "embedded_part_after_the_operation_suffix" => [ { "vi" => %i[endpoint] }, <<~'BODY' ],
+      def vi(id, other)
+        fhir_read("Patient", "#{id}/$everything#{other}")
+      end
+    BODY
+
+    # (B) every instance def of the adapter exists once; no singleton defs on a constant.
+    "redefined_credentialed" => [ { "credentialed?" => %i[plumbing] }, <<~BODY ],
+      def credentialed?
+        false
+      end
+    BODY
+    "redefined_bundle_links" => [ { "bundle_links" => %i[plumbing] }, <<~BODY ],
+      def bundle_links(bundle)
+        []
+      end
+    BODY
+    "redefined_unpinned_adapter_def" => [ { "format_human_name" => %i[plumbing] }, <<~BODY ],
+      def format_human_name(name_hash)
+        name_hash
+      end
+    BODY
+    "singleton_def_on_an_external_constant" => [ { "join" => %i[plumbing] }, <<~BODY ],
+      def URI.join(*)
+        "x"
+      end
+    BODY
+    "singleton_def_on_a_namespace_constant" => [ { "vendor_x" => %i[plumbing] }, <<~BODY ],
+      def Corvid.vendor_x
+        nil
+      end
+    BODY
+
+    # (C) transport.
+    "backtick_method_on_self" => [ { "vx" => %i[transport] }, <<~BODY ],
+      def vx
+        self.`("vendor-cli")
+      end
+    BODY
+    "backtick_method_on_kernel" => [ { "vx" => %i[constant transport] }, <<~BODY ],
+      def vx
+        Kernel.`("vendor-cli")
+      end
+    BODY
+    "http_verb_as_an_or_write_target" => [ { "vx" => %i[transport] }, <<~BODY ],
+      def vx(client)
+        client.get ||= 1
+      end
+    BODY
+    "http_verb_as_an_and_write_target" => [ { "vx" => %i[transport] }, <<~BODY ],
+      def vx(client)
+        client.read &&= 1
+      end
+    BODY
+    "http_verb_as_an_operator_write_target" => [ { "vx" => %i[transport] }, <<~BODY ],
+      def vx(client)
+        client.post += 1
+      end
+    BODY
+    "block_pass_read_over_built_uris" => [ { "vx" => %i[transport] }, <<~BODY ],
+      def vx
+        [ URI("https://vendor.example.test/x") ].map(&:read)
+      end
+    BODY
+
+    # (C) dispatch.
+    "delegate_with_a_string" => [ { "(top)" => %i[dynamic_dispatch] }, %(delegate "http_get", to: :x\n) ],
+    "public_with_a_sink_string" => [ { "(top)" => %i[dynamic_dispatch] }, %(public "http_get"\n) ],
+    "refine_with_a_block" => [ { "(top)" => %i[dynamic_dispatch] }, "refine String do end\n" ],
+
+    # (C) a second adapter on another base URL.
+    "second_adapter_from_the_full_constant" => [ { "vn" => %i[endpoint] }, <<~BODY ],
+      def vn
+        Corvid::Adapters::FhirAdapter.new(base_url: "https://vendor.example.test/api")
+      end
+    BODY
+    "second_adapter_from_the_lexical_constant" => [ { "vn" => %i[endpoint] }, <<~BODY ],
+      def vn
+        FhirAdapter.new(base_url: "https://vendor.example.test/api")
+      end
+    BODY
+    "second_adapter_from_self_class_new" => [ { "vn" => %i[endpoint] }, <<~BODY ],
+      def vn
+        self.class.new(base_url: "x")
+      end
+    BODY
+    "second_adapter_from_self_class_allocate" => [ { "vn" => %i[endpoint] }, <<~BODY ],
+      def vn
+        self.class.allocate
+      end
+    BODY
+
+    # (D) state.
+    "listed_ivar_copied_to_a_local" => [ { "vh" => %i[state] }, <<~BODY ],
+      def vh
+        headers = @default_headers
+        headers
+      end
+    BODY
+    "class_variable_write" => [ { "vc" => %i[state] }, <<~BODY ],
+      def vc
+        @@vendor_url = "x"
+      end
+    BODY
+    "class_variable_read" => [ { "vc" => %i[state] }, <<~BODY ],
+      def vc
+        @@vendor_url
+      end
+    BODY
+
+    # (E) rules the round-3 mutation run left unpinned.
+    "def_method_missing" => [ { "method_missing" => %i[dynamic_dispatch] }, <<~BODY ],
+      def method_missing(name, *args)
+        [ name, args ]
+      end
+    BODY
+    "undef_of_a_harmless_name" => [ { "(top)" => %i[dynamic_dispatch] }, "undef to_s\n" ],
+    "alias_of_a_global_variable" => [ { "(top)" => %i[dynamic_dispatch state] },
+                                      "alias $vendor_new $vendor_old\n" ],
+    "default_headers_index_or_write" => [ { "vendor_header" => %i[state] }, <<~BODY ],
+      def vendor_header
+        @default_headers["X"] ||= "1"
+      end
+    BODY
+    "sink_url_from_a_reassigned_parameter" => [ { "vu" => %i[endpoint request_sink] }, <<~BODY ],
+      def vu(url)
+        url = "https://vendor.example.test/x"
+        http_get(url)
+      end
+    BODY
+    "sink_url_from_a_block_parameter_shadowing_the_parameter" => [ { "vu" => %i[endpoint request_sink] }, <<~BODY ],
+      def vu(url)
+        [ "https://vendor.example.test/x" ].each { |url| http_get(url) }
+      end
+    BODY
+    "io_popen" => [ { "vx" => %i[constant transport] }, <<~BODY ]
+      def vx
+        IO.popen("vendor-cli")
+      end
+    BODY
+  }.freeze
+
+  # Appended at the top level of the copied adapter file, outside FhirAdapter.
+  ROUND_FOUR_APPENDED = {
+    "dynamic_class_name" => [ { "(top)" => %i[constant] }, "class self::VendorClient; end\n" ],
+    "dynamic_module_name" => [ { "(top)" => %i[constant] }, "module self::VendorSdk; end\n" ],
+    # Each require rule alone: the names are allowlisted, so only load/autoload itself can fire.
+    "load_of_an_allowlisted_name" => [ { "(top)" => %i[require] }, %(load "json"\n) ],
+    "autoload_of_an_allowlisted_name" => [ { "(top)" => %i[require] }, %(autoload "json", "json"\n) ],
+    "require_with_a_non_literal_argument" => [ { "(top)" => %i[require] }, %(require "js" + "on"\n) ],
+    "require_relative_with_a_non_literal_argument" => [ { "(top)" => %i[require] },
+                                                        %(require_relative "js" + "on"\n) ]
+  }.freeze
+
+  ROUND_FOUR_INJECTED.each do |name, (expected, body)|
+    define_method("test_r4_#{name}") do
+      inject(body)
+      assert_findings check, expected
+    end
+  end
+
+  ROUND_FOUR_APPENDED.each do |name, (expected, code)|
+    define_method("test_r4_#{name}") do
+      append(ADAPTER, "\n#{code}")
+      assert_findings check, expected
+    end
+  end
+
+  # (A) a required parameter that receives a mutating call is no longer the caller's id.
+  MUTATING_CALLS = {
+    "shovel" => [ 'id << "/_vendor"', %i[endpoint] ],
+    "concat" => [ 'id.concat("/_vendor")', %i[endpoint] ],
+    "insert" => [ 'id.insert(-1, "/_vendor")', %i[endpoint] ],
+    # `prepend` with an argument is :dynamic_dispatch on any receiver since round 3.
+    "prepend" => [ 'id.prepend("vendor/")', %i[dynamic_dispatch endpoint] ],
+    "replace" => [ 'id.replace("vendor/flowsheets")', %i[endpoint] ],
+    "clear" => [ "id.clear", %i[endpoint] ],
+    "a_bang_method" => [ 'id.gsub!("a", "b")', %i[endpoint] ]
+  }.freeze
+
+  MUTATING_CALLS.each do |name, (mutation, kinds)|
+    define_method("test_r4_required_parameter_mutated_by_#{name}_as_id") do
+      inject("def vm(id)\n  #{mutation}\n  fhir_read(\"Patient\", id)\nend\n")
+      assert_findings check, { "vm" => kinds }
+    end
+  end
+
+  def test_r4_required_keyword_parameter_mutated_as_id
+    inject("def vm(id:)\n  id << \"/_vendor\"\n  fhir_read(\"Patient\", id)\nend\n")
+    assert_findings check, { "vm" => %i[endpoint] }
+  end
+
+  # (A) forwarders are computed across all generic files: find_patient forwards to fhir_read in
+  # fhir_adapter.rb, and this call site is in base.rb.
+  def test_r4_forwarder_called_from_another_generic_file
+    inject_base("def vb(pid)\n  find_patient(\"\#{pid}/_vendor/flowsheets\")\nend\n")
+    assert_findings check, { "vb" => %i[endpoint] }, file: BASE
+  end
+
+  # (C) HTTP verbs and open as block-pass symbols.
+  %w[get read open].each do |verb|
+    define_method("test_r4_block_pass_of_#{verb}_is_only_transport") do
+      inject("def vx(list)\n  list.map(&:#{verb})\nend\n")
+      assert_only_finding check, "vx", :transport
+    end
+  end
+
+  # The gate scenario as given. `:get` here is a plain symbol argument, which no rule names, so
+  # the contract's exact set is dynamic_dispatch alone; a transport finding beside it is tolerated.
+  def test_r4_try_with_a_verb_symbol_is_dynamic_dispatch
+    inject("def vx(client)\n  client.try(:get, \"/x\")\nend\n")
+    result = check
+    refute result.ok?, "try must fail"
+    assert_empty result.errors
+    assert_equal [ "#{ADAPTER}#vx" ], result.findings.map(&:location).uniq
+    assert_includes kinds_at(result, "vx"), :dynamic_dispatch
+    assert_empty kinds_at(result, "vx") - %i[dynamic_dispatch transport]
+  end
+
+  VISIBILITY_CALLS = %w[public private protected module_function private_class_method public_class_method].freeze
+
+  VISIBILITY_CALLS.each do |name|
+    define_method("test_r4_#{name}_with_a_string_is_only_dynamic_dispatch") do
+      inject(%(#{name} "to_s"\n))
+      assert_findings check, { "(top)" => %i[dynamic_dispatch] }
+    end
+  end
+
+  # (D)/(E) only FhirAdapter#initialize may write a listed ivar, not any def named initialize.
+  # A @base_url write may report :endpoint beside :state (round 3).
+  def test_r4_base_initialize_writing_base_url_is_state
+    inject_base("def initialize(base_url)\n  @base_url = base_url\nend\n")
+    result = check
+    refute result.ok?, "Base#initialize is not the adapter's initialize"
+    assert_empty result.errors
+    assert_equal [ "#{BASE}#initialize" ], result.findings.map(&:location).uniq
+    kinds = result.findings.map(&:kind).uniq
+    assert_includes kinds, :state
+    assert_empty kinds - %i[state endpoint]
+  end
+
+  # (E) `def obj.x` is not an instance def of the adapter: a singleton `initialize` on a local is
+  # not FhirAdapter#initialize, so its ivar write is :state. Section B names singleton defs "on a
+  # constant" as :plumbing; whether a def on a local is one too is not specified, so :plumbing
+  # beside :state is tolerated. :state itself is required.
+  def test_r4_singleton_def_on_a_local_is_not_the_adapters_initialize
+    inject("def vendor_o(obj)\n  def obj.initialize\n    @proxy_uri = 1\n  end\nend\n")
+    result = check
+    refute result.ok?, "a singleton def on a local must not count as the adapter's initialize"
+    assert_empty result.errors
+    assert_equal [ "#{ADAPTER}#initialize" ], result.findings.map(&:location).uniq
+    assert_includes kinds_at(result, "initialize"), :state
+    assert_empty kinds_at(result, "initialize") - %i[state plumbing]
+  end
+
+  # --- round 4 (E): generated, one name per test ---------------------------------------------
+
+  SINK_CALLS = {
+    "http_get" => "http_get(url)", "http_post" => 'http_post(url, "{}")', "http_put" => 'http_put(url, "{}")',
+    "execute_http" => "execute_http(:get, url)", "collect_search_pages" => "collect_search_pages(url)",
+    "fetch_bundle_page" => "fetch_bundle_page(url)", "build_http" => "build_http(url)"
+  }.freeze
+
+  def test_r4_sink_calls_cover_every_request_sink
+    assert_equal FhirBoundary::REQUEST_SINKS.map(&:to_s).sort, SINK_CALLS.keys.sort
+  end
+
+  SINK_CALLS.each do |sink, call|
+    define_method("test_r4_#{sink}_called_from_a_new_def_is_only_request_sink") do
+      inject("def vendor_sink(url)\n  #{call}\nend\n")
+      assert_only_finding check, "vendor_sink", :request_sink
+    end
+  end
+
+  # Every dynamic call the contract names through round 4, apart from the ones the round-3
+  # generator above already covers. instance_variable_set also reports :endpoint (round 2).
+  ROUND_FOUR_DYNAMIC_CALLS = %w[
+    send public_send __send__ eval instance_eval class_eval module_eval instance_exec define_method
+    const_get const_set const_source_location constantize safe_constantize method instance_variable_set
+    binding local_variable_set local_variable_get
+    try try! refine using delegate def_delegator def_delegators instance_delegate
+  ].freeze
+
+  def test_r4_dynamic_call_tests_cover_every_dynamic_call
+    assert_empty FhirBoundary::DYNAMIC_CALLS.map(&:to_s) - ROUND_FOUR_DYNAMIC_CALLS - ROUND_TWO_DYNAMIC_CALLS
+    %w[try try! refine using delegate def_delegator def_delegators instance_delegate].each do |name|
+      assert_includes FhirBoundary::DYNAMIC_CALLS, name.to_sym
+    end
+  end
+
+  ROUND_FOUR_DYNAMIC_CALLS.each do |name|
+    define_method("test_r4_#{name.sub('!', '_bang')}_call_is_only_dynamic_dispatch") do
+      inject("def vendor_d(target)\n  target.#{name}(:to_s)\nend\n")
+      kinds = name == "instance_variable_set" ? %i[dynamic_dispatch endpoint] : %i[dynamic_dispatch]
+      assert_findings check, { "vendor_d" => kinds }
+    end
+  end
+
+  VENDOR_TRANSPORT_CONSTANTS = %w[Faraday HTTParty RestClient Excon Typhoeus HTTPX HTTP HTTPClient Socket
+                                  TCPSocket UDPSocket OpenURI Curl].freeze
+
+  def test_r4_transport_constants_constant
+    assert_equal VENDOR_TRANSPORT_CONSTANTS.sort, FhirBoundary::TRANSPORT_CONSTANTS.sort
+  end
+
+  VENDOR_TRANSPORT_CONSTANTS.each do |name|
+    define_method("test_r4_reference_to_#{name}_is_constant_and_transport") do
+      inject("def vendor_t\n  #{name}\nend\n")
+      assert_findings check, { "vendor_t" => %i[constant transport] }
+    end
+  end
+
+  # A sink URL built on @base_url: each clause of the static-text check alone, and the boundary
+  # after a literal resource type. The first three are safe, so only the sink call is reported.
+  SINK_URLS = {
+    "literal_type_and_id" => [ '/Patient/#{id}', %i[request_sink] ],
+    "literal_type_alone" => [ "/Patient", %i[request_sink] ],
+    "literal_type_and_query" => [ '/Patient?name=#{id}', %i[request_sink] ],
+    "dot_dot_segment" => [ '/Patient/../#{id}', %i[endpoint request_sink] ],
+    "single_dot_segment" => [ '/Patient/./#{id}', %i[endpoint request_sink] ],
+    "percent_encoded_dot" => [ '/Patient/%2e%2e/#{id}', %i[endpoint request_sink] ],
+    "upper_case_percent_encoded_dot" => [ '/Patient/%2E%2E/#{id}', %i[endpoint request_sink] ],
+    "double_slash" => [ '/Patient//#{id}', %i[endpoint request_sink] ],
+    "backslash" => [ '/Patient/x\\\\y/#{id}', %i[endpoint request_sink] ],
+    "semicolon" => [ '/Patient/x;y/#{id}', %i[endpoint request_sink] ],
+    "literal_type_run_into_an_embedded_part" => [ '/Patient#{id}', %i[endpoint request_sink] ],
+    "literal_type_with_a_suffix" => [ '/PatientX/#{id}', %i[endpoint request_sink] ]
+  }.freeze
+
+  SINK_URLS.each do |name, (path, kinds)|
+    define_method("test_r4_sink_url_with_#{name}") do
+      inject("def vu(id)\n  http_get(\"\#{@base_url}#{path}\")\nend\n")
+      assert_findings check, { "vu" => kinds }
+    end
+  end
+
+  # --- round 4 (E): the remaining unpinned rules ---------------------------------------------
+
+  # Both recorded ID_LOCALS conditions: assigned exactly once, from the recorded receiverless call.
+  ID_LOCAL = "id = medication_id_from_reference(reference)"
+
+  def test_r4_recorded_id_local_assigned_twice_is_endpoint
+    substitute(ADAPTER, ID_LOCAL, "#{ID_LOCAL}\n        id = reference if id.nil?")
+    assert_findings check, { "bundled_medication" => %i[endpoint] }
+  end
+
+  def test_r4_recorded_id_local_assigned_twice_from_the_recorded_call_is_endpoint
+    substitute(ADAPTER, ID_LOCAL, "#{ID_LOCAL}\n        #{ID_LOCAL}")
+    assert_findings check, { "bundled_medication" => %i[endpoint] }
+  end
+
+  def test_r4_recorded_id_local_assigned_from_another_call_is_endpoint
+    substitute(ADAPTER, ID_LOCAL, "id = medication_reference_string(reference)")
+    assert_findings check, { "bundled_medication" => %i[endpoint] }
+  end
+
+  def test_r4_recorded_id_local_assigned_from_the_recorded_name_on_a_receiver_is_endpoint
+    substitute(ADAPTER, ID_LOCAL, "id = reference.medication_id_from_reference(reference)")
+    assert_findings check, { "bundled_medication" => %i[endpoint] }
+  end
+
+  # The adapter's own wrapper may pass its resource_type parameter on only if it never assigns it.
+  def test_r4_wrapper_reassigning_its_resource_type_parameter_is_resource_type
+    call = "resources = list_search_resources(resource_type, params)"
+    substitute(ADAPTER, call, "resource_type = \"Patient\"\n        #{call}")
+    assert_findings check, { "references_from_search" => %i[resource_type] }
+  end
+
+  # The Net::HTTP constant is allowed inside build_http; a call on it other than Proxy is not.
+  def test_r4_net_http_call_inside_build_http_is_transport
+    substitute(ADAPTER, "klass.new(uri.host, uri.port)", "Net::HTTP.new(uri.host, uri.port)")
+    assert_findings check, { "build_http" => %i[plumbing transport] }
+  end
+
+  def test_r4_files_without_the_adapter_are_an_error
+    result = check(files: FhirBoundary::GENERIC_PATH - [ ADAPTER ])
+    refute result.ok?, "a file list without the adapter checks no plumbing"
+    assert(result.errors.any? { |error| error.include?(ADAPTER) }, result.message)
+    assert_empty result.findings
+  end
+
+  # Without the blank-location rule the entry would only be reported as stale, so the error must
+  # name the location key.
+  def test_r4_blank_registry_location_is_an_error
+    write_registry("exceptions:\n  - location: \"  \"\n    kind: endpoint\n" \
+                   "    justification: \"Synthetic entry with a blank location\"\n    sunset: 2027-06-30\n")
+    result = check
+    assert_registry_error result
+    assert(result.errors.any? { |error| error.match?(/location/i) }, result.message)
+  end
+
+  # The byte sits in a comment, where the parser does not look: only the encoding check sees it.
+  def test_r4_invalid_byte_in_a_comment_is_an_error_naming_the_file
+    path = File.join(@root, ADAPTER)
+    File.binwrite(path, File.binread(path) + "\n# synthetic note ".b + "\xff".b + "\n".b)
+    result = check
+    refute result.ok?, "a source with an invalid byte sequence must not pass"
+    assert(result.errors.any? { |error| error.include?(ADAPTER) }, result.message)
+    assert_empty result.findings
+  end
+
+  # --- round 4: what stays clean -------------------------------------------------------------
+
+  ROUND_FOUR_CLEAN = {
+    "required_keyword_parameter_as_id" => <<~BODY,
+      def ok_kw(id:)
+        fhir_read("Patient", id)
+      end
+    BODY
+    "interpolated_required_parameter_as_id" => <<~'BODY',
+      def read_patient_raw(id)
+        fhir_read("Patient", "#{id}")
+      end
+    BODY
+    "required_parameter_bound_to_a_forwarded_keyword" => <<~BODY,
+      def read_patient_document(patient_identifier:)
+        fhir_read("Patient", patient_identifier)
+      end
+
+      def ok_document(pid)
+        read_patient_document(patient_identifier: pid)
+      end
+    BODY
+    "interpolated_required_parameter_at_a_forwarder_call_site" => <<~'BODY',
+      def ok_patient(pid)
+        find_patient("#{pid}")
+      end
+    BODY
+    "standard_operation_suffix_at_a_forwarder_call_site" => <<~'BODY',
+      def ok_everything(pid)
+        find_patient("#{pid}/$everything")
+      end
+    BODY
+    "non_mutating_call_on_an_id_parameter" => <<~BODY,
+      def ok_checked(id)
+        return nil if id.empty?
+
+        fhir_read("Patient", id)
+      end
+    BODY
+    "visibility_with_a_symbol" => <<~BODY,
+      def ok_hidden
+        nil
+      end
+      private :ok_hidden
+    BODY
+    "singleton_def_on_self" => <<~BODY
+      def self.ok_label
+        "stock"
+      end
+    BODY
+  }.freeze
+
+  ROUND_FOUR_CLEAN.each do |name, body|
+    define_method("test_r4_#{name}_is_clean") do
+      inject(body)
+      assert_clean check
+    end
   end
 end
