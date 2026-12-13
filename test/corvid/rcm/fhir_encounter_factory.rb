@@ -14,6 +14,10 @@ module Corvid::Rcm::FhirEncounterFactory
   LOCATION_PHYSICAL = "http://terminology.hl7.org/CodeSystem/location-physical-type"
   SNOMED = "http://snomed.info/sct"
   TELEPHONE_ENCOUNTER = "185317003"
+CONSULTATION_ENCOUNTER = "11429006"
+PARTICIPATION_MODE = "http://terminology.hl7.org/CodeSystem/v3-ParticipationMode"
+VIDEOCONF = "VIDEOCONF"
+PHONE = "PHONE"
 
   RENDERING_NPI = "1999999992"
   SECOND_RENDERING_NPI = "1234567893"
@@ -24,7 +28,9 @@ module Corvid::Rcm::FhirEncounterFactory
   PHI_TRAP_NOTE = "SYNTH-PHI-TRAP DO NOT EMIT"
 
   def encounter(id: "enc-synth-1", status: "finished", class_code: "AMB", class_system: ACT_CODE,
-                class_codings: nil, at_home: false, audio_only_type: false, location_physical_type: nil,
+                class_codings: nil, at_home: false, audio_only_type: false, video_type: false,
+                phone_mode_type: false, type_concepts: nil, location_physical_type: nil,
+                location_physical_codings: nil,
                 location_physical_system: LOCATION_PHYSICAL, locations: nil,
                 telephone_type_system: SNOMED, diagnosis: [], **extra)
     klass =
@@ -43,6 +49,11 @@ module Corvid::Rcm::FhirEncounterFactory
     }.merge(extra)
     if locations
       resource["location"] = locations
+    elsif location_physical_codings
+      resource["location"] = [ {
+        "location" => { "reference" => "Location/loc-synth-room" },
+        "physicalType" => { "coding" => location_physical_codings }
+      } ]
     elsif location_physical_type
       resource["location"] = [ {
         "location" => { "reference" => "Location/loc-synth-room" },
@@ -58,12 +69,30 @@ module Corvid::Rcm::FhirEncounterFactory
         }
       } ]
     end
-    if audio_only_type
-      resource["type"] = [ {
-        "coding" => [ { "system" => telephone_type_system, "code" => TELEPHONE_ENCOUNTER } ]
-      } ]
-    end
+    types = []
+    types << type_concept(coding(telephone_type_system, TELEPHONE_ENCOUNTER)) if audio_only_type
+    types << type_concept(coding(PARTICIPATION_MODE, VIDEOCONF)) if video_type
+    types << type_concept(coding(PARTICIPATION_MODE, PHONE)) if phone_mode_type
+    types.concat(type_concepts) if type_concepts
+    resource["type"] = types unless types.empty?
     resource
+  end
+
+  def coding(system, code)
+    { "system" => system, "code" => code }
+  end
+
+  # One CodeableConcept carrying the given codings, for Encounter.type.
+  def type_concept(*codings)
+    { "coding" => codings }
+  end
+
+  # One Encounter.location entry whose physicalType carries the given codings.
+  def location_entry(*codings, status: nil, id: "loc-synth-room")
+    entry = { "location" => { "reference" => "Location/#{id}" } }
+    entry["status"] = status unless status.nil?
+    entry["physicalType"] = { "coding" => codings } unless codings.empty?
+    entry
   end
 
   def encounter_diagnosis_ref(condition_id, rank: nil)
@@ -171,10 +200,11 @@ module Corvid::Rcm::FhirEncounterFactory
 
   def condition(id:, icd10: nil, snomed_code: nil, verification_status: nil,
                 verification_codings: nil, verification_system: CONDITION_VERIFICATION,
-                note: PHI_TRAP_NOTE)
+                code_codings: nil, note: PHI_TRAP_NOTE)
     coding = []
     coding << { "system" => ICD10, "code" => icd10 } if icd10
     coding << { "system" => SNOMED, "code" => snomed_code } if snomed_code
+    coding = code_codings if code_codings
     resource = {
       "resourceType" => "Condition",
       "id" => id,
