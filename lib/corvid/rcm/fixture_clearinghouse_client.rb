@@ -140,12 +140,15 @@ module Corvid
       # - A table that is not a hash, or a `rejections` value that is not a
       #   hash, is returned as it is, so `validate_claim` answers incomplete
       #   and `submit_claim` raises when a claim is looked up in it.
-      # - A root mapping with no `rejections` key lists no claim: `{}`.
+      # - A root mapping with no `rejections` key lists no claim: `{}`, but
+      #   only when the safe-loaded table has no `rejections` key either; if
+      #   the loaded table has one that the node walk did not find as a plain
+      #   key, the table is refused (the key text cannot be trusted).
       # - Construction raises ArgumentError, with a fixed message that names
       #   no key, when the table cannot be indexed unambiguously: a key of
       #   the `rejections` mapping is `<<` (plain or quoted) or carries an
-      #   explicit tag; the root mapping has more than one `rejections` key
-      #   or has a `<<` key; a key is not a plain scalar (non-scalar key or
+      #   explicit tag; the root mapping has more than one `rejections` key,
+      #   has a `<<` key, or has any key with an explicit tag; a key is not a plain scalar (non-scalar key or
       #   alias); the key count differs from the loaded value count; or two
       #   keys have the same literal text.
       def string_keyed_rejections(table, path)
@@ -153,7 +156,10 @@ module Corvid
         return raw unless raw.is_a?(Hash)
 
         key_texts = literal_rejection_keys(path)
-        return {} if key_texts == :absent
+        if key_texts == :absent
+          refuse_unindexable_table! if table.key?("rejections")
+          return {}
+        end
 
         unless key_texts && key_texts.size == raw.size
           raise ArgumentError, "rejection table cannot be indexed unambiguously"
@@ -169,16 +175,16 @@ module Corvid
       end
 
       # Literal key texts of the root `rejections` mapping, in file order;
-      # `:absent` when the root mapping has no `rejections` key; nil when the
-      # keys cannot be read as plain scalars. Raises ArgumentError (fixed
-      # message) for a root `<<` key, a repeated root `rejections` key, or a
-      # `rejections` key that is `<<` or tagged.
+      # `:absent` when the root mapping has no plain `rejections` key; nil
+      # when the keys cannot be read as plain scalars. Raises ArgumentError
+      # (fixed message) for a root `<<` key, a tagged root key, a repeated
+      # root `rejections` key, or a `rejections` key that is `<<` or tagged.
       def literal_rejection_keys(path)
         root = Psych.parse_file(path).root
         return nil unless root.is_a?(Psych::Nodes::Mapping)
 
         root_keys = root.children.each_slice(2).map(&:first)
-        refuse_unindexable_table! if root_keys.any? { |key| merge_key?(key) }
+        refuse_unindexable_table! if root_keys.any? { |key| merge_key?(key) || tagged?(key) }
 
         matches = root.children.each_slice(2).select do |key, _|
           key.is_a?(Psych::Nodes::Scalar) && key.value == "rejections"
@@ -190,10 +196,14 @@ module Corvid
         return nil unless value.is_a?(Psych::Nodes::Mapping)
 
         keys = value.children.each_slice(2).map(&:first)
-        refuse_unindexable_table! if keys.any? { |key| merge_key?(key) || (key.respond_to?(:tag) && key.tag) }
+        refuse_unindexable_table! if keys.any? { |key| merge_key?(key) || tagged?(key) }
         return nil unless keys.all?(Psych::Nodes::Scalar)
 
         keys.map(&:value)
+      end
+
+      def tagged?(node)
+        node.respond_to?(:tag) && !node.tag.nil?
       end
 
       def merge_key?(node)
