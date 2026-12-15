@@ -38,11 +38,21 @@ module Corvid
           generated_at: now,
           window_hours: WINDOW_HOURS,
           edi_adapter: EligibilityDashboardService.adapter_status(tenant: tenant),
-          connections: connections_for(counts, last_success)
+          connections: connections_for(counts, last_success),
+          payer_enrollment: payer_enrollment_for(tenant)
         }
       end
 
       private
+
+      # Runs only after require_explicit_tenant!. The reader receives that
+      # tenant and TenantContext is not read.
+      def payer_enrollment_for(tenant)
+        PayerEnrollmentHealth.report(
+          tenant: tenant,
+          reader: Corvid.configuration.payer_enrollment_reader
+        )
+      end
 
       # Blank is a missing tenant. Never substitute TenantContext.
       # An ambient mismatch is refused before a query, including a non-String.

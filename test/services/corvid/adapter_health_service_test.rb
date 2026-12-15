@@ -132,7 +132,8 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
 
   test "connection_health result has exactly the expected top-level keys" do
     result = connection_health(tenant: TENANT)
-    assert_equal %i[connections edi_adapter generated_at tenant window_hours].sort, result.keys.sort
+    assert_equal %i[connections edi_adapter generated_at payer_enrollment tenant window_hours].sort,
+                 result.keys.sort
   end
 
   test "connection_health edi_adapter matches EligibilityDashboardService when not configured" do

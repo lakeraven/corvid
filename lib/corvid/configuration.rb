@@ -34,8 +34,9 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes. Policy template overrides are omitted from
-  # those forms as well.
+  # fields and omit key bytes. Policy template overrides and the payer
+  # enrollment reader are omitted from those forms as well. They do not
+  # enumerate attributes, so a wired reader object is not serialized.
   class Configuration
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -50,11 +51,13 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
+    attr_accessor :payer_enrollment_reader
     attr_reader :policy_template_overrides
 
     def initialize
       @adapter = nil
       @edi_adapter = nil
+      @payer_enrollment_reader = nil
       @vault_text_gateway = nil
       # Fail-safe redact-all default. Hosts MUST replace this with a real
       # sanitizer for human-readable error messages.
