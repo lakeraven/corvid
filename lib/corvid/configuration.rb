@@ -27,6 +27,7 @@ module Corvid
   #     }
   #     c.verification_snapshot_key_version = "2026-10"
   #     c.policy_template_overrides = { "tenant-a" => { "citation_blocks" => {} } }
+  #     c.prc_policy_parameters = { "notification_window_hours" => 72 }
   #   end
   #
   # Per ADR 0003, phi_sanitizer defaults to fail-safe redact-all so that
@@ -34,9 +35,62 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes. Policy template overrides are omitted from
-  # those forms as well.
+  # fields and omit key bytes. Policy template overrides and PRC policy
+  # parameters are omitted from those forms as well. An invalid
+  # prc_policy_parameters assignment is remembered: the reader raises
+  # InvalidPolicyParameters until a later valid assignment or
+  # Corvid.reset_configuration!. Any abort during validation is remembered
+  # the same way, including a non-StandardError exception or a throw. A
+  # StandardError other than InvalidPolicyParameters names only the error
+  # class. An InvalidPolicyParameters whose message cannot be read names
+  # only the error class as well. Every raised or latched message stays
+  # under 200 characters.
   class Configuration
+    # Shipped PRC policy parameters. A host that assigns a hash must include
+    # every key; missing keys are not filled from this default. The reader
+    # returns this frozen hash only when nothing has been assigned.
+    DEFAULT_PRC_POLICY_PARAMETERS = { "notification_window_hours" => 72 }.freeze
+
+    class InvalidPolicyParameters < ArgumentError; end
+
+    # Frozen record of a rejected assignment. The configuration publishes
+    # either this or a frozen parameter Hash, through one instance variable.
+    class PrcPolicyParametersRejection
+      attr_reader :message
+
+      def initialize(message)
+        @message = message.dup.freeze
+        freeze
+      end
+    end
+    private_constant :PrcPolicyParametersRejection
+
+    # One entry per parameter. Later parameters are another entry here.
+    # type is checked with Module#=== (see #prc_policy_type?).
+    # range is inclusive. divisible_by, when set, requires value % n == 0.
+    PRC_POLICY_PARAMETER_SCHEMA = {
+      "notification_window_hours" => {
+        type: Integer,
+        range: 24..720,
+        divisible_by: 24,
+        unit: "number of hours",
+        divisible_reason: "a whole number of days"
+      }.freeze
+    }.freeze
+
+    # Unknown-key failures name at most UNKNOWN_PRC_POLICY_KEYS_NAMED keys.
+    # Key names, unknown or duplicate, are truncated to
+    # UNKNOWN_PRC_POLICY_KEY_CHARS and inspected. Class names in messages
+    # are truncated to PRC_POLICY_CLASS_NAME_CHARS and are not
+    # inspect-escaped. Every raised or latched message stays under
+    # UNKNOWN_PRC_POLICY_MESSAGE_LIMIT characters.
+    UNKNOWN_PRC_POLICY_KEYS_NAMED = 3
+    UNKNOWN_PRC_POLICY_KEY_CHARS = 40
+    UNKNOWN_PRC_POLICY_MESSAGE_LIMIT = 200
+    PRC_POLICY_CLASS_NAME_CHARS = 40
+    private_constant :UNKNOWN_PRC_POLICY_KEYS_NAMED, :UNKNOWN_PRC_POLICY_KEY_CHARS,
+                     :UNKNOWN_PRC_POLICY_MESSAGE_LIMIT, :PRC_POLICY_CLASS_NAME_CHARS
+
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
     # test/models/corvid/alternate_resource_check_test.rb keeps this aligned with
@@ -64,6 +118,10 @@ module Corvid
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
       @policy_template_overrides = {}.freeze
+      # nil means never assigned: the reader returns the shipped default.
+      # A later assignment publishes either a frozen Hash or a frozen
+      # PrcPolicyParametersRejection, in one write.
+      @prc_policy_parameters = nil
     end
 
     def inspect
@@ -105,6 +163,41 @@ module Corvid
       raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
 
       @policy_template_overrides = deep_stringify_and_freeze(overrides)
+    end
+
+    # Frozen string-keyed hash. Unconfigured returns the shipped default.
+    # A rejected assignment stays rejected: the reader raises that same
+    # InvalidPolicyParameters until a later valid assignment. The state is
+    # one instance variable, read once.
+    def prc_policy_parameters
+      state = @prc_policy_parameters
+      raise InvalidPolicyParameters, state.message if state.is_a?(PrcPolicyParametersRejection)
+
+      state || DEFAULT_PRC_POLICY_PARAMETERS
+    end
+
+    # Success stores the frozen hash in one write. A rescued StandardError
+    # is re-raised as InvalidPolicyParameters with cause nil after that
+    # rejection is stored. ensure latches only when this call stored neither
+    # the hash nor a rejection: the state object is still the one this call
+    # started with. A non-StandardError exception or a throw propagates
+    # after that latch.
+    def prc_policy_parameters=(value)
+      prior = @prc_policy_parameters
+      published = false
+      begin
+        validated = validated_prc_policy_parameters(value)
+        @prc_policy_parameters = validated
+        published = true
+        validated
+      rescue StandardError => error
+        raise_prc_policy_parameters_rejection(prc_policy_parameters_rejection_message(error))
+      ensure
+        # A rejection counts as published only after its state object is written.
+        if !published && @prc_policy_parameters.equal?(prior)
+          record_prc_policy_parameters_rejection("prc_policy_parameters could not be validated")
+        end
+      end
     end
 
     def self.default_alternate_resource_check_max_age
@@ -167,6 +260,168 @@ module Corvid
       else
         value
       end
+    end
+
+    def validated_prc_policy_parameters(value)
+      raw = stringify_prc_policy_parameters(value)
+      reject_unknown_prc_policy_keys(raw)
+      reject_missing_prc_policy_keys(raw)
+
+      PRC_POLICY_PARAMETER_SCHEMA.each_with_object({}) { |(name, spec), built|
+        built[name] = validated_prc_policy_value(name, spec, raw.fetch(name))
+      }.freeze
+    end
+
+    def stringify_prc_policy_parameters(value)
+      unless prc_policy_parameters_hash?(value)
+        raise InvalidPolicyParameters,
+          "prc_policy_parameters must be a Hash, got #{safe_class_name(value)}"
+      end
+
+      value.each_with_object({}) do |(key, param_value), copy|
+        name = key.to_s
+        if copy.key?(name)
+          raise InvalidPolicyParameters, "prc_policy_parameters: duplicate key #{bounded_prc_policy_key(name)}"
+        end
+
+        copy[name] = param_value
+      end
+    end
+
+    def reject_unknown_prc_policy_keys(raw)
+      unknown = raw.keys - PRC_POLICY_PARAMETER_SCHEMA.keys
+      return if unknown.empty?
+
+      raise InvalidPolicyParameters, "prc_policy_parameters: #{unknown_prc_policy_keys_detail(unknown)}"
+    end
+
+    def reject_missing_prc_policy_keys(raw)
+      missing = PRC_POLICY_PARAMETER_SCHEMA.keys - raw.keys
+      return if missing.empty?
+
+      raise InvalidPolicyParameters, "prc_policy_parameters: #{missing.join(', ')} is required"
+    end
+
+    def validated_prc_policy_value(name, spec, value)
+      reject_wrong_prc_policy_type(name, spec, value)
+      reject_prc_policy_value_outside_range(name, spec, value)
+      reject_prc_policy_value_not_divisible(name, spec, value)
+      value
+    end
+
+    # ActiveSupport::Duration overrides instance_of? and is_a? and delegates
+    # them to the seconds count, so 3.days.instance_of?(Integer) is true.
+    # Module#=== is not overridable by the value, so `type === value`
+    # rejects ActiveSupport::Duration, true, and Float.
+    def prc_policy_type?(value, type)
+      type === value
+    end
+
+    def reject_wrong_prc_policy_type(name, spec, value)
+      type = spec.fetch(:type)
+      return if prc_policy_type?(value, type)
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be an #{type.name} #{spec.fetch(:unit)}, " \
+        "got #{safe_class_name(value)}"
+    end
+
+    def reject_prc_policy_value_outside_range(name, spec, value)
+      range = spec.fetch(:range)
+      return if range.cover?(value)
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be between #{range.begin} and #{range.end} inclusive"
+    end
+
+    def reject_prc_policy_value_not_divisible(name, spec, value)
+      divisor = spec[:divisible_by]
+      return if divisor.nil? || (value % divisor).zero?
+
+      raise InvalidPolicyParameters,
+        "prc_policy_parameters: #{name} must be #{spec.fetch(:divisible_reason)} (divisible by #{divisor})"
+    end
+
+    # Module#===, so the value cannot pretend to be a Hash by overriding
+    # #is_a? or #class. A Hash subclass still matches.
+    def prc_policy_parameters_hash?(value)
+      Hash === value
+    end
+
+    # #class is overridable, and BasicObject does not define it. Bind
+    # Kernel's implementation. If that fails, say "object". Truncate a
+    # long class name. Do not inspect-escape it.
+    def safe_class_name(object)
+      name = Kernel.instance_method(:class).bind_call(object).name
+      return "object" unless name.is_a?(String) && !name.empty?
+
+      name[0, PRC_POLICY_CLASS_NAME_CHARS]
+    rescue StandardError
+      "object"
+    end
+
+    # Host InvalidPolicyParameters keeps its message. If reading #message
+    # raises, name only the error class and do not use the host text.
+    def prc_policy_parameters_rejection_message(error)
+      unless error.is_a?(InvalidPolicyParameters)
+        return prc_policy_parameters_validation_error(error).message
+      end
+
+      error.message
+    rescue StandardError
+      prc_policy_parameters_validation_error(error).message
+    end
+
+    # Bounds the message, latches it, and raises that same text. Host
+    # InvalidPolicyParameters with a long message is re-raised as a new
+    # InvalidPolicyParameters (cause nil) rather than the original.
+    def raise_prc_policy_parameters_rejection(message)
+      bounded = record_prc_policy_parameters_rejection(message)
+      raise InvalidPolicyParameters.new(bounded), cause: nil
+    end
+
+    def record_prc_policy_parameters_rejection(message)
+      bounded = bound_prc_policy_message(message)
+      @prc_policy_parameters = PrcPolicyParametersRejection.new(bounded)
+      bounded
+    end
+
+    # Under UNKNOWN_PRC_POLICY_MESSAGE_LIMIT. A longer message keeps its
+    # head and ends with "...".
+    def bound_prc_policy_message(message)
+      text = message.to_s
+      max = UNKNOWN_PRC_POLICY_MESSAGE_LIMIT - 1
+      return text if text.length <= max
+
+      ellipsis = "..."
+      "#{text[0, max - ellipsis.length]}#{ellipsis}"
+    end
+
+    # Names the error class only. The raised InvalidPolicyParameters uses
+    # this message with cause: nil, so the original error, whose message
+    # may carry host data, is not chained.
+    def prc_policy_parameters_validation_error(error)
+      InvalidPolicyParameters.new(
+        "prc_policy_parameters could not be validated (#{safe_class_name(error)})"
+      )
+    end
+
+    def unknown_prc_policy_keys_detail(unknown)
+      sorted = unknown.sort
+      names = sorted.first(UNKNOWN_PRC_POLICY_KEYS_NAMED).map { |key|
+        bounded_prc_policy_key(key)
+      }
+      extra = sorted.size - names.size
+      detail = "#{unknown_prc_policy_key_noun(sorted)} #{names.join(', ')}"
+      extra.positive? ? "#{detail} and #{extra} more" : detail
+    end
+
+    def unknown_prc_policy_key_noun(keys)
+      keys.one? ? "unknown key" : "unknown keys"
+    end
+
+    def bounded_prc_policy_key(key)
+      key.to_s[0, UNKNOWN_PRC_POLICY_KEY_CHARS].inspect
     end
   end
 

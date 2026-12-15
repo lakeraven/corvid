@@ -248,4 +248,376 @@ class Corvid::ConfigurationTest < Minitest::Test
       refute_includes serialized.to_s, "test-snapshot-key-0001"
     end
   end
+
+  # -- prc_policy_parameters --------------------------------------------------
+
+  def test_default_prc_policy_parameters_constant
+    expected = { "notification_window_hours" => 72 }
+    assert_equal expected, Corvid::Configuration::DEFAULT_PRC_POLICY_PARAMETERS
+    assert Corvid::Configuration::DEFAULT_PRC_POLICY_PARAMETERS.frozen?
+  end
+
+  def test_prc_policy_parameters_default_when_unconfigured
+    params = Corvid.configuration.prc_policy_parameters
+
+    assert_equal({ "notification_window_hours" => 72 }, params)
+    assert params.frozen?
+  end
+
+  def test_prc_policy_parameters_accepts_valid_string_key_override
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    params = Corvid.configuration.prc_policy_parameters
+    assert_equal({ "notification_window_hours" => 48 }, params)
+    assert params.frozen?
+  end
+
+  def test_prc_policy_parameters_accepts_symbol_keys_stored_as_strings
+    Corvid.configuration.prc_policy_parameters = { notification_window_hours: 48 }
+
+    params = Corvid.configuration.prc_policy_parameters
+    assert_equal({ "notification_window_hours" => 48 }, params)
+    assert params.frozen?
+  end
+
+  def test_invalid_policy_parameters_is_argument_error_subclass
+    assert_operator Corvid::Configuration::InvalidPolicyParameters, :<, ArgumentError
+  end
+
+  def test_prc_policy_parameters_rejects_non_hash
+    [ nil, [], "notification_window_hours: 72" ].each do |bad|
+      assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid.configuration.prc_policy_parameters = bad
+      end
+    end
+  end
+
+  def test_prc_policy_parameters_rejects_missing_notification_window_hours_key
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = {}
+    end
+    assert_match(/notification_window_hours/i, error.message)
+  end
+
+  def test_prc_policy_parameters_rejects_unknown_keys
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = {
+        "notification_window_hours" => 72,
+        "notification_window_days" => 3
+      }
+    end
+    refute_match(/notification_window_hours.*missing/i, error.message)
+    assert_match(/notification_window_days|unknown/i, error.message)
+  end
+
+  def test_prc_policy_parameters_rejects_nil_notification_window_hours
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => nil }
+    end
+    assert_match(/notification_window_hours/i, error.message)
+  end
+
+  def test_prc_policy_parameters_rejects_unparseable_notification_window_hours
+    [ "72", 72.0, true, 3.days ].each do |bad|
+      error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => bad }
+      end
+      assert_match(/notification_window_hours/i, error.message)
+    end
+  end
+
+  def test_prc_policy_parameters_rejects_out_of_range_notification_window_hours
+    [ 0, -24, 744 ].each do |bad|
+      error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => bad }
+      end
+      assert_match(/notification_window_hours/i, error.message)
+    end
+  end
+
+  def test_prc_policy_parameters_rejects_non_whole_day_notification_window_hours
+    [ 36, 71 ].each do |bad|
+      error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => bad }
+      end
+      assert_match(/notification_window_hours/i, error.message)
+    end
+  end
+
+  def test_prc_policy_parameters_accepts_range_boundaries
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 24 }
+    assert_equal 24, Corvid.configuration.prc_policy_parameters.fetch("notification_window_hours")
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 720 }
+    assert_equal 720, Corvid.configuration.prc_policy_parameters.fetch("notification_window_hours")
+  end
+
+  def test_prc_policy_parameters_reader_raises_after_failed_assignment
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    first_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 0 }
+    end
+
+    second_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_equal first_error.message, second_error.message
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 120 }
+    assert_equal({ "notification_window_hours" => 120 }, Corvid.configuration.prc_policy_parameters)
+  end
+
+  def test_prc_policy_parameters_reset_configuration_restores_defaults
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+    Corvid.reset_configuration!
+    assert_equal({ "notification_window_hours" => 72 }, Corvid.configuration.prc_policy_parameters)
+  end
+
+  def test_configuration_as_json_omits_prc_policy_parameters
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    keys = Corvid.configuration.as_json.keys
+    assert_equal %w[verification_snapshot_key_versions verification_snapshot_key_version].sort, keys.sort
+    refute_includes keys, "notification_window_hours"
+    refute_includes keys, "prc_policy_parameters"
+  end
+
+  def test_prc_policy_parameters_key_to_s_error_surfaces_invalid_policy_parameters
+    key = Object.new
+    def key.to_s
+      raise RuntimeError, "synthetic-secret-detail"
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    refute_match(/synthetic-secret-detail/, error.message)
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    refute_match(/synthetic-secret-detail/, reader_error.message)
+  end
+
+  def test_prc_policy_parameters_basic_object_value_surfaces_invalid_policy_parameters
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = {
+        "notification_window_hours" => BasicObject.new
+      }
+    end
+    refute_match(/synthetic-secret-detail/, error.message)
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    refute_match(/synthetic-secret-detail/, reader_error.message)
+  end
+
+  def test_prc_policy_parameters_hash_iteration_error_surfaces_invalid_policy_parameters
+    broken_hash_class = Class.new(Hash) do
+      def each_with_object(_accum)
+        raise IOError, "synthetic-secret-detail"
+      end
+
+      def each
+        raise IOError, "synthetic-secret-detail"
+      end
+    end
+    bad = broken_hash_class.new
+    bad["notification_window_hours"] = 72
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = bad
+    end
+    refute_match(/synthetic-secret-detail/, error.message)
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    refute_match(/synthetic-secret-detail/, reader_error.message)
+  end
+
+  def test_prc_policy_parameters_rejects_value_that_lies_about_integer_class
+    fake_integer = Object.new
+    def fake_integer.class
+      Integer
+    end
+    def fake_integer.<=>(other)
+      72 <=> other
+    end
+    def fake_integer.%(other)
+      0
+    end
+    def fake_integer./(other)
+      1
+    end
+    def fake_integer.coerce(other)
+      [ other, 72 ]
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => fake_integer }
+    end
+    assert_match(/notification_window_hours/i, error.message)
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_unknown_key_message_bounded
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = {
+        "notification_window_hours" => 72,
+        ("x" * 500) => 1
+      }
+    end
+    assert_operator error.message.length, :<, 200
+  end
+
+  def test_prc_policy_parameters_key_to_s_not_implemented_error_still_latches
+    key = Object.new
+    def key.to_s
+      raise NotImplementedError, "synthetic-detail"
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_key_to_s_bare_exception_still_latches
+    key = Object.new
+    def key.to_s
+      raise Exception, "synthetic-detail"
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_key_to_s_nested_invalid_policy_parameters_message_still_latches
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    bad = Class.new(Corvid::Configuration::InvalidPolicyParameters) { def message = raise("synthetic-nested") }
+
+    key = Object.new
+    key.define_singleton_method(:to_s) { raise bad }
+
+    begin
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_key_to_s_throw_still_latches
+    key = Object.new
+    def key.to_s
+      throw :synthetic_out
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    catch(:synthetic_out) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_duplicate_long_key_message_bounded
+    long = "x" * 5000
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { long => 1, long.to_sym => 2 }
+    end
+    assert_match(/duplicate/i, error.message)
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
+
+  def test_prc_policy_parameters_duplicate_newline_key_message_sanitized
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { "dup\nkey" => 1, :"dup\nkey" => 2 }
+    end
+    assert_match(/duplicate/i, error.message)
+    refute_match(/\ndup/, error.message)
+    refute_includes error.message, "dup\nkey"
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    refute_includes reader_error.message, "dup\nkey"
+  end
+
+  def test_prc_policy_parameters_non_hash_long_class_name_message_bounded
+    klass = Class.new
+    def klass.name
+      "Z" * 5000
+    end
+    value = klass.new
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = value
+    end
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
+
+  def test_prc_policy_parameters_key_to_s_invalid_policy_parameters_message_bounded
+    long_message = "m" * 5000
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      raise Corvid::Configuration::InvalidPolicyParameters, long_message
+    end
+
+    Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 48 }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    assert_operator error.message.length, :<, 300
+
+    reader_error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+    assert_operator reader_error.message.length, :<, 300
+  end
 end
