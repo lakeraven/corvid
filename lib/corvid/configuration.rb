@@ -27,6 +27,13 @@ module Corvid
   #     }
   #     c.verification_snapshot_key_version = "2026-10"
   #     c.policy_template_overrides = { "tenant-a" => { "citation_blocks" => {} } }
+  #     # Required for the JSON API under /corvid/api/v1 (#604). Receives the
+  #     # ActionDispatch::Request and returns a principal responding to
+  #     # #tenant_identifier (a non-empty String), or nil/false to refuse.
+  #     # Until this is set the API answers every request with 401. Corvid
+  #     # ships no default authenticator and stores no tokens; where the
+  #     # credential lives is the host's choice (open decision on #604).
+  #     c.api_authenticator = ->(request) { ... }
   #   end
   #
   # Per ADR 0003, phi_sanitizer defaults to fail-safe redact-all so that
@@ -34,8 +41,8 @@ module Corvid
   #
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
-  # fields and omit key bytes. Policy template overrides are omitted from
-  # those forms as well.
+  # fields and omit key bytes. Policy template overrides and the API
+  # authenticator are omitted from those forms as well.
   class Configuration
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -50,7 +57,7 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
-    attr_reader :policy_template_overrides
+    attr_reader :policy_template_overrides, :api_authenticator
 
     def initialize
       @adapter = nil
@@ -64,6 +71,8 @@ module Corvid
       @verification_snapshot_keys = {}
       @verification_snapshot_key_version = nil
       @policy_template_overrides = {}.freeze
+      # Fail closed: no authenticator means the JSON API refuses everything.
+      @api_authenticator = nil
     end
 
     def inspect
@@ -105,6 +114,15 @@ module Corvid
       raise ArgumentError, "policy_template_overrides must be a Hash" unless overrides.is_a?(Hash)
 
       @policy_template_overrides = deep_stringify_and_freeze(overrides)
+    end
+
+    # nil, or a callable. Anything else is rejected and the previous value kept.
+    def api_authenticator=(authenticator)
+      unless authenticator.nil? || authenticator.respond_to?(:call)
+        raise ArgumentError, "api_authenticator must be nil or respond to #call"
+      end
+
+      @api_authenticator = authenticator
     end
 
     def self.default_alternate_resource_check_max_age
