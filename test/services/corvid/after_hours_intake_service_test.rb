@@ -220,6 +220,23 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_equal NATURE, texts[:intake_nature_of_emergency]
   end
 
+  # Amendment 2, rule 2.
+  test "text values are stored stripped of surrounding Unicode whitespace and format characters" do
+    vault = RecordingVault.new
+    result = service(vault: vault).record(
+      valid_fields(
+        patient_name: "\u00A0#{PATIENT_NAME}\u3000",
+        vendor: "\uFEFF\u2003#{VENDOR}\u200B",
+        nature_of_emergency: "\u0085 #{NATURE}\u00A0\u200B"
+      )
+    )
+    assert result.accepted?, result.errors.inspect
+    texts = vault.calls.to_h { |c| [ c[:kind], c[:text] ] }
+    assert_equal PATIENT_NAME, texts[:intake_patient_name]
+    assert_equal VENDOR, texts[:intake_vendor]
+    assert_equal NATURE, texts[:intake_nature_of_emergency]
+  end
+
   test "a persisted row holds none of the raw input strings" do
     result = service(facility: FACILITY).record(valid_fields)
     assert result.accepted?, result.errors.inspect
@@ -257,6 +274,25 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
         vault = RecordingVault.new
         result = service(vault: vault).record(fields)
         refute result.accepted?, "#{field} #{label} should be rejected"
+        assert_rejected_with(result, { field => [ :missing ] }, vault)
+      end
+    end
+  end
+
+  # Amendment 2, rule 1: a value that is empty once Unicode whitespace
+  # ([[:space:]]) and invisible format characters (\p{Cf}) are removed is
+  # missing, for every field.
+  UNICODE_BLANKS = [
+    "\u00A0", "\u3000", "\u2003", "\u0085", "\u200B", "\uFEFF", " \u00A0\u200B ", "\u3000\uFEFF\u2003\t"
+  ].freeze
+
+  FIELDS.each do |field|
+    test "#{field} made only of Unicode whitespace or format characters is missing" do
+      UNICODE_BLANKS.each do |blank|
+        vault = RecordingVault.new
+        result = service(vault: vault).record(valid_fields(field => blank))
+        refute result.accepted?, "#{field}=#{blank.inspect} should be rejected as missing"
+        assert_equal({ field => [ :missing ] }, result.errors, "#{field}=#{blank.inspect}")
         assert_rejected_with(result, { field => [ :missing ] }, vault)
       end
     end
@@ -410,6 +446,25 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_equal RECEIVED_AT_UTC, Corvid::AfterHoursIntake.unscoped.find(result.intake.id).received_at
   end
 
+  # Amendment 2, rule 3: a DateTime built from a wall-clock reading carries an
+  # implicit offset, which is a zone guess.
+  test "received_at as a DateTime is invalid" do
+    [ DateTime.new(2026, 3, 3, 4, 15, 0), DateTime.new(2026, 3, 2, 21, 15, 0, "-07:00") ].each do |bad|
+      vault = RecordingVault.new
+      result = service(vault: vault).record(valid_fields(received_at: bad))
+      assert_rejected_with(result, { received_at: [ :invalid ] }, vault)
+    end
+  end
+
+  # Amendment 2, rule 4.
+  test "record does not mutate the caller's received_at Time" do
+    t = Time.new(2026, 3, 2, 21, 15, 0, "-07:00")
+    result = service.record(valid_fields(received_at: t))
+    assert result.accepted?, result.errors.inspect
+    assert_equal(-7 * 3600, t.utc_offset)
+    assert_equal RECEIVED_AT_UTC, Corvid::AfterHoursIntake.unscoped.find(result.intake.id).received_at
+  end
+
   test "received_at more than five minutes in the future is invalid" do
     assert_field_accepted(:received_at, (NOW + 4.minutes).iso8601)
     Corvid::AfterHoursIntake.unscoped.delete_all
@@ -451,6 +506,20 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # Amendment 2, rule 5: NANP area code and exchange each start with 2-9.
+  test "callback_number whose area code or exchange starts with 0 or 1 is invalid" do
+    [ "000-000-0000", "(111) 555-0142", "555-155-0142", "1234567890", "+1 055 555 0142" ].each do |bad|
+      assert_field_rejected(:callback_number, bad, :invalid)
+    end
+  end
+
+  test "callback_number with area code and exchange starting 2-9 is accepted" do
+    [ "555-555-0142", "200-200-0142", "(999) 999-0142", "+1 255 255 0142" ].each do |good|
+      assert_field_accepted(:callback_number, good)
+      Corvid::AfterHoursIntake.unscoped.delete_all
+    end
+  end
+
   test "callback_number that is not a String is invalid" do
     assert_field_rejected(:callback_number, 5_555_550_142, :invalid)
   end
@@ -489,6 +558,16 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     Corvid::TenantContext.current_tenant_identifier = AMBIENT_TENANT
     assert_raises(Corvid::CrossTenantAccessError) { service.record(valid_fields) }
     Corvid::TenantContext.reset!
+    assert_equal 0, intake_count
+  end
+
+  # Amendment 2, rule 6.
+  test "a different ambient TenantContext makes no vault store call" do
+    vault = RecordingVault.new
+    Corvid::TenantContext.current_tenant_identifier = AMBIENT_TENANT
+    assert_raises(Corvid::CrossTenantAccessError) { service(vault: vault).record(valid_fields) }
+    Corvid::TenantContext.reset!
+    assert_equal [], vault.calls, "a cross-tenant refusal must make no vault store call"
     assert_equal 0, intake_count
   end
 
