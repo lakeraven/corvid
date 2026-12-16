@@ -11,15 +11,22 @@ module Corvid
   # `#record(fields)` takes exactly these keys, as symbols or strings:
   # patient_name, date_of_birth, vendor, service_date, callback_number,
   # nature_of_emergency and received_at. Every field is checked before
-  # anything is written. A field that is absent, nil, or a String with
-  # nothing left once every Unicode whitespace ([[:space:]]) and format
-  # (\p{Cf}, such as a zero-width space) character is removed is `:missing`; a value of the wrong type or form is `:invalid`; a key
-  # outside the set is `:unrecognized`. Any error returns a rejected Result
-  # naming every failing field, with no vault call and no row. Nothing is
+  # anything is written. A String whose encoding is neither UTF-8 nor
+  # US-ASCII, or whose bytes are not valid in its encoding, is `:invalid`
+  # for that field: it is never decoded, transcoded or treated as missing,
+  # and this is decided before any pattern is applied to it. Otherwise a
+  # field that is absent, nil, or a String with nothing left once every
+  # blank character is removed is `:missing`. A blank character is Unicode
+  # whitespace ([[:space:]]), a format character (\p{Cf}, such as a
+  # zero-width space), a control character (\p{Cc}, such as NUL) or one of
+  # the invisible fillers U+034F, U+115F, U+1160, U+2800, U+3164 and
+  # U+FFA0. A value of the wrong type or form is `:invalid`; a key outside
+  # the set is `:unrecognized`. Any error returns a rejected Result naming
+  # every failing field, with no vault call and no row. Nothing is
   # defaulted, guessed or coerced from another type.
   #
-  # Leading and trailing Unicode whitespace and format characters are
-  # trimmed from every String before it is stored or parsed.
+  # Leading and trailing blank characters are trimmed from every String
+  # before it is stored or parsed.
   #
   # - patient_name, vendor, nature_of_emergency: Strings, stored trimmed.
   # - date_of_birth: an ISO 8601 calendar date (YYYY-MM-DD) or a Date, not
@@ -107,12 +114,20 @@ module Corvid
     # slash) is refused rather than trimmed to ten digits.
     CALLBACK_NUMBER = /\A(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})[ .-]?[2-9]\d{2}[ .-]?\d{4}\z/
 
-    # Unicode whitespace and invisible format characters (such as a
-    # zero-width space or byte order mark) at either end of a String.
-    SURROUNDING_BLANK = /\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/
+    # One blank character: Unicode whitespace, a format character (such as a
+    # zero-width space or byte order mark), a control character, or an
+    # invisible filler (combining grapheme joiner, Hangul fillers, braille
+    # blank, halfwidth Hangul filler).
+    BLANK_CLASS = "[[:space:]\\p{Cf}\\p{Cc}\\u034F\\u115F\\u1160\\u2800\\u3164\\uFFA0]"
 
-    # Any Unicode whitespace or format character.
-    BLANK_CHARACTER = /[[:space:]\p{Cf}]/
+    # Any blank character.
+    BLANK_CHARACTER = Regexp.new(BLANK_CLASS)
+
+    # Blank characters at either end of a String.
+    SURROUNDING_BLANK = Regexp.new("\\A#{BLANK_CLASS}+|#{BLANK_CLASS}+\\z")
+
+    # The only String encodings read. Any other is refused, not transcoded.
+    READABLE_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
 
     # The earliest date of birth or service accepted.
     DATE_FLOOR = Date.new(1900, 1, 1).freeze
@@ -197,7 +212,7 @@ module Corvid
       received_date = received_at&.utc&.to_date
 
       TEXT_FIELDS.each do |field|
-        text = check(field, raw, errors) { |v| trim(v) if v.is_a?(::String) && v.valid_encoding? }
+        text = check(field, raw, errors) { |v| trim(v) if v.is_a?(::String) }
         values[field] = text unless text.nil?
       end
 
@@ -233,13 +248,21 @@ module Corvid
       raw
     end
 
-    # Records :missing for an absent, nil or blank value, else yields the
-    # value and records :invalid when the block returns nil. Returns the
-    # parsed value, or nil when the field failed.
+    # Records :invalid for a String that is not readable (see
+    # readable_string?) before any pattern touches it, :missing for an
+    # absent, nil or blank value, else yields the value and records
+    # :invalid when the block returns nil. Every String reaching missing?
+    # or the block is readable. Returns the parsed value, or nil when the
+    # field failed.
     def check(field, raw, errors)
       return if errors.key?(field)
 
       value = raw[field]
+      if value.is_a?(::String) && !readable_string?(value)
+        errors[field] << :invalid
+        return
+      end
+
       if missing?(value)
         errors[field] << :missing
         return
@@ -250,15 +273,22 @@ module Corvid
       parsed
     end
 
+    # UTF-8 or US-ASCII with valid bytes. Checked without applying any
+    # pattern, so a foreign encoding cannot raise.
+    def readable_string?(value)
+      READABLE_ENCODINGS.include?(value.encoding) && value.valid_encoding?
+    end
+
+    # Called only with a nil, a non-String or a readable String.
     def missing?(value)
       return true if value.nil?
       return false unless value.is_a?(::String)
 
-      value.valid_encoding? && value.gsub(BLANK_CHARACTER, "").empty?
+      value.gsub(BLANK_CHARACTER, "").empty?
     end
 
-    # Removes leading and trailing Unicode whitespace and format characters.
-    # The caller checks the encoding first.
+    # Removes leading and trailing blank characters. Called only with a
+    # readable String (check gates the encoding).
     def trim(text)
       text.gsub(SURROUNDING_BLANK, "")
     end
@@ -280,8 +310,6 @@ module Corvid
     end
 
     def parse_zoned_iso_time(value)
-      return unless value.valid_encoding?
-
       text = trim(value)
       match = ZONED_ISO_TIME.match(text)
       return if match.nil? || !valid_civil?(match)
@@ -314,8 +342,6 @@ module Corvid
     # DateTime is a Date subclass that carries a time, so it is refused.
     def parse_date(value)
       if value.is_a?(::String)
-        return unless value.valid_encoding?
-
         match = ISO_DATE.match(trim(value))
         return if match.nil? || !valid_civil?(match)
 
@@ -330,7 +356,7 @@ module Corvid
     end
 
     def parse_callback_number(value)
-      return unless value.is_a?(::String) && value.valid_encoding?
+      return unless value.is_a?(::String)
 
       text = trim(value)
       return unless CALLBACK_NUMBER.match?(text)
