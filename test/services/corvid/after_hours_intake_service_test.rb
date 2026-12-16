@@ -333,6 +333,7 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert result.accepted?, result.errors.inspect
     assert_equal DOB, vault.calls.find { |c| c[:kind] == :intake_date_of_birth }[:text]
 
+    Corvid::AfterHoursIntake.unscoped.delete_all
     assert_field_rejected(:date_of_birth, Date.new(1899, 12, 31), :invalid)
   end
 

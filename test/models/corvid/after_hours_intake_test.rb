@@ -136,10 +136,12 @@ class Corvid::AfterHoursIntakeTest < ActiveSupport::TestCase
     end
   end
 
-  test "model refuses a blank tenant_identifier when no tenant context fills it" do
-    intake = Corvid::AfterHoursIntake.new(attrs(tenant_identifier: "  "))
-    refute intake.valid?
-    assert intake.errors[:tenant_identifier].any?
+  test "model refuses a blank tenant_identifier that the tenant context default does not replace" do
+    with_tenant(TENANT) do
+      intake = Corvid::AfterHoursIntake.new(attrs(tenant_identifier: "  "))
+      refute intake.valid?
+      assert intake.errors[:tenant_identifier].any?
+    end
   end
 
   # -- database constraints -------------------------------------------------
@@ -176,7 +178,12 @@ class Corvid::AfterHoursIntakeTest < ActiveSupport::TestCase
 
   test "intake_identifier is unique in the database" do
     raw_insert(raw_row(intake_identifier: "ahi_329_dup"))
-    assert_db_rejects { raw_insert(raw_row(intake_identifier: "ahi_329_dup", tenant_identifier: OTHER_TENANT)) }
+    # insert_all would send ON CONFLICT DO NOTHING and silently skip the duplicate; insert_all! does not.
+    assert_db_rejects do
+      Corvid::AfterHoursIntake.unscoped do
+        Corvid::AfterHoursIntake.insert_all!([ raw_row(intake_identifier: "ahi_329_dup", tenant_identifier: OTHER_TENANT) ])
+      end
+    end
     assert_equal 1, unscoped_count
   end
 
