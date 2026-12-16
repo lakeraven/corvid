@@ -571,6 +571,116 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_equal 0, intake_count
   end
 
+  # -- encoding (amendment 3, rule 1) ---------------------------------------
+
+  # Each field's otherwise-valid String value.
+  VALID_STRING_BY_FIELD = {
+    patient_name: PATIENT_NAME,
+    date_of_birth: DOB,
+    vendor: VENDOR,
+    service_date: SERVICE_DATE,
+    callback_number: CALLBACK,
+    nature_of_emergency: NATURE,
+    received_at: RECEIVED_AT_STRING
+  }.freeze
+
+  # A String whose encoding is not UTF-8 or US-ASCII is invalid even when its
+  # content is ASCII: it is not decoded, guessed or transcoded.
+  def foreign_encoding_variants(field)
+    valid = VALID_STRING_BY_FIELD.fetch(field)
+    {
+      "binary with a high byte" => "Jos\u00E9 Synthetic".b,
+      "binary ASCII-only" => "Synthetic".b,
+      "binary copy of the valid value" => valid.b,
+      "ISO-8859-1" => "Cl\u00EDnica".encode("ISO-8859-1"),
+      "UTF-16LE copy of the valid value" => valid.encode("UTF-16LE")
+    }
+  end
+
+  def assert_field_rejected_without_raising(field, value, reason, label)
+    vault = RecordingVault.new
+    result = nil
+    begin
+      result = service(vault: vault).record(valid_fields(field => value))
+    rescue StandardError => e
+      flunk "#{field} #{label}: expected a rejected Result, got #{e.class}"
+    end
+    refute result.accepted?, "#{field} #{label} should be rejected"
+    assert_equal({ field => [ reason ] }, result.errors, "#{field} #{label}")
+    assert_rejected_with(result, { field => [ reason ] }, vault)
+  end
+
+  FIELDS.each do |field|
+    test "#{field} as a String in an encoding other than UTF-8 or US-ASCII is invalid" do
+      foreign_encoding_variants(field).each do |label, value|
+        assert_field_rejected_without_raising(field, value, :invalid, label)
+      end
+    end
+
+    test "#{field} as a UTF-8 String with invalid bytes is invalid" do
+      bad = "Synthetic \xFF".dup.force_encoding("UTF-8")
+      refute bad.valid_encoding?
+      assert_field_rejected_without_raising(field, bad, :invalid, "invalid UTF-8")
+    end
+
+    test "#{field} as a US-ASCII String with a valid value is accepted" do
+      value = VALID_STRING_BY_FIELD.fetch(field).encode("US-ASCII")
+      assert_equal Encoding::US_ASCII, value.encoding
+      assert_field_accepted(field, value)
+    end
+  end
+
+  test "date_of_birth as US-ASCII 1980-04-12 is accepted and the vault gets the date" do
+    vault = RecordingVault.new
+    result = service(vault: vault).record(valid_fields(date_of_birth: "1980-04-12".encode("US-ASCII")))
+    assert result.accepted?, result.errors.inspect
+    assert_equal DOB, vault.calls.find { |c| c[:kind] == :intake_date_of_birth }[:text]
+  end
+
+  test "a binary patient_name and a missing vendor are both named" do
+    vault = RecordingVault.new
+    result = nil
+    begin
+      result = service(vault: vault).record(valid_fields(patient_name: "Jos\u00E9 Synthetic".b).except(:vendor))
+    rescue StandardError => e
+      flunk "expected a rejected Result, got #{e.class}"
+    end
+    assert_rejected_with(result, { patient_name: [ :invalid ], vendor: [ :missing ] }, vault)
+  end
+
+  test "a UTF-16LE received_at and an ISO-8859-1 nature_of_emergency are both named" do
+    vault = RecordingVault.new
+    result = nil
+    begin
+      result = service(vault: vault).record(
+        valid_fields(
+          received_at: RECEIVED_AT_STRING.encode("UTF-16LE"),
+          nature_of_emergency: "Cl\u00EDnica".encode("ISO-8859-1")
+        )
+      )
+    rescue StandardError => e
+      flunk "expected a rejected Result, got #{e.class}"
+    end
+    assert_rejected_with(result, { received_at: [ :invalid ], nature_of_emergency: [ :invalid ] }, vault)
+  end
+
+  # -- invisible-only text is missing (amendment 3, rule 2) -----------------
+
+  # Nothing is left once [[:space:]], \p{Cf}, \p{Cc} and the fillers U+034F,
+  # U+115F, U+1160, U+2800, U+3164 and U+FFA0 are removed.
+  INVISIBLE_ONLY = [
+    "\u0000", "\u0001\u0002", "\u001F", "\u007F", "\u3164", "\u2800", "\u034F", "\u115F", "\u1160", "\uFFA0",
+    " \u0000 \u3164\u2800 ", "\t\u034F\u00A0\u115F\u1160\uFFA0\u007F\u200B "
+  ].freeze
+
+  %i[patient_name vendor nature_of_emergency].each do |field|
+    test "#{field} made only of control characters or invisible fillers is missing" do
+      INVISIBLE_ONLY.each do |blank|
+        assert_field_rejected_without_raising(field, blank, :missing, blank.inspect)
+      end
+    end
+  end
+
   # -- find -----------------------------------------------------------------
 
   test "find returns this tenant's intake with no ambient TenantContext" do
