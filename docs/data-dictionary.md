@@ -38,6 +38,45 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 | status | character varying | no |  | code | Check outcome (not_checked, checking, enrolled, coordinated, not_enrolled, denied, exhausted, pending_enrollment). |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_alternate_resource_policies
+
+Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on and is never edited except to set expires_on once.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | When the policy was recorded; a policy recorded after an evaluation moment does not apply to it. |
+| effective_on | date | no |  | value | First date of service the policy applies to. |
+| expires_on | date | yes |  | value | Last date of service the policy applies to; null while open-ended. |
+| policy_key | character varying | no |  | value | Tenant-chosen key naming the policy; unique with version within a tenant. |
+| rule_type | character varying | no |  | code | Alternate-resource rule the policy applies (payer_of_last_resort). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the policy belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| version | integer | no |  | value | Policy version, greater than zero; a changed rule is a new version. |
+
+## corvid_alternate_resource_policy_applications
+
+Append-only audit row per evaluation of a PRC referral against its tenant's alternate-resource policy, naming the policy version applied, the sources checked and what was found (corvid#328).
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| alternate_resource_policy_id | bigint | yes | corvid_alternate_resource_policies.id | identifier | The policy applied; null when no single policy was in force. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| date_of_service | date | no |  | value | Date of service the referral was evaluated for. |
+| determination_id | bigint | yes | corvid_determinations.id | identifier | The determination this evaluation supports, when one was linked. |
+| evaluated_at | timestamp(6) without time zone | no |  | value | The evaluation moment (as_of) the policy and checks were read at. |
+| facility_identifier | character varying | yes |  | identifier | Facility of the evaluated referral. |
+| outcome | character varying | no |  | code | Evaluation outcome (no_alternate_resource, alternate_resource_available, could_not_determine). |
+| policy_key | character varying | yes |  | value | Key of the applied policy; null together with the policy id. |
+| policy_version | integer | yes |  | value | Version of the applied policy; null together with the policy id. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral that was evaluated. |
+| reason | character varying | yes |  | code | Why the outcome is could_not_determine (no_policy_in_force, ambiguous_policy, unverified_resources); null for a determined outcome. |
+| rule_type | character varying | yes |  | code | Rule type of the applied policy (payer_of_last_resort); null together with the policy id. |
+| sources | jsonb | no |  | value | One entry per alternate-resource type with the check status (null when no row) and the finding (unavailable, available, unknown). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the evaluation ran under. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_api_call_logs
 
 One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
@@ -824,6 +863,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 
 Columns that carry a disclosed ADR 0003 exception, with the reason.
 
+- `corvid_alternate_resource_policy_applications.reason`: Fixed code from a three-value set enforced by a CHECK constraint; never free text.
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
