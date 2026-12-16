@@ -407,6 +407,45 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Round 1 gate findings -------------------------------------------------
+
+  test "a persisted policy cannot change created_at" do
+    with_tenant(TENANT) do
+      policy = travel_to(Time.zone.parse(NOW)) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+      recorded = policy.reload.created_at
+
+      refute policy.update(created_at: recorded + 1.year), "update of created_at must be invalid"
+      assert policy.errors[:created_at].any?
+      assert_equal recorded, policy.reload.created_at
+    end
+  end
+
+  test "the policies table has an integer lock_version column, not null, default 0" do
+    column = Corvid::AlternateResourcePolicy.columns_hash["lock_version"]
+    refute_nil column, "corvid_alternate_resource_policies must have a lock_version column"
+    assert_equal :integer, column.type
+    refute column.null, "lock_version must be NOT NULL"
+    assert_equal 0, column.default.to_i
+    refute_nil column.default, "lock_version must default to 0"
+  end
+
+  test "setting expires_on from two stale instances raises StaleObjectError and keeps the first" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      d1 = Date.new(2025, 12, 31)
+      d2 = Date.new(2026, 6, 30)
+
+      a = Corvid::AlternateResourcePolicy.find(policy.id)
+      b = Corvid::AlternateResourcePolicy.find(policy.id)
+      assert_nil a.expires_on
+      assert_nil b.expires_on
+
+      a.update!(expires_on: d1)
+      assert_raises(ActiveRecord::StaleObjectError) { b.update(expires_on: d2) }
+      assert_equal d1, Corvid::AlternateResourcePolicy.find(policy.id).expires_on
+    end
+  end
+
   private
 
   def resolve(tenant)
