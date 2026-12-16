@@ -11,30 +11,40 @@ module Corvid
   # `#record(fields)` takes exactly these keys, as symbols or strings:
   # patient_name, date_of_birth, vendor, service_date, callback_number,
   # nature_of_emergency and received_at. Every field is checked before
-  # anything is written. A field that is absent, nil, empty or whitespace
-  # only is `:missing`; a value of the wrong type or form is `:invalid`; a key
+  # anything is written. A field that is absent, nil, or a String with
+  # nothing left once every Unicode whitespace ([[:space:]]) and format
+  # (\p{Cf}, such as a zero-width space) character is removed is `:missing`; a value of the wrong type or form is `:invalid`; a key
   # outside the set is `:unrecognized`. Any error returns a rejected Result
   # naming every failing field, with no vault call and no row. Nothing is
   # defaulted, guessed or coerced from another type.
   #
-  # - patient_name, vendor, nature_of_emergency: Strings, stored stripped.
+  # Leading and trailing Unicode whitespace and format characters are
+  # trimmed from every String before it is stored or parsed.
+  #
+  # - patient_name, vendor, nature_of_emergency: Strings, stored trimmed.
   # - date_of_birth: an ISO 8601 calendar date (YYYY-MM-DD) or a Date, not
   #   before 1900-01-01 and not after the UTC date of received_at.
   # - service_date: same forms, not before date_of_birth (or 1900-01-01) and
   #   at most one day after the UTC date of received_at.
   # - received_at: an ISO 8601 timestamp with a zone (Z or +hh:mm) or a
-  #   Time, not before 2000-01-01 UTC and not more than five minutes ahead
-  #   of the clock; stored in UTC. A bare date or zone-less time is refused
-  #   because reading it in the server's zone would be a guess.
-  # - callback_number: a String that is a ten-digit North American number,
-  #   optionally with a leading 1 or +1 and single space, dot or hyphen
-  #   separators; the vault receives the ten digits.
+  #   Time (or TimeWithZone), not before 2000-01-01 UTC and not more than
+  #   five minutes ahead of the clock; stored in UTC, and the caller's
+  #   object is not changed. A bare date, a zone-less time or a DateTime is
+  #   refused because reading it in a zone would be a guess.
+  # - callback_number: a String that is a ten-digit North American (NANP)
+  #   number whose area code and exchange each start with 2-9, optionally
+  #   with a leading 1 or +1 and single space, dot or hyphen separators;
+  #   the vault receives the ten digits.
   #
   # Once the fields are valid, a conflicting ambient tenant raises
   # CrossTenantAccessError. The five PHI values then go to the vault under
   # the new intake identifier and only the returned tokens are written
-  # (ADR 0003). A vault StoreError propagates and no row is created. No raw
-  # value is placed in an exception message or a log.
+  # (ADR 0003). A vault StoreError propagates and no row is created. A
+  # failure part way through can leave the texts already stored in the
+  # vault under the intake identifier with no corvid row, the same
+  # store-then-write pattern used elsewhere; cleaning those up is out of
+  # scope for this slice. No raw value is placed in an exception message or
+  # a log.
   #
   # `#find(id)` returns this tenant's intake (and this facility's, when the
   # service has one) or nil. It filters by tenant explicitly rather than
@@ -90,11 +100,19 @@ module Corvid
       T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?
       (?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/x
 
-    # A North American number: optional 1 or +1, area code (optionally in
-    # parentheses), exchange and line, with at most one space, dot or hyphen
-    # between groups. Anything else (an extension, a letter, another country
-    # code, a slash) is refused rather than trimmed to ten digits.
-    CALLBACK_NUMBER = /\A(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}\z/
+    # A North American (NANP) number: optional 1 or +1, area code (optionally
+    # in parentheses), exchange and line, with at most one space, dot or
+    # hyphen between groups. The area code and the exchange each start with
+    # 2-9. Anything else (an extension, a letter, another country code, a
+    # slash) is refused rather than trimmed to ten digits.
+    CALLBACK_NUMBER = /\A(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})[ .-]?[2-9]\d{2}[ .-]?\d{4}\z/
+
+    # Unicode whitespace and invisible format characters (such as a
+    # zero-width space or byte order mark) at either end of a String.
+    SURROUNDING_BLANK = /\A[[:space:]\p{Cf}]+|[[:space:]\p{Cf}]+\z/
+
+    # Any Unicode whitespace or format character.
+    BLANK_CHARACTER = /[[:space:]\p{Cf}]/
 
     # The earliest date of birth or service accepted.
     DATE_FLOOR = Date.new(1900, 1, 1).freeze
@@ -165,7 +183,7 @@ module Corvid
     end
 
     # Returns [values, errors]. values holds the normalised form of each
-    # valid field: stripped text, ISO date strings for the vault, digits for
+    # valid field: trimmed text, ISO date strings for the vault, digits for
     # the callback number, a Date for service_date and a UTC Time for
     # received_at.
     def validate(fields)
@@ -179,7 +197,7 @@ module Corvid
       received_date = received_at&.utc&.to_date
 
       TEXT_FIELDS.each do |field|
-        text = check(field, raw, errors) { |v| v.strip if v.is_a?(::String) && v.valid_encoding? }
+        text = check(field, raw, errors) { |v| trim(v) if v.is_a?(::String) && v.valid_encoding? }
         values[field] = text unless text.nil?
       end
 
@@ -236,17 +254,24 @@ module Corvid
       return true if value.nil?
       return false unless value.is_a?(::String)
 
-      value.valid_encoding? && value.strip.empty?
+      value.valid_encoding? && value.gsub(BLANK_CHARACTER, "").empty?
     end
 
+    # Removes leading and trailing Unicode whitespace and format characters.
+    # The caller checks the encoding first.
+    def trim(text)
+      text.gsub(SURROUNDING_BLANK, "")
+    end
+
+    # A DateTime is refused: one built from a wall-clock reading carries an
+    # implicit offset, which is a zone guess. getutc returns a copy, so the
+    # caller's Time is not changed.
     def parse_received_at(value)
       time =
         if value.is_a?(::String)
-          parse_zoned_iso_time(value.strip)
-        elsif value.is_a?(::Time)
-          value.utc
-        elsif value.is_a?(::DateTime)
-          value.to_time.utc
+          parse_zoned_iso_time(value)
+        elsif value.is_a?(::Time) || value.is_a?(::ActiveSupport::TimeWithZone)
+          value.getutc
         end
       return if time.nil?
       return if time < RECEIVED_AT_FLOOR || time > Time.current + FUTURE_TOLERANCE
@@ -254,9 +279,10 @@ module Corvid
       time
     end
 
-    def parse_zoned_iso_time(text)
-      return unless text.valid_encoding?
+    def parse_zoned_iso_time(value)
+      return unless value.valid_encoding?
 
+      text = trim(value)
       match = ZONED_ISO_TIME.match(text)
       return if match.nil? || !valid_civil?(match)
 
@@ -290,7 +316,7 @@ module Corvid
       if value.is_a?(::String)
         return unless value.valid_encoding?
 
-        match = ISO_DATE.match(value.strip)
+        match = ISO_DATE.match(trim(value))
         return if match.nil? || !valid_civil?(match)
 
         Date.new(match[:year].to_i, match[:month].to_i, match[:day].to_i)
@@ -306,7 +332,7 @@ module Corvid
     def parse_callback_number(value)
       return unless value.is_a?(::String) && value.valid_encoding?
 
-      text = value.strip
+      text = trim(value)
       return unless CALLBACK_NUMBER.match?(text)
 
       digits = text.delete("^0-9")
