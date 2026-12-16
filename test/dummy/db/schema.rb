@@ -51,6 +51,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000002) do
     t.string "rule_type", null: false
     t.date "effective_on", null: false
     t.date "expires_on"
+    t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "policy_key", "version"], name: "idx_corvid_ar_policies_tenant_key_version", unique: true

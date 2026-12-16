@@ -48,6 +48,7 @@ Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is 
 | created_at | timestamp(6) without time zone | no |  | value | When the policy was recorded; a policy recorded after an evaluation moment does not apply to it. |
 | effective_on | date | no |  | value | First date of service the policy applies to. |
 | expires_on | date | yes |  | value | Last date of service the policy applies to; null while open-ended. |
+| lock_version | integer | no |  | value | Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers. |
 | policy_key | character varying | no |  | value | Tenant-chosen key naming the policy; unique with version within a tenant. |
 | rule_type | character varying | no |  | code | Alternate-resource rule the policy applies (payer_of_last_resort). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the policy belongs to. |

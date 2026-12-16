@@ -6,7 +6,8 @@
 # is in force on a date when effective_on <= date and expires_on is null
 # or >= date. A row is never edited except to set expires_on once; a new
 # rule is a new version. The same policy_key and version may exist in two
-# tenants, never twice in one.
+# tenants, never twice in one. lock_version gives optimistic locking so
+# two writers cannot both set expires_on.
 class CreateCorvidAlternateResourcePolicies < ActiveRecord::Migration[8.1]
   RULE_TYPES = %w[payer_of_last_resort].freeze
 
@@ -18,6 +19,7 @@ class CreateCorvidAlternateResourcePolicies < ActiveRecord::Migration[8.1]
       t.string :rule_type, null: false
       t.date :effective_on, null: false
       t.date :expires_on
+      t.integer :lock_version, null: false, default: 0
 
       t.timestamps
     end

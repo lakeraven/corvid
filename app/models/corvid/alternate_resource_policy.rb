@@ -10,7 +10,9 @@ module Corvid
   # A policy is in force on a date of service when effective_on is on or
   # before it and expires_on is nil or on or after it. A persisted row is
   # immutable except that expires_on may be set once, from nil to a date;
-  # a changed rule is a new version.
+  # a changed rule is a new version. lock_version gives optimistic
+  # locking, so two stale writers cannot both set expires_on: the second
+  # raises ActiveRecord::StaleObjectError.
   #
   # Absence never verifies. No policy in force, or more than one, does
   # not resolve, and the caller must treat that as could not determine.
@@ -23,7 +25,9 @@ module Corvid
     RULE_TYPES = %w[payer_of_last_resort].freeze
 
     # Columns a persisted policy never changes. expires_on is handled apart.
-    FROZEN_ATTRIBUTES = %w[tenant_identifier policy_key version rule_type effective_on].freeze
+    # created_at is frozen because resolve reads it as the moment the
+    # policy was recorded.
+    FROZEN_ATTRIBUTES = %w[tenant_identifier policy_key version rule_type effective_on created_at].freeze
 
     # status is :resolved, :none_in_force or :ambiguous. policy is the
     # record only when status is :resolved.
