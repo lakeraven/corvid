@@ -18,8 +18,19 @@ module Corvid
   # is a new version. Any other change to an IMMUTABLE_ATTRIBUTES column
   # raises ImmutablePolicyError before anything is written, whatever the
   # path: save, save!, update, update!, save(validate: false),
-  # update_attribute, update_column(s) and touch with a column name. A
-  # plain touch (updated_at only) stays allowed. destroy, destroy! and
+  # update_attribute, update_column(s) (including a column named through
+  # their touch: option, as a symbol, a string, an Array or an Array with
+  # trailing options) and touch with a column name. A plain touch, or
+  # update_columns with touch: true (updated_at only), stays allowed.
+  #
+  # lock_version is not a caller's to write: a persisted policy whose
+  # lock_version was assigned is refused on save, and update_column(s),
+  # increment!, decrement! and toggle! naming it are refused, so a stale
+  # writer cannot copy the current lock_version past optimistic locking.
+  # As a second line of defence, retirement re-reads expires_on from the
+  # database under a row lock (SELECT ... FOR UPDATE) and raises if it is
+  # already set or the row cannot be read, rather than trusting the
+  # in-memory snapshot. destroy, destroy! and
   # delete of a persisted policy raise too; class-level delete_all,
   # update_all and raw SQL bypass the model and are out of scope here
   # (a database trigger is follow-up work, #1084).
@@ -142,9 +153,11 @@ module Corvid
     end
 
     # update_column and update_columns write without callbacks, so they may
-    # not name an immutable column at all, retirement included.
+    # not name an immutable column or lock_version at all, retirement
+    # included, whether as an attribute or through the touch: option.
+    # update_column goes through update_columns.
     def update_columns(attributes)
-      refuse_immutable_columns!(attributes.keys) if persisted?
+      refuse_immutable_columns!(update_columns_names(attributes)) if persisted?
       super
     end
 
@@ -155,8 +168,16 @@ module Corvid
       super
     end
 
+    # decrement! goes through increment!.
     def increment!(attribute, by = 1, touch: nil)
-      refuse_immutable_columns!([ attribute, *Array(touch) ]) if persisted?
+      refuse_immutable_columns!([ attribute, *touch_names(touch) ]) if persisted?
+      super
+    end
+
+    # toggle! saves through update_attribute, which save refuses too; this
+    # refuses before the in-memory value is flipped.
+    def toggle!(attribute)
+      refuse_immutable_columns!([ attribute ]) if persisted?
       super
     end
 
@@ -177,6 +198,7 @@ module Corvid
 
       changed = IMMUTABLE_ATTRIBUTES.select { |attribute| attribute_changed?(attribute) }
       changed -= RETIREMENT_ATTRIBUTES if expires_on_being_set?
+      changed << locking_column_name if locking_column_name && attribute_changed?(locking_column_name)
       return if changed.empty?
 
       raise ImmutablePolicyError, "a recorded policy cannot change #{changed.join(', ')}"
@@ -187,10 +209,35 @@ module Corvid
         name = name.to_s
         self.class.attribute_aliases.fetch(name, name)
       end
-      refused = named & IMMUTABLE_ATTRIBUTES
+      refused = named & (IMMUTABLE_ATTRIBUTES + [ locking_column_name ].compact)
       return if refused.empty?
 
       raise ImmutablePolicyError, "a recorded policy cannot write #{refused.join(', ')} directly"
+    end
+
+    def locking_column_name
+      self.class.locking_enabled? ? self.class.locking_column : nil
+    end
+
+    # Every column update_columns would write: the attribute keys, and the
+    # names its touch option merges in. Keys are normalised the way Rails
+    # 8.1 does (stringified, then a "touch" key removed), so a symbol or
+    # string touch key is read alike.
+    def update_columns_names(attributes)
+      attributes = attributes.to_h.transform_keys(&:to_s)
+      touch = attributes.delete("touch")
+      attributes.keys + touch_names(touch)
+    end
+
+    # The column names a touch option names, read as Rails does: true is
+    # updated_at only; otherwise a name or an Array of names, possibly with
+    # a trailing options Hash.
+    def touch_names(touch)
+      return [] unless touch
+
+      names = touch == true ? [] : Array.wrap(touch).dup
+      names.extract_options!
+      names
     end
 
     def refuse_removal!
@@ -223,13 +270,37 @@ module Corvid
     # Runs even when validation is skipped. save has already refused any
     # other change, so the only update reaching here with expires_on
     # changed is retirement, which records the database clock over any
-    # caller value.
+    # caller value. The in-memory snapshot is not trusted alone: the stored
+    # expires_on is re-read under a row lock and must still be nil.
     def record_expires_on_when_set
       return unless expires_on_being_set?
 
+      confirm_expires_on_unset_in_database!
       now = self.class.database_clock
       self.expires_on_recorded_at = now
       self.updated_at = now
+    end
+
+    # Locks the stored row for the rest of the save's transaction and
+    # refuses unless exactly one row is found with expires_on nil, so an
+    # expiry set by another writer is never overwritten. A writer whose
+    # lock_version is behind the stored one is an ordinary stale writer and
+    # gets ActiveRecord::StaleObjectError, as optimistic locking would give
+    # it; any other case is ImmutablePolicyError.
+    def confirm_expires_on_unset_in_database!
+      column = locking_column_name
+      rows = self.class.uncached do
+        self.class.unscoped.where(self.class.primary_key => id_in_database).lock
+          .pluck(:expires_on, *[ column ].compact)
+      end
+      stored_expires_on, stored_lock_version = rows.first if rows.size == 1
+      return if rows.size == 1 && stored_expires_on.nil?
+
+      if rows.size == 1 && column && stored_lock_version != attribute_in_database(column)
+        raise ActiveRecord::StaleObjectError.new(self, "update")
+      end
+
+      raise ImmutablePolicyError, "a recorded policy's expiry is already set or could not be confirmed"
     end
   end
 end

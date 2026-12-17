@@ -17,8 +17,28 @@ module Corvid
   # Policy resolution uses the referral's tenant_identifier. Evaluating a
   # referral of a tenant other than the current TenantContext is refused
   # with CrossTenantAccessError rather than mixing tenants.
+  #
+  # replay(application) answers a recorded decision again from what it
+  # recorded: the policy named by its tenant, policy_key, version and
+  # rule_type (and its id, when recorded) and its recorded sources. It
+  # never runs a fresh as_of query (AlternateResourcePolicy.resolve) and
+  # writes nothing. A named version that cannot be found, in that tenant
+  # with those fields, is could_not_determine (recorded_policy_not_found),
+  # never another version or another tenant's policy. Recorded sources that
+  # do not name every resource type exactly once with a known finding are
+  # could_not_determine (unverified_resources), never no_alternate_resource.
+  #
+  # Accepted limit: evaluate and record! are a new decision, not a replay.
+  # Their as_of query may see a policy row that committed after as_of with
+  # an earlier created_at; the decision then recorded names the version it
+  # used, and replay keeps to that version.
   class AlternateResourcePolicyEvaluator
     Result = Data.define(:outcome, :reason, :policy, :policy_key, :policy_version, :rule_type, :sources)
+
+    # A replayed decision whose recorded policy version cannot be found.
+    RECORDED_POLICY_NOT_FOUND = "recorded_policy_not_found"
+
+    FINDINGS = %w[unavailable available unknown].freeze
 
     def self.evaluate(prc_referral, date_of_service:, as_of: Time.current)
       new(prc_referral, date_of_service: date_of_service, as_of: as_of).evaluate
@@ -44,6 +64,14 @@ module Corvid
         evaluated_at: as_of,
         sources: result.sources
       )
+    end
+
+    # Answers a recorded AlternateResourcePolicyApplication again from its
+    # recorded policy version and sources. Writes nothing. Raises
+    # CrossTenantAccessError for an application of a tenant other than the
+    # current TenantContext.
+    def self.replay(application)
+      Replay.new(application).call
     end
 
     def initialize(prc_referral, date_of_service:, as_of:)
@@ -121,8 +149,12 @@ module Corvid
       )
     end
 
-    # A rule type this code does not know is refused, never guessed.
     def outcome_for(rule_type, sources)
+      self.class.outcome_for(rule_type, sources)
+    end
+
+    # A rule type this code does not know is refused, never guessed.
+    def self.outcome_for(rule_type, sources)
       case rule_type
       when "payer_of_last_resort" then payer_of_last_resort_outcome(sources)
       else raise ArgumentError, "unknown alternate resource rule type"
@@ -132,12 +164,124 @@ module Corvid
     # payer_of_last_resort: an available resource pays first; every
     # resource current and unavailable leaves none; anything else is
     # unverified.
-    def payer_of_last_resort_outcome(sources)
+    def self.payer_of_last_resort_outcome(sources)
       findings = sources.map { |source| source["finding"] }
       return [ "alternate_resource_available", nil ] if findings.include?("available")
       return [ "no_alternate_resource", nil ] if findings.all?("unavailable")
 
       [ "could_not_determine", "unverified_resources" ]
+    end
+    private_class_method :payer_of_last_resort_outcome
+
+    # Recorded sources are well formed when they are an Array of
+    # string-keyed Hashes naming each RESOURCE_TYPES entry exactly once,
+    # each with a finding in FINDINGS.
+    def self.well_formed_sources?(sources)
+      return false unless sources.is_a?(::Array)
+      return false unless sources.all? { |source| source.is_a?(::Hash) && source.keys.all?(::String) }
+
+      types = sources.map { |source| source["resource_type"] }
+      return false unless types.tally == AlternateResourceCheck::RESOURCE_TYPES.index_with(1)
+
+      sources.all? { |source| FINDINGS.include?(source["finding"]) }
+    end
+
+    # One replay of a recorded application; see the class comment.
+    class Replay
+      def initialize(application)
+        @application = application
+      end
+
+      def call
+        tenant = application_tenant!
+        return unresolved_replay if recorded_unresolved?
+
+        policy = recorded_policy(tenant)
+        return not_found if policy.nil?
+
+        outcome, reason = replay_outcome(policy)
+        Result.new(
+          outcome: outcome, reason: reason, policy: policy, policy_key: policy.policy_key,
+          policy_version: policy.version, rule_type: policy.rule_type, sources: @application.sources
+        )
+      end
+
+      private
+
+      def application_tenant!
+        tenant = @application.tenant_identifier
+        current = TenantContext.require_tenant!
+        if tenant.blank? || tenant != current
+          raise CrossTenantAccessError, "application does not belong to the current tenant"
+        end
+
+        tenant
+      end
+
+      # A recorded decision in which no policy resolved: no policy fields
+      # and an unresolved-policy reason.
+      def recorded_unresolved?
+        @application.outcome == "could_not_determine" &&
+          AlternateResourcePolicyApplication::UNRESOLVED_POLICY_REASONS.include?(@application.reason) &&
+          @application.alternate_resource_policy_id.nil? &&
+          @application.policy_key.nil? && @application.policy_version.nil? && @application.rule_type.nil?
+      end
+
+      def unresolved_replay
+        could_not_determine(@application.reason)
+      end
+
+      def not_found
+        could_not_determine(RECORDED_POLICY_NOT_FOUND)
+      end
+
+      def could_not_determine(reason)
+        Result.new(
+          outcome: "could_not_determine", reason: reason, policy: nil, policy_key: nil,
+          policy_version: nil, rule_type: nil, sources: @application.sources
+        )
+      end
+
+      # The one policy of this tenant with the recorded key, version and
+      # rule type, and the recorded id when there is one; nil otherwise.
+      def recorded_policy(tenant)
+        key = @application.policy_key
+        version = @application.policy_version
+        rule_type = @application.rule_type
+        return nil if key.blank? || version.nil? || rule_type.blank?
+
+        candidates = AlternateResourcePolicy
+          .where(tenant_identifier: tenant, policy_key: key, version: version, rule_type: rule_type)
+          .order(:id).limit(2).to_a
+        return nil unless candidates.size == 1
+
+        policy = candidates.first
+        recorded_id = @application.alternate_resource_policy_id
+        return nil unless recorded_id.nil? || policy.id == recorded_id
+        return nil unless policy.tenant_identifier == tenant && policy.policy_key == key &&
+          policy.version == version && policy.rule_type == rule_type
+
+        policy
+      end
+
+      # Sources that are not well formed, as stored or as assigned, are
+      # unverified.
+      def replay_outcome(policy)
+        sources = @application.sources
+        unless AlternateResourcePolicyEvaluator.well_formed_sources?(sources) && assigned_sources_well_formed?
+          return [ "could_not_determine", "unverified_resources" ]
+        end
+
+        AlternateResourcePolicyEvaluator.outcome_for(policy.rule_type, sources)
+      end
+
+      # The jsonb type stringifies keys on cast, so an application whose
+      # sources were assigned in memory (not read back from the database as
+      # JSON text) is also checked as assigned.
+      def assigned_sources_well_formed?
+        raw = @application.read_attribute_before_type_cast("sources")
+        raw.is_a?(::String) || AlternateResourcePolicyEvaluator.well_formed_sources?(raw)
+      end
     end
   end
 end
