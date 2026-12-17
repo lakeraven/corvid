@@ -303,10 +303,13 @@ facility that made it. The endpoint reads and answers; it does not replicate. Ev
 inbound query is logged at the source, attributable to a requesting State and a named
 agreement, and visible to the operator. [J]
 
-### 1.4 Nothing accumulates a derived AI/AN cohort on the state side
+### 1.4 No secondary AI/AN cohort is built on the state side
 
-Brief §5.3. The state retains the determination against the individual record. §10
-specifies the controls and which of them are regulation rather than contract.
+Brief §5.3. The state retains each determination against the individual record, so a
+state-held set of people with a recorded determination does exist (brief §2.1); this design
+cannot make it disappear. What it forbids is building anything further from it: no
+derived list, cohort, export or secondary use beyond the exemption decision. §10 specifies
+the controls and which of them are regulation rather than contract.
 
 ### 1.5 Do not model tribal enrollment, descent, or citizenship
 
@@ -638,7 +641,10 @@ reval-fail), `statusDate`, `validationType` (nothing | primary | multiple),
 recording "validation requirements, source(s), status and dates for one or more elements…
 to be able to determine the likely accuracy of the content." [V]
 
-Boolean-by-status, provenance via `primarySource`/`validator`, timestamp via `statusDate`.
+Provenance via `primarySource`/`validator`, timestamp via `statusDate`. `status` describes
+the validation process, not the answer: a verified `not_eligible` is still `validated`, and
+`val-fail` means validation failed, not that the person is ineligible. §2's three-valued
+answer would have to travel in its own element, never be read off `status`.
 Nothing about tribes, enrollment, coverage, or payment. [J]
 
 **Its problem: Maturity Level 0.** [V] A ML0 Trial Use resource is a weak foundation for a
@@ -688,8 +694,9 @@ Follow the Emmy contract, element-for-element where it exists, and borrow
     an Indian health population produces false positives with sovereignty consequences,
     and a near-match is a disclosure
   - no batch endpoint, ever (§1.1; Emmy has one for education, we must not)
-  - `dataSource` names the *asserting provider or operating body*, not a vendor —
-    this is the §1.2 seam and the provenance requirement in one field
+  - `dataSource` names the *asserting provider*, not a vendor, even when an operating
+    body or CMS relays the answer (§9 rule 1); a relaying body is named in a field of its
+    own. This is the §1.2 seam and the provenance requirement in one field
   - `unknown` is a first-class answer distinct from `not_eligible`, because "we hold no
     determination" and "we determined this person is not service-eligible" are different
     facts and conflating them causes wrongful disenrollment [J]
@@ -1126,12 +1133,19 @@ registrations (§5.3.2) with one Hub connection. [J]
    §435.557(d)(4) as #625 re-scoped it on 2026-10-11. [V for the rule; J for the
    enforcement]
 
-   - Between regularly scheduled redeterminations, a **determination** (`eligible` or
-     `not_eligible`), once given, is replayed verbatim with its original provider and
-     timestamp on any repeat query, including from another requester under the same
-     tenant. The endpoint does not re-determine.
-   - At a regularly scheduled redetermination, the provider is asked again, and the fresh
-     answer becomes the one replayed for the next period.
+   - Between regularly scheduled redeterminations, an **`eligible`** answer, once given to
+     a requester, is replayed verbatim with its original provider and timestamp on that
+     requester's repeat queries. The endpoint does not re-determine it.
+   - **A `not_eligible` answer is never frozen.** §435.557(d)(4) protects a person already
+     found exempt; it gives no reason to hold a negative answer against them. A repeat
+     query after `not_eligible` asks the provider again, so a provider's correction to
+     `eligible` reaches the state at once instead of waiting for renewal.
+   - **Replay is scoped to one requester and that requester's period.** Each requester's
+     replayed answer holds until that requester's own scheduled redetermination. Another
+     requester's redetermination, or a fresh answer given to another requester, never
+     replaces it, so no requester can observe a change through another's renewal.
+   - At a requester's regularly scheduled redetermination, the provider is asked again, and
+     the fresh answer becomes the one replayed to that requester for its next period.
    - **`unknown` is not a determination and is never replayed.** The next inquiry asks the
      provider again.
    - `unavailable` and `refused` are never replayed; they are not answers (§2).

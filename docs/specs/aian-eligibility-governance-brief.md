@@ -281,7 +281,7 @@ exist and cannot be switched on.**
 
 | | |
 |---|---|
-| **Protects** | **The two biggest risks disappear structurally rather than contractually.** The state asks nobody, so there is no query log, no serial-querying channel (§2.3), and no pattern of enquiries about named people. §2.2's doomed audit-rights term stops being load-bearing, because the main thing it was meant to govern never happens. No endpoint to run, so §2.7's capacity burden largely lifts. Nothing for CMS to federalize at the provider end (§3). |
+| **Protects** | **State-initiated querying disappears structurally rather than contractually.** The state asks nobody, so there is no query log, no serial-querying channel (§2.3), and no pattern of enquiries about named people. §2.2's audit-rights term carries less weight, because querying never happens. The state still retains each determination a person presents (§2.1), so retention, secondary-use and audit safeguards on those records still matter. No endpoint to run, so §2.7's capacity burden largely lifts. Nothing for CMS to federalize at the provider end (§3). |
 | **Costs** | **It only works when the person acts** — and §2.8 is the evidence for what that costs: under 7% completion in a comparable Medicaid pilot, and exclusion up to 20% in a national system that gated food. The people it fails are §2.6's non-match population and §2.8's margin: the same people. Federal rule prefers verification that requires nothing of the beneficiary, so this is the *second*-preference path legally. A portable confirmation can also be demanded by landlords, employers or police, and misread as evidence of membership (§2.4) — a coercion surface the query path does not create. Requires phones, connectivity, and a wallet that works. |
 | **Requires of nations** | Agreement to issue; a decision on what the confirmation may say and how long it is good for; no ongoing operations. |
 | **Honest assessment** | **The strongest answer to §2.1 and §2.2, and the weakest answer to §2.8.** If the governing concern is what states accumulate, this is the best outcome available. If the governing concern is that eligible people keep coverage without having to do anything, it is the worst of B, C and D. |
@@ -356,7 +356,9 @@ correct if §2.1 is unacceptable at any price.
   site that never maintained it may hold nothing. **This could invalidate the whole
   premise**, and it is the first thing we would check.
 - **Whether health-privacy law permits a provider to answer a state at all.** Not yet put to
-  a lawyer. It decides whether B and C are even available.
+  a lawyer. It decides whether C and D are available, since in both a provider's answer
+  reaches a state (in D through the collective operator). B is a different question: the
+  provider issues to the person, who chooses whether to present it.
 - **The wrongful non-match rate** (§2.6).
 - **Whether tribal law permits a provider to answer a state** — not ours to resolve.
 - Device, connectivity and wallet reality for the people served — **decisive for outcome B**
