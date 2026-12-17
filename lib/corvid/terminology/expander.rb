@@ -32,15 +32,40 @@ module Corvid
         end
 
         def to_contains(include_designations)
-          body = { "system" => system, "version" => version, "code" => code, "display" => display }
+          body = {
+            "system" => deep_copy(system),
+            "version" => deep_copy(version),
+            "code" => deep_copy(code),
+            "display" => deep_copy(display)
+          }
           body["inactive"] = true if active == false
           body["extension"] = unknown_status_extension if active.nil?
-          body["designation"] = designations if include_designations && designations.any?
+          body["designation"] = deep_copy(designations) if include_designations && designations.any?
           body
         end
 
         def unknown_status_extension
           [ { "url" => UNKNOWN_STATUS_URL, "valueBoolean" => true } ]
+        end
+
+        private
+
+        # Contains rows must not share strings or designation objects with the
+        # registry or the caller's ValueSet. Mutating a result cannot change
+        # a later expansion.
+        def deep_copy(value)
+          case value
+          when String
+            value.dup
+          when Hash
+            value.each_with_object({}) do |(key, nested), copy|
+              copy[deep_copy(key)] = deep_copy(nested)
+            end
+          when Array
+            value.map { |nested| deep_copy(nested) }
+          else
+            value
+          end
         end
       end
 
@@ -257,7 +282,7 @@ module Corvid
           system: entry.system,
           version: entry.version,
           code: entry.code,
-          display: display,
+          display: display.dup,
           active: entry.active,
           designations: entry.designations
         )

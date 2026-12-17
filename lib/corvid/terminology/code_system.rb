@@ -223,7 +223,30 @@ module Corvid
       def coding_code!(coding)
         raise ArgumentError, "concept code is not an object: #{coding.inspect}" unless coding.is_a?(Hash)
 
+        assert_coding_system!(coding)
+        assert_coding_version!(coding)
         string_code!(coding["code"])
+      end
+
+      # A hierarchy coding may omit system and version. When either is present
+      # it has to name this code system; another system or version is a
+      # different code, not a parent or child here.
+      def assert_coding_system!(coding)
+        return unless coding.key?("system")
+
+        system = coding["system"]
+        return if system.is_a?(String) && system == @url
+
+        raise ArgumentError, "hierarchy coding names another system: #{system}"
+      end
+
+      def assert_coding_version!(coding)
+        return unless coding.key?("version")
+
+        version = coding["version"]
+        return if version.is_a?(String) && version == @version
+
+        raise ArgumentError, "hierarchy coding names another version: #{version}"
       end
 
       def string_code!(code)

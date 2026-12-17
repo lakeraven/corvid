@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "active_support/json"
+require "corvid/terminology/expansion_error"
+require "corvid/terminology/registry"
 
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:

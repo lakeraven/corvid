@@ -35,6 +35,7 @@ module Corvid
         end
 
         def expand
+          reject_query_parameters!
           args = expansion_keyword_args
           value_set = args.delete(:value_set)
           render json: expander.expand(value_set, **args)
@@ -46,6 +47,15 @@ module Corvid
 
         def expander
           Terminology::Expander.new(registry: Corvid.configuration.terminology_registry)
+        end
+
+        # Query-string parameters are not part of the Parameters body. Any of
+        # them is invalid_parameter, named, before the body is read.
+        def reject_query_parameters!
+          parameters = request.query_parameters
+          return if parameters.empty?
+
+          fail_parameter!(parameters.keys.first.to_s)
         end
 
         def expansion_keyword_args
