@@ -189,9 +189,10 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
     assert_equal OTHER_TENANT, other_case.tenant_identifier
 
     with_tenant(TENANT) do
-      assert_raises(ActiveRecord::RecordInvalid) do
+      error = assert_raises(ArgumentError) do
         Corvid::Task.record_chr_work!(taskable: other_case, task_type: "transport", description: "Cross-tenant")
       end
+      refute_kind_of Corvid::Task::InvalidTaskType, error
     end
     assert_equal 0, Corvid::Task.unscoped.count
   end
