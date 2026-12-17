@@ -329,4 +329,180 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
       Corvid::Case.with_determinable_setting.to_a
     end
   end
+
+  # == Review round 2 (#902) ===================================================
+
+  # Attempt a raw write that the database is expected to reject. Runs in a
+  # savepoint so a rejection does not abort the test's transaction. Returns
+  # true when the database rejected the write.
+  def db_rejects?(kase, **columns)
+    Corvid::Case.transaction(requires_new: true) { kase.update_columns(**columns) }
+    false
+  rescue ActiveRecord::StatementInvalid
+    true
+  end
+
+  # -- reads: outside_community -----------------------------------------------
+
+  test "outside_community returns legacy and facility Cases in the current tenant, never community Cases" do
+    with_tenant(OTHER_TENANT) { Corvid::Case.create!(patient_identifier: "pt_cs_other_legacy") }
+    with_tenant(TENANT) do
+      community_case(patient: "pt_cs_alpha")
+      facility_case(patient: "pt_cs_fac_set")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
+
+      assert_equal %w[pt_cs_fac_legacy pt_cs_fac_set pt_cs_legacy],
+                   Corvid::Case.outside_community.pluck(:patient_identifier).sort
+    end
+  end
+
+  test "outside_community without tenant context raises" do
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::Case.outside_community.to_a
+    end
+  end
+
+  test "outside_community find_or_create_by! with no facility creates a new Case instead of the community Case" do
+    with_tenant(TENANT) do
+      community = community_case(patient: "pt_cs_501")
+
+      kase = Corvid::Case.outside_community.find_or_create_by!(patient_identifier: "pt_cs_501",
+                                                               facility_identifier: nil)
+
+      refute_equal community.id, kase.id, "a facility-keyed lookup attached to the community Case"
+      assert kase.persisted?
+      assert_nil kase.care_setting
+      assert_nil kase.community_identifier
+      assert_nil kase.facility_identifier
+      assert_equal TENANT, kase.tenant_identifier
+      assert_equal 2, Corvid::Case.unscoped.where(patient_identifier: "pt_cs_501").count
+    end
+  end
+
+  # -- reads: for_facility accepts only a trimmed, non-blank String -------------
+
+  test "for_facility with a non-String, padded or blank identifier returns nothing" do
+    with_tenant(TENANT) do
+      facility_case(patient: "pt_cs_fac_set")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_padded", facility_identifier: " fac_north")
+      Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
+      community_case(patient: "pt_cs_alpha")
+
+      [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
+        assert_empty Corvid::Case.for_facility(bad).to_a,
+                     "for_facility(#{bad.inspect}) must fail closed"
+      end
+    end
+  end
+
+  test "for_facility never returns a legacy Case with neither facility nor community" do
+    with_tenant(TENANT) do
+      legacy = Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
+
+      [ nil, "", [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
+        refute_includes Corvid::Case.for_facility(bad).pluck(:id), legacy.id,
+                        "for_facility(#{bad.inspect}) returned a legacy Case with no setting"
+      end
+    end
+  end
+
+  test "for_facility with non-String or padded identifiers still raises without tenant context" do
+    [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
+      assert_raises(Corvid::MissingTenantContextError, "for_facility(#{bad.inspect}) must raise") do
+        Corvid::Case.for_facility(bad).to_a
+      end
+    end
+  end
+
+  # -- DB check: POSIX whitespace, not only spaces ---------------------------------
+
+  test "the database rejects a community identifier with surrounding or only POSIX whitespace" do
+    with_tenant(TENANT) do
+      [ "cmty_alpha\n", "\tcmty_alpha", "\t" ].each do |padded|
+        kase = Corvid::Case.create!(patient_identifier: "pt_cs_303")
+        assert db_rejects?(kase, care_setting: "community", community_identifier: padded),
+               "database accepted community_identifier #{padded.inspect}"
+      end
+    end
+  end
+
+  test "the database rejects a facility setting whose facility identifier is only POSIX whitespace" do
+    with_tenant(TENANT) do
+      [ "\t", "\n" ].each do |blank|
+        kase = Corvid::Case.create!(patient_identifier: "pt_cs_304")
+        assert db_rejects?(kase, care_setting: "facility", facility_identifier: blank),
+               "database accepted facility_identifier #{blank.inspect} for a facility setting"
+      end
+    end
+  end
+
+  test "the database rejects a community row that also names a facility" do
+    with_tenant(TENANT) do
+      kase = community_case(patient: "pt_cs_305")
+      assert db_rejects?(kase, facility_identifier: "fac_north")
+    end
+  end
+
+  test "the database rejects a facility row that also names a community" do
+    with_tenant(TENANT) do
+      kase = facility_case(patient: "pt_cs_306")
+      assert db_rejects?(kase, community_identifier: "cmty_alpha")
+    end
+  end
+
+  test "the database rejects a community identifier without a declared care setting" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(patient_identifier: "pt_cs_307")
+      assert db_rejects?(kase, community_identifier: "cmty_alpha")
+    end
+  end
+
+  # -- class read and instance determination agree on POSIX whitespace ----------
+
+  test "with_determinable_setting excludes a legacy row whose facility is only a tab, matching its determination" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(patient_identifier: "pt_cs_208")
+      kase.update_columns(facility_identifier: "\t")
+      kase.reload
+
+      assert_nil kase.care_setting
+      assert_equal "\t", kase.facility_identifier
+      assert_equal :could_not_determine, kase.care_setting_determination.status
+      refute_includes Corvid::Case.with_determinable_setting.pluck(:id), kase.id,
+                      "class read counted a row the instance could not determine"
+    end
+  end
+
+  test "with_determinable_setting and care_setting_determination agree for whitespace-only legacy facilities" do
+    with_tenant(TENANT) do
+      cases = [ "\t", "\n", "\r", " \t\n" ].each_with_index.map do |blank, i|
+        kase = Corvid::Case.create!(patient_identifier: "pt_cs_ws_#{i}")
+        kase.update_columns(facility_identifier: blank)
+        kase.reload
+      end
+      determinable = Corvid::Case.with_determinable_setting.pluck(:id)
+
+      cases.each do |kase|
+        instance_says = !kase.care_setting_determination.could_not_determine?
+        assert_equal instance_says, determinable.include?(kase.id),
+                     "class read and determination disagree for facility #{kase.facility_identifier.inspect}"
+      end
+    end
+  end
+
+  # -- for_community with padded identifiers --------------------------------------
+
+  test "for_community with surrounding POSIX whitespace returns nothing" do
+    with_tenant(TENANT) do
+      [ "cmty_alpha\n", "\tcmty_alpha" ].each_with_index do |padded, i|
+        kase = community_case(patient: "pt_cs_pad_#{i}")
+        db_rejects?(kase, community_identifier: padded)
+
+        assert_empty Corvid::Case.for_community(padded).to_a,
+                     "for_community(#{padded.inspect}) must fail closed"
+      end
+    end
+  end
 end
