@@ -8,7 +8,13 @@ module Corvid
   # Created pending, with no review metadata. One later update may record the
   # review, and only from the status stored in the database: an in-memory
   # "pending" on an already reviewed row is refused. No other update and no
-  # delete is allowed. Nothing here writes back to the referral.
+  # delete is allowed; update_columns and delete raise. One candidate per
+  # field per document (a unique index). Nothing here writes back to the
+  # referral.
+  #
+  # Not enforced at the database: relation-level update_all/delete_all can
+  # still rewrite or remove a row. Refusing those needs a trigger, which
+  # schema.rb cannot carry (see the PR's open points).
   class ExtractionCandidate < ::ActiveRecord::Base
     self.table_name = "corvid_extraction_candidates"
 
@@ -30,6 +36,10 @@ module Corvid
     WRITE_BACK_STATUSES = %w[accepted corrected].freeze
     STATUSES = ([ "pending" ] + REVIEWED_STATUSES).freeze
     REJECTION_REASONS = %w[wrong_value not_in_document illegible wrong_document].freeze
+    # Largest value the integer page and span columns hold. A larger value
+    # is a validation error, not a range error at save.
+    INTEGER_MAX = 2_147_483_647
+
     REVIEW_ATTRIBUTES = %w[
       status reviewed_by_identifier reviewed_at corrected_value_token rejection_reason updated_at
     ].freeze
@@ -66,6 +76,18 @@ module Corvid
 
     before_update :single_review_only
     before_destroy { throw(:abort) }
+
+    # Writes that skip callbacks would skip the single-review rule, so the
+    # instance-level ones are refused outright. update_column goes through
+    # update_columns. Relation-level update_all and delete_all are not
+    # covered here; see the class comment.
+    def update_columns(*)
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} is changed only by its single review"
+    end
+
+    def delete
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} cannot be deleted"
+    end
 
     private
 
@@ -166,11 +188,15 @@ module Corvid
     # back as text; an unchanged cast Integer is the stored value, not a new
     # assignment.
     def integer_from(attribute, raw)
-      return raw if raw.instance_of?(Integer)
+      return in_column_range(raw) if raw.instance_of?(Integer)
       return if will_save_change_to_attribute?(attribute)
 
       cast = public_send(attribute)
-      cast if cast.instance_of?(Integer)
+      in_column_range(cast) if cast.instance_of?(Integer)
+    end
+
+    def in_column_range(value)
+      value if value.abs <= INTEGER_MAX
     end
 
     def number_from(attribute, raw)
@@ -185,15 +211,19 @@ module Corvid
       value.is_a?(Numeric) && !value.is_a?(Complex) && value.respond_to?(:finite?) && value.finite?
     end
 
-    # status_in_database is the row as stored. The in-memory status is the
-    # value this save wants to write, so it cannot authorize the write.
+    # The stored status is read from the row under FOR UPDATE inside the
+    # save's transaction, not from status_in_database, which is only the
+    # value this object was loaded with: a stale copy loaded while the row
+    # was pending must not overwrite a review recorded since. The lock is
+    # held until the save commits, so two concurrent reviews serialize and
+    # the second sees the first's status. A missing row is not pending.
     def single_review_only
       names = changes_to_save.keys.map(&:to_s)
       return if names.empty?
-      return if status_in_database == "pending" && REVIEWED_STATUSES.include?(status) &&
-                (names - REVIEW_ATTRIBUTES).empty?
+      throw(:abort) unless REVIEWED_STATUSES.include?(status) && (names - REVIEW_ATTRIBUTES).empty?
 
-      throw(:abort)
+      stored = self.class.unscoped.where(id: id).lock.pick(:status)
+      throw(:abort) unless stored == "pending"
     end
   end
 end

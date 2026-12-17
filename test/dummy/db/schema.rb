@@ -341,8 +341,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["prc_referral_id"], name: "index_corvid_extraction_candidates_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id", "document_token", "field"], name: "idx_corvid_extraction_cand_one_per_field", unique: true
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_extraction_cand_tenant_referral"
-    t.check_constraint "btrim(corrected_value_token::text) <> ''::text OR corrected_value_token IS NULL", name: "corvid_extraction_cand_corrected_token_check"
+    t.check_constraint "corrected_value_token IS NULL OR btrim(corrected_value_token::text) <> ''::text", name: "corvid_extraction_cand_corrected_token_check"
     t.check_constraint "confidence IS NULL OR confidence >= 0::numeric AND confidence <= 1::numeric", name: "corvid_extraction_cand_confidence_check"
     t.check_constraint "btrim(document_token::text) <> ''::text", name: "corvid_extraction_cand_document_token_check"
     t.check_constraint "document_kind::text = ANY (ARRAY['prc_authorization'::character varying, 'invoice'::character varying]::text[])", name: "corvid_extraction_cand_document_kind_check"

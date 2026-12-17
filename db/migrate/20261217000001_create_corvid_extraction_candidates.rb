@@ -79,6 +79,11 @@ class CreateCorvidExtractionCandidates < ActiveRecord::Migration[8.1]
     add_index :corvid_extraction_candidates,
               [ :tenant_identifier, :prc_referral_id ],
               name: "idx_corvid_extraction_cand_tenant_referral"
+    # One candidate per field per document, so a later write-back never
+    # meets two accepted values for one field of one document.
+    add_index :corvid_extraction_candidates,
+              [ :tenant_identifier, :prc_referral_id, :document_token, :field ],
+              unique: true, name: "idx_corvid_extraction_cand_one_per_field"
 
     checks.each do |name, expression|
       add_check_constraint :corvid_extraction_candidates, expression, name: name

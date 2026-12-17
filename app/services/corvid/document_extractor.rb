@@ -29,6 +29,20 @@ module Corvid
         "#<#{self.class.name} field=#{field.inspect} page=#{page.inspect} extractor_version=#{extractor_version.inspect}>"
       end
       alias_method :to_s, :inspect
+
+      def pretty_print(printer)
+        printer.text(inspect)
+      end
+
+      # JSON keeps the value out too; read #value directly to vault it.
+      def as_json(*)
+        { "field" => field, "page" => page, "span_start" => span_start, "span_end" => span_end,
+          "confidence" => confidence, "extractor_version" => extractor_version }
+      end
+
+      def to_json(*args)
+        as_json.to_json(*args)
+      end
     end
   end
 end

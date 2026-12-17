@@ -28,27 +28,34 @@ module Corvid
     end
 
     def ingest(referral:, document_kind:, document_token:)
+      raise ArgumentError, "referral is required" if referral.nil?
+
       validate_document!(document_kind, document_token)
       guard_referral!(referral)
+      stored_facility = persisted_facility!(referral)
+      refuse_repeat_ingest!(referral, document_token)
       fields = extracted_fields(document_token, document_kind)
       validate_fields!(fields, document_kind)
-      persist_candidates(referral, document_kind, document_token, fields)
+      persist_candidates(referral, stored_facility, document_kind, document_token, fields)
     end
 
     def accept(candidate, reviewer:)
       validate_reviewer!(reviewer)
+      validate_candidate_type!(candidate)
       commit_review(candidate, "accepted", reviewer)
     end
 
     def correct(candidate, reviewer:, value:)
       validate_reviewer!(reviewer)
       validate_corrected_value!(value)
+      validate_candidate_type!(candidate)
       token = store_corrected_value(candidate, value)
       commit_review(candidate, "corrected", reviewer, corrected_value_token: token)
     end
 
     def reject(candidate, reviewer:, reason:)
       validate_reviewer!(reviewer)
+      validate_candidate_type!(candidate)
       return false unless ExtractionCandidate::REJECTION_REASONS.include?(reason)
 
       commit_review(candidate, "rejected", reviewer, rejection_reason: reason)
@@ -91,6 +98,30 @@ module Corvid
 
       allowed = ExtractionCandidate::FIELDS_BY_KIND.fetch(document_kind)
       fields.each { |field| validate_field!(field, allowed) }
+      # One candidate per field per document: two values for one field
+      # would leave a later write-back with no defined winner.
+      names = fields.map(&:field)
+      refuse_extraction!("extraction result repeats a field") unless names.uniq.size == names.size
+    end
+
+    # The facility the candidate inherits is the stored one. guard_referral!
+    # compares the in-memory facility to the stored one only when the
+    # service has a facility, so an unsaved change is refused here rather
+    # than copied onto the candidate.
+    def persisted_facility!(referral)
+      stored = referral.class.unscoped.where(id: referral.id).pick(:facility_identifier)
+      return stored if stored == referral.facility_identifier
+
+      raise CrossTenantAccessError, "referral facility does not match the stored referral"
+    end
+
+    # A document already ingested for this referral is refused before the
+    # extractor runs, so nothing is vaulted. The unique index backs this up.
+    def refuse_repeat_ingest!(referral, document_token)
+      exists = ExtractionCandidate.unscoped.where(
+        tenant_identifier: tenant, prc_referral_id: referral.id, document_token: document_token
+      ).exists?
+      refuse_extraction!("document has already been ingested for this referral") if exists
     end
 
     def validate_field!(field, allowed)
@@ -103,12 +134,12 @@ module Corvid
       field.is_a?(DocumentExtractor::Field) && allowed.include?(field.field) && non_blank_string?(field.value)
     end
 
-    def persist_candidates(referral, document_kind, document_token, fields)
+    def persist_candidates(referral, stored_facility, document_kind, document_token, fields)
       invalid = false
       rows = nil
       begin
-        rows = write_candidates(referral, document_kind, document_token, fields)
-      rescue ActiveRecord::ActiveRecordError
+        rows = write_candidates(referral, stored_facility, document_kind, document_token, fields)
+      rescue ActiveRecord::ActiveRecordError, ActiveModel::RangeError
         # A validation failure or a database check refusing a row: the
         # transaction has rolled back, and the original error (whose message
         # may echo row values) is not chained.
@@ -119,12 +150,12 @@ module Corvid
       rows
     end
 
-    def write_candidates(referral, document_kind, document_token, fields)
+    def write_candidates(referral, stored_facility, document_kind, document_token, fields)
       with_service_tenant do
         tokens = store_values(referral, fields)
         ExtractionCandidate.transaction do
           fields.zip(tokens).map do |field, token|
-            create_candidate!(referral, document_kind, document_token, field, token)
+            create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
           end
         end
       end
@@ -155,15 +186,15 @@ module Corvid
       record.id.to_s
     end
 
-    def create_candidate!(referral, document_kind, document_token, field, token)
-      attributes = candidate_attributes(referral, document_kind, document_token)
+    def create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
+      attributes = candidate_attributes(referral, stored_facility, document_kind, document_token)
       ExtractionCandidate.create!(attributes.merge(field_attributes(field, token)))
     end
 
-    def candidate_attributes(referral, document_kind, document_token)
+    def candidate_attributes(referral, stored_facility, document_kind, document_token)
       {
         tenant_identifier: tenant,
-        facility_identifier: referral.facility_identifier,
+        facility_identifier: stored_facility,
         prc_referral: referral,
         document_kind: document_kind,
         document_token: document_token,
@@ -195,14 +226,42 @@ module Corvid
       raise ArgumentError, "value must be a non-blank String"
     end
 
+    # The row is checked (unlocked) before the text is vaulted, so a
+    # correction of an already reviewed candidate stores nothing. The locked
+    # check in commit_review still decides. A vault failure is raised with a
+    # fixed message and no cause: an adapter's message may hold the text.
     def store_corrected_value(candidate, value)
-      with_service_tenant do
+      guard_ambient_tenant!
+      case_token = with_service_tenant do
         row = visible_candidate!(candidate)
-        @vault.store(case_token: case_token_for(row.prc_referral), kind: :extraction_value, text: value)
+        raise AlreadyReviewed, "candidate has already been reviewed" unless row.status == "pending"
+
+        case_token_for(row.prc_referral)
       end
+      vault_corrected_value(case_token, value)
+    end
+
+    def vault_corrected_value(case_token, value)
+      failed = false
+      token = nil
+      begin
+        token = @vault.store(case_token: case_token, kind: :extraction_value, text: value)
+      rescue StandardError
+        failed = true
+      end
+      raise VaultTextGateway::StoreError, "corrected value could not be stored", cause: nil if failed
+
+      token
+    end
+
+    def validate_candidate_type!(candidate)
+      return if candidate.instance_of?(ExtractionCandidate)
+
+      raise ArgumentError, "candidate must be a Corvid::ExtractionCandidate"
     end
 
     def commit_review(candidate, status, reviewer, corrected_value_token: nil, rejection_reason: nil)
+      guard_ambient_tenant!
       with_service_tenant do
         ExtractionCandidate.transaction do
           row = visible_candidate!(candidate, lock: true)
@@ -252,6 +311,7 @@ module Corvid
     end
 
     def candidate_rows(referral, statuses: nil)
+      guard_ambient_tenant!
       return [] unless referral_visible?(referral)
 
       scope = ExtractionCandidate.unscoped.where(tenant_identifier: tenant, prc_referral_id: referral.id)
