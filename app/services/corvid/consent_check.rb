@@ -57,12 +57,23 @@ module Corvid
       ).call
     end
 
+    # Built only through ConsentCheck.call.
+    private_class_method :new
+
     def initialize(person:, grantor:, grantee:, purpose:)
       @person = person
       @grantor = grantor
       @grantee = grantee
       @purpose = purpose
     end
+
+    # The arguments, the person token among them, stay out of inspect and
+    # to_s, so an instance in a log or error report says nothing about whom
+    # it was for.
+    def inspect
+      "#<#{self.class.name}>"
+    end
+    alias to_s inspect
 
     def call
       return could_not_determine(:invalid_request) unless valid_request?
@@ -89,17 +100,22 @@ module Corvid
 
     # nil when the lookup failed, so the caller answers could_not_determine
     # rather than treating a failure as an empty result.
+    #
+    # Run uncached: inside a request or job the query cache would return a
+    # result read before a revocation committed on another connection.
     def lookup
-      ConsentGrant.unscoped
-        .where(
-          tenant_identifier: @grantor,
-          grantee_tenant_identifier: @grantee,
-          person_identifier: @person,
-          purpose: @purpose
-        )
-        .order(:id)
-        .pluck(:id, :created_at, :granted_at, :expires_at, :revoked_at, :revoked_by_identifier)
-        .map { |values| Row.new(*values) }
+      ConsentGrant.uncached do
+        ConsentGrant.unscoped
+          .where(
+            tenant_identifier: @grantor,
+            grantee_tenant_identifier: @grantee,
+            person_identifier: @person,
+            purpose: @purpose
+          )
+          .order(:id)
+          .pluck(:id, :created_at, :granted_at, :expires_at, :revoked_at, :revoked_by_identifier)
+          .map { |values| Row.new(*values) }
+      end
     rescue StandardError
       nil
     end

@@ -35,10 +35,10 @@ module Corvid
   # zone-less or locale string, or any other value is a validation error
   # rather than stored as a guess about when consent began or ends.
   #
-  # created_at and updated_at are the server's. A caller-supplied value is
-  # refused on create, because the check orders grants against revocations
-  # by created_at: a future-dated row would escape a revocation of its
-  # sibling. The create rules hold even for save(validate: false): a
+  # The id, created_at and updated_at are the server's. A caller-supplied
+  # value is refused on create, because the check orders grants against
+  # revocations by created_at, then id: a future-dated row would escape a
+  # revocation of its sibling. The create rules hold even for save(validate: false): a
   # before_save on a new record re-runs them and aborts, so nothing is
   # inserted (save returns false, save! raises RecordNotSaved).
   class ConsentGrant < ::ActiveRecord::Base
@@ -119,6 +119,7 @@ module Corvid
     validate :expires_after_granted
     validate :not_revoked_on_create, on: :create
     validate :timestamps_not_supplied, on: :create
+    validate :id_not_supplied, on: :create
 
     # The create rules again, for a save that skipped validation. A before
     # save runs before Rails fills the timestamps, so a caller's created_at
@@ -267,6 +268,13 @@ module Corvid
 
         errors.add(attr, "is set by the server and cannot be supplied")
       end
+    end
+
+    # The id is the database's sequence value. A caller-supplied id could
+    # place a grant at or below a revoked row's id and change how an
+    # equal-time revocation covers it.
+    def id_not_supplied
+      errors.add(:id, "is set by the server and cannot be supplied") unless id_before_type_cast.nil?
     end
 
     # True only inside revoke!, and only when the pending change is exactly

@@ -189,4 +189,36 @@ class Corvid::ConsentCheckHardeningTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # -- fix round 3, item 1: the query cache cannot hide a fresh revocation --------------
+
+  test "inside the query cache a revocation written past this connection's cache still denies" do
+    grant = grant!
+    ActiveRecord::Base.cache do
+      assert decide.permitted?
+      # Written on the raw driver connection, as a commit from another
+      # process would be: nothing tells this connection's query cache.
+      ActiveRecord::Base.connection.raw_connection.exec_params(
+        "UPDATE corvid_consent_grants SET revoked_at = $1, revoked_by_identifier = $2 WHERE id = $3",
+        [ NOW.iso8601(6), REVOKER, grant.id ]
+      )
+      assert ActiveRecord::Base.connection.query_cache_enabled
+      assert_revoked(decide)
+    end
+  end
+
+  # -- fix round 3, item 2: a check instance does not show the person token -------------
+
+  test "a check instance's inspect and to_s carry no person token and new is private" do
+    check = Corvid::ConsentCheck.send(
+      :new, person: PERSON, grantor: GRANTOR, grantee: GRANTEE, purpose: "medical_care"
+    )
+    [ check.inspect, check.to_s ].each do |text|
+      refute_includes text, PERSON
+      refute_includes text, GRANTOR
+    end
+    assert_raises(NoMethodError) do
+      Corvid::ConsentCheck.new(person: PERSON, grantor: GRANTOR, grantee: GRANTEE, purpose: "medical_care")
+    end
+  end
 end

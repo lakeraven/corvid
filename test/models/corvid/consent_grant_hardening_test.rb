@@ -381,4 +381,22 @@ class Corvid::ConsentGrantHardeningTest < ActiveSupport::TestCase
     end
     assert_equal 1, Corvid::ConsentGrant.unscoped.count
   end
+
+  # -- fix round 3, item 3: the id is the server's ----------------------------------------
+
+  test "a caller-supplied id is refused on create and inserts nothing" do
+    with_tenant(GRANTOR) do
+      grant = build_grant(id: 336_000)
+      refute grant.save
+      assert grant.errors[:id].any?
+      assert_raises(ActiveRecord::RecordInvalid) { build_grant(id: 336_001).save! }
+      unvalidated = build_grant(id: 336_002)
+      refute unvalidated.save(validate: false)
+      assert_raises(ActiveRecord::RecordNotSaved) { build_grant(id: 336_003).save!(validate: false) }
+      assert_raises(ActiveRecord::RecordInvalid) { Corvid::ConsentGrant.create!(raw_row(id: 336_004).except(:tenant_identifier)) }
+    end
+    assert_equal 0, Corvid::ConsentGrant.unscoped.count
+    with_tenant(GRANTOR) { build_grant.save! }
+    assert_equal 1, Corvid::ConsentGrant.unscoped.count
+  end
 end
