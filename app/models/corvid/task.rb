@@ -6,6 +6,27 @@ module Corvid
 
     include TenantScoped
 
+    # corvid#901: Community Health Representative work types. A nil task_type
+    # is an untyped Task.
+    CHR_TASK_TYPES = %w[home_visit transport outreach education].freeze
+
+    # Raised when a task type cannot be used. reason says whether the system
+    # could not determine the type (nil or blank) or determined it is not a
+    # CHR type (any other value outside CHR_TASK_TYPES).
+    class InvalidTaskType < ArgumentError
+      attr_reader :reason
+
+      def initialize(reason)
+        @reason = reason
+        super(
+          case reason
+          when :could_not_determine then "task type could not be determined (nil or blank)"
+          else "task type determined not to be a CHR task type"
+          end
+        )
+      end
+    end
+
     belongs_to :taskable, polymorphic: true
 
     enum :status, { pending: "pending", in_progress: "in_progress", completed: "completed", cancelled: "cancelled", on_hold: "on_hold" }
@@ -13,6 +34,7 @@ module Corvid
 
     validates :description, presence: true
     validate :taskable_in_same_tenant
+    validate :task_type_known
 
     scope :incomplete, -> { where(status: %w[pending in_progress]) }
     scope :overdue, -> { incomplete.where("due_at < ?", Time.current) }
@@ -58,6 +80,30 @@ module Corvid
     def milestone?
       milestone_key.present?
     end
+
+    def chr_work?
+      CHR_TASK_TYPES.include?(task_type)
+    end
+
+    def self.record_chr_work!(taskable:, task_type:, description:, **attrs)
+      resolve_chr_task_type!(task_type)
+      create!(taskable: taskable, task_type: task_type, description: description, **attrs)
+    end
+
+    def self.of_task_type(task_type, tenant_identifier:)
+      raise ArgumentError, "tenant_identifier is required" if tenant_identifier.blank?
+
+      resolve_chr_task_type!(task_type)
+      where(tenant_identifier: tenant_identifier, task_type: task_type)
+    end
+
+    def self.resolve_chr_task_type!(task_type)
+      raise InvalidTaskType, :could_not_determine if task_type.nil? || task_type.to_s.strip.empty?
+      raise InvalidTaskType, :determined_no unless CHR_TASK_TYPES.include?(task_type)
+
+      task_type
+    end
+    private_class_method :resolve_chr_task_type!
 
     def self.from_fhir_attributes(fhir_resource)
       attrs = {}
@@ -111,6 +157,16 @@ module Corvid
       when "Corvid::Case" then "EpisodeOfCare"
       when "Corvid::PrcReferral" then "ServiceRequest"
       else taskable_type
+      end
+    end
+
+    def task_type_known
+      return if task_type.nil? || CHR_TASK_TYPES.include?(task_type)
+
+      if task_type.to_s.strip.empty?
+        errors.add(:task_type, :blank)
+      else
+        errors.add(:task_type, :inclusion, value: task_type)
       end
     end
 
