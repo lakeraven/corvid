@@ -128,8 +128,8 @@ module Corvid
     before_create :remember_server_timestamps
 
     # An enclosing transaction that rolls back after revoke! undoes the row;
-    # the instance follows it, so revoked? matches the database again.
-    after_rollback :forget_rolled_back_revocation
+    # the instance follows it (see rolledback! below), so revoked? matches
+    # the database again.
     after_commit { @revocation_uncommitted = false }
 
     # Only the single revocation made by revoke! may change a saved row.
@@ -151,6 +151,12 @@ module Corvid
     # not report true for a row that is still active. If an enclosing
     # transaction rolls back after revoke! returned, the instance's
     # revocation is undone too, and revoke! can be called again.
+    #
+    # After that rollback the instance holds the stored values again, with
+    # no pending change, so the retry is not refused as an unsaved edit even
+    # when the clock moved between the stored row and the rolled-back save.
+    # Only the rolled-back revocation's own columns are reset; any other
+    # unsaved edit stays and still makes revoke! refuse.
     #
     # The database row, not this instance, is the truth: ConsentCheck always
     # reads the stored row and never an in-memory grant.
@@ -179,6 +185,20 @@ module Corvid
         forget_revocation
       end
       raise
+    end
+
+    # Rails calls this when a transaction holding this record rolls back. It
+    # runs the after_rollback callbacks first and only then restores the
+    # attributes as they were when the transaction began, marking any value
+    # that differs as an unsaved change. Undoing a rolled-back revocation in
+    # an after_rollback callback would be overwritten by that restore, which
+    # leaves updated_at dirty (the stored value against the rolled-back
+    # save's stamp) and makes the next revoke! refuse the record. So the
+    # undo runs here, after super.
+    def rolledback!(**)
+      super
+    ensure
+      forget_rolled_back_revocation
     end
 
     # Instance writes that skip callbacks and validation. Refused outright,
@@ -238,6 +258,11 @@ module Corvid
       REVOCATION_ATTRIBUTES.each { |attr| write_attribute(attr, nil) } if revoked?
     end
 
+    # Runs only for a revocation this instance saved and saw rolled back,
+    # and touches only REVOCATION_CHANGE: each column goes back to the value
+    # it held before the transaction (the stored, unrevoked row), and is
+    # then marked clean. A caller's edit to any other column is kept, and
+    # revoke! still refuses it.
     def forget_rolled_back_revocation
       return unless @revocation_uncommitted
 
