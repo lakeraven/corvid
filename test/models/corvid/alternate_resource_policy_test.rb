@@ -390,6 +390,237 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Immutability: update_columns with touch: ------------------------------
+  #
+  # Owner decision (#1082 review): Rails 8.1 update_columns removes a
+  # "touch" key from its attributes and merges the named timestamps into
+  # the write, so a guard that reads only the attribute keys lets
+  # touch: [:created_at] rewrite a recorded moment. Naming an immutable
+  # column through touch: is refused like naming it as an attribute.
+
+  test "update_columns with touch: naming created_at raises ImmutablePolicyError and leaves the row unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      past = policy.reload.created_at - 1.year
+
+      attempts = {
+        "touch: :created_at" => ->(p) { p.update_columns(updated_at: Time.current, touch: :created_at) },
+        "touch: \"created_at\"" => ->(p) { p.update_columns(updated_at: Time.current, touch: "created_at") },
+        "touch: [:created_at]" => ->(p) { p.update_columns(updated_at: Time.current, touch: [ :created_at ]) },
+        "touch: [\"created_at\"]" => ->(p) { p.update_columns(updated_at: Time.current, touch: [ "created_at" ]) },
+        "touch: [:created_at, { time: past }]" => ->(p) {
+          p.update_columns(updated_at: Time.current, touch: [ :created_at, { time: past } ])
+        },
+        "touch: [:updated_at, :created_at]" => ->(p) { p.update_columns(touch: [ :updated_at, :created_at ]) },
+        "string keys \"touch\" => [:created_at]" => ->(p) {
+          p.update_columns("updated_at" => Time.current, "touch" => [ :created_at ])
+        },
+        "string keys \"touch\" => [:created_at, { time: past }]" => ->(p) {
+          p.update_columns("updated_at" => Time.current, "touch" => [ :created_at, { time: past } ])
+        }
+      }
+
+      failures = attempts.flat_map { |name, write| refusal_failures(policy, name, &write) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "update_column with touch: naming created_at raises ImmutablePolicyError and leaves the row unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      past = policy.reload.created_at - 1.year
+
+      attempts = {
+        "update_column(:updated_at, t, touch: [:created_at])" => ->(p) {
+          p.update_column(:updated_at, Time.current, touch: [ :created_at ])
+        },
+        "update_column(:updated_at, t, touch: :created_at)" => ->(p) {
+          p.update_column(:updated_at, Time.current, touch: :created_at)
+        },
+        "update_column(:updated_at, t, touch: [:created_at, { time: past }])" => ->(p) {
+          p.update_column(:updated_at, Time.current, touch: [ :created_at, { time: past } ])
+        }
+      }
+
+      failures = attempts.flat_map { |name, write| refusal_failures(policy, name, &write) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "update_columns with touch: naming a retirement column of a retired policy raises and leaves the row unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      refute_nil policy.reload.expires_on_recorded_at
+      later = policy.expires_on_recorded_at + 1.year
+
+      attempts = {
+        "touch: :expires_on_recorded_at" => ->(p) {
+          p.update_columns(updated_at: Time.current, touch: :expires_on_recorded_at)
+        },
+        "touch: [:expires_on_recorded_at, { time: later }]" => ->(p) {
+          p.update_columns(updated_at: Time.current, touch: [ :expires_on_recorded_at, { time: later } ])
+        },
+        "touch: [:expires_on]" => ->(p) { p.update_columns(updated_at: Time.current, touch: [ :expires_on ]) },
+        "touch: [:expires_on, { time: later }]" => ->(p) {
+          p.update_columns(updated_at: Time.current, touch: [ :expires_on, { time: later } ])
+        },
+        "update_column(:updated_at, t, touch: :expires_on_recorded_at)" => ->(p) {
+          p.update_column(:updated_at, Time.current, touch: :expires_on_recorded_at)
+        }
+      }
+
+      failures = attempts.flat_map { |name, write| refusal_failures(policy, name, &write) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "update_columns with touch: true on updated_at only stays allowed and changes no frozen column" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      frozen = Corvid::AlternateResourcePolicy::IMMUTABLE_ATTRIBUTES
+      before = stored_row(policy).slice(*frozen)
+      stamp = policy.reload.updated_at + 1.hour
+
+      assert_nothing_raised do
+        Corvid::AlternateResourcePolicy.find(policy.id).update_columns(updated_at: stamp, touch: true)
+      end
+      assert_equal before, stored_row(policy).slice(*frozen)
+    end
+  end
+
+  # -- Immutability: lock_version is not a caller's to write -----------------
+  #
+  # Owner decision (#1082 review): a recorded policy's frozen attributes, an
+  # expiry already set, and the recorded moments never change through any
+  # instance write path. A stale writer that assigns the current
+  # lock_version gets past optimistic locking, and because its own
+  # expires_on_in_database is still nil the guard reads its write as a
+  # retirement. Writing lock_version directly is therefore refused.
+
+  STALE_WRITERS = {
+    "update!" => ->(b, date) { b.update!(expires_on: date) },
+    "update" => ->(b, date) { b.update(expires_on: date) },
+    "save(validate: false)" => ->(b, date) { b.expires_on = date; b.save(validate: false) },
+    "save!" => ->(b, date) { b.expires_on = date; b.save! },
+    "update_attribute" => ->(b, date) { b.update_attribute(:expires_on, date) }
+  }.freeze
+
+  test "a stale writer that assigns the current lock_version cannot overwrite a set expiry" do
+    with_tenant(TENANT) do
+      first = Date.new(2025, 12, 31)
+      second = Date.new(2025, 6, 30)
+
+      failures = []
+      STALE_WRITERS.each do |name, write|
+        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+          policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+          a = Corvid::AlternateResourcePolicy.find(policy.id)
+          b = Corvid::AlternateResourcePolicy.find(policy.id)
+          assert_nil b.expires_on
+
+          a.update!(expires_on: first)
+          before = stored_row(policy)
+          assert_equal first, before["expires_on"]
+          refute_nil before["expires_on_recorded_at"]
+
+          b.lock_version = a.lock_version
+          error = capture_error do
+            Corvid::AlternateResourcePolicy.transaction(requires_new: true) { write.call(b, second) }
+          end
+          after = stored_row(policy)
+
+          # update may answer false instead of raising; the row is what counts.
+          if name != "update" || error
+            unless error.is_a?(Corvid::AlternateResourcePolicy::ImmutablePolicyError) ||
+                error.is_a?(ActiveRecord::StaleObjectError)
+              failures << "#{name}: expected ImmutablePolicyError or StaleObjectError, got #{error&.class || 'no error'}"
+            end
+          end
+          failures << "#{name}: stored expires_on became #{after['expires_on']}" unless after["expires_on"] == first
+          unless after["expires_on_recorded_at"] == before["expires_on_recorded_at"]
+            failures << "#{name}: expires_on_recorded_at changed"
+          end
+          failures << "#{name}: the row changed" unless after == before
+          raise ActiveRecord::Rollback
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "the reproduced stale update! with an assigned lock_version raises and keeps the first expiry" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      a = Corvid::AlternateResourcePolicy.find(policy.id)
+      b = Corvid::AlternateResourcePolicy.find(policy.id)
+
+      a.update!(expires_on: Date.new(2025, 12, 31))
+      recorded = stored_row(policy)["expires_on_recorded_at"]
+
+      b.lock_version = a.lock_version
+      assert_raises(Corvid::AlternateResourcePolicy::ImmutablePolicyError, ActiveRecord::StaleObjectError) do
+        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+          b.update!(expires_on: Date.new(2025, 6, 30))
+        end
+      end
+      stored = Corvid::AlternateResourcePolicy.unscoped.find(policy.id)
+      assert_equal Date.new(2025, 12, 31), stored.expires_on
+      assert_equal recorded, stored.expires_on_recorded_at
+    end
+  end
+
+  test "assigning lock_version on a persisted policy and saving raises ImmutablePolicyError" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.reload
+
+      attempts = {
+        "lock_version += 1, save" => ->(p) { p.lock_version += 1; p.save },
+        "lock_version += 1, save!" => ->(p) { p.lock_version += 1; p.save! },
+        "lock_version += 1, save(validate: false)" => ->(p) { p.lock_version += 1; p.save(validate: false) },
+        "lock_version = 0 after a touch, save" => ->(p) {
+          p.touch
+          p.lock_version = 0
+          p.save
+        },
+        "update(lock_version:)" => ->(p) { p.update(lock_version: p.lock_version + 1) },
+        "update!(lock_version:)" => ->(p) { p.update!(lock_version: p.lock_version + 1) },
+        "update_attribute(:lock_version)" => ->(p) { p.update_attribute(:lock_version, p.lock_version + 1) },
+        "lock_version += 1 with a retirement, update" => ->(p) {
+          p.lock_version += 1
+          p.update(expires_on: RETIREMENT)
+        }
+      }
+
+      failures = attempts.flat_map { |name, write| refusal_failures(policy, name, &write) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "update_columns, update_column and increment! on lock_version raise ImmutablePolicyError" do
+    with_tenant(TENANT) do
+      unretired = create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      retired = create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+
+      attempts = {
+        "update_columns(lock_version: n)" => ->(p) { p.update_columns(lock_version: p.lock_version + 7) },
+        "update_columns(\"lock_version\" => n)" => ->(p) { p.update_columns("lock_version" => p.lock_version + 7) },
+        "update_column(:lock_version, n)" => ->(p) { p.update_column(:lock_version, p.lock_version + 7) },
+        "increment!(:lock_version)" => ->(p) { p.increment!(:lock_version) },
+        "decrement!(:lock_version)" => ->(p) { p.decrement!(:lock_version) }
+      }
+
+      failures = []
+      [ unretired, retired ].each do |policy|
+        label = policy.expires_on.nil? ? "unretired" : "retired"
+        attempts.each do |name, write|
+          failures.concat(refusal_failures(policy, "#{label} #{name}", &write))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
   # -- Destroy is refused ----------------------------------------------------
   #
   # Owner decision 2: a recorded policy is never removed through the model.
