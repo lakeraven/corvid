@@ -3,10 +3,11 @@
 module Corvid
   # One status change of a community referral. Append-only: a correction is
   # a later row, never an edit or a delete of this one. Every column is
-  # immutable after insert.
+  # immutable after insert. A persisted row is read-only, so save, column
+  # updates, counter updates, and touch are refused.
   #
-  # destroy is refused. delete, delete_all, and raw SQL bypass callbacks and
-  # are not guarded by the model.
+  # destroy is refused. delete, delete_all, update_all, and raw SQL bypass
+  # callbacks and are not guarded by the model.
   #
   # A row can be created only by CommunityReferral, from initiate! or
   # transition!. A direct create is refused even when the values would match
@@ -23,6 +24,10 @@ module Corvid
   # the previous row on the same referral. A 4-minute-ahead opening timestamp
   # blocks a default-time transition until the clock catches up.
   #
+  # actor_identifier must already be a String, non-blank after stripping.
+  # reason_code must be nil or a String. A boolean, a number, or a symbol
+  # is refused rather than cast.
+  #
   # reason_code is required for declined and unable_to_reach, from that
   # destination's own list, and must be nil for every other destination.
   # The referral must belong to this row's tenant. A miss is the same error
@@ -31,6 +36,10 @@ module Corvid
     self.table_name = "corvid_community_referral_transitions"
 
     include TenantScoped
+
+    attr_readonly :id, :tenant_identifier, :community_referral_id, :sequence,
+      :from_status, :to_status, :actor_identifier, :reason_code, :occurred_at,
+      :created_at, :updated_at
 
     # Set only by CommunityReferral around its own history insert.
     WRITER_KEY = :corvid_community_referral_transition_writer
@@ -47,6 +56,8 @@ module Corvid
     validates :to_status, inclusion: { in: CommunityReferral::STATUSES }
     validates :from_status, inclusion: { in: CommunityReferral::STATUSES }, allow_nil: true
     validates :actor_identifier, :occurred_at, presence: true
+    validate :actor_identifier_is_a_string
+    validate :reason_code_is_a_string
     validate :referral_records_history
     validate :history_matches_chain
     validate :reason_code_matches_destination
@@ -61,6 +72,12 @@ module Corvid
     before_destroy { throw(:abort) }
 
     class << self
+      # increment! and decrement! write through here and skip callbacks.
+      # update_all is not guarded.
+      def update_counters(*)
+        raise ::ActiveRecord::ReadOnlyRecord, "#{name} is marked as readonly"
+      end
+
       def with_referral_authority(referral)
         stack = (Thread.current[WRITER_KEY] ||= [])
         stack << referral
@@ -71,12 +88,63 @@ module Corvid
       private :with_referral_authority
     end
 
+    def readonly?
+      persisted? || super
+    end
+
+    def save(...)
+      return false if readonly?
+
+      super
+    end
+
+    def update_attribute(*)
+      return false if readonly?
+
+      super
+    end
+
+    # Keep assignment in memory. load_defaults 8.1 would raise on a persisted
+    # attr_readonly column, and the append-only spec assigns before save.
+    # Persistence is still refused by readonly?.
+    def write_attribute(attr_name, value)
+      name = attr_name.to_s
+      name = self.class.attribute_aliases[name] || name
+      name = @primary_key if name == "id" && @primary_key
+      _write_attribute(name, value)
+    end
+
+    def _write_attribute(attr_name, value)
+      if new_record? || !self.class.readonly_attribute?(attr_name.to_s)
+        super
+      else
+        @attributes.write_from_user(attr_name.to_s, value)
+      end
+    end
+
     private
 
+    # Strip only a real String. Reassigning a cast boolean or number would
+    # replace the raw value and hide it from the type check.
     def strip_actor_identifier
-      return unless actor_identifier.is_a?(::String)
+      raw = actor_identifier_before_type_cast
+      return unless raw.is_a?(::String)
 
-      self.actor_identifier = actor_identifier.strip
+      self.actor_identifier = raw.strip
+    end
+
+    def actor_identifier_is_a_string
+      raw = actor_identifier_before_type_cast
+      return if raw.is_a?(::String) && !raw.strip.empty?
+
+      errors.add(:actor_identifier, "must be a non-blank string")
+    end
+
+    def reason_code_is_a_string
+      raw = reason_code_before_type_cast
+      return if raw.nil? || raw.is_a?(::String)
+
+      errors.add(:reason_code, "must be a string")
     end
 
     def recorded_by_referral?

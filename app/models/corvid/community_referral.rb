@@ -8,10 +8,10 @@ module Corvid
   # the same savepoint. Status starts at "initiated" and moves only through
   # transition!. Assignment, update, update_attribute, and
   # save(validate: false) cannot change status. tenant_identifier,
-  # referral_identifier, patient_identifier, and
-  # receiving_organization_identifier are immutable after create.
-  # facility_identifier may change. The create permit is cleared when the
-  # insert finishes, and dup and clone do not carry it.
+  # referral_identifier, patient_identifier,
+  # receiving_organization_identifier, and created_at are immutable after
+  # create. facility_identifier may change. The create permit is cleared when
+  # the insert finishes, and dup and clone do not carry it.
   #
   # destroy is refused. delete, delete_all, and raw SQL bypass callbacks and
   # are not guarded by the model. The foreign key still blocks deleting a
@@ -40,9 +40,11 @@ module Corvid
   # open_loops takes an explicit tenant argument. It works with no tenant
   # context set, and under a different context it returns none without
   # querying that other tenant. It lists the named tenant's referrals oldest
-  # first. A referral leaves the list only when its status is terminal and
-  # the latest history row for the same tenant has that same to_status and a
-  # reason that matches the destination. A blank or non-string tenant raises
+  # first. A referral leaves the list only when its status is terminal, the
+  # latest history row for the same tenant has that to_status and a reason
+  # that matches the destination, the history row count equals that latest
+  # sequence, and the latest from_status equals the previous row's to_status
+  # (or the latest sequence is 1). A blank or non-string tenant raises
   # ArgumentError.
   class CommunityReferral < ::ActiveRecord::Base
     self.table_name = "corvid_community_referrals"
@@ -71,8 +73,11 @@ module Corvid
       no_contact_after_attempts invalid_contact_information client_relocated other
     ].freeze
     IMMUTABLE_IDENTIFIERS = %w[
-      tenant_identifier referral_identifier patient_identifier receiving_organization_identifier
+      tenant_identifier referral_identifier patient_identifier
+      receiving_organization_identifier created_at
     ].freeze
+    attr_readonly :tenant_identifier, :referral_identifier, :patient_identifier,
+      :receiving_organization_identifier, :created_at
 
     class TransitionNotAllowed < StandardError; end
 
@@ -134,16 +139,25 @@ module Corvid
       # oldest first. The tenant is an explicit argument: this works when no
       # tenant context is set. A context set to some other tenant yields none
       # and does not query that other tenant. A row drops out only when status
-      # is terminal and the latest history row for the same tenant has that
-      # to_status and a reason that matches the destination. Anything else
-      # stays listed. A blank or non-string argument raises ArgumentError.
+      # is terminal, the latest history row for the same tenant has that
+      # to_status and a matching reason, the history row count equals that
+      # latest sequence, and the latest from_status continues the previous
+      # row or the latest sequence is 1. Anything else stays listed. A blank
+      # or non-string argument raises ArgumentError.
       def open_loops(tenant_identifier:)
         raise ArgumentError, "tenant_identifier is required" if blank_tenant_argument?(tenant_identifier)
         return none if foreign_tenant_context?(tenant_identifier)
 
+        # Binds, in order: latest row, max sequence, row count, previous row.
         unscoped
           .where(tenant_identifier: tenant_identifier)
-          .where(open_loop_sql, tenant_identifier, tenant_identifier)
+          .where(
+            open_loop_sql,
+            tenant_identifier,
+            tenant_identifier,
+            tenant_identifier,
+            tenant_identifier
+          )
           .order(created_at: :asc, id: :asc)
       end
 
@@ -174,10 +188,16 @@ module Corvid
         !current.nil? && current != tenant_identifier
       end
 
-      # Leave the list only for a terminal status that the latest history
-      # row, in this tenant, repeats, with a reason that matches that
-      # destination. Both sides of the comparison filter on tenant_identifier.
-      # The chain itself is enforced by the transition check constraints.
+      # Leave the list only for a terminal status whose latest history row,
+      # in this tenant, repeats that status with a matching reason, whose
+      # history has no sequence gap (the row count equals that latest
+      # sequence), and whose latest from_status continues the previous row
+      # (or the latest sequence is 1). Every subquery filters on
+      # tenant_identifier. Check constraints enforce each row's own edge
+      # (null from_status with to_status initiated, or an allowed pair), the
+      # reason for that destination, and from_status null exactly on sequence
+      # 1. They do not enforce a gap-free chain or that a row continues the
+      # previous one.
       def open_loop_sql
         terminals = quote_list(TERMINAL_STATUSES)
         <<~SQL.squish
@@ -186,20 +206,50 @@ module Corvid
             AND EXISTS (
               SELECT 1
               FROM corvid_community_referral_transitions AS latest
-              WHERE latest.community_referral_id = corvid_community_referrals.id
-                AND latest.tenant_identifier = corvid_community_referrals.tenant_identifier
-                AND latest.tenant_identifier = ?
+              WHERE #{history_row_scope_sql("latest")}
                 AND latest.to_status = corvid_community_referrals.status
                 AND #{latest_row_reason_sql}
-                AND latest.sequence = (
-                  SELECT MAX(prior.sequence)
-                  FROM corvid_community_referral_transitions AS prior
-                  WHERE prior.community_referral_id = corvid_community_referrals.id
-                    AND prior.tenant_identifier = corvid_community_referrals.tenant_identifier
-                    AND prior.tenant_identifier = ?
+                AND latest.sequence = (#{max_history_sequence_sql})
+                AND latest.sequence = (#{history_row_count_sql})
+                AND (
+                  latest.sequence = 1
+                  OR latest.from_status = (#{previous_to_status_sql})
                 )
             )
           )
+        SQL
+      end
+
+      def max_history_sequence_sql
+        <<~SQL.squish
+          SELECT MAX(prior.sequence)
+          FROM corvid_community_referral_transitions AS prior
+          WHERE #{history_row_scope_sql("prior")}
+        SQL
+      end
+
+      def history_row_count_sql
+        <<~SQL.squish
+          SELECT COUNT(*)
+          FROM corvid_community_referral_transitions AS counted
+          WHERE #{history_row_scope_sql("counted")}
+        SQL
+      end
+
+      def previous_to_status_sql
+        <<~SQL.squish
+          SELECT previous.to_status
+          FROM corvid_community_referral_transitions AS previous
+          WHERE #{history_row_scope_sql("previous")}
+            AND previous.sequence = latest.sequence - 1
+        SQL
+      end
+
+      def history_row_scope_sql(table)
+        <<~SQL.squish
+          #{table}.community_referral_id = corvid_community_referrals.id
+          AND #{table}.tenant_identifier = corvid_community_referrals.tenant_identifier
+          AND #{table}.tenant_identifier = ?
         SQL
       end
 
@@ -279,6 +329,35 @@ module Corvid
     def initialize_clone(other)
       super
       clear_copied_write_permits
+    end
+
+    # load_defaults 8.1 raises when a persisted record is assigned an
+    # attr_readonly column. Keep the value in memory so the immutable-list
+    # validation and before_update still refuse a real change, and a same-value
+    # update still succeeds. update_columns still rejects these columns.
+    def write_attribute(attr_name, value)
+      name = attr_name.to_s
+      name = self.class.attribute_aliases[name] || name
+      name = @primary_key if name == "id" && @primary_key
+      _write_attribute(name, value)
+    end
+
+    def _write_attribute(attr_name, value)
+      if new_record? || !self.class.readonly_attribute?(attr_name.to_s)
+        super
+      else
+        @attributes.write_from_user(attr_name.to_s, value)
+      end
+    end
+
+    def update_attribute(name, value)
+      public_send("#{name}=", value)
+      save(validate: false)
+    end
+
+    def update_attribute!(name, value)
+      public_send("#{name}=", value)
+      save!(validate: false)
     end
 
     private

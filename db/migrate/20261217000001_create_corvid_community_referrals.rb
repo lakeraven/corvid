@@ -7,12 +7,14 @@
 # The database refuses what the model also refuses, so a raw insert cannot
 # bypass it: an unknown status, a whitespace-only tenant or other identifier,
 # a sequence below 1, a blank actor, a reason that does not belong to the
-# destination, or a from_status that is not null exactly on sequence 1.
-# declined requires a decline reason, unable_to_reach requires an unreachable
-# reason, and every other destination requires a null reason.
-# from_status is null exactly when sequence is 1. Nothing in this slice
-# shares the referral with another agency or records the receiving
-# organisation's own confirmation.
+# destination, a from_status that is not null exactly on sequence 1, or a
+# (from_status, to_status) pair that is not the opening edge or an allowed
+# transition. declined requires a decline reason, unable_to_reach requires
+# an unreachable reason, and every other destination requires a null reason.
+# from_status is null exactly when sequence is 1. A check that evaluates to
+# NULL passes, so the edge expression is wrapped in COALESCE(..., false).
+# Nothing in this slice shares the referral with another agency or records
+# the receiving organisation's own confirmation.
 class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
   STATUSES = %w[
     initiated accepted scheduled delivered outcome_recorded declined unable_to_reach
@@ -23,6 +25,17 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
   UNREACHABLE_REASONS = %w[
     no_contact_after_attempts invalid_contact_information client_relocated other
   ].freeze
+  # Same edges as Corvid::CommunityReferral::ALLOWED_TRANSITIONS. Duplicated
+  # so this migration does not load the model.
+  ALLOWED_TRANSITIONS = {
+    "initiated" => %w[accepted declined unable_to_reach].freeze,
+    "accepted" => %w[scheduled declined unable_to_reach].freeze,
+    "scheduled" => %w[delivered declined unable_to_reach].freeze,
+    "delivered" => %w[outcome_recorded].freeze,
+    "outcome_recorded" => [].freeze,
+    "declined" => [].freeze,
+    "unable_to_reach" => [].freeze
+  }.freeze
 
   def change
     create_referrals_table
@@ -120,6 +133,19 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_community_referral_transitions,
       reason_for_destination_check,
       name: "corvid_community_referral_tx_reason_code_check"
+    add_check_constraint :corvid_community_referral_transitions,
+      allowed_edge_check,
+      name: "corvid_community_referral_tx_allowed_edge_check"
+  end
+
+  def allowed_edge_check
+    clauses = [ "(from_status IS NULL AND to_status = 'initiated')" ]
+    ALLOWED_TRANSITIONS.each do |from_status, to_statuses|
+      next if to_statuses.empty?
+
+      clauses << "(from_status = #{connection.quote(from_status)} AND #{in_list("to_status", to_statuses)})"
+    end
+    "COALESCE(#{clauses.join(' OR ')}, false)"
   end
 
   def reason_for_destination_check

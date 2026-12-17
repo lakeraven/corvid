@@ -288,7 +288,7 @@ A PRC committee review of a referral, with its decision and amounts; rationale a
 
 ## corvid_community_referral_transitions
 
-Append-only history of a community referral's status changes, one row per allowed transition with the actor and time.
+Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|

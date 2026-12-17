@@ -18,6 +18,14 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     end
   end
 
+  # A refused write either returns false or raises.
+  def assert_refused
+    result = yield
+    assert_equal false, result
+  rescue ActiveRecord::ActiveRecordError => error
+    assert error
+  end
+
   def initiate(suffix = "int", **extra)
     Corvid::CommunityReferral.initiate!(
       {
@@ -337,8 +345,10 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
   test "status_confirmed? and delivery_recorded? are false when the history chain is inconsistent" do
     with_tenant(TENANT) do
       skipped = initiate("skipped")
-      Corvid::CommunityReferralTransition.insert_all!([
-        raw_transition_row(skipped, sequence: 2, from_status: "initiated", to_status: "delivered")
+      # Sequence 2 is missing. scheduled -> delivered is an allowed edge, and
+      # the chain is still unconfirmed, so this is not a recorded delivery.
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(skipped, sequence: 3, from_status: "scheduled", to_status: "delivered")
       ])
       skipped.update_columns(status: "delivered")
       skipped.reload
@@ -360,19 +370,20 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
         )
       ])
       bad_open = Corvid::CommunityReferral.find_by!(referral_identifier: "rf_411_bad_open")
-      # Sequence 1 with a from_status is refused by the database. An opening
-      # that is not "initiated" is still a legal row and an unconfirmed chain.
-      Corvid::CommunityReferralTransition.unscoped.insert_all!([
-        raw_transition_row(
-          bad_open,
-          sequence: 1,
-          from_status: nil,
-          to_status: "accepted",
-          reason_code: nil,
-          occurred_at: T0
-        )
-      ])
-      bad_open.update_columns(status: "accepted")
+      # An opening whose to_status is not initiated is refused by the edge check.
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            bad_open,
+            sequence: 1,
+            from_status: nil,
+            to_status: "accepted",
+            reason_code: nil,
+            occurred_at: T0
+          )
+        ])
+      end
+      assert_equal 0, history_count(bad_open)
       assert_not bad_open.reload.status_confirmed?
     end
   end
@@ -455,6 +466,57 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     end
   end
 
+  test "open_loops keeps a gapped terminal history and one whose latest row does not continue" do
+    gapped = nil
+    broken = nil
+    confirmed = nil
+
+    with_tenant(TENANT) do
+      gapped = initiate("gap_loop")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          gapped,
+          sequence: 5,
+          from_status: "scheduled",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 5.hours
+        )
+      ])
+      gapped.update_columns(status: "declined")
+
+      broken = initiate("link_loop")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          broken,
+          sequence: 2,
+          from_status: "scheduled",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 2.hours
+        )
+      ])
+      broken.update_columns(status: "declined")
+
+      confirmed = initiate("gone_loop")
+      confirmed.transition!(
+        "declined",
+        actor_identifier: STAFF,
+        occurred_at: T0 + 1.hour,
+        reason_code: "other"
+      )
+
+      assert_not gapped.reload.status_confirmed?
+      assert_not broken.reload.status_confirmed?
+      assert confirmed.reload.status_confirmed?
+    end
+
+    ids = Corvid::CommunityReferral.open_loops(tenant_identifier: TENANT).pluck(:id)
+    assert_includes ids, gapped.id
+    assert_includes ids, broken.id
+    assert_not_includes ids, confirmed.id
+  end
+
   # -- immutable identifiers ------------------------------------------------
 
   test "tenant patient referral and receiving organization cannot change and facility can" do
@@ -484,6 +546,22 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     end
   end
 
+  test "created_at cannot change" do
+    with_tenant(TENANT) do
+      referral = initiate("stamp")
+      original = referral.created_at
+      error = assert_raises(ActiveRecord::RecordInvalid) do
+        referral.update!(created_at: original + 2.days)
+      end
+      assert error.record.errors[:created_at].any?
+      assert_equal original, Corvid::CommunityReferral.unscoped.find(referral.id).created_at
+      assert_equal(
+        Corvid::CommunityReferral::IMMUTABLE_IDENTIFIERS.sort,
+        Corvid::CommunityReferral.readonly_attributes.sort
+      )
+    end
+  end
+
   test "a transition row's attributes cannot be changed by update_attribute" do
     with_tenant(TENANT) do
       referral = initiate("tx_imm")
@@ -491,6 +569,39 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
       assert_equal false, row.update_attribute(:tenant_identifier, OTHER_TENANT)
       assert_equal false, row.save(validate: false)
       assert_equal TENANT, Corvid::CommunityReferralTransition.unscoped.find(row.id).tenant_identifier
+    end
+  end
+
+  test "a persisted transition is read-only and initiate! and transition! still append" do
+    with_tenant(TENANT) do
+      assert_not Corvid::CommunityReferralTransition.new.readonly?
+
+      referral = initiate("locked")
+      referral.transition!("accepted", actor_identifier: STAFF, occurred_at: T0 + 1.hour)
+      assert_equal 2, history_count(referral)
+
+      row = referral.transitions.order(:sequence).last
+      assert row.readonly?
+      assert_equal(
+        Corvid::CommunityReferralTransition.column_names.sort,
+        Corvid::CommunityReferralTransition.readonly_attributes.sort
+      )
+      original = row.reload.attributes
+
+      assert_refused { row.increment!(:sequence, 5) }
+      assert_refused { row.decrement!(:sequence) }
+      assert_refused { Corvid::CommunityReferralTransition.update_counters(row.id, sequence: 10) }
+      assert_refused { row.touch }
+      assert_refused { row.update_column(:sequence, 9) }
+      assert_refused { row.update_columns(sequence: 9) }
+      assert_refused { row.save }
+      assert_refused { row.update_attribute(:actor_identifier, "staff_411_2") }
+
+      assert_equal original, row.reload.attributes
+
+      referral.transition!("scheduled", actor_identifier: STAFF, occurred_at: T0 + 2.hours)
+      assert_equal "scheduled", referral.reload.status
+      assert_equal 3, history_count(referral)
     end
   end
 
@@ -673,6 +784,70 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
       ])
       assert_equal 2, history_count(referral)
       assert_equal 0, history_count(bare)
+    end
+  end
+
+  test "the database rejects a from_status and to_status pair that is not an allowed edge" do
+    with_tenant(TENANT) do
+      referral = initiate("edge")
+
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "outcome_recorded",
+            reason_code: nil
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "scheduled",
+            to_status: "accepted",
+            reason_code: nil
+          )
+        ])
+      end
+      assert_equal 1, history_count(referral)
+    end
+  end
+
+  test "actor_identifier and reason_code are refused unless they are strings and nothing is written" do
+    with_tenant(TENANT) do
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::CommunityReferral.initiate!(
+          referral_identifier: "rf_411_cast_init",
+          patient_identifier: "pt_411_cast_init",
+          receiving_organization_identifier: ORG,
+          actor_identifier: true,
+          occurred_at: T0
+        )
+      end
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_cast_init")
+
+      referral = initiate("cast")
+      [ true, 5 ].each do |actor|
+        assert_raises(ActiveRecord::RecordInvalid) do
+          referral.transition!("accepted", actor_identifier: actor, occurred_at: T0 + 1.hour)
+        end
+      end
+      assert_raises(ActiveRecord::RecordInvalid) do
+        referral.transition!(
+          "declined",
+          actor_identifier: STAFF,
+          occurred_at: T0 + 1.hour,
+          reason_code: :other
+        )
+      end
+      assert_equal "initiated", referral.reload.status
+      assert_equal 1, history_count(referral)
+      assert_not Corvid::CommunityReferralTransition.unscoped.exists?(actor_identifier: "t")
+      assert_not Corvid::CommunityReferralTransition.unscoped.exists?(actor_identifier: "5")
     end
   end
 end
