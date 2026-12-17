@@ -1,0 +1,47 @@
+# frozen_string_literal: true
+
+module Corvid
+  # Lookup for the OPPS Addendum Q tribal drug add-on (#341). Prices only
+  # from a loaded OppsTribalDrugAddon row for the HCPCS, calendar year
+  # (date.year, Jan 1 boundary) and facility class. Anything else is
+  # :could_not_price with a reason and a nil addon_payment: never zero,
+  # never a standard OPPS rate (OppsRateProvider is not consulted).
+  module OppsTribalDrugAddonProvider
+    SOURCE = :opps_addendum_q
+
+    Result = Struct.new(:status, :addon_payment, :reason, :release_label, :source_url,
+                        :source_checksum_sha256, :calendar_year, keyword_init: true) do
+      def priced?
+        status == :priced
+      end
+    end
+
+    class << self
+      def lookup(hcpcs_code:, date:, facility_class:)
+        hcpcs = hcpcs_code.to_s.strip.upcase
+        klass = facility_class.to_s.strip.downcase
+        return could_not_price(:missing_hcpcs) if hcpcs.empty?
+        return could_not_price(:missing_date) if date.nil?
+        return could_not_price(:unknown_facility_class) unless OppsTribalDrugAddon::FACILITY_CLASSES.include?(klass)
+
+        year = date.year
+        row = OppsTribalDrugAddon.find_by(calendar_year: year, hcpcs_code: hcpcs, facility_class: klass)
+        return could_not_price(:no_addendum_q_row, calendar_year: year) unless row
+
+        Result.new(status: :priced, addon_payment: row.addon_payment, reason: nil,
+                   release_label: row.release_label, source_url: row.source_url,
+                   source_checksum_sha256: row.source_checksum_sha256, calendar_year: row.calendar_year)
+      end
+
+      def source
+        SOURCE
+      end
+
+      private
+
+      def could_not_price(reason, calendar_year: nil)
+        Result.new(status: :could_not_price, addon_payment: nil, reason: reason, calendar_year: calendar_year)
+      end
+    end
+  end
+end

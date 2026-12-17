@@ -564,6 +564,23 @@ CMS OPPS conversion factor and wage index by calendar year and locality.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
 
+## corvid_opps_tribal_drug_addons
+
+CMS OPPS Addendum Q add-on payment for drugs furnished by IHS and tribal hospitals, by calendar year, HCPCS and facility class; national reference data loaded only from a checksum-verified source file.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| addon_payment | numeric(12,2) | no |  | value | Add-on payment in dollars; always greater than zero. |
+| calendar_year | integer | no |  | value | Calendar year the add-on applies to. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_class | character varying | no |  | code | Facility class the add-on applies to (ihs or tribal). |
+| hcpcs_code | character varying | no |  | code | HCPCS code of the drug. |
+| release_label | character varying | no |  | value | Label of the CMS release the row was loaded from. |
+| source_checksum_sha256 | character varying | no |  | value | Lowercase hex SHA-256 of the source file bytes. |
+| source_url | character varying | no |  | value | HTTPS URL of the published file the row was loaded from. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_payments
 
 A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
