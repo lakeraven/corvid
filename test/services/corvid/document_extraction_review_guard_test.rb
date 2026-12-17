@@ -225,4 +225,79 @@ class Corvid::DocumentExtractionReviewGuardTest < ActiveSupport::TestCase
     end
     assert_equal "pending", with_tenant(TENANT) { candidate.reload.status }
   end
+  # -- gate round 3 ----------------------------------------------------------
+
+  test "a review rolled back by the caller's transaction yields no effective value" do
+    ref = referral
+    candidate = ingest(service, ref).first
+    with_tenant(TENANT) do
+      ActiveRecord::Base.transaction do
+        service.accept(candidate, reviewer: STAFF)
+        raise ActiveRecord::Rollback
+      end
+      assert_nil candidate.effective_value_token
+      assert_empty service.accepted_for_write_back(ref)
+    end
+  end
+
+  class ScriptErrorVault
+    def store(case_token:, kind:, text:)
+      raise LoadError, "cannot load #{text}"
+    end
+  end
+
+  test "a vault raising a ScriptError is refused without its message on ingest and correct" do
+    ref = referral
+    error = assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+      ingest(service(vault: ScriptErrorVault.new), ref)
+    end
+    refute_includes error.message, SECRET
+    candidate = ingest(service, ref).first
+    error = assert_raises(Corvid::VaultTextGateway::StoreError) do
+      service(vault: ScriptErrorVault.new).correct(candidate, reviewer: STAFF, value: "SYNTHETIC_SCRIPT_398")
+    end
+    refute_includes error.message, "SYNTHETIC_SCRIPT_398"
+  end
+
+  test "an extractor overflowing the stack is ExtractionRefused" do
+    ref = referral
+    deep = Class.new(Corvid::DocumentExtractor::Base) do
+      def extract(document_token:, document_kind:)
+        raise SystemStackError, "SYNTHETIC_STACK_398"
+      end
+    end
+    error = assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+      Corvid::DocumentExtractionReview.new(tenant: TENANT, extractor: deep.new, vault: CountingVault.new)
+        .ingest(referral: ref, document_kind: "invoice", document_token: DOC)
+    end
+    refute_includes error.message, "SYNTHETIC_STACK_398"
+  end
+
+  test "an unsaved case change on the referral is refused before anything is vaulted" do
+    ref = referral
+    other_case = with_tenant(TENANT) { Corvid::Case.create!(patient_identifier: "pt_398_sg_other", facility_identifier: FACILITY) }
+    ref.case = other_case
+    vault = CountingVault.new
+    assert_raises(Corvid::CrossTenantAccessError) { ingest(service(vault: vault), ref) }
+    assert_empty vault.texts
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+  end
+
+  test "tokens and the reviewer must be plain codes without spaces" do
+    ref = referral
+    assert_raises(ArgumentError) do
+      service.ingest(referral: ref, document_kind: "invoice", document_token: "SYNTHETIC PDF LINE 398")
+    end
+    candidate = ingest(service, ref).first
+    assert_raises(ArgumentError) { service.accept(candidate, reviewer: "Synthetic Reviewer note 398") }
+    spaced = Class.new(CountingVault) do
+      def store(case_token:, kind:, text:)
+        "tok with spaces"
+      end
+    end
+    assert_raises(Corvid::VaultTextGateway::StoreError) do
+      service(vault: spaced.new).correct(candidate, reviewer: STAFF, value: "SYNTHETIC_SPACED_398")
+    end
+    assert_equal "pending", with_tenant(TENANT) { candidate.reload.status }
+  end
 end

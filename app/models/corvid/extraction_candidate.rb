@@ -53,7 +53,13 @@ module Corvid
     # through the one extractor-supplied string column.
     EXTRACTOR_VERSION_FORMAT = /\A[A-Za-z0-9._:-]{1,64}\z/
 
+    # Tokens and the reviewer identifier are opaque codes (ADR 0003): no
+    # spaces, so a sentence of document text is refused rather than stored
+    # in a token column. This narrows, but cannot prove, opacity.
+    TOKEN_FORMAT = /\A[A-Za-z0-9_.:@-]{1,255}\z/
+
     validates :document_token, :value_token, :extractor_version, presence: true
+    validate :tokens_are_codes
     validate :extractor_version_is_code
     validates :reviewed_by_identifier, :corrected_value_token, presence: true, allow_nil: true
     validate :field_allowed_for_document_kind
@@ -74,13 +80,20 @@ module Corvid
     # Answers only from saved state: a new record or an object with unsaved
     # changes (a refused review, say) has no effective value, whatever its
     # in-memory status.
+    #
+    # The answer is read from the stored row on every call, so neither a
+    # review the caller's transaction rolled back nor cleared dirty state
+    # can produce a value. A missing row has no value.
     def effective_value_token
-      return if new_record? || has_changes_to_save?
+      return if new_record? || id.nil? || has_changes_to_save?
 
+      stored_status, stored_value, stored_corrected = self.class.unscoped
+        .where(id: id, tenant_identifier: tenant_identifier)
+        .pick(:status, :value_token, :corrected_value_token)
       token =
-        case status
-        when "accepted" then value_token
-        when "corrected" then corrected_value_token
+        case stored_status
+        when "accepted" then stored_value
+        when "corrected" then stored_corrected
         end
       token if token.is_a?(String) && !token.strip.empty?
     end
@@ -114,6 +127,16 @@ module Corvid
     end
 
     private
+
+    def tokens_are_codes
+      %i[document_token value_token corrected_value_token reviewed_by_identifier].each do |name|
+        raw = public_send(name)
+        next if raw.blank?
+        next if raw.instance_of?(String) && raw.match?(TOKEN_FORMAT)
+
+        errors.add(name, "must be an opaque code without spaces")
+      end
+    end
 
     def extractor_version_is_code
       raw = extractor_version_before_type_cast

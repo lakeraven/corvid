@@ -109,4 +109,22 @@ class Corvid::ExtractionCandidateReviewGuardTest < ActiveSupport::TestCase
       assert_nil unsaved.effective_value_token
     end
   end
+  test "effective_value_token reads the stored row, not cleared dirty state" do
+    with_tenant(TENANT) do
+      candidate = pending
+      candidate.status = "accepted"
+      candidate.changes_applied
+      assert_nil candidate.effective_value_token
+    end
+  end
+
+  test "a review through the model refuses a corrected token or reviewer with spaces" do
+    with_tenant(TENANT) do
+      candidate = pending
+      refute candidate.update(status: "corrected", reviewed_by_identifier: STAFF, reviewed_at: Time.current,
+                              corrected_value_token: "SYNTHETIC INVOICE LINE 398")
+      fresh = pending(field: "billed_amount")
+      refute fresh.update(status: "accepted", reviewed_by_identifier: "Synthetic Reviewer 398", reviewed_at: Time.current)
+    end
+  end
 end

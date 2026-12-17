@@ -17,6 +17,11 @@ module Corvid
     class ExtractionRefused < StandardError; end
     class AlreadyReviewed < StandardError; end
 
+    # Errors from the extractor or the vault that are turned into a refusal
+    # with a fixed message and no cause. Interrupts, exits and NoMemoryError
+    # still propagate.
+    CONTAINED_ERRORS = [ StandardError, ScriptError, SecurityError, SystemStackError ].freeze
+
     attr_reader :tenant, :facility
 
     def initialize(tenant:, facility: nil, extractor:, vault: nil)
@@ -75,9 +80,9 @@ module Corvid
       unless ExtractionCandidate::DOCUMENT_KINDS.include?(document_kind)
         raise ArgumentError, "document_kind is not allowed"
       end
-      return if non_blank_string?(document_token)
+      return if code?(document_token)
 
-      raise ArgumentError, "document_token must be a non-blank String"
+      raise ArgumentError, "document_token must be an opaque code"
     end
 
     def extracted_fields(document_token, document_kind)
@@ -85,7 +90,7 @@ module Corvid
       result = nil
       begin
         result = @extractor.extract(document_token: document_token, document_kind: document_kind)
-      rescue StandardError, ScriptError, SecurityError
+      rescue *CONTAINED_ERRORS
         # ScriptError covers NotImplementedError and LoadError.
         failed = true
       end
@@ -109,11 +114,19 @@ module Corvid
     # compares the in-memory facility to the stored one only when the
     # service has a facility, so an unsaved change is refused here rather
     # than copied onto the candidate.
+    # The case is checked the same way: values are vaulted under the case
+    # token, so an unsaved case change would file them under another case.
     def persisted_facility!(referral)
-      stored = referral.class.unscoped.where(id: referral.id).pick(:facility_identifier)
-      return stored if stored == referral.facility_identifier
+      stored_facility, stored_case_id = referral.class.unscoped.where(id: referral.id)
+        .pick(:facility_identifier, :case_id)
+      unless stored_facility == referral.facility_identifier
+        raise CrossTenantAccessError, "referral facility does not match the stored referral"
+      end
+      unless !stored_case_id.nil? && referral.case_id == stored_case_id && referral.case&.id == stored_case_id
+        raise CrossTenantAccessError, "referral case does not match the stored referral"
+      end
 
-      raise CrossTenantAccessError, "referral facility does not match the stored referral"
+      stored_facility
     end
 
     # A document already ingested for this referral is refused before the
@@ -185,7 +198,7 @@ module Corvid
       token = nil
       begin
         token = @vault.store(case_token: case_token, kind: :extraction_value, text: text)
-      rescue StandardError
+      rescue *CONTAINED_ERRORS
         failed = true
       end
       refuse_extraction!("extraction value could not be stored") if failed || !usable_token?(token, text)
@@ -229,9 +242,9 @@ module Corvid
     end
 
     def validate_reviewer!(reviewer)
-      return if non_blank_string?(reviewer)
+      return if code?(reviewer)
 
-      raise ArgumentError, "reviewer must be a non-blank String"
+      raise ArgumentError, "reviewer must be an opaque identifier"
     end
 
     def validate_corrected_value!(value)
@@ -260,7 +273,7 @@ module Corvid
       token = nil
       begin
         token = @vault.store(case_token: case_token, kind: :extraction_value, text: value)
-      rescue StandardError
+      rescue *CONTAINED_ERRORS
         failed = true
       end
       if failed || !usable_token?(token, value)
@@ -273,7 +286,11 @@ module Corvid
     # A token must be a non-blank String and must not be the text itself: a
     # vault that echoes its input would put the text in a token column.
     def usable_token?(token, text)
-      non_blank_string?(token) && token != text
+      code?(token) && token != text
+    end
+
+    def code?(value)
+      value.instance_of?(String) && value.match?(ExtractionCandidate::TOKEN_FORMAT)
     end
 
     def validate_candidate_type!(candidate)
