@@ -390,7 +390,7 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
       Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
       community_case(patient: "pt_cs_alpha")
 
-      [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, "\t" ].each do |bad|
+      [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], "\t" ].each do |bad|
         assert_empty Corvid::Case.for_facility(bad).to_a,
                      "for_facility(#{bad.inspect}) must fail closed"
       end
@@ -401,7 +401,7 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       legacy = Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
 
-      [ nil, "", [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, "\t" ].each do |bad|
+      [ nil, "", [ nil ], [ nil, "fac_north" ], [ "fac_north" ], "\t" ].each do |bad|
         refute_includes Corvid::Case.for_facility(bad).pluck(:id), legacy.id,
                         "for_facility(#{bad.inspect}) returned a legacy Case with no setting"
       end
@@ -529,6 +529,91 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
         assert_empty Corvid::Case.for_community(padded).to_a,
                      "for_community(#{padded.inspect}) must fail closed"
       end
+    end
+  end
+
+  # == Review round 4 (#902) ===================================================
+
+  # An Integer or Symbol facility identifier is cast with to_s, as
+  # ActiveRecord casts a scalar for the string column, and then follows the
+  # String rule: exact match, never a community Case. Before this branch
+  # for_facility(42) found the Case stored at "42"; returning none instead
+  # reads downstream as "determined none" for a facility that has Cases.
+  test "for_facility casts an Integer or Symbol identifier to a String and never returns a community Case" do
+    with_tenant(TENANT) do
+      Corvid::Case.create!(patient_identifier: "pt_cs_num_legacy", facility_identifier: "42")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      facility_case(patient: "pt_cs_fac_set")
+      facility_case(patient: "pt_cs_south", facility: "fac_south")
+      community = community_case(patient: "pt_cs_alpha")
+
+      assert_equal [ "pt_cs_num_legacy" ], Corvid::Case.for_facility(42).pluck(:patient_identifier)
+      assert_equal %w[pt_cs_fac_legacy pt_cs_fac_set],
+                   Corvid::Case.for_facility(:fac_north).pluck(:patient_identifier).sort
+
+      [ 42, :fac_north ].each do |id|
+        refute_includes Corvid::Case.for_facility(id).pluck(:id), community.id,
+                        "for_facility(#{id.inspect}) returned a community Case"
+      end
+    end
+  end
+
+  test "for_facility with a Hash, Float or other object still returns nothing" do
+    with_tenant(TENANT) do
+      Corvid::Case.create!(patient_identifier: "pt_cs_num_legacy", facility_identifier: "42.0")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
+      community_case(patient: "pt_cs_alpha")
+
+      [ { id: "fac_north" }, 42.0, Object.new, :"", :" " ].each do |bad|
+        assert_empty Corvid::Case.for_facility(bad).to_a,
+                     "for_facility(#{bad.inspect}) must fail closed"
+      end
+    end
+  end
+
+  # -- invalid encoding fails closed, never raises -----------------------------
+
+  INVALID_UTF8 = "\xFF".dup.force_encoding("UTF-8").freeze
+
+  test "for_facility with an invalid-encoding String returns an empty relation without raising" do
+    with_tenant(TENANT) do
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      bad = "a\xFF".dup.force_encoding("UTF-8")
+      refute bad.valid_encoding?
+
+      result = Corvid::Case.for_facility(bad)
+      assert_kind_of ActiveRecord::Relation, result
+      assert_empty result.to_a
+    end
+  end
+
+  test "for_community with an invalid-encoding String returns an empty relation without raising" do
+    with_tenant(TENANT) do
+      community_case(patient: "pt_cs_alpha")
+      refute INVALID_UTF8.valid_encoding?
+
+      result = Corvid::Case.for_community(INVALID_UTF8.dup)
+      assert_kind_of ActiveRecord::Relation, result
+      assert_empty result.to_a
+    end
+  end
+
+  test "a community setting with an invalid-encoding community identifier is invalid without raising" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.new(patient_identifier: "pt_cs_901", care_setting: "community",
+                              community_identifier: INVALID_UTF8.dup)
+      refute kase.valid?
+      assert kase.errors[:community_identifier].any?, kase.errors.full_messages.inspect
+    end
+  end
+
+  test "a facility setting with an invalid-encoding facility identifier is invalid without raising" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.new(patient_identifier: "pt_cs_902", care_setting: "facility",
+                              facility_identifier: INVALID_UTF8.dup)
+      refute kase.valid?
+      assert kase.errors[:facility_identifier].any?, kase.errors.full_messages.inspect
     end
   end
 end

@@ -118,4 +118,25 @@ class Corvid::CaseCommunitySettingLookupTest < ActiveSupport::TestCase
       Corvid::TenantContext.reset!
     end
   end
+
+  # -- ProgramCaseAuditService.program_compliance_summary (round 4) -------------
+
+  # A numeric facility identifier must still count the Case stored at that
+  # facility. Reporting zero would read as "determined none" for a facility
+  # that has a program Case.
+  test "program_compliance_summary with an Integer facility identifier counts the Case at that facility" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(patient_identifier: "pt_cs_701", facility_identifier: "42")
+      Corvid::CaseProgram.create!(case: kase, program_code: "tb", enrollment_date: Date.current)
+      other = Corvid::Case.create!(patient_identifier: "pt_cs_702", facility_identifier: "43")
+      Corvid::CaseProgram.create!(case: other, program_code: "tb", enrollment_date: Date.current)
+
+      summary = Corvid::ProgramCaseAuditService.program_compliance_summary(
+        program_type: "tb", facility_identifier: 42
+      )
+
+      assert_equal 1, summary[:total_cases]
+      assert_equal 1, summary[:open_cases]
+    end
+  end
 end
