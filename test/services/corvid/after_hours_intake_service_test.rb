@@ -985,6 +985,61 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # Pinned behaviour (corvid#329, owner decision): the control-character
+  # check runs before the blank check, so a scope made only of whitespace
+  # and control characters raises ArgumentError, not
+  # MissingTenantContextError, and a facility like that is refused rather
+  # than stored as nil.
+  CONTROL_ONLY_SCOPES = [ "\n", "\t", "\r\n", " \t ", "\u0005", "\u0000", " \n " ].freeze
+
+  # Raises exactly ArgumentError (never MissingTenantContextError), with a
+  # message that does not echo the value, and records nothing: no query, no
+  # row, no vault store call.
+  def assert_scope_refused_without_recording(label, vault)
+    count_before = intake_count
+    error = nil
+    assert_no_queries do
+      error = assert_raises(ArgumentError, label) { yield }
+    end
+    assert_same ArgumentError, error.class, "#{label}: must raise ArgumentError itself"
+    refute_kind_of Corvid::MissingTenantContextError, error, label
+    assert_equal count_before, intake_count, "#{label}: no intake row may be created"
+    assert_equal [], vault.calls, "#{label}: the vault must receive no store call"
+    error
+  end
+
+  test "omitting the tenant keyword raises ArgumentError and records nothing" do
+    Corvid::TenantContext.current_tenant_identifier = AMBIENT_TENANT
+    vault = RecordingVault.new
+    error = assert_scope_refused_without_recording("tenant omitted", vault) do
+      Corvid::AfterHoursIntakeService.new(facility: FACILITY, vault: vault)
+    end
+    assert_match(/missing keyword: :tenant/, error.message)
+    refute_includes error.message, AMBIENT_TENANT, "the ambient tenant must not be read to fill in"
+  end
+
+  test "a tenant made only of whitespace and control characters raises ArgumentError, not MissingTenantContextError" do
+    Corvid::TenantContext.current_tenant_identifier = AMBIENT_TENANT
+    CONTROL_ONLY_SCOPES.each do |value|
+      vault = RecordingVault.new
+      error = assert_scope_refused_without_recording("tenant #{value.dump}", vault) do
+        Corvid::AfterHoursIntakeService.new(tenant: value, vault: vault)
+      end
+      refute_includes error.message, value, "tenant #{value.dump}: the message must not echo the given value"
+      refute_includes error.message, AMBIENT_TENANT, "tenant #{value.dump}: the ambient tenant must not be read"
+    end
+  end
+
+  test "a facility made only of whitespace and control characters raises ArgumentError instead of being stored as nil" do
+    CONTROL_ONLY_SCOPES.each do |value|
+      vault = RecordingVault.new
+      error = assert_scope_refused_without_recording("facility #{value.dump}", vault) do
+        Corvid::AfterHoursIntakeService.new(tenant: TENANT, facility: value, vault: vault)
+      end
+      refute_includes error.message, value, "facility #{value.dump}: the message must not echo the given value"
+    end
+  end
+
   # find takes a String id only when it is readable UTF-8 or US-ASCII and is
   # nothing but ASCII digits; anything else returns nil, even for this
   # tenant's own intake.
