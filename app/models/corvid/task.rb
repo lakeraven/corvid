@@ -89,14 +89,43 @@ module Corvid
       CHR_TASK_TYPES.include?(task_type)
     end
 
-    def self.record_chr_work!(taskable:, task_type:, description:, **attrs)
-      if attrs.key?("task_type") || attrs.key?(:task_type)
-        raise ArgumentError, "task_type must be passed only as the task_type keyword"
+    # Keys a caller may not pass through record_chr_work!'s attrs: the type
+    # comes only from the task_type keyword, and the scope only from taskable.
+    CHR_WORK_RESERVED_KEYS = %w[
+      task_type tenant_identifier facility_identifier taskable taskable_id taskable_type
+    ].freeze
+
+    def self.record_chr_work!(taskable:, description:, task_type: nil, **attrs)
+      reserved = attrs.keys.map(&:to_s) & CHR_WORK_RESERVED_KEYS
+      if reserved.any?
+        raise ArgumentError,
+          "#{reserved.join(', ')} must not be passed in attrs; type comes from the task_type keyword and scope from the taskable"
       end
 
+      tenant_identifier = chr_work_tenant_identifier!(taskable)
       task_type = resolve_chr_task_type!(task_type)
-      create!(taskable: taskable, description: description, **attrs, task_type: task_type)
+      create!(
+        taskable: taskable, description: description, **attrs,
+        task_type: task_type,
+        tenant_identifier: tenant_identifier,
+        facility_identifier: (taskable.facility_identifier if taskable.respond_to?(:facility_identifier))
+      )
     end
+
+    # The taskable's tenant, which must be a present String equal to the
+    # current tenant context. Missing data never confers a tenant.
+    def self.chr_work_tenant_identifier!(taskable)
+      taskable_tenant = taskable.respond_to?(:tenant_identifier) ? taskable.tenant_identifier : nil
+      context_tenant = Corvid::TenantContext.current_tenant_identifier
+      unless taskable_tenant.is_a?(String) && taskable_tenant.present? &&
+             context_tenant.is_a?(String) && context_tenant.present?
+        raise ArgumentError, "tenant could not be determined"
+      end
+      raise ArgumentError, "tenant does not match the current tenant context" unless taskable_tenant == context_tenant
+
+      taskable_tenant
+    end
+    private_class_method :chr_work_tenant_identifier!
 
     def self.of_task_type(task_type, tenant_identifier:)
       unless tenant_identifier.is_a?(String) && tenant_identifier.present?
