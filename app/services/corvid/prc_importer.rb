@@ -22,7 +22,8 @@ module Corvid
   # imported: `duplicate_obligation_ids` / `duplicate_payment_ids` list ids
   # that occur more than once in the file (last record still wins), and
   # `rows_missing_date` counts O rows with no service_date plus P rows with
-  # no paid_date. Each non-empty signal is logged once with the source file.
+  # no paid_date. Each non-empty signal is logged once with the source file
+  # and counts only (no id or patient_dfn values).
   module PrcImporter
     ANALYZER_VERSION = "phase_1.5"
 
@@ -99,9 +100,10 @@ module Corvid
       end
 
       # In-file duplicate ids are imported last-record-wins (see
-      # upsert_obligations); surface which ids collided so an earlier row
-      # being overwritten is visible in the result + log. Ids only — never
-      # patient_dfn.
+      # upsert_obligations); the result lists which ids collided so an earlier
+      # row being overwritten is visible. The log line carries only the number
+      # of duplicated obligation ids and payment ids plus the source file —
+      # never an id value or patient_dfn.
       def detect_duplicate_ids(report, source_file:)
         dup_obligations = duplicated_ids(report.obligations.map(&:obligation_id))
         dup_payments = duplicated_ids(report.payments.map(&:payment_id))
@@ -109,8 +111,8 @@ module Corvid
         if dup_obligations.any? || dup_payments.any?
           Rails.logger.warn(
             "[PrcImporter] duplicate ids in file source=#{source_file} — " \
-            "obligation_ids=#{dup_obligations.inspect} payment_ids=#{dup_payments.inspect} " \
-            "(last record wins)"
+            "duplicated_obligation_ids=#{dup_obligations.size} " \
+            "duplicated_payment_ids=#{dup_payments.size} (last record wins)"
           )
         end
         { duplicate_obligation_ids: dup_obligations, duplicate_payment_ids: dup_payments }
@@ -124,7 +126,7 @@ module Corvid
 
       # Rows whose date failed to parse (or was blank) import with a nil
       # date; count them so a file full of unparseable dates is not a
-      # silent success.
+      # silent success. The log line carries the count and source file only.
       def count_rows_missing_date(report, source_file:)
         count = report.obligations.count { |o| o.service_date.nil? } +
                 report.payments.count { |p| p.paid_date.nil? }
