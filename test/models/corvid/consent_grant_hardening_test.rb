@@ -433,6 +433,93 @@ class Corvid::ConsentGrantHardeningTest < ActiveSupport::TestCase
     refute check.permitted?
   end
 
+  # -- issue #336 round 2: only a rollback that undoes the revocation forgets it ---------
+
+  # Inside a transaction that holds a revoke!, an inner savepoint rolls back
+  # without touching the revocation: a save! refused by before_update.
+  def roll_back_inner_save(grant)
+    Corvid::ConsentGrant.transaction(requires_new: true) { grant.save! }
+  rescue ActiveRecord::RecordNotSaved
+    nil
+  end
+
+  # Same, with a refused destroy and an explicit savepoint rollback.
+  def roll_back_inner_destroy(grant)
+    Corvid::ConsentGrant.transaction(requires_new: true) do
+      refute grant.destroy
+      raise ActiveRecord::Rollback
+    end
+  end
+
+  def assert_committed_revocation(grant)
+    stored = stored_row(grant.id)
+    assert_equal NOW + 1.second, stored["revoked_at"]
+    assert_equal REVOKER, stored["revoked_by_identifier"]
+    assert grant.revoked?, "instance forgot a committed revocation"
+    assert_equal stored["revoked_at"], grant.revoked_at
+    assert_equal REVOKER, grant.revoked_by_identifier
+    decision = check
+    refute decision.permitted?
+    assert_equal :revoked, decision.reason
+    travel_to(NOW + 1.minute) do
+      assert_raises(Corvid::ConsentGrant::AlreadyRevokedError) { grant.revoke!(by: REVOKER) }
+    end
+    assert_equal NOW + 1.second, stored_row(grant.id)["revoked_at"]
+  end
+
+  test "an inner savepoint rollback of a refused save! does not forget a committed revoke!" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          grant.revoke!(by: REVOKER)
+          roll_back_inner_save(grant)
+        end
+      end
+      assert_committed_revocation(grant)
+    end
+  end
+
+  test "an inner savepoint rollback of a refused destroy does not forget a committed revoke!" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          grant.revoke!(by: REVOKER)
+          roll_back_inner_destroy(grant)
+        end
+      end
+      assert_committed_revocation(grant)
+    end
+  end
+
+  test "an inner savepoint rollback then an outer rollback leaves the instance unrevoked and retryable" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          grant.revoke!(by: REVOKER)
+          roll_back_inner_save(grant)
+          raise ActiveRecord::Rollback
+        end
+      end
+      refute grant.revoked?
+      assert_nil grant.revoked_at
+      assert_nil grant.revoked_by_identifier
+      refute grant.changed?, "dirty after rollback: #{grant.changed.inspect}"
+      stored = stored_row(grant.id)
+      assert_nil stored["revoked_at"]
+      assert_nil stored["revoked_by_identifier"]
+      assert check.permitted?
+
+      travel_to(NOW + 1.minute) { grant.revoke!(by: REVOKER) }
+      stored = stored_row(grant.id)
+      assert_equal NOW + 1.minute, stored["revoked_at"]
+      assert_equal REVOKER, stored["revoked_by_identifier"]
+    end
+    refute check.permitted?
+  end
+
   # -- fix round 2, item 5: invisible and format characters anywhere --------------------
 
   INVISIBLE_CHARACTERS = {
