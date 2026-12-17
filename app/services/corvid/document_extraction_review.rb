@@ -6,11 +6,16 @@ module Corvid
   # MissingTenantContextError and is never taken from TenantContext.
   # `facility:` is optional. Extracted and corrected text is stored through
   # the vault before any candidate row is written. A failed ingest leaves no
-  # rows. Review reads the database row, not the in-memory status.
+  # candidate rows. Review reads the database row, not the in-memory status.
   #
-  # Under the ingest lock the referral row is read again, bypassing the query
-  # cache. A missing row, or a tenant, facility, or case that no longer matches
-  # the values used for this ingest, is refused. A referral outside this
+  # After extraction and before any value is vaulted, the referral row is
+  # read again, bypassing the query cache; under the ingest lock it is read
+  # once more. A missing row, or a tenant, facility, or case that no longer
+  # matches the values used for this ingest, is refused. The first recheck
+  # means a change made during extraction vaults nothing. A change in the
+  # short window between that recheck and the locked one is still refused
+  # and leaves no candidate rows, but vault entries already written in that
+  # window remain: the vault has no delete. A referral outside this
   # service's tenant or facility is refused on ingest. Listing candidates for
   # that referral returns an empty array.
   # Nothing here writes a referral, payment, claim, obligation, or determination.
@@ -183,8 +188,9 @@ module Corvid
         # A validation failure or a database check refusing a row: the
         # transaction has rolled back, and the original error (whose message
         # may echo row values) is not chained. CrossTenantAccessError is not
-        # an ActiveRecord error, so a locked-referral refusal propagates and
-        # the savepoint leaves no candidate rows.
+        # an ActiveRecord error, so a stored-referral refusal propagates; the
+        # unlocked recheck refuses before any vault call, and the locked one
+        # inside the savepoint leaves no candidate rows.
         invalid = true
       end
       refuse_extraction!("extraction candidates could not be recorded") if invalid
@@ -194,11 +200,13 @@ module Corvid
 
     def write_candidates(referral, stored_facility, stored_case_id, document_kind, document_token, fields)
       with_service_tenant do
-        tokens, vaulted_case_id = store_values(referral, fields)
+        vaulted_case_id = case_id_for_vault(referral)
+        assert_stored_referral!(referral.id, stored_facility, stored_case_id, vaulted_case_id)
+        tokens = store_values(vaulted_case_id, fields)
         # requires_new: a savepoint, so a refused ingest rolls back its own
         # rows even inside a caller's transaction that rescues the refusal.
         ExtractionCandidate.transaction(requires_new: true) do
-          assert_locked_referral!(referral.id, stored_facility, stored_case_id, vaulted_case_id)
+          assert_stored_referral!(referral.id, stored_facility, stored_case_id, vaulted_case_id, lock: true)
           refuse_repeat_ingest!(referral, document_token)
           fields.zip(tokens).map do |field, token|
             create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
@@ -207,41 +215,48 @@ module Corvid
       end
     end
 
-    # The referral row lock serializes ingests of one referral. Under that
-    # lock the stored tenant, facility, and case are read again, bypassing
-    # the query cache. The case id is the one whose token was already used
-    # for the vault writes, and it must still be the case id read before
-    # extraction. A missing row is a refusal.
-    def assert_locked_referral!(referral_id, stored_facility, stored_case_id, vaulted_case_id)
-      locked = locked_referral_row(referral_id)
-      return if locked_referral_matches?(locked, stored_facility, stored_case_id, vaulted_case_id)
+    # The stored tenant, facility, and case are read again, bypassing the
+    # query cache, and must still be the values used for this ingest. The
+    # case id is the one whose token is used for the vault writes, and it
+    # must still be the case id read before extraction. A missing row is a
+    # refusal.
+    #
+    # It runs twice with identical rules. Without the lock, after extraction
+    # and before any vault call, so a referral changed or deleted during
+    # extraction vaults nothing; the row lock is not held across the vault,
+    # an external call. Then with the lock, inside the savepoint before any
+    # candidate row is written; the lock serializes ingests of one referral.
+    # A change in the window between the two is refused there and leaves no
+    # candidate rows, but the vault entries written in that window remain:
+    # the vault has no delete.
+    def assert_stored_referral!(referral_id, stored_facility, stored_case_id, vaulted_case_id, lock: false)
+      row = stored_referral_row(referral_id, lock: lock)
+      return if stored_referral_matches?(row, stored_facility, stored_case_id, vaulted_case_id)
 
       raise CrossTenantAccessError, "stored referral does not match the referral used for extraction"
     end
 
-    def locked_referral_row(referral_id)
+    def stored_referral_row(referral_id, lock:)
       PrcReferral.uncached do
-        PrcReferral.unscoped.where(id: referral_id).lock.pick(
-          :tenant_identifier, :facility_identifier, :case_id
-        )
+        scope = PrcReferral.unscoped.where(id: referral_id)
+        scope = scope.lock if lock
+        scope.pick(:tenant_identifier, :facility_identifier, :case_id)
       end
     end
 
-    def locked_referral_matches?(locked, stored_facility, stored_case_id, vaulted_case_id)
-      return false if locked.nil?
+    def stored_referral_matches?(row, stored_facility, stored_case_id, vaulted_case_id)
+      return false if row.nil?
 
-      locked_tenant, locked_facility, locked_case_id = locked
-      locked_tenant.present? && locked_tenant == tenant &&
-        locked_facility == stored_facility &&
-        (facility.nil? || locked_facility == facility) &&
-        !locked_case_id.nil? && locked_case_id == vaulted_case_id &&
+      row_tenant, row_facility, row_case_id = row
+      row_tenant.present? && row_tenant == tenant &&
+        row_facility == stored_facility &&
+        (facility.nil? || row_facility == facility) &&
+        !row_case_id.nil? && row_case_id == vaulted_case_id &&
         vaulted_case_id == stored_case_id
     end
 
-    def store_values(referral, fields)
-      case_id = case_id_for_vault(referral)
-      tokens = fields.map { |field| store_value(case_id.to_s, field.value) }
-      [ tokens, case_id ]
+    def store_values(case_id, fields)
+      fields.map { |field| store_value(case_id.to_s, field.value) }
     end
 
     def store_value(case_token, text)

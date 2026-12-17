@@ -6,15 +6,20 @@ module Corvid
   # or rejected row has no effective value, and a missing row is not a value.
   #
   # Created pending, with no review metadata. A validation and a before_create
-  # callback enforce that. One later update may record the review, and only
-  # from the status stored in the database: an in-memory "pending" on an
-  # already reviewed row is refused. No other update and no delete is
-  # allowed; update_columns and delete raise. One candidate per field per
-  # document (a unique index). Nothing here writes back to the referral.
+  # callback enforce that for instance saves only (create, save, and
+  # save(validate: false)); see below for class-level inserts. One later
+  # update may record the review, and only from the status stored in the
+  # database: an in-memory "pending" on an already reviewed row is refused.
+  # No other update and no delete is allowed; update_columns and delete raise.
+  # One candidate per field per document (a unique index). Nothing here
+  # writes back to the referral.
   #
-  # Not enforced at the database: relation-level update_all/delete_all can
-  # still rewrite or remove a row. Refusing those needs a trigger, which
-  # schema.rb cannot carry (see the PR's open points).
+  # Not enforced at the database: class-level insert/insert_all/upsert/
+  # upsert_all skip callbacks and validations and can create a row that is
+  # already accepted, corrected, or rejected with review metadata (the
+  # database checks require only a consistent shape), and relation-level
+  # update_all/delete_all can still rewrite or remove a row. Refusing those
+  # needs a trigger, which schema.rb cannot carry (see the PR's open points).
   class ExtractionCandidate < ::ActiveRecord::Base
     self.table_name = "corvid_extraction_candidates"
 
@@ -273,8 +278,8 @@ module Corvid
     end
 
     def review_metadata_blank?
-      reviewed_by_identifier.blank? && reviewed_at.blank? &&
-        corrected_value_token.blank? && rejection_reason.blank?
+      reviewed_by_identifier.nil? && reviewed_at.nil? &&
+        corrected_value_token.nil? && rejection_reason.nil?
     end
 
     # The stored status is read from the row under FOR UPDATE inside the
