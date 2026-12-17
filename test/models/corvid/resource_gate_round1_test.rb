@@ -123,4 +123,59 @@ class Corvid::ResourceGateRound1Test < ActiveSupport::TestCase
       end
     end
   end
+
+  # Gate round 2: the conditional UPDATE must bypass and clear the query cache,
+  # which Rails turns on for every request and job.
+  test "under the query cache, repeated claims at the same instant each move a unit" do
+    with_tenant(TENANT) do
+      resource = create_resource(capacity: 5)
+      freeze_time do
+        Corvid::Resource.cache do
+          assert_equal true, resource.claim!
+          assert_equal true, resource.claim!
+          assert_equal 2, db_occupied(resource.id)
+          assert_equal 2, Corvid::Resource.find(resource.id).occupied
+        end
+      end
+    end
+  end
+
+  test "under the query cache, a read after claim! sees the new occupied" do
+    with_tenant(TENANT) do
+      resource = create_resource(capacity: 5)
+      Corvid::Resource.cache do
+        assert_equal 0, Corvid::Resource.find(resource.id).occupied
+        resource.claim!(3)
+        assert_equal 3, Corvid::Resource.find(resource.id).occupied
+      end
+    end
+  end
+
+  test "under the query cache, an exhausted claim is re-decided after a release" do
+    with_tenant(TENANT) do
+      resource = create_resource(capacity: 1, occupied: 1)
+      other = Corvid::Resource.find(resource.id)
+      freeze_time do
+        Corvid::Resource.cache do
+          assert_raises(Corvid::Resource::CapacityExhausted) { resource.claim! }
+          other.release!
+          assert_equal true, resource.claim!
+          assert_equal 1, db_occupied(resource.id)
+        end
+      end
+    end
+  end
+
+  test "under the query cache, a row deleted after an exhausted claim is reported not found" do
+    with_tenant(TENANT) do
+      resource = create_resource(capacity: 1, occupied: 1)
+      freeze_time do
+        Corvid::Resource.cache do
+          assert_raises(Corvid::Resource::CapacityExhausted) { resource.claim! }
+          Corvid::Resource.where(id: resource.id).delete_all
+          assert_raises(ActiveRecord::RecordNotFound) { resource.claim! }
+        end
+      end
+    end
+  end
 end

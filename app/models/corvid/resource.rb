@@ -51,18 +51,20 @@ module Corvid
       capacity - occupied
     end
 
-    # Takes units from the resource. Returns true and reloads this record on
-    # success. Raises CapacityExhausted when fewer than units are free,
-    # ArgumentError for units that are not an Integer from 1 to MAX_UNITS or
-    # for an unsaved record. Reloading discards unsaved attribute changes on
-    # this object.
+    # Takes units from the resource. Returns true on success and refreshes
+    # this record from the row the UPDATE wrote, which discards unsaved
+    # attribute changes on it. Raises CapacityExhausted when fewer than units
+    # are free; RecordNotFound when the row is gone or belongs to another
+    # tenant; ArgumentError for units that are not an Integer from 1 to
+    # MAX_UNITS or for an unsaved record. If an enclosing transaction rolls
+    # back, the database reverts but this object keeps the new occupied; the
+    # next claim! or release! still decides from the database.
     def claim!(units = 1)
       move_occupied!(units, :claim)
     end
 
-    # Returns units to the resource. Returns true and reloads this record on
-    # success. Raises ReleaseExceedsOccupancy when fewer than units are
-    # occupied; otherwise the same rules as claim!.
+    # Returns units to the resource. Raises ReleaseExceedsOccupancy when
+    # fewer than units are occupied; otherwise the same rules as claim!.
     def release!(units = 1)
       move_occupied!(units, :release)
     end
@@ -77,13 +79,21 @@ module Corvid
       raise ArgumentError, "cannot #{direction} units on an unsaved resource" unless persisted?
 
       tenant = current_tenant_for_row!
-      row = update_occupied_returning(units, direction, tenant)
+      # The write and the follow-up check bypass the query cache (on in every
+      # request and job): a cached UPDATE would return a row without running,
+      # and a cached answer would re-decide from old data. The cache is then
+      # cleared so later reads in the request see the new occupied.
+      row, visible = self.class.connection.uncached do
+        written = update_occupied_returning(units, direction, tenant)
+        [ written, written || self.class.where(id: id, tenant_identifier: tenant).exists? ]
+      end
+      self.class.connection.clear_query_cache
 
       if row.nil?
         # Could not determine (row gone or not visible) is not the same as
         # determined no (not enough units); tell them apart with a fresh,
         # tenant-filtered read.
-        raise not_found unless self.class.where(id: id, tenant_identifier: tenant).exists?
+        raise not_found unless visible
         raise CapacityExhausted, "resource #{id} has fewer than #{units} unit(s) available" if direction == :claim
 
         raise ReleaseExceedsOccupancy, "resource #{id} has fewer than #{units} unit(s) occupied"
