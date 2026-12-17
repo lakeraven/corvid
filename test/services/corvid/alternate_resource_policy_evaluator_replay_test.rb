@@ -357,7 +357,6 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
           full.map { |s| s["resource_type"] == "charity_care" ? s.merge("finding" => nil) : s },
         "one source without a resource_type" =>
           full.map { |s| s["resource_type"] == "charity_care" ? s.except("resource_type") : s },
-        "symbol-keyed sources" => full.map { |s| s.transform_keys(&:to_sym) },
         "empty array" => [],
         "a Hash, not an Array" => full.index_by { |s| s["resource_type"] },
         "nil" => nil,
@@ -513,8 +512,230 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
 
       failures = []
       cases.each do |name, sources, outcome, reason|
-        result = replay(build_application(referral, policy: policy, sources: sources))
+        application = build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason)
+        result = replay(application)
         failures << "#{name}: #{describe(result)}" unless result.outcome == outcome && result.reason == reason
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # -- Owner ruling A: symbol keys normalise to their string-keyed equivalent -
+  #
+  # Symbol keys are normalised to strings when assigned, so symbol-keyed
+  # sources are no longer malformed: they replay as their string-keyed
+  # equivalent, recorded honestly.
+
+  test "symbol-keyed recorded sources replay as their string-keyed equivalent" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      available = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+      unknown = with_source(unavailable_sources, "medicaid", "status" => "pending_enrollment", "finding" => "unknown")
+      cases = [
+        [ "twelve unavailable", unavailable_sources, "no_alternate_resource", nil ],
+        [ "medicaid enrolled and available", available, "alternate_resource_available", nil ],
+        [ "medicaid pending_enrollment unknown", unknown, "could_not_determine", "unverified_resources" ]
+      ]
+      shapes = {
+        "symbol keys" => ->(sources) { sources.map { |s| s.transform_keys(&:to_sym) } },
+        "alternate sources symbol-keyed" =>
+          ->(sources) { sources.each_with_index.map { |s, i| i.even? ? s.transform_keys(&:to_sym) : s } }
+      }
+
+      failures = []
+      cases.each do |name, sources, outcome, reason|
+        shapes.each do |shape_name, shape|
+          application = build_application(referral, policy: policy, sources: shape.call(sources), outcome: outcome, reason: reason)
+          result = begin
+            replay(application)
+          rescue StandardError => e
+            raise if e.is_a?(NameError)
+
+            failures << "#{name}, #{shape_name}: raised #{e.class}"
+            next
+          end
+          unless result.outcome == outcome && result.reason == reason && result.policy == policy
+            failures << "#{name}, #{shape_name}, recorded as #{outcome} #{reason}: #{describe(result)}"
+          end
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # -- Owner ruling A: replay of a stored row reads the row as stored --------
+
+  test "replay of a stored row ignores sources mutated in memory without saving" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      id = record!(referral).id
+      stored_sources = Corvid::AlternateResourcePolicyApplication.find(id).sources
+      assert_equal "no_alternate_resource", Corvid::AlternateResourcePolicyApplication.find(id).outcome, "precondition"
+
+      mutations = {
+        "medicaid's hash merged in place" => lambda { |app|
+          app.sources.find { |s| s["resource_type"] == "medicaid" }.merge!("status" => "enrolled", "finding" => "available")
+        },
+        "medicaid's hash replaced in the array" => lambda { |app|
+          i = app.sources.index { |s| s["resource_type"] == "medicaid" }
+          app.sources[i] = { "resource_type" => "medicaid", "status" => "enrolled", "finding" => "available" }
+        }
+      }
+
+      failures = []
+      mutations.each do |name, mutate|
+        app = Corvid::AlternateResourcePolicyApplication.find(id)
+        mutate.call(app)
+        refute_equal stored_sources, app.sources, "precondition: #{name} changed the in-memory sources"
+
+        result = replay(app)
+        unless result.outcome == "no_alternate_resource" && result.reason.nil? && result.policy == policy
+          failures << "#{name}: #{describe(result)}"
+        end
+        failures << "#{name}: result.sources are not the stored sources" unless result.sources == stored_sources
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a stored row whose sources cannot be read replays to unverified_resources without raising" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      application = record!(referral)
+      full = unavailable_sources
+
+      # Stored jsonb text, written past the model. The sources-array CHECK
+      # constraint is dropped inside the rolled-back savepoint for the
+      # values that are not arrays, as a row written before it would read.
+      stored = {
+        "a JSON string" => "\"unavailable\"",
+        "a JSON number" => "42",
+        "an object instead of an array" => full.index_by { |s| s["resource_type"] }.to_json,
+        "an array of strings" => Array.new(TYPES.size, "unavailable").to_json,
+        "an array of nested arrays" => full.map { |s| [ s ] }.to_json,
+        "the twelve sources plus a nested array" => (full + [ [ full.first ] ]).to_json,
+        "medicaid's finding an object" =>
+          with_source(full, "medicaid", "finding" => { "value" => "unavailable" }).to_json,
+        "medicaid's finding an array" => with_source(full, "medicaid", "finding" => [ "unavailable" ]).to_json,
+        "an empty array" => "[]"
+      }
+
+      failures = []
+      stored.each do |name, json|
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          connection = Corvid::AlternateResourcePolicyApplication.connection
+          connection.execute(
+            "ALTER TABLE corvid_alternate_resource_policy_applications " \
+            "DROP CONSTRAINT corvid_ar_policy_apps_sources_array_check"
+          )
+          Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id)
+            .update_all([ "sources = CAST(? AS jsonb)", json ])
+          begin
+            result = replay(Corvid::AlternateResourcePolicyApplication.find(application.id))
+            unless result.outcome == "could_not_determine" && result.reason == "unverified_resources" && result.policy == policy
+              failures << "#{name}: #{describe(result)}"
+            end
+          rescue StandardError => e
+            raise if e.is_a?(NameError)
+
+            failures << "#{name}: raised #{e.class} (#{e.message})"
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # -- Owner ruling B: replay answers unverified_resources on any disagreement
+  #
+  # Replay re-derives the outcome from the recorded sources and answers
+  # could_not_determine unverified_resources whenever that disagrees with
+  # the recorded outcome and reason, keeping the recorded policy, key,
+  # version and rule type.
+
+  test "a stored row rewritten to alternate_resource_available over unavailable sources replays to unverified_resources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      application = record!(referral)
+      assert_equal "no_alternate_resource", application.outcome, "precondition"
+
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id)
+          .update_all(outcome: "alternate_resource_available", reason: nil)
+        result = replay(Corvid::AlternateResourcePolicyApplication.find(application.id))
+        assert_unverified_with_policy(result, policy)
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
+
+  test "a stored no_alternate_resource row whose sources were rewritten to medicaid available replays to unverified_resources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      application = record!(referral)
+      assert_equal "no_alternate_resource", application.outcome, "precondition"
+      available = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id).update_all(sources: available)
+        result = replay(Corvid::AlternateResourcePolicyApplication.find(application.id))
+        assert_unverified_with_policy(result, policy)
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
+
+  test "an application whose recorded outcome its consistent sources do not give replays to unverified_resources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      available = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+      unknown = with_source(unavailable_sources, "medicaid", "status" => "pending_enrollment", "finding" => "unknown")
+      disagreeing = [
+        [ "twelve unavailable", unavailable_sources, "could_not_determine", "unverified_resources" ],
+        [ "twelve unavailable", unavailable_sources, "alternate_resource_available", nil ],
+        [ "medicaid enrolled and available", available, "could_not_determine", "unverified_resources" ],
+        [ "medicaid enrolled and available", available, "no_alternate_resource", nil ],
+        [ "medicaid pending_enrollment unknown", unknown, "no_alternate_resource", nil ],
+        [ "medicaid pending_enrollment unknown", unknown, "alternate_resource_available", nil ]
+      ]
+
+      failures = []
+      disagreeing.each do |name, sources, outcome, reason|
+        result = replay(build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason))
+        unless unverified_with_policy?(result, policy)
+          failures << "#{name}, recorded as #{outcome} #{reason}: #{describe(result)}".squeeze(" ")
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a recorded determined outcome with a reason replays to unverified_resources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      available = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+
+      failures = []
+      Corvid::AlternateResourcePolicyApplication::REASONS.each do |reason|
+        [
+          [ "twelve unavailable", unavailable_sources, "no_alternate_resource" ],
+          [ "medicaid enrolled and available", available, "alternate_resource_available" ]
+        ].each do |name, sources, outcome|
+          result = replay(build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason))
+          failures << "#{name}, recorded as #{outcome} #{reason}: #{describe(result)}" unless unverified_with_policy?(result, policy)
+        end
       end
       assert_empty failures, failures.join("\n")
     end
@@ -611,6 +832,17 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
   def describe(result)
     "outcome #{result.outcome.inspect}, reason #{result.reason.inspect}, policy id #{result.policy&.id.inspect}, " \
       "key #{result.policy_key.inspect}, version #{result.policy_version.inspect}, rule_type #{result.rule_type.inspect}"
+  end
+
+  # could_not_determine unverified_resources, keeping the recorded policy.
+  def unverified_with_policy?(result, policy)
+    result.outcome == "could_not_determine" && result.reason == "unverified_resources" &&
+      result.policy == policy && result.policy_key == policy.policy_key &&
+      result.policy_version == policy.version && result.rule_type == policy.rule_type
+  end
+
+  def assert_unverified_with_policy(result, policy)
+    assert unverified_with_policy?(result, policy), describe(result)
   end
 
   def assert_could_not_determine(result, reason)

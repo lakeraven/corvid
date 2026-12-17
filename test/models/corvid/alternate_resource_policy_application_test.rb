@@ -17,6 +17,12 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
   TYPES = Corvid::AlternateResourceCheck::RESOURCE_TYPES
   # The reasons of a row on which no policy resolved.
   UNRESOLVED_REASONS = %w[no_policy_in_force ambiguous_policy as_of_not_placeable].freeze
+  # The outcome and reason pairs a row naming a policy can record.
+  OUTCOME_PAIRS = [
+    [ "no_alternate_resource", nil ],
+    [ "alternate_resource_available", nil ],
+    [ "could_not_determine", "unverified_resources" ]
+  ].freeze
 
   test "is tenant scoped" do
     assert_includes Corvid::AlternateResourcePolicyApplication.ancestors, Corvid::TenantScoped
@@ -345,7 +351,12 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
         [ "a source duplicated in addition", twelve_unavailable + [ twelve_unavailable.first ], "no_alternate_resource", nil ],
         [ "an unknown resource type in place of one",
           with_source(twelve_unavailable, "charity_care", "resource_type" => "lottery_winnings"), "no_alternate_resource", nil ],
-        [ "symbol-keyed sources", twelve_unavailable.map { |s| s.transform_keys(&:to_sym) }, "no_alternate_resource", nil ],
+        # Owner ruling A (corvid#328): symbol keys normalise to their
+        # string-keyed equivalent, so a symbol-keyed row is dishonest only
+        # when its string-keyed equivalent would be.
+        [ "symbol-keyed twelve unavailable", symbol_keyed(twelve_unavailable), "alternate_resource_available", nil ],
+        [ "symbol-keyed twelve unavailable", symbol_keyed(twelve_unavailable), "could_not_determine", "unverified_resources" ],
+        [ "symbol-keyed one available and enrolled", symbol_keyed(one_available), "no_alternate_resource", nil ],
         [ "an empty array", [], "no_alternate_resource", nil ]
       ]
 
@@ -437,6 +448,213 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
           end
           failures.concat(accepted_failures(application, "#{reason} with #{label}"))
         end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # -- Owner ruling A: symbol-keyed and symbol-valued sources ----------------
+  #
+  # Replay never returns a determined outcome that its own recorded sources
+  # do not give. Source keys are normalised to strings when assigned, so
+  # validation, the before_save guard, storage and read-back all judge the
+  # same value. A symbol value never makes validation and the stored row
+  # disagree: it is normalised as jsonb would store it, or the row is
+  # refused. Whenever create! succeeds, find(id) is valid and replays to
+  # exactly the recorded outcome and reason.
+
+  test "symbol-keyed twelve unavailable recorded as could_not_determine unverified_resources is refused" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      attrs = resolved_attrs(referral, policy, outcome: "could_not_determine", reason: "unverified_resources",
+        sources: symbol_keyed(twelve_unavailable))
+
+      failures = stored_row_failures("symbol-keyed twelve unavailable, recorded as cnd unverified_resources", attrs,
+        expect_accepted: false)
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "symbol-keyed twelve unavailable recorded as no_alternate_resource is stored valid and replays to it" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      attrs = resolved_attrs(referral, policy, outcome: "no_alternate_resource", reason: nil,
+        sources: symbol_keyed(twelve_unavailable))
+
+      failures = stored_row_failures("symbol-keyed twelve unavailable, recorded as no_alternate_resource", attrs,
+        expect_accepted: true)
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "symbol-keyed medicaid enrolled and available recorded as could_not_determine unverified_resources is refused" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      sources = symbol_keyed(with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available"))
+      attrs = resolved_attrs(referral, policy, outcome: "could_not_determine", reason: "unverified_resources", sources: sources)
+
+      failures = stored_row_failures("symbol-keyed medicaid available, recorded as cnd unverified_resources", attrs,
+        expect_accepted: false)
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "symbol-valued findings and statuses never leave a stored row that is invalid or replays otherwise" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      symbol_valued = {
+        "every finding a symbol" => twelve_unavailable.map { |s| s.merge("finding" => s["finding"].to_sym) },
+        "every status a symbol" => twelve_unavailable.map { |s| s.merge("status" => s["status"].to_sym) },
+        "medicaid finding :unavailable" => with_source(twelve_unavailable, "medicaid", "finding" => :unavailable),
+        "medicaid enrolled :available" =>
+          with_source(twelve_unavailable, "medicaid", "status" => :enrolled, "finding" => :available),
+        "symbol keys and symbol values" =>
+          symbol_keyed(twelve_unavailable.map { |s| s.transform_values { |v| v.is_a?(String) ? v.to_sym : v } })
+      }
+
+      failures = []
+      symbol_valued.each do |name, sources|
+        OUTCOME_PAIRS.each do |outcome, reason|
+          attrs = resolved_attrs(referral, policy, outcome: outcome, reason: reason, sources: sources)
+          failures.concat(stored_row_failures("#{name}, recorded as #{outcome} #{reason}".strip, attrs))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "whenever create! stores a row, the stored row is valid and replays to exactly its recorded outcome and reason" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      bases = {
+        "twelve unavailable" => [ twelve_unavailable, [ "no_alternate_resource", nil ] ],
+        "medicaid enrolled and available" => [
+          with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available"),
+          [ "alternate_resource_available", nil ]
+        ],
+        "medicaid pending_enrollment unknown" => [
+          with_source(twelve_unavailable, "medicaid", "status" => "pending_enrollment", "finding" => "unknown"),
+          [ "could_not_determine", "unverified_resources" ]
+        ],
+        "medicaid enrolled but unavailable (inconsistent)" => [
+          with_source(twelve_unavailable, "medicaid", "status" => "enrolled"), nil
+        ]
+      }
+      # Shapes whose keys alone differ from the string-keyed base: accepted
+      # exactly when the string-keyed base is. The other shapes may be
+      # accepted or refused, but never stored inconsistent.
+      key_shapes = {
+        "string keys" => ->(sources) { sources },
+        "symbol keys" => ->(sources) { symbol_keyed(sources) },
+        "alternate sources symbol-keyed" =>
+          ->(sources) { sources.each_with_index.map { |s, i| i.even? ? s.transform_keys(&:to_sym) : s } },
+        "resource_type a symbol key, the rest strings" =>
+          ->(sources) { sources.map { |s| s.transform_keys { |k| k == "resource_type" ? :resource_type : k } } }
+      }
+      other_shapes = {
+        "every finding a symbol value" =>
+          ->(sources) { sources.map { |s| s.merge("finding" => s["finding"].to_sym) } },
+        "every status a symbol value" =>
+          ->(sources) { sources.map { |s| s.merge("status" => s["status"]&.to_sym) } },
+        "every resource_type a symbol value" =>
+          ->(sources) { sources.map { |s| s.merge("resource_type" => s["resource_type"].to_sym) } }
+      }
+
+      failures = []
+      bases.each do |base_name, (base_sources, gives)|
+        key_shapes.merge(other_shapes).each do |shape_name, shape|
+          OUTCOME_PAIRS.each do |outcome, reason|
+            expect_accepted = key_shapes.key?(shape_name) ? gives == [ outcome, reason ] : nil
+            attrs = resolved_attrs(referral, policy, outcome: outcome, reason: reason, sources: shape.call(base_sources))
+            name = "#{base_name}, #{shape_name}, recorded as #{outcome} #{reason}".strip
+            failures.concat(stored_row_failures(name, attrs, expect_accepted: expect_accepted))
+          end
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # -- Owner ruling B: save(validate: false) never writes a contradictory row -
+
+  test "save(validate: false) refuses a contradictory row and save!(validate: false) raises, writing nothing" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      enrolled_unavailable = with_source(twelve_unavailable, "medicaid", "status" => "enrolled")
+      one_available = with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available")
+
+      contradictory = {
+        "medicaid enrolled but unavailable, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil, sources: enrolled_unavailable)
+        },
+        "symbol-keyed medicaid enrolled but unavailable, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+            sources: symbol_keyed(enrolled_unavailable))
+        },
+        "medicaid enrolled but unavailable on a row naming no policy" => -> {
+          build_application(referral).tap { |a| a.sources = enrolled_unavailable }
+        },
+        "symbol-keyed medicaid enrolled but unavailable on a row naming no policy" => -> {
+          build_application(referral).tap { |a| a.sources = symbol_keyed(enrolled_unavailable) }
+        },
+        "twelve unavailable, recorded as alternate_resource_available" => -> {
+          build_resolved_application(referral, policy, outcome: "alternate_resource_available", reason: nil,
+            sources: twelve_unavailable)
+        },
+        "twelve unavailable, recorded as could_not_determine unverified_resources" => -> {
+          build_resolved_application(referral, policy, outcome: "could_not_determine", reason: "unverified_resources",
+            sources: twelve_unavailable)
+        },
+        "symbol-keyed twelve unavailable, recorded as could_not_determine unverified_resources" => -> {
+          build_resolved_application(referral, policy, outcome: "could_not_determine", reason: "unverified_resources",
+            sources: symbol_keyed(twelve_unavailable))
+        },
+        "medicaid enrolled and available, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil, sources: one_available)
+        },
+        "symbol-keyed medicaid enrolled and available, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+            sources: symbol_keyed(one_available))
+        },
+        "an unknown rule type" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+            sources: twelve_unavailable).tap { |a| a.rule_type = "lottery_rules" }
+        }
+      }
+
+      failures = []
+      contradictory.each do |name, build|
+        failures.concat(bypass_failures("#{name}: save(validate: false)", accepted: false) { build.call.save(validate: false) })
+        failures.concat(bypass_failures("#{name}: save!(validate: false)", accepted: false, bang: true) { build.call.save!(validate: false) })
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save(validate: false) still writes a consistent row" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      consistent = {
+        "twelve unavailable, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil, sources: twelve_unavailable)
+        },
+        "symbol-keyed twelve unavailable, recorded as no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+            sources: symbol_keyed(twelve_unavailable))
+        },
+        "no policy in force with an empty sources array" => -> { build_application(referral) }
+      }
+
+      failures = []
+      consistent.each do |name, build|
+        failures.concat(bypass_failures("#{name}: save(validate: false)", accepted: true) { build.call.save(validate: false) })
       end
       assert_empty failures, failures.join("\n")
     end
@@ -780,6 +998,114 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
     raise if e.is_a?(NameError)
 
     [ "#{name}: record! raised #{e.class} (#{e.message})" ]
+  end
+
+  def replay(application)
+    Corvid::AlternateResourcePolicyEvaluator.replay(application)
+  end
+
+  # sources with every key a Symbol.
+  def symbol_keyed(sources)
+    sources.map { |s| s.transform_keys(&:to_sym) }
+  end
+
+  # create! attributes of a row that names policy.
+  def resolved_attrs(referral, policy, outcome:, reason:, sources:)
+    {
+      tenant_identifier: referral.tenant_identifier,
+      facility_identifier: referral.facility_identifier,
+      prc_referral: referral,
+      alternate_resource_policy: policy,
+      policy_key: policy.policy_key,
+      policy_version: policy.version,
+      rule_type: policy.rule_type,
+      outcome: outcome,
+      reason: reason,
+      date_of_service: DOS,
+      evaluated_at: Time.current,
+      sources: sources
+    }
+  end
+
+  # The ways create!(attrs) broke the stored-row invariant: refused with
+  # ActiveRecord::RecordInvalid and nothing written, or stored as a row
+  # whose find(id) is valid and replays to exactly the recorded outcome and
+  # reason. expect_accepted true or false also requires that answer; nil
+  # accepts either. Rolled back afterwards.
+  def stored_row_failures(name, attrs, expect_accepted: nil)
+    model = Corvid::AlternateResourcePolicyApplication
+    failures = []
+    model.transaction(requires_new: true) do
+      before = model.unscoped.count
+      created =
+        begin
+          model.create!(attrs)
+        rescue ActiveRecord::RecordInvalid
+          nil
+        end
+
+      if created.nil?
+        failures << "#{name}: refused, expected it to be stored" if expect_accepted == true
+        failures << "#{name}: refused, but the application count changed" unless model.unscoped.count == before
+      else
+        failures << "#{name}: stored, expected it to be refused" if expect_accepted == false
+        stored = model.find(created.id)
+        unless stored.valid?
+          failures << "#{name}: stored row is invalid on find (#{stored.errors.full_messages.join('; ')})"
+        end
+        unless [ stored.outcome, stored.reason ] == [ attrs[:outcome], attrs[:reason] ]
+          failures << "#{name}: stored #{stored.outcome.inspect} #{stored.reason.inspect}"
+        end
+        result = replay(stored)
+        unless [ result.outcome, result.reason ] == [ attrs[:outcome], attrs[:reason] ]
+          failures << "#{name}: stored row replays to #{result.outcome.inspect} #{result.reason.inspect}, " \
+            "recorded #{attrs[:outcome].inspect} #{attrs[:reason].inspect}"
+        end
+      end
+      raise ActiveRecord::Rollback
+    end
+    failures
+  rescue StandardError => e
+    raise if e.is_a?(NameError)
+
+    [ "#{name}: raised #{e.class} (#{e.message})" ]
+  end
+
+  # Runs the block, a save or save! that skips validation, in a savepoint
+  # and returns the ways it fell short. accepted: true needs a true return
+  # and one row written; accepted: false needs a false return (save) or
+  # ActiveRecord::RecordNotSaved or RecordInvalid (save!, bang: true), raised by the
+  # model before the database is asked, and no row written. Rolled back
+  # afterwards.
+  def bypass_failures(name, accepted:, bang: false)
+    model = Corvid::AlternateResourcePolicyApplication
+    failures = []
+    model.transaction(requires_new: true) do
+      before = model.unscoped.count
+      begin
+        returned = model.transaction(requires_new: true) { yield }
+        if accepted && returned != true
+          failures << "#{name}: returned #{returned.inspect}, expected true"
+        elsif !accepted && returned != false
+          failures << "#{name}: returned #{returned.inspect}, expected false or a refusal"
+        end
+      rescue ActiveRecord::RecordNotSaved, ActiveRecord::RecordInvalid => e
+        if accepted
+          failures << "#{name}: raised #{e.class}, expected it to be written"
+        elsif !bang
+          failures << "#{name}: raised #{e.class}, expected save to return false"
+        end
+      rescue StandardError => e
+        raise if e.is_a?(NameError)
+
+        failures << "#{name}: raised #{e.class} (#{e.message.lines.first&.strip})"
+      end
+      expected_count = accepted ? before + 1 : before
+      actual = model.unscoped.count
+      failures << "#{name}: the application count went from #{before} to #{actual}" unless actual == expected_count
+      raise ActiveRecord::Rollback
+    end
+    failures
   end
 
   # Bypasses the read-only model with a relation-level update_all.
