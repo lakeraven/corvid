@@ -107,7 +107,18 @@ class Corvid::Terminology::ExpanderTest < ActiveSupport::TestCase
     )
     result = @expander.expand(vs)
     codes = expansion_codes(result).map(&:last)
-    assert_equal %w[73211009 44054006 46635009].sort, codes.sort
+    assert_equal %w[73211009], codes
+  end
+
+  test "concept list with descendent-of filter keeps only listed descendants" do
+    vs = value_set_with_include(
+      system: SNOMED_URL,
+      concepts: %w[44054006 271737000],
+      filters: [ { "property" => "concept", "op" => "descendent-of", "value" => "73211009" } ]
+    )
+    result = @expander.expand(vs)
+    codes = expansion_codes(result).map(&:last)
+    assert_equal %w[44054006], codes
   end
 
   test "descendent-of filter omits filter code" do
