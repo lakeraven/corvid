@@ -21,10 +21,15 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
   # A replay must never fall back to a fresh as_of query.
   RESOLVE_REFUSED = ->(**_) { raise "replay must not resolve the policy afresh" }
 
-  # -- The reason constant ---------------------------------------------------
+  # -- The reason constants --------------------------------------------------
 
   test "RECORDED_POLICY_NOT_FOUND is recorded_policy_not_found" do
     assert_equal "recorded_policy_not_found", Corvid::AlternateResourcePolicyEvaluator::RECORDED_POLICY_NOT_FOUND
+  end
+
+  test "RECORDED_APPLICATION_NOT_FOUND is recorded_application_not_found" do
+    assert_equal "recorded_application_not_found",
+      Corvid::AlternateResourcePolicyEvaluator::RECORDED_APPLICATION_NOT_FOUND
   end
 
   # -- Replay of a recorded determined decision ------------------------------
@@ -115,6 +120,124 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
     end
   end
 
+  # -- Owner ruling: replay reloads from the database ------------------------
+  #
+  # Replay must answer only from the row stored for this tenant, not from
+  # in-memory edits or attribute_in_database on a dirty instance.
+
+  test "replay of an in-memory edited instance matches replay of a fresh find" do
+    at_now do
+      create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      id = record!(referral).id
+      stored = Corvid::AlternateResourcePolicyApplication.find(id)
+      expected = replay(stored)
+
+      edited = Corvid::AlternateResourcePolicyApplication.find(id)
+      edited.policy_version = 2
+      edited.alternate_resource_policy_id = nil
+
+      assert_replay_results_equal(expected, replay(edited))
+    end
+  end
+
+  test "replay ignores in-memory edits to outcome reason policy fields and sources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      id = record!(referral).id
+      expected = replay(Corvid::AlternateResourcePolicyApplication.find(id))
+
+      edit_sets = [
+        ->(app) {
+          app.outcome = "alternate_resource_available"
+          app.reason = nil
+          app.policy_key = "site_baseline"
+          app.rule_type = "lottery_rules"
+          app.sources = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+        },
+        ->(app) {
+          app.outcome = "could_not_determine"
+          app.reason = "unverified_resources"
+          app.policy_version = 9
+          app.sources = []
+          app.send(:changes_applied)
+        }
+      ]
+
+      failures = []
+      edit_sets.each_with_index do |edit, index|
+        app = Corvid::AlternateResourcePolicyApplication.find(id)
+        edit.call(app)
+        unless replay_results_equal?(expected, replay(app))
+          failures << "edit set #{index}: #{describe(replay(app))}"
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "replay of an unsaved application answers recorded_application_not_found" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      result = replay(build_application(referral, policy: policy))
+      assert_application_not_found(result)
+    end
+  end
+
+  test "replay of a deleted stored row answers recorded_application_not_found without raising" do
+    at_now do
+      create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      application = Corvid::AlternateResourcePolicyApplication.find(record!(referral).id)
+
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id).delete_all
+        result = replay(application)
+        assert_application_not_found(result)
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
+
+  test "replay with another tenant's stored id answers recorded_application_not_found" do
+    travel_to Time.zone.parse(NOW) do
+      foreign_id = with_tenant(OTHER_TENANT) do
+        create_policy!
+        referral = create_referral
+        create_twelve!(referral)
+        record!(referral).id
+      end
+
+      with_tenant(TENANT) do
+        create_policy!
+        referral = create_referral
+        local = Corvid::AlternateResourcePolicyApplication.find(record!(referral).id)
+        local.id = foreign_id
+
+        result = replay(local)
+        assert_application_not_found(result)
+      end
+    end
+  end
+
+  test "replay of a partial select answers the stored decision without raising" do
+    at_now do
+      create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      id = record!(referral).id
+      expected = replay(Corvid::AlternateResourcePolicyApplication.find(id))
+
+      partial = Corvid::AlternateResourcePolicyApplication.select(:id, :tenant_identifier).find(id)
+      assert_replay_results_equal(expected, replay(partial))
+    end
+  end
+
   # -- Replay never runs a fresh as_of query ---------------------------------
 
   test "replay answers with AlternateResourcePolicy.resolve refusing to run" do
@@ -192,13 +315,20 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
 
   test "a named version that does not exist in the tenant is recorded_policy_not_found, never another version" do
     at_now do
-      create_policy!(version: 1, effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 3, 31))
+      policy = create_policy!(version: 1, effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 3, 31))
       create_policy!(version: 2, effective_on: Date.new(2025, 4, 1))
       referral = create_referral
+      create_twelve!(referral)
 
-      application = build_application(referral, policy: nil, policy_key: "federal_baseline", policy_version: 3)
-      result = Corvid::AlternateResourcePolicy.stub(:resolve, RESOLVE_REFUSED) { replay(application) }
-      assert_not_found(result)
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        application = Corvid::AlternateResourcePolicyApplication.find(record!(referral).id)
+        Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id).update_all(policy_version: 3)
+        application = Corvid::AlternateResourcePolicyApplication.find(application.id)
+        result = Corvid::AlternateResourcePolicy.stub(:resolve, RESOLVE_REFUSED) { replay(application) }
+        assert_not_found(result)
+        refute_equal policy.version, application.policy_version, "precondition"
+        raise ActiveRecord::Rollback
+      end
     end
   end
 
@@ -207,10 +337,16 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
       v1 = create_policy!(version: 1, effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 3, 31))
       create_policy!(version: 2, effective_on: Date.new(2025, 4, 1))
       referral = create_referral
+      create_twelve!(referral)
 
-      application = build_application(referral, policy: nil, policy_key: "federal_baseline", policy_version: 3)
-      application.alternate_resource_policy_id = v1.id
-      assert_not_found(replay(application))
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        application = Corvid::AlternateResourcePolicyApplication.find(record!(referral).id)
+        Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id)
+          .update_all(policy_version: 3, alternate_resource_policy_id: v1.id)
+        application = Corvid::AlternateResourcePolicyApplication.find(application.id)
+        assert_not_found(replay(application))
+        raise ActiveRecord::Rollback
+      end
     end
   end
 
@@ -219,14 +355,23 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
       other = with_tenant(OTHER_TENANT) { create_policy!(policy_key: "federal_baseline", version: 1) }
 
       with_tenant(TENANT) do
+        local = create_policy!(policy_key: "federal_baseline", version: 2)
         referral = create_referral
+        create_twelve!(referral)
 
-        by_name = build_application(referral, policy: nil, policy_key: "federal_baseline", policy_version: 1)
-        assert_not_found(replay(by_name), "named by key and version")
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          application = Corvid::AlternateResourcePolicyApplication.find(record!(referral).id)
+          Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id)
+            .update_all(policy_version: 1, alternate_resource_policy_id: local.id)
+          by_name = Corvid::AlternateResourcePolicyApplication.find(application.id)
+          assert_not_found(replay(by_name), "named by key and version")
 
-        by_id = build_application(referral, policy: nil, policy_key: "federal_baseline", policy_version: 1)
-        by_id.alternate_resource_policy_id = other.id
-        assert_not_found(replay(by_id), "named by the other tenant's id")
+          Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id)
+            .update_all(alternate_resource_policy_id: other.id)
+          by_id = Corvid::AlternateResourcePolicyApplication.find(application.id)
+          assert_not_found(replay(by_id), "named by the other tenant's id")
+          raise ActiveRecord::Rollback
+        end
       end
     end
   end
@@ -259,7 +404,7 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
     assert_empty failures, failures.join("\n")
   end
 
-  test "a recorded policy key without a version, or a version without a key, is recorded_policy_not_found" do
+  test "partial policy identity cannot be stored; in-memory partial fields replay the stored decision" do
     at_now do
       policy = create_policy!
       referral = create_referral
@@ -270,16 +415,39 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
         "key and version without rule_type" => { policy_key: "federal_baseline", policy_version: 1, rule_type: nil }
       }
 
-      failures = []
+      storage_failures = []
       partial.each do |name, fields|
         [ nil, policy.id ].each do |policy_id|
-          application = build_application(referral, policy: nil, **fields)
-          application.alternate_resource_policy_id = policy_id
-          result = replay(application)
-          failures << "#{name} (id #{policy_id.inspect}): #{describe(result)}" unless not_found?(result)
+          Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+            application = persist_for_replay!(referral, policy: policy, outcome: "no_alternate_resource", reason: nil)
+            attrs = fields.dup
+            attrs[:alternate_resource_policy_id] = policy_id
+            begin
+              assert_raises(ActiveRecord::CheckViolation) do
+                Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id).update_all(attrs)
+              end
+            rescue Minitest::Assertion => e
+              storage_failures << "#{name} (id #{policy_id.inspect}): #{e.message}"
+            end
+            raise ActiveRecord::Rollback
+          end
         end
       end
-      assert_empty failures, failures.join("\n")
+      assert_empty storage_failures, storage_failures.join("\n")
+
+      application = persist_for_replay!(referral, policy: policy, outcome: "no_alternate_resource", reason: nil)
+      expected = replay(application)
+
+      replay_failures = []
+      partial.each do |name, fields|
+        [ nil, policy.id ].each do |policy_id|
+          edited = Corvid::AlternateResourcePolicyApplication.find(application.id)
+          fields.each { |attr, value| edited.public_send("#{attr}=", value) }
+          edited.alternate_resource_policy_id = policy_id
+          replay_failures << "#{name} (id #{policy_id.inspect}): #{describe(replay(edited))}" unless replay_results_equal?(expected, replay(edited))
+        end
+      end
+      assert_empty replay_failures, replay_failures.join("\n")
     end
   end
 
@@ -365,17 +533,20 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
 
       failures = []
       malformed.each do |name, sources|
-        application = build_application(referral, policy: policy, sources: sources)
-        result = begin
-          replay(application)
-        rescue StandardError => e
-          raise if e.is_a?(NameError)
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          application = persist_for_replay!(referral, policy: policy, sources: sources)
+          result = begin
+            replay(application)
+          rescue StandardError => e
+            raise if e.is_a?(NameError)
 
-          failures << "#{name}: raised #{e.class}"
-          next
-        end
-        unless result.outcome == "could_not_determine" && result.reason == "unverified_resources"
-          failures << "#{name}: #{describe(result)}"
+            failures << "#{name}: raised #{e.class}"
+            raise ActiveRecord::Rollback
+          end
+          unless result.outcome == "could_not_determine" && result.reason == "unverified_resources"
+            failures << "#{name}: #{describe(result)}"
+          end
+          raise ActiveRecord::Rollback
         end
       end
       assert_empty failures, failures.join("\n")
@@ -390,9 +561,13 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
         .reject { |s| s["resource_type"] == "charity_care" }
         .map { |s| s["resource_type"] == "medicaid" ? s.merge("status" => "enrolled", "finding" => "available") : s }
 
-      result = replay(build_application(referral, policy: policy, sources: sources))
-      refute_equal "no_alternate_resource", result.outcome
-      assert_includes %w[could_not_determine alternate_resource_available], result.outcome
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        application = persist_for_replay!(referral, policy: policy, sources: sources)
+        result = replay(application)
+        refute_equal "no_alternate_resource", result.outcome
+        assert_includes %w[could_not_determine alternate_resource_available], result.outcome
+        raise ActiveRecord::Rollback
+      end
     end
   end
 
@@ -512,9 +687,12 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
 
       failures = []
       cases.each do |name, sources, outcome, reason|
-        application = build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason)
-        result = replay(application)
-        failures << "#{name}: #{describe(result)}" unless result.outcome == outcome && result.reason == reason
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          application = persist_for_replay!(referral, policy: policy, sources: sources, outcome: outcome, reason: reason)
+          result = replay(application)
+          failures << "#{name}: #{describe(result)}" unless result.outcome == outcome && result.reason == reason
+          raise ActiveRecord::Rollback
+        end
       end
       assert_empty failures, failures.join("\n")
     end
@@ -546,17 +724,21 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
       failures = []
       cases.each do |name, sources, outcome, reason|
         shapes.each do |shape_name, shape|
-          application = build_application(referral, policy: policy, sources: shape.call(sources), outcome: outcome, reason: reason)
-          result = begin
-            replay(application)
-          rescue StandardError => e
-            raise if e.is_a?(NameError)
+          Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+            application = persist_for_replay!(referral, policy: policy, sources: shape.call(sources), outcome: outcome,
+              reason: reason)
+            result = begin
+              replay(application)
+            rescue StandardError => e
+              raise if e.is_a?(NameError)
 
-            failures << "#{name}, #{shape_name}: raised #{e.class}"
-            next
-          end
-          unless result.outcome == outcome && result.reason == reason && result.policy == policy
-            failures << "#{name}, #{shape_name}, recorded as #{outcome} #{reason}: #{describe(result)}"
+              failures << "#{name}, #{shape_name}: raised #{e.class}"
+              raise ActiveRecord::Rollback
+            end
+            unless result.outcome == outcome && result.reason == reason && result.policy == policy
+              failures << "#{name}, #{shape_name}, recorded as #{outcome} #{reason}: #{describe(result)}"
+            end
+            raise ActiveRecord::Rollback
           end
         end
       end
@@ -712,16 +894,20 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
 
       failures = []
       disagreeing.each do |name, sources, outcome, reason|
-        result = replay(build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason))
-        unless unverified_with_policy?(result, policy)
-          failures << "#{name}, recorded as #{outcome} #{reason}: #{describe(result)}".squeeze(" ")
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          application = persist_for_replay!(referral, policy: policy, sources: sources, outcome: outcome, reason: reason)
+          result = replay(application)
+          unless unverified_with_policy?(result, policy)
+            failures << "#{name}, recorded as #{outcome} #{reason}: #{describe(result)}".squeeze(" ")
+          end
+          raise ActiveRecord::Rollback
         end
       end
       assert_empty failures, failures.join("\n")
     end
   end
 
-  test "a recorded determined outcome with a reason replays to unverified_resources" do
+  test "a recorded determined outcome with a reason is refused by the database" do
     at_now do
       policy = create_policy!
       referral = create_referral
@@ -733,8 +919,15 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
           [ "twelve unavailable", unavailable_sources, "no_alternate_resource" ],
           [ "medicaid enrolled and available", available, "alternate_resource_available" ]
         ].each do |name, sources, outcome|
-          result = replay(build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason))
-          failures << "#{name}, recorded as #{outcome} #{reason}: #{describe(result)}" unless unverified_with_policy?(result, policy)
+          Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+            application = build_application(referral, policy: policy, sources: sources, outcome: outcome, reason: reason)
+            begin
+              assert_raises(ActiveRecord::CheckViolation) { store_past_model!(application) }
+            rescue Minitest::Assertion => e
+              failures << "#{name}, recorded as #{outcome} #{reason}: #{e.message}"
+            end
+            raise ActiveRecord::Rollback
+          end
         end
       end
       assert_empty failures, failures.join("\n")
@@ -803,17 +996,103 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
     sources.map { |s| s["resource_type"] == resource_type ? s.merge(changes) : s }
   end
 
-  # Replays an unsaved application of policy with sources and returns the
-  # ways it fell short of could_not_determine unverified_resources.
+  # Replays a stored application of policy with sources and returns the ways
+  # it fell short of could_not_determine unverified_resources.
   def unverified_failures(referral, policy, name, sources)
-    result = replay(build_application(referral, policy: policy, sources: sources))
-    return [] if result.outcome == "could_not_determine" && result.reason == "unverified_resources"
-
-    [ "#{name}: #{describe(result)}" ]
+    failures = []
+    Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+      application = persist_for_replay!(referral, policy: policy, sources: sources)
+      result = replay(application)
+      unless result.outcome == "could_not_determine" && result.reason == "unverified_resources"
+        failures << "#{name}: #{describe(result)}"
+      end
+      raise ActiveRecord::Rollback
+    end
+    failures
   rescue StandardError => e
     raise if e.is_a?(NameError)
 
     [ "#{name}: raised #{e.class}" ]
+  end
+
+  # Persists a row for replay: save when valid, otherwise a TEST FIXTURE
+  # written past the model.
+  def persist_for_replay!(referral, **kwargs)
+    application = build_application(referral, **kwargs)
+    id = if application.valid?
+      application.save!
+      application.id
+    else
+      store_past_model!(application)
+    end
+    Corvid::AlternateResourcePolicyApplication.find(id)
+  end
+
+  # TEST FIXTURE: writes an audit row past the model when validation refuses
+  # a deliberate contradiction the replay suite still needs stored.
+  def store_past_model!(application)
+    model = Corvid::AlternateResourcePolicyApplication
+    connection = model.connection
+    seed_sources = application.sources.is_a?(::Array) ? application.sources : unavailable_sources
+    inserted = model.unscoped.insert_all!([
+      {
+        tenant_identifier: application.tenant_identifier,
+        facility_identifier: application.facility_identifier,
+        prc_referral_id: application.prc_referral_id,
+        alternate_resource_policy_id: application.alternate_resource_policy_id,
+        determination_id: application.determination_id,
+        policy_key: application.policy_key,
+        policy_version: application.policy_version,
+        rule_type: application.rule_type,
+        outcome: application.outcome,
+        reason: application.reason,
+        date_of_service: application.date_of_service,
+        evaluated_at: application.evaluated_at,
+        sources: seed_sources,
+        created_at: Time.current,
+        updated_at: Time.current
+      }
+    ], returning: %w[id]).first
+    id = inserted["id"]
+    assigned_sources = application.read_attribute_before_type_cast("sources")
+    return id if assigned_sources.is_a?(::Array)
+
+    connection.execute(
+      "ALTER TABLE corvid_alternate_resource_policy_applications " \
+      "DROP CONSTRAINT IF EXISTS corvid_ar_policy_apps_sources_array_check"
+    )
+    json =
+      if assigned_sources.nil?
+        "null"
+      elsif assigned_sources.is_a?(::String)
+        assigned_sources.to_json
+      else
+        assigned_sources.to_json
+      end
+    model.unscoped.where(id: id).update_all([ "sources = CAST(? AS jsonb)", json ])
+    id
+  end
+
+  def application_not_found?(result)
+    result.outcome == "could_not_determine" &&
+      result.reason == Corvid::AlternateResourcePolicyEvaluator::RECORDED_APPLICATION_NOT_FOUND &&
+      result.policy.nil? && result.policy_key.nil? && result.policy_version.nil? &&
+      result.rule_type.nil? && result.sources == []
+  end
+
+  def assert_application_not_found(result)
+    assert application_not_found?(result), describe(result)
+  end
+
+  def replay_results_equal?(expected, actual)
+    expected.outcome == actual.outcome && expected.reason == actual.reason &&
+      expected.policy == actual.policy && expected.policy_key == actual.policy_key &&
+      expected.policy_version == actual.policy_version && expected.rule_type == actual.rule_type &&
+      expected.sources == actual.sources
+  end
+
+  def assert_replay_results_equal(expected, actual)
+    assert replay_results_equal?(expected, actual), "expected #{describe(expected)}, got #{describe(actual)}"
   end
 
   def unavailable_sources

@@ -660,6 +660,157 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Owner ruling: save guard fails closed when the policy cannot be loaded -
+  #
+  # sources_contradictions must refuse the write when it cannot load the policy
+  # needed to check the recorded outcome, never skip the outcome check.
+
+  test "save guard refuses a cross-tenant policy pointer even when sources match the recorded outcome" do
+    at_now do
+      foreign = with_tenant(OTHER_TENANT) { create_policy! }
+      referral = create_referral
+      eleven_and_unknown = with_source(twelve_unavailable, "medicaid", "status" => "pending_enrollment", "finding" => "unknown")
+
+      refused = {
+        "eleven unavailable and medicaid unknown, recorded no_alternate_resource" => -> {
+          build_cross_tenant_policy_row(referral, foreign, outcome: "no_alternate_resource", reason: nil, sources: eleven_and_unknown)
+        },
+        "twelve unavailable, recorded no_alternate_resource" => -> {
+          build_cross_tenant_policy_row(referral, foreign, outcome: "no_alternate_resource", reason: nil, sources: twelve_unavailable)
+        }
+      }
+
+      failures = []
+      refused.each do |name, build|
+        application = build.call
+        failures << "#{name}: valid? was true" if application.valid?
+        failures.concat(policy_guard_bypass_failures(name, build))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard refuses policy key version and rule_type without a loadable policy id" do
+    at_now do
+      create_policy!
+      referral = create_referral
+
+      application = build_application(referral).tap do |a|
+        a.policy_key = "federal_baseline"
+        a.policy_version = 1
+        a.rule_type = "payer_of_last_resort"
+        a.outcome = "no_alternate_resource"
+        a.reason = nil
+        a.sources = twelve_unavailable
+      end
+
+      failures = policy_guard_bypass_failures("policy fields without id", -> { application })
+      failures << "policy fields without id: valid? was true" if application.valid?
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard refuses a determined outcome or unverified_resources with no policy fields" do
+    at_now do
+      referral = create_referral
+      medicaid_available = with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available")
+      needs_policy = {
+        "no_alternate_resource" => [ "no_alternate_resource", nil, twelve_unavailable ],
+        "alternate_resource_available over medicaid enrolled" => [ "alternate_resource_available", nil, medicaid_available ],
+        "could_not_determine unverified_resources" => [ "could_not_determine", "unverified_resources", twelve_unavailable ]
+      }
+
+      failures = []
+      needs_policy.each do |name, (outcome, reason, sources)|
+        application = build_application(referral).tap do |a|
+          a.outcome = outcome
+          a.reason = reason
+          a.sources = sources
+        end
+        failures << "#{name}: valid? was true" if application.valid?
+        failures.concat(policy_guard_bypass_failures(name, -> { application }))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard refuses when policy id names this tenant's policy but key version or rule_type do not match" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      mismatches = {
+        "policy_version" => ->(a) { a.policy_version = 2 },
+        "policy_key" => ->(a) { a.policy_key = "site_baseline" },
+        "rule_type" => ->(a) { a.rule_type = nil }
+      }
+
+      failures = []
+      mismatches.each do |field, mutate|
+        application = build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+          sources: twelve_unavailable)
+        mutate.call(application)
+        failures << "#{field}: valid? was true" if application.valid?
+        failures.concat(policy_guard_bypass_failures(field, -> { application }))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard checks the stored policy not an in-memory association tampered with rule_type" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      application = build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil,
+        sources: twelve_unavailable)
+      application.alternate_resource_policy.rule_type = "lottery_rules"
+
+      failures = bypass_failures("tampered association rule_type: save(validate: false)", accepted: true) {
+        application.save(validate: false)
+      }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard refuses when the row copies a tampered policy version the stored policy does not have" do
+    at_now do
+      create_policy!(version: 1)
+      policy_v2 = create_policy!(version: 2)
+      referral = create_referral
+      application = build_resolved_application(referral, policy_v2, outcome: "no_alternate_resource", reason: nil,
+        sources: twelve_unavailable)
+      application.alternate_resource_policy_id = Corvid::AlternateResourcePolicy.find_by!(version: 1).id
+      application.policy_version = 2
+
+      failures = policy_guard_bypass_failures("row version 2 on stored policy version 1", -> { application })
+      failures << "row version 2 on stored policy version 1: valid? was true" if application.valid?
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "save guard still accepts a consistent row naming this tenant's policy and unresolved rows without policy fields" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+
+      accepted = {
+        "twelve unavailable, recorded no_alternate_resource" => -> {
+          build_resolved_application(referral, policy, outcome: "no_alternate_resource", reason: nil, sources: twelve_unavailable)
+        }
+      }
+      UNRESOLVED_REASONS.each do |reason|
+        accepted["#{reason} with no policy fields"] = -> {
+          build_application(referral).tap { |a| a.reason = reason }
+        }
+      end
+
+      failures = []
+      accepted.each do |name, build|
+        failures.concat(bypass_failures("#{name}: save(validate: false)", accepted: true) { build.call.save(validate: false) })
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
   # -- Append-only -----------------------------------------------------------
 
   test "a persisted application cannot be updated" do
@@ -1077,6 +1228,23 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
   # ActiveRecord::RecordNotSaved or RecordInvalid (save!, bang: true), raised by the
   # model before the database is asked, and no row written. Rolled back
   # afterwards.
+  def build_cross_tenant_policy_row(referral, foreign_policy, outcome:, reason:, sources:)
+    build_application(referral).tap do |application|
+      application.alternate_resource_policy_id = foreign_policy.id
+      application.policy_key = foreign_policy.policy_key
+      application.policy_version = foreign_policy.version
+      application.rule_type = foreign_policy.rule_type
+      application.outcome = outcome
+      application.reason = reason
+      application.sources = sources
+    end
+  end
+
+  def policy_guard_bypass_failures(name, build)
+    bypass_failures("#{name}: save(validate: false)", accepted: false) { build.call.save(validate: false) } +
+      bypass_failures("#{name}: save!(validate: false)", accepted: false, bang: true) { build.call.save!(validate: false) }
+  end
+
   def bypass_failures(name, accepted:, bang: false)
     model = Corvid::AlternateResourcePolicyApplication
     failures = []
