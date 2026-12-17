@@ -299,7 +299,7 @@ corvid_community_referrals:
     patient_identifier: Opaque patient token the referral is for.
     receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
     status:
-      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when it matches the latest transition.
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated and this column matches the latest transition.
       code: true
     created_at: Row creation time.
     updated_at: Row last-update time.

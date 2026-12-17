@@ -316,7 +316,7 @@ A tenant-scoped referral to a community organisation, codes only; its status cha
 | patient_identifier | character varying | no |  | identifier | Opaque patient token the referral is for. |
 | receiving_organization_identifier | character varying | no |  | identifier | Opaque identifier of the community organisation the referral is sent to. |
 | referral_identifier | character varying | no |  | identifier | Referral identifier, unique within the tenant. |
-| status | character varying | no |  | code | Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when it matches the latest transition. |
+| status | character varying | no |  | code | Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated and this column matches the latest transition. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 

@@ -282,9 +282,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
     t.index ["community_referral_id", "sequence"], name: "idx_corvid_community_referral_tx_referral_seq", unique: true
     t.index ["tenant_identifier", "community_referral_id"], name: "idx_corvid_community_referral_tx_tenant_referral"
     t.check_constraint "btrim(actor_identifier::text) <> ''::text", name: "corvid_community_referral_tx_actor_present"
-t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[]))", name: "corvid_community_referral_tx_from_status_check"
+    t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[]))", name: "corvid_community_referral_tx_from_status_check"
     t.check_constraint "reason_code IS NULL OR (reason_code::text = ANY (ARRAY['client_declined'::character varying, 'capacity_full'::character varying, 'service_not_offered'::character varying, 'out_of_service_area'::character varying, 'other'::character varying, 'no_contact_after_attempts'::character varying, 'invalid_contact_information'::character varying, 'client_relocated'::character varying]::text[]))", name: "corvid_community_referral_tx_reason_code_check"
     t.check_constraint "sequence >= 1", name: "corvid_community_referral_tx_sequence_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referral_tx_tenant_present"
     t.check_constraint "to_status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referral_tx_to_status_check"
   end
 
@@ -303,6 +304,7 @@ t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['init
     t.check_constraint "btrim(receiving_organization_identifier::text) <> ''::text", name: "corvid_community_referrals_org_present_check"
     t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_community_referrals_referral_id_present"
     t.check_constraint "status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referrals_status_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referrals_tenant_present"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|

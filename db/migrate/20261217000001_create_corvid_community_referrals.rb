@@ -5,9 +5,10 @@
 # does not load the model. The model lists must stay the same as these.
 #
 # The database refuses what the model also refuses, so a raw insert cannot
-# bypass it: an unknown status, a whitespace-only identifier, a sequence
-# below 1, a blank actor, or a reason code outside the two lists. A null
-# reason is allowed here; the model decides which destination requires one.
+# bypass it: an unknown status, a whitespace-only tenant or other identifier,
+# a sequence below 1, a blank actor, or a reason code outside the two lists.
+# A null reason is allowed here; the model decides which destination requires
+# one.
 # from_status is null only for the opening row. Nothing in this slice
 # shares the referral with another agency or records the receiving
 # organisation's own confirmation.
@@ -67,6 +68,8 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
                       "corvid_community_referrals_patient_id_present")
     add_present_check(:corvid_community_referrals, :receiving_organization_identifier,
                       "corvid_community_referrals_org_present_check")
+    add_present_check(:corvid_community_referrals, :tenant_identifier,
+                      "corvid_community_referrals_tenant_present")
   end
 
   def create_transitions_table
@@ -106,6 +109,8 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
       name: "corvid_community_referral_tx_from_status_check"
     add_present_check(:corvid_community_referral_transitions, :actor_identifier,
                       "corvid_community_referral_tx_actor_present")
+    add_present_check(:corvid_community_referral_transitions, :tenant_identifier,
+                      "corvid_community_referral_tx_tenant_present")
     add_check_constraint :corvid_community_referral_transitions,
       "sequence >= 1",
       name: "corvid_community_referral_tx_sequence_check"

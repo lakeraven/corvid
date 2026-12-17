@@ -2,7 +2,19 @@
 
 module Corvid
   # One status change of a community referral. Append-only: a correction is
-  # a later row, never an edit or a delete of this one.
+  # a later row, never an edit or a delete of this one. Every column is
+  # immutable after insert.
+  #
+  # destroy is refused. delete, delete_all, and raw SQL bypass callbacks and
+  # are not guarded by the model.
+  #
+  # A row can be created only by CommunityReferral, from initiate! or
+  # transition!. A direct create is refused even when the values would match
+  # the history. Sequence 1 must be from nothing to initiated, with no
+  # earlier row for this referral and tenant. Each later row must follow
+  # sequence N-1 for that same referral and tenant: from_status equals that
+  # row's to_status and the referral's current status, and to_status is an
+  # allowed edge. Those reads filter on tenant_identifier.
   #
   # occurred_at must already be a Time, an ActiveSupport::TimeWithZone, or
   # a DateTime. A String, a Date, or an Integer is refused rather than cast,
@@ -19,6 +31,9 @@ module Corvid
 
     include TenantScoped
 
+    # Set only by CommunityReferral around its own history insert.
+    WRITER_KEY = :corvid_community_referral_transition_writer
+
     # Raw values occurred_at may be. Anything else would be cast by guessing.
     TIME_TYPES = [ ::Time, ::ActiveSupport::TimeWithZone, ::DateTime ].freeze
 
@@ -31,6 +46,8 @@ module Corvid
     validates :to_status, inclusion: { in: CommunityReferral::STATUSES }
     validates :from_status, inclusion: { in: CommunityReferral::STATUSES }, allow_nil: true
     validates :actor_identifier, :occurred_at, presence: true
+    validate :referral_records_history
+    validate :history_matches_chain
     validate :reason_code_matches_destination
     validate :occurred_at_is_a_time
     validate :occurred_at_not_too_far_ahead
@@ -38,8 +55,20 @@ module Corvid
     validate :community_referral_in_same_tenant
 
     before_validation :strip_actor_identifier
+    before_create :abort_unless_referral_records_history
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
+
+    class << self
+      def with_referral_authority(referral)
+        stack = (Thread.current[WRITER_KEY] ||= [])
+        stack << referral
+        yield
+      ensure
+        stack&.pop
+      end
+      private :with_referral_authority
+    end
 
     private
 
@@ -47,6 +76,69 @@ module Corvid
       return unless actor_identifier.is_a?(::String)
 
       self.actor_identifier = actor_identifier.strip
+    end
+
+    def recorded_by_referral?
+      writer = Array(Thread.current[WRITER_KEY]).last
+      return false unless writer
+
+      writer.id == community_referral_id && writer.tenant_identifier == tenant_identifier
+    end
+
+    def referral_records_history
+      return if recorded_by_referral?
+
+      errors.add(:base, "can only be recorded by the community referral")
+    end
+
+    def history_matches_chain
+      return if history_consistent?
+
+      errors.add(:base, "is not consistent with the referral history")
+    end
+
+    def abort_unless_referral_records_history
+      throw(:abort) unless recorded_by_referral? && history_consistent?
+    end
+
+    def history_consistent?
+      return false if community_referral_id.blank? || tenant_identifier.blank?
+      return false unless sequence.is_a?(::Integer) && sequence >= 1
+
+      sequence == 1 ? opening_history_row? : continuation_history_row?
+    end
+
+    def opening_history_row?
+      from_status.nil? && to_status == "initiated" && !earlier_history_row?
+    end
+
+    def earlier_history_row?
+      transitions_for_same_referral.where("sequence < ?", sequence).exists?
+    end
+
+    def continuation_history_row?
+      previous_to = transitions_for_same_referral.where(sequence: sequence - 1).pick(:to_status)
+      return false if previous_to.nil?
+
+      from_status == previous_to && from_status == referral_status_for_history && allowed_history_edge?
+    end
+
+    def allowed_history_edge?
+      CommunityReferral::ALLOWED_TRANSITIONS.fetch(from_status, []).include?(to_status)
+    end
+
+    def referral_status_for_history
+      CommunityReferral.unscoped.where(
+        id: community_referral_id,
+        tenant_identifier: tenant_identifier
+      ).pick(:status)
+    end
+
+    def transitions_for_same_referral
+      self.class.unscoped.where(
+        tenant_identifier: tenant_identifier,
+        community_referral_id: community_referral_id
+      )
     end
 
     def reason_code_matches_destination
