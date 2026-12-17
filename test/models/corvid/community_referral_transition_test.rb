@@ -149,7 +149,24 @@ class Corvid::CommunityReferralTransitionTest < ActiveSupport::TestCase
       assert_db_rejects do
         Corvid::CommunityReferralTransition.insert_all!([ raw_transition_row(referral, reason_code: "ghosted") ])
       end
-      Corvid::CommunityReferralTransition.insert_all!([ raw_transition_row(referral, reason_code: "other") ])
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.insert_all!([
+          raw_transition_row(referral, to_status: "accepted", reason_code: "other")
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.insert_all!([
+          raw_transition_row(referral, to_status: "declined", reason_code: nil)
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.insert_all!([
+          raw_transition_row(referral, to_status: "declined", reason_code: "client_relocated")
+        ])
+      end
+      Corvid::CommunityReferralTransition.insert_all!([
+        raw_transition_row(referral, to_status: "declined", reason_code: "other")
+      ])
       assert_equal 2, Corvid::CommunityReferralTransition.where(community_referral_id: referral.id).count
     end
   end
