@@ -121,4 +121,28 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
       insert_bypassing_validations(addon_payment: nil)
     end
   end
+
+  # -- gate round 2 ----------------------------------------------------------
+
+  test "database check constraint rejects calendar_year outside 2000 to 2100" do
+    [ 1999, 2101 ].each do |year|
+      assert_raises(ActiveRecord::StatementInvalid, "expected StatementInvalid for #{year}") do
+        insert_bypassing_validations(calendar_year: year)
+      end
+    end
+  end
+
+  test "database accepts calendar_year boundaries 2000 and 2100" do
+    insert_bypassing_validations(calendar_year: 2000)
+    insert_bypassing_validations(calendar_year: 2100)
+    assert_equal 2, Corvid::OppsTribalDrugAddon.where(calendar_year: [ 2000, 2100 ]).count
+  end
+
+  test "database check constraint rejects hcpcs_code not five uppercase alphanumerics" do
+    [ "j9999", "J999", "J99999" ].each do |code|
+      assert_raises(ActiveRecord::StatementInvalid, "expected StatementInvalid for #{code}") do
+        insert_bypassing_validations(hcpcs_code: code)
+      end
+    end
+  end
 end

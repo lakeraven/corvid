@@ -239,4 +239,36 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     refute Corvid::OppsTribalDrugAddon.exists?(calendar_year: 2026, hcpcs_code: "J0001")
     assert_equal BigDecimal("44.44"), other.reload.addon_payment
   end
+
+  # -- gate round 2 ----------------------------------------------------------
+
+  test "stores release_label stripped" do
+    path = write(CSV_V1)
+    load!(path: path, expected_sha256: sha(CSV_V1), release_label: "  cy2026  ")
+    assert_equal [ "cy2026" ], Corvid::OppsTribalDrugAddon.where(calendar_year: 2026).distinct.pluck(:release_label)
+  end
+
+  test "rejects a non-String release_label and changes nothing" do
+    seed_existing
+    before = snapshot
+    path = write(CSV_V1)
+    [ :cy2026, 2026, [ "cy2026" ] ].each do |label|
+      assert_raises(ArgumentError, "expected ArgumentError for #{label.inspect}") do
+        load!(path: path, expected_sha256: sha(CSV_V1), release_label: label)
+      end
+    end
+    assert_equal before, snapshot
+  end
+
+  test "rejects an https source_url without a host and changes nothing" do
+    seed_existing
+    before = snapshot
+    path = write(CSV_V1)
+    [ "https://", "https:///x", "https:// /x", "https://exa mple.test/q.csv" ].each do |url|
+      assert_raises(ArgumentError, "expected ArgumentError for #{url.inspect}") do
+        load!(path: path, expected_sha256: sha(CSV_V1), source_url: url)
+      end
+    end
+    assert_equal before, snapshot
+  end
 end

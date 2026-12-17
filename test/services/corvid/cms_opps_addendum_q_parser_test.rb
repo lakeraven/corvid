@@ -53,10 +53,11 @@ class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
   test "ignores UTF-8 BOM, comment lines and blank lines" do
     csv = "\xEF\xBB\xBF" + <<~CSV
       # synthetic addendum q
+
+      # second leading comment
       calendar_year,hcpcs_code,facility_class,addon_payment
 
       2026,J9999,ihs,111.11
-      # trailing comment
 
       2026,Q9999,tribal,2222.22
     CSV
@@ -211,5 +212,90 @@ class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
   test "accepts five-character alphanumeric hcpcs after upcase" do
     rows = parse(one_row("2026, q9999 ,tribal,111.11"))
     assert_equal "Q9999", rows[0][:hcpcs_code]
+  end
+
+  # -- gate round 2 ----------------------------------------------------------
+
+  test "raises on a comment line after the header" do
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\n#2026,J9999,ihs,5.00\n")
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\n# note\n")
+  end
+
+  test "a commented-out data row after the header is never silently dropped" do
+    csv = "#{HEADER}\n2026,J1234,ihs,1.00\n# 2026,J9999,ihs,5.00\n2026,J5555,ihs,2.00\n"
+    assert_malformed(csv)
+  end
+
+  test "raises on a bare carriage return that is not part of CRLF" do
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\n# note\r2026,J5555,ihs,2.00\n")
+    assert_malformed("#{HEADER}\r2026,J1234,ihs,1.00\n")
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\r")
+  end
+
+  test "accepts CRLF line endings throughout" do
+    csv = "# synthetic\r\n#{HEADER}\r\n2026,J1234,ihs,1.00\r\n\r\n2026,J5555,tribal,2.00\r\n"
+    rows = parse(csv)
+    assert_equal 2, rows.size
+    assert_equal [ "J1234", "J5555" ], rows.map { |r| r[:hcpcs_code] }
+    assert_equal BigDecimal("2.00"), rows[1][:addon_payment]
+  end
+
+  test "skips truly empty lines anywhere" do
+    rows = parse("\n\n#{HEADER}\n\n2026,J1234,ihs,1.00\n\n\n2026,J5555,ihs,2.00\n\n")
+    assert_equal 2, rows.size
+  end
+
+  test "raises on a row consisting only of commas" do
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\n,,,\n")
+    assert_malformed("#{HEADER}\n2026,J1234,ihs,1.00\n,,,,,,\n")
+  end
+
+  test "error message names the physical 1-based line number" do
+    err = assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError) do
+      parse("# c\n#{HEADER}\n\n2026,J9999,ihs,abc\n")
+    end
+    assert_match(/\bline 4\b/, err.message)
+  end
+
+  test "error line number counts CRLF lines and leading comments" do
+    err = assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError) do
+      parse("# a\r\n# b\r\n#{HEADER}\r\n2026,J1234,ihs,1.00\r\n\r\n2026,J9999,standard,2.00\r\n")
+    end
+    assert_match(/\bline 6\b/, err.message)
+  end
+
+  test "raises on leading zeros in the amount" do
+    [ "00.50", %("0,123.00"), %("000,012"), "012", "$012.00", "00" ].each do |raw|
+      assert_malformed(one_row("2026,J9999,ihs,#{raw}"))
+    end
+  end
+
+  test "accepts a lone zero integer part" do
+    assert_equal BigDecimal("0.50"), payment_of("0.50")
+    assert_equal BigDecimal("0.5"), payment_of("$0.5")
+  end
+
+  test "amount must be below ten billion" do
+    assert_equal BigDecimal("9999999999.99"), payment_of("9999999999.99")
+    assert_equal BigDecimal("9999999999.99"), payment_of(%("9,999,999,999.99"))
+    [ "10000000000", "10000000000.00", "99999999999.99", %("10,000,000,000") ].each do |raw|
+      assert_malformed(one_row("2026,J9999,ihs,#{raw}"))
+    end
+  end
+
+  test "raises on a control character in any field" do
+    [ "2026,J1234\0,ihs,1.00", "2026,J1234,ihs,12.50\0", "2026,J1234,ihs\t,1.00",
+      "2026,J1234,\vihs,1.00", "2026\0,J1234,ihs,1.00", "2026,\tJ1234,ihs,1.00" ].each do |row|
+      assert_malformed(one_row(row))
+    end
+  end
+
+  test "raises on a control character in a header field" do
+    assert_malformed("calendar_year,hcpcs_code\t,facility_class,addon_payment\n2026,J1234,ihs,1.00\n")
+  end
+
+  test "checks hcpcs shape on the raw value before upcase" do
+    assert_malformed(one_row("2026,\u00DFABCD,ihs,1.00"))
+    assert_malformed(one_row("2026,\uFB01123,ihs,1.00"))
   end
 end

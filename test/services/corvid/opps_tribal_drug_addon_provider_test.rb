@@ -131,7 +131,26 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
   test "empty table is could not price, never zero" do
     Corvid::OppsTribalDrugAddon.delete_all
     result = lookup
-    assert_could_not_price(result, :no_addendum_q_row)
+    assert_could_not_price(result, :year_not_loaded)
     refute_equal 0, result.addon_payment
+  end
+
+  # -- gate round 2 ----------------------------------------------------------
+
+  test "year with no rows at all is could not price with year_not_loaded" do
+    assert_could_not_price(lookup(date: Date.new(2027, 3, 1)), :year_not_loaded)
+    assert_could_not_price(lookup(hcpcs_code: "J0001", date: Date.new(2024, 12, 31)), :year_not_loaded)
+  end
+
+  test "year with rows but no match for hcpcs and class stays no_addendum_q_row" do
+    assert_could_not_price(lookup(hcpcs_code: "J8888", date: Date.new(2025, 6, 1)), :no_addendum_q_row)
+    assert_could_not_price(lookup(hcpcs_code: "J0001", date: Date.new(2025, 6, 1), facility_class: "tribal"),
+                           :no_addendum_q_row)
+  end
+
+  test "input checks still win over year_not_loaded" do
+    empty_year = Date.new(2027, 3, 1)
+    assert_could_not_price(lookup(hcpcs_code: nil, date: empty_year), :missing_hcpcs)
+    assert_could_not_price(lookup(date: empty_year, facility_class: "cah"), :unknown_facility_class)
   end
 end
