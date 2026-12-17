@@ -348,4 +348,117 @@ class Corvid::CareTeamChrTest < ActiveSupport::TestCase
       assert_equal [ { text: CHR } ], participant[:role]
     end
   end
+
+  # --- stale instance (review thread) ----------------------------------------
+  # The guard must read the persisted row, not the instance's last-loaded
+  # tenant. "Another instance" is simulated with writes that bypass the stale
+  # instance, which stays loaded under TENANT throughout.
+
+  def resave_team_under_other_tenant(team)
+    Corvid::CareTeam.unscoped.where(id: team.id).update_all(tenant_identifier: OTHER_TENANT)
+  end
+
+  # corvid_care_team_members has a foreign key to corvid_care_teams, so the
+  # team's members go first.
+  def delete_team_row(team)
+    Corvid::CareTeamMember.where(care_team_id: team.id).delete_all
+    Corvid::CareTeam.unscoped.where(id: team.id).delete_all
+  end
+
+  def raw_member_count(team_id)
+    Corvid::CareTeamMember.where(care_team_id: team_id).count
+  end
+
+  test "stale instance: add_community_health_representative! refuses a team re-saved under another tenant and creates no member" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    resave_team_under_other_tenant(team)
+    assert_equal TENANT, team.tenant_identifier_in_database, "precondition: the instance is stale"
+    before = raw_member_count(team.id)
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_070")
+      end
+    end
+
+    assert_equal before, raw_member_count(team.id)
+  end
+
+  test "stale instance: community_health_representatives refuses a team re-saved under another tenant" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    resave_team_under_other_tenant(team)
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.community_health_representatives.to_a
+      end
+    end
+  end
+
+  test "stale instance: add_community_health_representative! refuses a deleted team with CrossTenantAccessError and creates no member" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    delete_team_row(team)
+    assert_equal 0, raw_member_count(team.id)
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_071")
+      end
+    end
+
+    assert_equal 0, raw_member_count(team.id)
+  end
+
+  test "stale instance: community_health_representatives refuses a deleted team with CrossTenantAccessError" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    delete_team_row(team)
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.community_health_representatives.to_a
+      end
+    end
+  end
+
+  # A write from another process never clears this connection's query cache.
+  # It is simulated with a raw PG write on the same connection, which
+  # ActiveRecord does not see and so does not clear the cache for.
+  test "stale instance: the guard bypasses the query cache" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    before = raw_member_count(team.id)
+
+    with_tenant(TENANT) do
+      ActiveRecord::Base.cache do
+        assert_equal TENANT, Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier)
+
+        Corvid::CareTeam.connection.raw_connection.exec_params(
+          "UPDATE corvid_care_teams SET tenant_identifier = $1 WHERE id = $2",
+          [ OTHER_TENANT, team.id ]
+        )
+        assert_equal TENANT, Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier),
+          "precondition: the query cache still holds the old tenant"
+
+        assert_raises(Corvid::CrossTenantAccessError) do
+          team.add_community_health_representative!(practitioner_identifier: "pr_chr_072")
+        end
+        assert_raises(Corvid::CrossTenantAccessError) do
+          team.community_health_representatives.to_a
+        end
+      end
+    end
+
+    assert_equal before, raw_member_count(team.id)
+  end
+
+  test "fresh instance: add_community_health_representative! and community_health_representatives still work" do
+    team, chr_ids = team_with_chrs_in_tenant_a
+
+    with_tenant(TENANT) do
+      fresh = Corvid::CareTeam.find(team.id)
+      added = fresh.add_community_health_representative!(practitioner_identifier: "pr_chr_073")
+
+      assert added.persisted?
+      assert_equal (chr_ids + [ added.id ]).sort, fresh.community_health_representatives.map(&:id).sort
+    end
+  end
 end
