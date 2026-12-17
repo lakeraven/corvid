@@ -340,6 +340,33 @@ The seven PRC eligibility documentation items for one referral, each with when i
 | tenant_identifier | character varying | no |  | identifier | Tenant the checklist belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_extraction_candidates
+
+One extracted document field for a PRC referral, pending until a person accepts, corrects, or rejects it. Extracted text is a vault token.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| confidence | numeric(5,4) | yes |  | value | Extractor confidence from 0 to 1. Null when the extractor did not supply one. |
+| corrected_value_token | character varying | yes |  | token | Vault token for the reviewer's replacement value. Set only when the candidate is corrected. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| document_kind | character varying | no |  | code | Kind of document the field was read from (prc_authorization, invoice). |
+| document_token | character varying | no |  | token | Opaque token for the source document. |
+| extractor_version | character varying | no |  | value | Version of the extractor that produced the candidate. |
+| facility_identifier | character varying | yes |  | identifier | Facility the candidate belongs to, when set. |
+| field | character varying | no |  | code | Extracted field, limited to the list allowed for the document kind. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the extracted field belongs to. |
+| rejection_reason | character varying | yes |  | code | Why the candidate was rejected (wrong_value, not_in_document, illegible, wrong_document). Null unless rejected. |
+| reviewed_at | timestamp(6) without time zone | yes |  | value | When the candidate was reviewed. Null until the candidate is reviewed. |
+| reviewed_by_identifier | character varying | yes |  | identifier | Opaque identifier of the reviewer. Null until the candidate is reviewed. |
+| source_page | integer | yes |  | value | 1-based page the value was read from. Null when the page is unknown. |
+| span_end | integer | yes |  | value | End offset of the value in the document text, exclusive. Null when no span is known, and then span_start is null too. |
+| span_start | integer | yes |  | value | Start offset of the value in the document text. Null when no span is known, and then span_end is null too. |
+| status | character varying | no |  | code | Review state (pending, accepted, corrected, rejected). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the candidate belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| value_token | character varying | no |  | token | Vault token for the extracted value. |
+
 ## corvid_facility_authorities
 
 The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.

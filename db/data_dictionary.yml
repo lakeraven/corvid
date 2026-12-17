@@ -346,6 +346,38 @@ corvid_eligibility_checklists:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_extraction_candidates:
+  description: One extracted document field for a PRC referral, pending until a person accepts, corrects, or rejects it. Extracted text is a vault token.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the candidate belongs to.
+    facility_identifier: Facility the candidate belongs to, when set.
+    prc_referral_id: The PRC referral the extracted field belongs to.
+    document_kind:
+      description: Kind of document the field was read from (prc_authorization, invoice).
+      code: true
+    document_token: Opaque token for the source document.
+    field:
+      description: Extracted field, limited to the list allowed for the document kind.
+      code: true
+    value_token: Vault token for the extracted value.
+    source_page: 1-based page the value was read from. Null when the page is unknown.
+    span_start: Start offset of the value in the document text. Null when no span is known, and then span_end is null too.
+    span_end: End offset of the value in the document text, exclusive. Null when no span is known, and then span_start is null too.
+    confidence: Extractor confidence from 0 to 1. Null when the extractor did not supply one.
+    extractor_version: Version of the extractor that produced the candidate.
+    status:
+      description: Review state (pending, accepted, corrected, rejected).
+      code: true
+    reviewed_by_identifier: Opaque identifier of the reviewer. Null until the candidate is reviewed.
+    reviewed_at: When the candidate was reviewed. Null until the candidate is reviewed.
+    corrected_value_token: Vault token for the reviewer's replacement value. Set only when the candidate is corrected.
+    rejection_reason:
+      description: Why the candidate was rejected (wrong_value, not_in_document, illegible, wrong_document). Null unless rejected.
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_facility_authorities:
   description: The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.
   columns:

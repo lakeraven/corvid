@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+module Corvid
+  # One field read from a PRC document, held until a person accepts, corrects,
+  # or rejects it. The extracted text is a vault token (ADR 0003). A pending
+  # or rejected row has no effective value, and a missing row is not a value.
+  #
+  # Created pending, with no review metadata. One later update may record the
+  # review, and only from the status stored in the database: an in-memory
+  # "pending" on an already reviewed row is refused. No other update and no
+  # delete is allowed. Nothing here writes back to the referral.
+  class ExtractionCandidate < ::ActiveRecord::Base
+    self.table_name = "corvid_extraction_candidates"
+
+    include TenantScoped
+
+    # Same sets as the corvid_extraction_cand_* check constraints.
+    DOCUMENT_KINDS = %w[prc_authorization invoice].freeze
+    AUTHORIZATION_FIELDS = %w[
+      authorization_number service_from_on service_to_on authorized_amount vendor_identifier
+    ].freeze
+    INVOICE_FIELDS = %w[
+      invoice_number authorization_number service_from_on service_to_on billed_amount vendor_identifier
+    ].freeze
+    FIELDS_BY_KIND = {
+      "prc_authorization" => AUTHORIZATION_FIELDS,
+      "invoice" => INVOICE_FIELDS
+    }.freeze
+    REVIEWED_STATUSES = %w[accepted corrected rejected].freeze
+    WRITE_BACK_STATUSES = %w[accepted corrected].freeze
+    STATUSES = ([ "pending" ] + REVIEWED_STATUSES).freeze
+    REJECTION_REASONS = %w[wrong_value not_in_document illegible wrong_document].freeze
+    REVIEW_ATTRIBUTES = %w[
+      status reviewed_by_identifier reviewed_at corrected_value_token rejection_reason updated_at
+    ].freeze
+
+    belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
+
+    validates :document_kind, inclusion: { in: DOCUMENT_KINDS }
+    validates :status, inclusion: { in: STATUSES }
+    validates :rejection_reason, inclusion: { in: REJECTION_REASONS }, allow_nil: true
+    validates :document_token, :value_token, :extractor_version, presence: true
+    validates :reviewed_by_identifier, :corrected_value_token, presence: true, allow_nil: true
+    validate :field_allowed_for_document_kind
+    validate :prc_referral_in_same_tenant
+    validate :created_pending, on: :create
+    validate :review_fields_match_status
+    validate :source_page_consistent
+    validate :span_pair_consistent
+    validate :confidence_consistent
+
+    scope :pending, -> { where(status: "pending") }
+    scope :reviewed, -> { where(status: REVIEWED_STATUSES) }
+    scope :accepted_for_write_back, -> { where(status: WRITE_BACK_STATUSES) }
+
+    # Accepted keeps the extracted token. Corrected keeps the reviewer's
+    # token. Pending, rejected, and a blank token have no effective value.
+    def effective_value_token
+      token =
+        case status
+        when "accepted" then value_token
+        when "corrected" then corrected_value_token
+        end
+      token if token.is_a?(String) && !token.strip.empty?
+    end
+
+    before_update :single_review_only
+    before_destroy { throw(:abort) }
+
+    private
+
+    def field_allowed_for_document_kind
+      allowed = FIELDS_BY_KIND[document_kind]
+      return if allowed&.include?(field)
+
+      errors.add(:field, "is not an allowed field for the document kind")
+    end
+
+    def prc_referral_in_same_tenant
+      return unless prc_referral && tenant_identifier
+      return if prc_referral.tenant_identifier == tenant_identifier
+
+      errors.add(:prc_referral, "must belong to the same tenant")
+    end
+
+    def created_pending
+      return if status == "pending"
+
+      errors.add(:status, "must be pending")
+    end
+
+    def review_fields_match_status
+      case status
+      when "pending" then pending_has_no_review
+      when "accepted" then accepted_review_only
+      when "corrected" then corrected_review_only
+      when "rejected" then rejected_review_only
+      end
+    end
+
+    def pending_has_no_review
+      errors.add(:reviewed_by_identifier, "must be blank") if reviewed_by_identifier.present?
+      errors.add(:reviewed_at, "must be blank") if reviewed_at.present?
+      errors.add(:corrected_value_token, "must be blank") if corrected_value_token.present?
+      errors.add(:rejection_reason, "must be blank") if rejection_reason.present?
+    end
+
+    def accepted_review_only
+      require_reviewer
+      errors.add(:corrected_value_token, "must be blank") if corrected_value_token.present?
+      errors.add(:rejection_reason, "must be blank") if rejection_reason.present?
+    end
+
+    def corrected_review_only
+      require_reviewer
+      errors.add(:corrected_value_token, "can't be blank") if corrected_value_token.blank?
+      errors.add(:rejection_reason, "must be blank") if rejection_reason.present?
+    end
+
+    def rejected_review_only
+      require_reviewer
+      errors.add(:corrected_value_token, "must be blank") if corrected_value_token.present?
+      errors.add(:rejection_reason, "can't be blank") if rejection_reason.blank?
+    end
+
+    def require_reviewer
+      errors.add(:reviewed_by_identifier, "can't be blank") if reviewed_by_identifier.blank?
+      errors.add(:reviewed_at, "can't be blank") if reviewed_at.blank?
+    end
+
+    def source_page_consistent
+      raw = source_page_before_type_cast
+      return if raw.nil?
+
+      page = integer_from(:source_page, raw)
+      return if page&.>=(1)
+
+      errors.add(:source_page, "must be an integer of at least 1")
+    end
+
+    def span_pair_consistent
+      start_raw = span_start_before_type_cast
+      end_raw = span_end_before_type_cast
+      return if start_raw.nil? && end_raw.nil?
+      return if ordered_span?(integer_from(:span_start, start_raw), integer_from(:span_end, end_raw))
+
+      errors.add(:span_start, "must be an integer paired with span_end, starting before the end")
+      errors.add(:span_end, "must be an integer paired with span_start, ending after the start")
+    end
+
+    def ordered_span?(start_at, end_at)
+      !start_at.nil? && !end_at.nil? && start_at >= 0 && start_at < end_at
+    end
+
+    def confidence_consistent
+      raw = confidence_before_type_cast
+      return if raw.nil?
+
+      number = number_from(:confidence, raw)
+      return if number && number >= 0 && number <= 1
+
+      errors.add(:confidence, "must be a number from 0 to 1")
+    end
+
+    # Assigned input must be an Integer. A loaded row may hand the integer
+    # back as text; an unchanged cast Integer is the stored value, not a new
+    # assignment.
+    def integer_from(attribute, raw)
+      return raw if raw.instance_of?(Integer)
+      return if will_save_change_to_attribute?(attribute)
+
+      cast = public_send(attribute)
+      cast if cast.instance_of?(Integer)
+    end
+
+    def number_from(attribute, raw)
+      return raw if finite_number?(raw)
+      return if will_save_change_to_attribute?(attribute)
+
+      cast = public_send(attribute)
+      cast if finite_number?(cast)
+    end
+
+    def finite_number?(value)
+      value.is_a?(Numeric) && !value.is_a?(Complex) && value.respond_to?(:finite?) && value.finite?
+    end
+
+    # status_in_database is the row as stored. The in-memory status is the
+    # value this save wants to write, so it cannot authorize the write.
+    def single_review_only
+      names = changes_to_save.keys.map(&:to_s)
+      return if names.empty?
+      return if status_in_database == "pending" && REVIEWED_STATUSES.include?(status) &&
+                (names - REVIEW_ATTRIBUTES).empty?
+
+      throw(:abort)
+    end
+  end
+end
