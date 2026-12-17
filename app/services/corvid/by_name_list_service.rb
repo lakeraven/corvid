@@ -8,7 +8,8 @@ module Corvid
   # and is never filled from TenantContext; a present ambient tenant that
   # differs raises CrossTenantAccessError. Every read filters on the
   # explicit tenant with default scopes ignored, so isolation does not rest
-  # on ambient context.
+  # on ambient context. A non-String tenant raises ArgumentError, and the
+  # caller's tenant and lifecycle_status strings are copied and frozen.
   #
   # A touchpoint is a completed task on one of the person's matching cases.
   # A completed task with a nil completed_at is not a touchpoint, and tasks
@@ -47,9 +48,11 @@ module Corvid
     end
 
     def initialize(tenant:, lifecycle_status:)
-      assign_explicit_scope!(tenant: tenant, facility: nil)
+      validate_tenant_type!(tenant)
+      assign_explicit_scope!(tenant: tenant&.dup&.freeze, facility: nil)
       @lifecycle_status = lifecycle_status
       validate_lifecycle_status!
+      @lifecycle_status = @lifecycle_status.dup.freeze
     end
 
     def rows
@@ -80,6 +83,14 @@ module Corvid
     private
 
     attr_reader :tenant, :facility
+
+    # nil is left to assign_explicit_scope! (MissingTenantContextError).
+    # Fixed message: the caller's value is not echoed.
+    def validate_tenant_type!(tenant)
+      return if tenant.nil? || tenant.instance_of?(::String)
+
+      raise ArgumentError, "tenant must be a String"
+    end
 
     # Fixed message: the caller's value is not echoed.
     def validate_lifecycle_status!
