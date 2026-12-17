@@ -572,4 +572,148 @@ class Corvid::ConsentGrantHardeningTest < ActiveSupport::TestCase
     with_tenant(GRANTOR) { build_grant.save! }
     assert_equal 1, Corvid::ConsentGrant.unscoped.count
   end
+
+  # -- issue #336 continue round 3: a rollback re-reads the revocation from the database --
+
+  # The instance agrees with the stored, unrevoked row, has no pending change,
+  # and a later revoke! is stored. Called inside the grantor's tenant.
+  def assert_unrevoked_and_retryable(grant)
+    refute grant.revoked?, "instance still revoked after its revocation was undone"
+    assert_nil grant.revoked_at
+    assert_nil grant.revoked_by_identifier
+    refute grant.changed?, "dirty after rollback: #{grant.changed.inspect}"
+    stored = stored_row(grant.id)
+    assert_nil stored["revoked_at"]
+    assert_nil stored["revoked_by_identifier"]
+    assert check.permitted?
+
+    travel_to(NOW + 1.minute) { grant.revoke!(by: REVOKER) }
+    stored = stored_row(grant.id)
+    assert_equal NOW + 1.minute, stored["revoked_at"]
+    assert_equal REVOKER, stored["revoked_by_identifier"]
+  end
+
+  def assert_refused_as_revoked
+    decision = check
+    refute decision.permitted?
+    assert_equal :revoked, decision.reason
+  end
+
+  test "a savepoint that rolls back revoke! with a refused save! leaves the instance unrevoked when the outer transaction commits" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          begin
+            Corvid::ConsentGrant.transaction(requires_new: true) do
+              grant.revoke!(by: REVOKER)
+              grant.save!
+            end
+          rescue ActiveRecord::RecordNotSaved
+            nil
+          end
+        end
+      end
+      assert_unrevoked_and_retryable(grant)
+    end
+    assert_refused_as_revoked
+  end
+
+  test "a savepoint that rolls back revoke! with a refused destroy leaves the instance unrevoked when the outer transaction commits" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          Corvid::ConsentGrant.transaction(requires_new: true) do
+            grant.revoke!(by: REVOKER)
+            refute grant.destroy
+            raise ActiveRecord::Rollback
+          end
+        end
+      end
+      assert_unrevoked_and_retryable(grant)
+    end
+    assert_refused_as_revoked
+  end
+
+  test "a revoke! released in a savepoint and undone by an enclosing savepoint rollback leaves the instance unrevoked" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          Corvid::ConsentGrant.transaction(requires_new: true) do
+            Corvid::ConsentGrant.transaction(requires_new: true) { grant.revoke!(by: REVOKER) }
+            raise ActiveRecord::Rollback
+          end
+        end
+      end
+      assert_unrevoked_and_retryable(grant)
+    end
+    assert_refused_as_revoked
+  end
+
+  # The rollback, and so any re-read of the row, runs with `ambient` as the
+  # tenant context (nil: none, where the default scope raises).
+  def roll_back_revoke_under(grant, ambient)
+    roll_back = lambda do
+      Corvid::ConsentGrant.transaction do
+        with_tenant(GRANTOR) { grant.revoke!(by: REVOKER) }
+        raise ActiveRecord::Rollback
+      end
+    end
+    travel_to(NOW + 1.second) do
+      if ambient.nil?
+        roll_back.call
+      else
+        with_tenant(ambient) { roll_back.call }
+      end
+    end
+  end
+
+  def assert_rolled_back_clean(grant)
+    refute grant.revoked?, "instance still revoked after a full rollback"
+    assert_nil grant.revoked_at
+    assert_nil grant.revoked_by_identifier
+    refute grant.changed?, "dirty after rollback: #{grant.changed.inspect}"
+    stored = stored_row(grant.id)
+    assert_nil stored["revoked_at"]
+    assert_nil stored["revoked_by_identifier"]
+    assert check.permitted?
+  end
+
+  test "a full rollback outside any tenant context still leaves the instance unrevoked" do
+    grant = with_tenant(GRANTOR) { build_grant.tap(&:save!) }
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+    assert_nothing_raised { roll_back_revoke_under(grant, nil) }
+    assert_rolled_back_clean(grant)
+  end
+
+  test "a rollback under another ambient tenant still re-reads the grantor's row" do
+    grant = with_tenant(GRANTOR) { build_grant.tap(&:save!) }
+    assert_nothing_raised { roll_back_revoke_under(grant, THIRD) }
+    assert_rolled_back_clean(grant)
+  end
+
+  test "a savepoint rollback that does not undo the revocation keeps the instance matching the stored revocation" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      travel_to(NOW + 1.second) do
+        Corvid::ConsentGrant.transaction do
+          grant.revoke!(by: REVOKER)
+          roll_back_inner_save(grant)
+        end
+      end
+      stored = stored_row(grant.id)
+      assert grant.revoked?
+      assert_equal stored["revoked_at"], grant.revoked_at
+      assert_equal stored["revoked_by_identifier"], grant.revoked_by_identifier
+      assert_equal REVOKER, grant.revoked_by_identifier
+      refute grant.changed?, "dirty after savepoint rollback: #{grant.changed.inspect}"
+      travel_to(NOW + 1.minute) do
+        assert_raises(Corvid::ConsentGrant::AlreadyRevokedError) { grant.revoke!(by: REVOKER) }
+      end
+      assert_equal NOW + 1.second, stored_row(grant.id)["revoked_at"]
+    end
+    assert_refused_as_revoked
+  end
 end
