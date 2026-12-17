@@ -48,7 +48,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
 
   # -- task_type attribute: unknown values (determined-no) -----------------------
 
-  ["social_call", "HOME_VISIT", "home visit"].each do |value|
+  [ "social_call", "HOME_VISIT", "home visit" ].each do |value|
     test "task_type #{value.inspect} is invalid as determined-no and is not coerced" do
       with_tenant(TENANT) do
         task = Corvid::Task.new(taskable: create_case, description: "Unknown type", task_type: value)
@@ -62,7 +62,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
 
   # -- task_type attribute: blank values (could-not-determine) -------------------
 
-  ["", "   "].each do |value|
+  [ "", "   " ].each do |value|
     test "task_type #{value.inspect} is invalid as could-not-determine and is not turned into nil" do
       with_tenant(TENANT) do
         task = Corvid::Task.new(taskable: create_case, description: "Blank type", task_type: value)
@@ -160,7 +160,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
     assert Corvid::Task::InvalidTaskType < ArgumentError
   end
 
-  [nil, ""].each do |value|
+  [ nil, "" ].each do |value|
     test "record_chr_work! with task_type #{value.inspect} raises could_not_determine and creates no row" do
       with_tenant(TENANT) do
         kase = create_case
@@ -212,7 +212,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
 
     with_tenant(TENANT) do
       result = Corvid::Task.of_task_type("home_visit", tenant_identifier: TENANT).to_a
-      assert_equal [visit.id], result.map(&:id)
+      assert_equal [ visit.id ], result.map(&:id)
     end
   end
 
@@ -226,7 +226,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
     end
   end
 
-  [nil, "", "   "].each do |tenant|
+  [ nil, "", "   " ].each do |tenant|
     test "of_task_type with tenant_identifier #{tenant.inspect} raises ArgumentError" do
       with_tenant(TENANT) do
         create_task(description: "Visit", task_type: "home_visit")
@@ -248,7 +248,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
     end
   end
 
-  [nil, "", "   "].each do |value|
+  [ nil, "", "   " ].each do |value|
     test "of_task_type with type #{value.inspect} raises could_not_determine and never returns all tasks" do
       with_tenant(TENANT) do
         create_task(description: "Visit", task_type: "home_visit")
