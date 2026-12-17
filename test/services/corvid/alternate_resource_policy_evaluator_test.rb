@@ -284,6 +284,33 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
     end
   end
 
+  test "replay: an as_of before a later backdated retirement stays ambiguous_policy after it" do
+    with_tenant(TENANT) do
+      as_of = Time.zone.parse(NOW)
+      retired = nil
+      travel_to(as_of - 1.day) do
+        retired = create_policy!(policy_key: "federal_baseline")
+        create_policy!(policy_key: "site_baseline")
+      end
+      referral = nil
+      travel_to(as_of) do
+        referral = create_referral
+        create_twelve!(referral)
+      end
+
+      before = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: as_of)
+      assert_could_not_determine(before, "ambiguous_policy")
+      assert_no_policy_fields(before)
+
+      travel_to(as_of + 5.days) { retired.update!(expires_on: DOS - 1) }
+
+      after = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: as_of)
+      assert_could_not_determine(after, "ambiguous_policy")
+      assert_no_policy_fields(after)
+      assert_equal before.sources, after.sources
+    end
+  end
+
   # -- Tenant isolation ------------------------------------------------------
 
   test "another tenant's policy never applies to this tenant's referral" do
