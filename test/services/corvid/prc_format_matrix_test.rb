@@ -233,13 +233,102 @@ class Corvid::PrcFormatMatrixTest < ActiveSupport::TestCase
     end
   end
 
+  test "importer: lenient-looking dates import as nil and count as missing" do
+    export = <<~PRC
+      H^PRC_EXPORT^SEA^20260511^1
+      O^OBL-FMT-STRICT1^DFN280001^VEND18001^OFFICE_VISIT_EST^20250515JUNK^A^185.00^185.00^0.00^0.00^2025
+      P^OBL-FMT-STRICT1^PMT-FMT-STRICT1^XXXX0515^CHKSTRICT1^185.00^STRICT_DATE_CLINIC
+      T^1^1^1^185.00^0.00
+    PRC
+
+    with_tenant("tnt_fmt_strict_dates") do
+      result = Corvid::PrcImporter.import(export, source_file: "strict_dates_inline.prc")
+
+      assert_equal 1, Corvid::PrcObligation.count
+      assert_equal 1, Corvid::PrcPayment.count
+      assert_nil Corvid::PrcObligation.find_by!(obligation_id: "OBL-FMT-STRICT1").service_date,
+                 "service_date 20250515JUNK must import as nil"
+      assert_nil Corvid::PrcPayment.find_by!(payment_id: "PMT-FMT-STRICT1").paid_date,
+                 "paid_date XXXX0515 must import as nil"
+      assert_equal 2, result[:rows_missing_date]
+    end
+  end
+
+  # Issue #354 gate: duplicate / missing-date log lines carry counts and the
+  # source file only, never an id or DFN value. Assertions are wording-agnostic.
+  test "duplicate-id warning logs counts and source file, never id or DFN values" do
+    source_file = "duplicate_ids_v1.prc"
+    contents = File.read(FORMATS_DIR.join(source_file))
+    result = nil
+
+    log = capture_warns do
+      with_tenant(self.class.tenant_for(source_file)) do
+        result = Corvid::PrcImporter.import(contents, source_file: source_file)
+      end
+    end
+
+    dup_lines = log.lines.grep(/duplicate/i)
+    refute_empty dup_lines, "expected a duplicate warning in:\n#{log}"
+    dup_text = dup_lines.join
+    assert_includes dup_text, source_file
+    counts = standalone_integers(dup_text.gsub(source_file, ""))
+    assert_operator counts.count(1), :>=, 2,
+                    "expected the counts 1 obligation id and 1 payment id in: #{dup_text}"
+    [ "OBL-FMT-8001", "PMT-FMT-8001", "DFN270001", "DFN" ].each do |value|
+      refute_includes log, value, "warning log must not carry #{value}"
+    end
+
+    # The result hash keeps returning the id arrays.
+    assert_equal [ "OBL-FMT-8001" ], result[:duplicate_obligation_ids]
+    assert_equal [ "PMT-FMT-8001" ], result[:duplicate_payment_ids]
+  end
+
+  test "missing-date warning logs the count and source file, never a DFN" do
+    source_file = "invalid_dates_v1.prc"
+    contents = File.read(FORMATS_DIR.join(source_file))
+
+    log = capture_warns do
+      with_tenant(self.class.tenant_for(source_file)) do
+        Corvid::PrcImporter.import(contents, source_file: source_file)
+      end
+    end
+
+    date_lines = log.lines.grep(/date/i).select { |line| line.include?(source_file) }
+    refute_empty date_lines, "expected a missing-date warning naming #{source_file} in:\n#{log}"
+    assert date_lines.any? { |line| standalone_integers(line.gsub(source_file, "")).include?(3) },
+           "expected the count 3 in a missing-date warning: #{date_lines.join}"
+    refute_includes log, "DFN", "warning log must not carry a DFN"
+  end
+
   private
+
+  # Capture Rails.logger.warn output for the duration of the block (same
+  # technique as prc_importer_test.rb).
+  def capture_warns
+    captured = StringIO.new
+    original_logger = Rails.logger
+    Rails.logger = ActiveSupport::Logger.new(captured)
+    Rails.logger.level = ::Logger::WARN
+    yield
+    captured.string
+  ensure
+    Rails.logger = original_logger if original_logger
+  end
+
+  def standalone_integers(text)
+    text.scan(/(?<![\w.-])\d+(?![\w.-])/).map(&:to_i)
+  end
 
   def fixture_path(key)
     self.class.fixture_path(key)
   end
 
   def assert_rejected(contents, tenant, source_file, expected)
+    # Tenant-scoped counts can hide a write under another tenant; also
+    # measure across all tenants.
+    unscoped_obligations_before = Corvid::PrcObligation.unscoped.count
+    unscoped_payments_before = Corvid::PrcPayment.unscoped.count
+
     with_tenant(tenant) do
       error = assert_raises(expected[:error]) do
         Corvid::PrcImporter.import(contents, source_file: source_file)
@@ -249,6 +338,11 @@ class Corvid::PrcFormatMatrixTest < ActiveSupport::TestCase
       assert_equal 0, Corvid::PrcObligation.count, "a rejected file must persist no obligations"
       assert_equal 0, Corvid::PrcPayment.count, "a rejected file must persist no payments"
     end
+
+    assert_equal unscoped_obligations_before, Corvid::PrcObligation.unscoped.count,
+                 "a rejected file must persist no obligations under any tenant"
+    assert_equal unscoped_payments_before, Corvid::PrcPayment.unscoped.count,
+                 "a rejected file must persist no payments under any tenant"
   end
 
   def assert_accepted(contents, tenant, source_file, expected)
