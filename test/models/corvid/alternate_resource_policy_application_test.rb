@@ -324,17 +324,29 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
 
   test "database requires a reason exactly when the outcome is could_not_determine" do
     at_now do
+      # Recorded before any policy exists, so it names none.
+      without_policy = record!(create_referral)
+      assert_nil without_policy.alternate_resource_policy_id
+
       create_policy!
       referral = create_referral
       create_twelve!(referral)
       determined = record!(referral)
       undetermined = record!(create_referral)
+      refute_nil undetermined.alternate_resource_policy_id
 
       assert_db_rejects(determined, reason: "unverified_resources")
-      assert_db_rejects(undetermined, reason: nil)
-      assert_db_rejects(undetermined, reason: "policy_missing")
-      %w[no_policy_in_force ambiguous_policy unverified_resources as_of_not_placeable].each do |reason|
+      [ undetermined, without_policy ].each do |application|
+        assert_db_rejects(application, reason: nil)
+        assert_db_rejects(application, reason: "policy_missing")
+      end
+      %w[no_policy_in_force ambiguous_policy unverified_resources].each do |reason|
         assert_db_accepts(undetermined, reason: reason)
+      end
+      # as_of_not_placeable never names a policy (owner decision 4), so it is
+      # checked only on the row without one; the test below covers rejection.
+      %w[no_policy_in_force ambiguous_policy as_of_not_placeable].each do |reason|
+        assert_db_accepts(without_policy, reason: reason)
       end
     end
   end
