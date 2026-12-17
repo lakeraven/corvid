@@ -41,7 +41,7 @@ module ConversionFactorPeriodContract
 
       # -- DB uniqueness -----------------------------------------------------
 
-      test "database rejects two whole-year rows for the same year and locality via insert_all" do
+      test "database rejects two whole-year rows for the same year and locality via insert_all!" do
         now = Time.current
         row = {
           calendar_year: CY, locality: "NATIONAL", conversion_factor: 50.0,
@@ -49,7 +49,7 @@ module ConversionFactorPeriodContract
           created_at: now, updated_at: now
         }
         assert_raises(ActiveRecord::RecordNotUnique) do
-          cf_model.insert_all([ row, row.merge(conversion_factor: 40.0) ])
+          cf_model.insert_all!([ row, row.merge(conversion_factor: 40.0) ])
         end
       end
 
