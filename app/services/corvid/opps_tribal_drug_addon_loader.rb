@@ -7,8 +7,10 @@ module Corvid
   # Loads one calendar year of OPPS Addendum Q tribal drug add-ons (#341)
   # from a published file. The SHA-256 of the file bytes must match the
   # expected checksum before anything is parsed; the year is then replaced
-  # whole in one transaction. Any failure raises and leaves existing rows
-  # unchanged.
+  # whole in one transaction. When called inside a caller's transaction
+  # the replace runs in its own savepoint (requires_new), so a failure
+  # rolls back to that savepoint even if the caller rescues and carries
+  # on. Any failure raises and leaves existing rows unchanged.
   #
   # Inside that transaction a pg_advisory_xact_lock keyed on
   # (ADVISORY_LOCK_NAMESPACE, calendar_year) is taken before the delete,
@@ -41,7 +43,7 @@ module Corvid
                     source_checksum_sha256: actual, created_at: now, updated_at: now)
         end
 
-        OppsTribalDrugAddon.transaction do
+        OppsTribalDrugAddon.transaction(requires_new: true) do
           lock_year!(calendar_year)
           OppsTribalDrugAddon.where(calendar_year: calendar_year).delete_all
           OppsTribalDrugAddon.insert_all!(records)
@@ -72,6 +74,7 @@ module Corvid
         unless release_label.is_a?(String) && !release_label.empty?
           raise ArgumentError, "release_label must be a non-blank String, got #{release_label.inspect}"
         end
+        raise ArgumentError, "release_label must not contain a NUL byte" if release_label.include?("\u0000")
 
         expected = expected_sha256.to_s.strip.downcase
         raise ArgumentError, "expected_sha256 must be 64 hex characters" unless expected.match?(SHA256_FORMAT)
