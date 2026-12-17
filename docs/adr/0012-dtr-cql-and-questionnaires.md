@@ -125,7 +125,8 @@ answer. The controls are these, and only these:
 - **Template review is the control.** Publishing a template is a hard-surface change. A second
   person, different from the author, reviews it. The checklist has an item: no define used for
   prepopulation or enablement derives a value from absence, including counts, defaults and
-  `Coalesce`.
+  `Coalesce`. A second item: every item that needs an absence classification has one, and each
+  classification is correct (decision 4).
 - **The publish lint is an aid, not a guarantee.** It checks Questionnaire expressions and the
   Library defines it can parse. It refuses `initial[x]` static defaults on any item, and an
   `initialExpression` or `enableWhenExpression` that tests absence (`not exists`, `Count(...) = 0`,
@@ -133,7 +134,8 @@ answer. The controls are these, and only these:
   Library define that an expression only names, so review is what the system relies on.
 - **Item types.** Corvid prepopulates only these item types, and only as reviewed: `date`,
   `dateTime`, `decimal`, `quantity`, `reference`, and `string` filled from a retrieved value. It
-  never prepopulates `boolean`, `choice`, `open-choice` or `integer` (counts).
+  never prepopulates `boolean`, `choice`, `open-choice` or `integer` (counts). It also never
+  prepopulates a gate item, whatever its type: an item that any `enableWhen` refers to (decision 3).
 - **The adjudication rule is the backstop.** At adjudication a negative or absence answer is not
   accepted unless a person gave it (decision 3).
 - An item the engine returns no answer for, or an error for, is left blank. An item missing from the
@@ -271,33 +273,65 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
 current version of that tenant's form. It is never prepopulated. It makes no documentation
 decision, and says so in an OperationOutcome information issue. It still gets an issuance record
 (decision 4). A `changedSince` query with nothing newer returns the DTR-defined empty result for
-that query type only. That is not a documentation answer. A response from this flow is accepted for
-adjudication only if the PA request's order date selects the same template version. Otherwise it is
-rejected and kept for the person to redo.
+that query type only. That is not a documentation answer. A response from this flow has no order or
+patient token to match, so it is accepted for adjudication only under the canonical-only rule in
+"Checking a returned response". Otherwise it is *could not determine* and kept for the person to
+redo.
 
 **Checking a returned response.** A client may prepopulate with its own engine, so Corvid does not
 trust a returned response's completeness. On receipt it dereferences the issuance blob (decision 4)
-and checks against it, not against a fresh lookup:
+and runs the PA request's own lookup now. Acceptance uses that lookup as it is now, and requires it
+to agree with the issuance. The row version recorded at issue is kept for audit only. With no
+issuance record (decision 6), the response is *could not determine*. The checks are:
 
-- the tenant, order token and patient token match;
-- the questionnaire `url|version` matches what was issued;
-- every required item is answered, with these rules for enablement. Corvid never evaluates
-  `enableWhen` or `enableWhenExpression` against its own partial data to decide that a required item
-  is disabled. A required item gated by `enableWhenExpression` always counts as required. A required
-  item gated by plain `enableWhen` is evaluated only from the response's own answers, and an
-  unanswered gate counts as enabled. A legitimately disabled gate on an answered response therefore
-  needs the client to have answered the gate;
+- the tenant matches, and the questionnaire `url|version` matches what was issued;
+- Corvid runs the #792 `lookup` for the PA request the response arrives with: that PA request's own
+  service, payer, plan, place of service, tenant and order date. The response is accepted only if
+  (a) that lookup returns the same rule row id that the issuance recorded, and (b) the template
+  version that lookup selects now is the version that was issued. Any difference, or a lookup that
+  returns `unknown` or `conflict`, is *could not determine* for adjudication. The response is kept
+  for the person to redo, never re-mapped;
+- the response's subject matches the PA request's patient token, and the PA request's order matches
+  the issuance's order token when the issuance has one;
+- a canonical-only issuance has no order or patient token. A response from that flow is accepted
+  only when the PA request's own lookup selects that same rule row and template version, and its
+  subject matches the PA request's patient. Otherwise it is *could not determine*;
+- every required item is answered, with the enablement rules below;
 - the response status.
 
-Publish refuses absence tests in `enableWhenExpression` only as an aid (decision 1). The check above
-does not depend on it.
+**Enablement and gates.** Corvid never evaluates `enableWhen` or `enableWhenExpression` against its
+own partial data to decide that a required item is disabled. A required item gated by
+`enableWhenExpression` always counts as required. For a required item gated by plain `enableWhen`
+(owner decision on #887: fail closed, an answer the engine fills in from absent data never disables
+a required item, so the item stays required until a person answers the gate question):
+
+- A gate answer can make the item disabled only if that gate answer carries the DTR
+  information-origin extension with a manual source. A gate answer that is automatic, or has no
+  origin extension (treated as automatic, as in "Answer origin"), is treated as unanswered for this
+  purpose. The gated required item then counts as enabled and required.
+- Corvid cannot tell whether an automatic answer came from data or from absence, so every automatic
+  gate answer is treated this way. The rule does not depend on detecting absence.
+- A required item that is therefore still required and unanswered makes the response incomplete:
+  *could not determine* for adjudication, kept for the person to complete.
+- A legitimately disabled gate on an answered response therefore needs a person to have answered
+  the gate (manual origin).
+- Corvid's own prepopulation never fills a gate item (decision 1, "Item types").
+
+Publish refuses absence tests in `enableWhenExpression` only as an aid (decision 1). The checks
+above do not depend on it.
 
 **Answer origin.** Corvid's adjudication cannot tell what a client engine actually ran. It relies on
 the Library and value-set versions it served. At adjudication, an answer that asserts absence or a
 negative is not accepted as documentation unless it carries the DTR information-origin extension
-with a manual source. Those answers are: boolean false; a choice or string meaning none, not tried or
-not documented; a count of zero. An answer with no origin extension is treated as automatic. Positive
-and value answers are accepted whatever their origin, as DTR intends. This is the interim fail-closed
+with a manual source. Which answers assert absence or a negative is read from the item's absence
+classification (decision 4), not from the literal value. Examples are boolean false, or `true` on an
+item phrased "No contraindication documented?"; a choice or string meaning none, not tried or not
+documented; a count or decimal of zero. Whether a value is one of these is whatever the
+classification says. An answer with no origin extension is treated as automatic. An automatic answer
+whose value the classification marks as absence or a negative is not accepted. Fail closed: an item
+that reaches adjudication with no classification, for any reason, is treated as if every value
+asserts absence, so only a manual answer is accepted for it. Other positive and value answers are
+accepted whatever their origin, as DTR intends. This is the interim fail-closed
 rule (absence of data is never verification). Whether automatic positive answers need a person's
 confirmation, and how a payer reads a negative answer a person gave, is adjudication policy (Open
 questions).
@@ -307,9 +341,18 @@ never "documentation provided".
 
 ### 4. Versioning and issuance
 
-**Content is immutable.** A published template's content (Questionnaire items, Libraries and
-bindings) is immutable and hashed. A change is a new version.
+**Content is immutable.** A published template's content (Questionnaire items, Libraries,
+bindings, tenant value sets and absence classification) is immutable and hashed. A change is a new
+version.
 
+- **Absence classification.** Corvid holds per-item absence classification metadata with the
+  template, inside the hashed content. The author sets it and the second reviewer checks it at
+  publish. For every item of type `boolean`, `choice`, `open-choice`, `integer`, `decimal`,
+  `quantity` or `string`, it states which answer values assert absence or a negative (for example
+  `true` on an item phrased "No contraindication documented?", a choice code meaning "none", a
+  numeric value of zero), or states explicitly that no value of that item asserts absence. Publish
+  refuses a template in which any such item has no classification. Adjudication keys on it
+  (decision 3, "Answer origin").
 - **Versioned canonicals.** A published Questionnaire's library references (`cqf-library`) and
   every value-set reference (`answerValueSet`, CQL `valueset` declarations) must be versioned
   canonicals (`url|version`). Publish refuses an unversioned one. So a returned response's
@@ -317,9 +360,13 @@ bindings) is immutable and hashed. A change is a new version.
   show what a client engine ran.
 - **Lifecycle metadata.** Status and the end of `effectivePeriod` are held by Corvid outside the
   content hash. They may only be narrowed: an end set or moved earlier, never extended, never
-  reopened. The end may not be moved earlier than the order date of any open issuance against that
-  version. This happens in the same guarded publish transaction that refuses overlap. Publishing
+  reopened. An end may be set or moved only to a date on or after the date of the publish
+  transaction, never retroactively. A retroactive end is refused at publish. This check needs no
+  issuance data. It happens in the same guarded publish transaction that refuses overlap. Publishing
   v2 sets v1's end. The served Questionnaire's `effectivePeriod` is rendered from that metadata.
+  A response whose PA request order date then falls outside the narrowed period no longer matches at
+  receipt (decision 3), so it is *could not determine* and kept for the person to redo. This is the
+  accepted fail-closed cost.
 - **Date.** The date is the one CRD and PAS use for that lookup: the order's date as ADR 0009
   (proposed, #880) defines it. A missing date is *could not determine*, never today.
 - **Row decides whether, template decides which.** The rule row's `effective_on` and `expires_on`
@@ -329,20 +376,25 @@ bindings) is immutable and hashed. A change is a new version.
   determine* (`no-current-template`).
 - **No overlap.** Publishing is one guarded transaction that refuses overlap with another current
   version for the same row. If overlap is found anyway, the answer is *could not determine*.
-- Retired versions are kept while any response or PA request references them.
+- **No deletion.** Published template versions (Questionnaire, Libraries, tenant value sets,
+  absence classification, hashes) are never deleted. Template content holds no PHI, so keeping it
+  needs no reference tracking. A version can be retired (not served) but never removed.
 
 **Issuance record.** When Corvid serves a package, with or without an order, it records an
 issuance. In clear columns it keeps only the tenant, the context id and timestamps (including the
 date served). Everything that ties a patient or PA request to a template is stored as one vault blob
-token, which Corvid dereferences at receipt: the patient token and order token, the rule row id and
-the row's version or updated-at as issued, the template id and version, the Library, value-set and
+token (`dti_`, decision 6), which Corvid dereferences at receipt: the patient token and order token,
+the rule row id and the row's version or updated-at as issued (audit only), the template id and
+version, the Library, value-set and
 expansion versions, and who prepopulated (Corvid, or the client). For a canonical-only request the
 blob holds the context and the template version served. When the client ran the CQL, the recorded
 versions are those Corvid served, and the record says the client prepopulated. #792 edits rows in
-place, so #792's edit history is a dependency: without it Corvid cannot show which row version was
-issued against. A row edited after issue does not change what was issued. A response for a version
-Corvid did not issue for that context is rejected for adjudication. It is kept for the person to
-redo, never silently re-mapped.
+place, so #792's edit history is a dependency for the audit record: without it Corvid cannot show
+which row version was issued against. Acceptance does not rest on the recorded row version. Receipt
+uses the PA request's own lookup as it is now and requires it to agree with the issuance (decision
+3), so a row edited after issue in a way that changes the lookup result gives *could not
+determine*. A response for a version Corvid did not issue for that context is rejected for
+adjudication. It is kept for the person to redo, never silently re-mapped.
 
 **Adaptive forms.** Adaptive design is not decided. As the DTR server, Corvid would serve
 `$next-question`. Whether HAPI's module can back it is not established. The same fail-closed
@@ -391,7 +443,8 @@ QuestionnaireResponses and the data sent to the engine are PHI.
   template.
 - **Vault port.** The port is Corvid's own (`lib/corvid/adapters/ports/vault.rb`).
   `store_text(case_token:, kind:, text:)` needs an owning case token, which is the PA request token.
-  Adding a delete operation and a PA-request-owned store is a Corvid port change, implemented by the
+  Adding a delete operation, a PA-request-owned store (`qr_`) and a store that needs no PA request
+  owner (`dti_`, below) is a Corvid port change, implemented by the
   vault (lakeraven-ehr is the reference implementation, ADR 0003 decision 2). The port's `kind:` is
   not the token prefix. The vault implementation is a cross-repo dependency.
 - **Where they never appear.** Logs, metrics, exception messages, job arguments, caches (the Rails
@@ -407,6 +460,18 @@ QuestionnaireResponses and the data sent to the engine are PHI.
   **Storage of `qr_` blobs is not enabled until the delete operation exists.** Otherwise PHI would
   outlive the PA request, against the owner's retention decision. How this interacts with appeals, audits and records-retention
   law is an open question.
+- **Issuance blobs.** Each issuance blob has its own owning token with a new `dti_` prefix.
+  `dti_` extends the prefix list of ADR 0003 decision 4, as `qr_` does. It needs the same port
+  change as `qr_`: a store that does not need a PA request owner (the issuance is written before
+  any PA request exists), and a delete operation. When a PA request arrives that the issuance's
+  response supports, the PA request reference is recorded beside the `dti_` token, and the issuance
+  blob is then deleted with that PA request's responses under the same retention. An issuance blob
+  that never becomes part of a PA request is deleted after a retention window. The window is an
+  owner decision (Open question 6). **Issuance storage is not enabled until the vault delete
+  operation exists and the owner has set the window.** Without an issuance record Corvid cannot
+  check a returned response. So until then every returned response is *could not determine* for
+  adjudication, and Corvid does not serve `$questionnaire-package` for orders, because it would
+  create links it cannot delete.
 
 ### 7. Tenancy
 
@@ -427,12 +492,14 @@ reading of failure paths.
 
 - **Eligibility and coverage determinations.** Whether documentation is needed or not (decisions 2
   and 3). Responses feed PAS adjudication (decision 3). Publishing a template is a change on this
-  surface, because the template review is the absence control (decision 1). A wrong "no
-  documentation needed" changes whether care is paid.
-- **Handling and export of patient-identifying data.** QuestionnaireResponses and the data sent to
-  the engine (decision 6).
+  surface, because the template review is the absence control and the absence classification is
+  checked there (decisions 1 and 4). The gate rule and the answer-origin rule are on this surface
+  too (decision 3). A wrong "no documentation needed" changes whether care is paid.
+- **Handling and export of patient-identifying data.** QuestionnaireResponses, issuance blobs and
+  the data sent to the engine (decision 6).
 - **Locking and concurrency around any of the above.** Publishing a template version is a guarded
-  single transaction that refuses overlap and narrows lifecycle metadata (decision 4).
+  single transaction that refuses overlap, refuses a retroactive end, and narrows lifecycle
+  metadata (decision 4). It needs no issuance data.
 
 **Also reviewed as strictly** (not CLAUDE.md items):
 
@@ -445,8 +512,11 @@ reading of failure paths.
 - Payer DTR packages written in CQL can run, because a real CQL engine runs them.
 - CRD, DTR and PAS read the same lookup result, so they work from one rule source.
 - The documentation answer never depends on the engine, so an engine outage cannot change it.
-- A returned response is checked against what Corvid issued, and `Questionnaire.url|version` fixes
-  the Library and value-set versions Corvid served.
+- A returned response is checked against what Corvid issued and against the PA request's own
+  lookup, and `Questionnaire.url|version` fixes the Library and value-set versions Corvid served.
+- A gate answer filled in from absent data never disables a required item, and absence is read from
+  a per-item classification checked at publish, not guessed from literal values.
+- Published template versions are never deleted, and the publish guard needs no PHI.
 - The engine can be replaced without losing templates, because Corvid owns them.
 - Corvid's own prepopulation is limited to reviewed item types and a reviewed template. At
   adjudication a negative or absence answer needs a manual source. The publish lint is an aid and
@@ -471,9 +541,19 @@ reading of failure paths.
 - Every template publish needs a second reviewer.
 - Corvid does not use the chart read, so prepopulation has less data than a client with chart
   access.
-- A new vault token type (`qr_`) and an issuance blob, and a vault delete operation: a change to
-  Corvid's vault port, implemented in the vault (lakeraven-ehr is the reference).
-- One extra vault dereference at receipt.
+- A new vault token type (`qr_`) and an issuance blob with its own token type (`dti_`), and a vault
+  delete operation: a change to Corvid's vault port, implemented in the vault (lakeraven-ehr is the
+  reference).
+- Issuance storage is not enabled until the delete operation exists and the owner sets the
+  retention window. Until then every returned response is *could not determine*, and no
+  `$questionnaire-package` is served for orders.
+- One extra vault dereference at receipt, and one extra `lookup` for the PA request.
+- A person must confirm every gate answer that disables a required item.
+- Every item of the listed types needs an absence classification, so authors and the second
+  reviewer have more to write and check. An item with none is accepted only on a manual answer.
+- Narrowing a version's period, or a row edit that changes the lookup, makes earlier responses
+  *could not determine* for the person to redo.
+- Published template versions accumulate, because none is deleted.
 
 ### Alternatives considered
 - **FHIRPath-only prepopulation with no CQL.** Rejected. DTR STU 2 expects payer population logic in
@@ -498,10 +578,10 @@ reading of failure paths.
 - The PAS hand-off details (#754, #53).
 - The CRD surface and codes (ADR 0009 (proposed, #880), #881).
 - The HAPI version and hosting shape.
-- Specific retention durations, including how long issuance blobs live for requests that never
-  become a PA request.
+- Specific retention durations. The retention window for issuance blobs that never become part of a
+  PA request is Open question 6.
 - Adjudication policy on automatic positive answers and on negative answers a person gave (Open
-  question 5).
+  question 5). Gate answers are decided (decision 3).
 
 Once DTR templates exist, the static Questionnaire in
 `Corvid::PriorAuthorizationApiService.documentation_requirements_for` is retired. It is never a
@@ -534,7 +614,9 @@ fallback.
    - Never: simplest, but every tenant authors its own.
 5. **Information origin at adjudication.** Interim behaviour, fail closed: a negative or absence
    answer needs a manual source, and an answer with no origin extension counts as automatic.
-   Positive and value answers are accepted whatever their origin. Two points are policy:
+   Positive and value answers are accepted whatever their origin. Gate answers are already decided
+   by the owner (decision 3: only a manual gate answer can disable a required item) and are not
+   part of this open policy. Two points are policy:
    - Should an automatic positive answer need a person's confirmation? Yes: more assurance that a
      person saw it, more burden on staff and clients. No: less burden, and the answer rests on the
      data and the reviewed template.
@@ -543,6 +625,16 @@ fallback.
      assurance, more work. Never accept it alone: strongest, but some forms then cannot be
      completed by a negative answer.
    - Until the owner decides, the interim behaviour above applies.
+6. **Retention window for issuance blobs.** An issuance blob (`dti_`, decision 6) that never becomes
+   part of a PA request must be deleted after some window. The length depends on records law and on
+   spend, so it is the owner's decision.
+   - A short window: least PHI-linked data held, but a person who returns to a form after the window
+     must start again.
+   - A longer window: more time to return to a form, more linked data held and more storage spend.
+   - Fail-closed default until answered: issuance storage is not enabled until the vault delete
+     operation exists and the owner has set the window. Until then every returned response is
+     *could not determine* for adjudication, and Corvid does not serve `$questionnaire-package` for
+     orders.
 
 ## References
 
