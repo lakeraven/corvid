@@ -15,17 +15,23 @@ module Corvid
   # read back are the same.
   #
   # Every source must be consistent (its finding agrees with its status;
-  # see AlternateResourcePolicyEvaluator), on every row. A row naming a
-  # policy must record the outcome and reason its rule type gives for its
-  # sources, as AlternateResourcePolicyEvaluator.recorded_outcome_for
-  # answers it, the same answer replay gives: sources that are not well
-  # formed or not consistent give could_not_determine unverified_resources.
-  # An unknown rule type is refused. A row naming no policy need not record
-  # every resource type; an empty sources array stays valid. These checks
+  # see AlternateResourcePolicyEvaluator), on every row. A recorded
+  # unresolved row (could_not_determine, a reason in
+  # UNRESOLVED_POLICY_REASONS, and no policy fields at all) needs no
+  # policy. Every other row must load its policy from the database in
+  # this tenant and record the outcome and reason that rule type gives
+  # for its sources, as
+  # AlternateResourcePolicyEvaluator.recorded_outcome_for answers it, the
+  # same answer replay gives: sources that are not well formed or not
+  # consistent give could_not_determine unverified_resources. A policy
+  # that cannot be loaded, or an unknown rule type, is refused, never
+  # guessed. A row naming no policy need not record every resource type;
+  # an empty sources array stays valid. These checks
   # (sources_contradictions) run as validation and again in a before_save
-  # guard, so save(validate: false) refuses a contradictory row too: save
-  # returns false, save! raises ActiveRecord::RecordNotSaved, and nothing
-  # is written. Codes only: no patient data (ADR 0003).
+  # guard, so save(validate: false) refuses a contradictory row before any
+  # INSERT: save returns false, save! raises
+  # ActiveRecord::RecordNotSaved, and nothing is written. Codes only: no
+  # patient data (ADR 0003).
   class AlternateResourcePolicyApplication < ::ActiveRecord::Base
     self.table_name = "corvid_alternate_resource_policy_applications"
 
@@ -106,30 +112,72 @@ module Corvid
       throw :abort
     end
 
-    # The ways the sources contradict the row, shared by validation and the
-    # before_save guard: sources that are not an Array or include an
-    # inconsistent source, on any row; on a row naming a policy, an outcome
-    # and reason other than what its rule type gives for its sources, or an
-    # unknown rule type (refused, never guessed).
+    # Shared by validation and the before_save guard. An inconsistent
+    # source contradicts any row. A recorded unresolved row needs no
+    # policy. Every other row is contradicted when its policy cannot be
+    # loaded in this tenant, when that rule type is unknown, or when the
+    # outcome and reason are not what the rule type gives for these
+    # sources. The load is a database read with an explicit tenant filter,
+    # never the in-memory association, so a policy that cannot be checked
+    # refuses the write before any INSERT.
     def sources_contradictions
-      contradictions = []
-      if !sources.is_a?(::Array)
-        contradictions << "must be an Array"
-      elsif !sources.all? { |source| AlternateResourcePolicyEvaluator.consistent_source?(source) }
-        contradictions << "must each have a finding that agrees with a known status"
-      end
-      return contradictions if alternate_resource_policy.nil?
+      contradictions = source_shape_contradictions
+      return contradictions if recorded_unresolved_without_policy?
 
-      expected =
-        begin
-          AlternateResourcePolicyEvaluator.recorded_outcome_for(rule_type, self)
-        rescue ArgumentError
-          return contradictions << "cannot be checked against an unknown rule type"
-        end
-      unless [ outcome, reason ] == expected
-        contradictions << "must give the recorded outcome and reason under the policy's rule type"
+      loaded = policy_for_outcome_check
+      if loaded.nil?
+        contradictions << "cannot be checked: the recorded policy could not be loaded in this tenant"
+        return contradictions
       end
-      contradictions
+
+      contradictions + outcome_contradictions(loaded)
+    end
+
+    def source_shape_contradictions
+      if !sources.is_a?(::Array)
+        [ "must be an Array" ]
+      elsif !sources.all? { |source| AlternateResourcePolicyEvaluator.consistent_source?(source) }
+        [ "must each have a finding that agrees with a known status" ]
+      else
+        []
+      end
+    end
+
+    # could_not_determine for an unresolved-policy reason, with no policy
+    # fields recorded. That row does not name a policy to load.
+    def recorded_unresolved_without_policy?
+      could_not_determine? &&
+        UNRESOLVED_POLICY_REASONS.include?(reason) &&
+        alternate_resource_policy_id.nil? &&
+        policy_key.nil? && policy_version.nil? && rule_type.nil?
+    end
+
+    # The policy this row names, loaded in this tenant, or nil when the
+    # tenant or any identity field is missing or no such row exists.
+    # Never the in-memory association.
+    def policy_for_outcome_check
+      return nil if tenant_identifier.blank? || policy_identity_incomplete?
+
+      AlternateResourcePolicy.unscoped.where(
+        tenant_identifier: tenant_identifier,
+        id: alternate_resource_policy_id,
+        policy_key: policy_key,
+        version: policy_version,
+        rule_type: rule_type
+      ).first
+    end
+
+    def policy_identity_incomplete?
+      alternate_resource_policy_id.nil? || policy_key.nil? || policy_version.nil? || rule_type.nil?
+    end
+
+    def outcome_contradictions(policy)
+      expected = AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, self)
+      return [] if [ outcome, reason ] == expected
+
+      [ "must give the recorded outcome and reason under the policy's rule type" ]
+    rescue ArgumentError
+      [ "cannot be checked against an unknown rule type" ]
     end
 
     def prc_referral_in_same_tenant

@@ -18,22 +18,24 @@ module Corvid
   # referral of a tenant other than the current TenantContext is refused
   # with CrossTenantAccessError rather than mixing tenants.
   #
-  # replay(application) answers a recorded decision again from what it
-  # recorded: the policy named by its tenant, policy_key, version and
-  # rule_type (and its id, when recorded) and its recorded sources. A
-  # persisted application's sources are read as stored in the database
-  # (attribute_in_database), never an in-memory copy changed after load,
-  # and those are the sources the Result carries. It never runs a fresh
-  # as_of query (AlternateResourcePolicy.resolve) and writes nothing. A
-  # named version that cannot be found, in that tenant with those fields,
-  # is could_not_determine (recorded_policy_not_found), never another
-  # version or another tenant's policy. Otherwise replay re-derives the
-  # outcome from the recorded sources and answers could_not_determine
-  # (unverified_resources), keeping the recorded policy, key, version and
-  # rule type, whenever the sources do not name every resource type exactly
-  # once with a known finding, include an inconsistent source, cannot be
-  # read, or give an outcome and reason other than those recorded. Replay
-  # never returns a determined outcome its own recorded sources do not give.
+  # replay(application) answers a recorded decision again from the row
+  # stored for this tenant. It reloads that row first and then reads only
+  # what was stored: outcome, reason, policy identity and sources. An
+  # in-memory edit of the given instance, including one already marked
+  # applied, is ignored. An unsaved instance, a deleted row, a reload that
+  # fails, or an id that is not a row of this tenant is could_not_determine
+  # (recorded_application_not_found), with no policy fields and no sources.
+  # Replay never runs a fresh as_of query (AlternateResourcePolicy.resolve)
+  # and writes nothing. A named version that cannot be found, in that
+  # tenant with those stored fields, is could_not_determine
+  # (recorded_policy_not_found), never another version or another tenant's
+  # policy. Otherwise replay re-derives the outcome from the stored sources
+  # and answers could_not_determine (unverified_resources), keeping the
+  # recorded policy, key, version and rule type, whenever the sources do
+  # not name every resource type exactly once with a known finding, include
+  # an inconsistent source, cannot be read, or give an outcome and reason
+  # other than those recorded. Replay never returns a determined outcome
+  # its own stored sources do not give.
   #
   # A source is consistent when its status is nil or an
   # AlternateResourceCheck status and its finding agrees with it:
@@ -43,7 +45,9 @@ module Corvid
   # builds from check rows are consistent by construction (finding_for).
   # recorded_outcome_for is the one answer replay and
   # AlternateResourcePolicyApplication's validation both use, so the two
-  # can never disagree.
+  # can never disagree. Validation passes the instance it is checking,
+  # including one not yet saved, and does not reload. Replay passes only
+  # the row it just loaded.
   #
   # Accepted limit: evaluate and record! are a new decision, not a replay.
   # Their as_of query may see a policy row that committed after as_of with
@@ -54,6 +58,8 @@ module Corvid
 
     # A replayed decision whose recorded policy version cannot be found.
     RECORDED_POLICY_NOT_FOUND = "recorded_policy_not_found"
+    # A replay whose stored application row cannot be loaded in this tenant.
+    RECORDED_APPLICATION_NOT_FOUND = "recorded_application_not_found"
 
     FINDINGS = %w[unavailable available unknown].freeze
 
@@ -83,10 +89,12 @@ module Corvid
       )
     end
 
-    # Answers a recorded AlternateResourcePolicyApplication again from its
-    # recorded policy version and sources. Writes nothing. Raises
-    # CrossTenantAccessError for an application of a tenant other than the
-    # current TenantContext.
+    # Answers a recorded AlternateResourcePolicyApplication again from the
+    # row stored for this tenant. Writes nothing. Raises
+    # CrossTenantAccessError when the instance belongs to a tenant other
+    # than the current TenantContext, before the reload. An unsaved
+    # instance, or a stored row that cannot be reloaded in this tenant, is
+    # could_not_determine (recorded_application_not_found).
     def self.replay(application)
       Replay.new(application).call
     end
@@ -205,8 +213,11 @@ module Corvid
       outcome_for(rule_type, sources)
     end
 
-    # An application's recorded sources: for a persisted row, as stored in
-    # the database; otherwise as assigned (normalised by sources=).
+    # Sources to judge. A persisted row contributes attribute_in_database
+    # ("sources"); any other row contributes the value assigned through
+    # sources=. Validation passes the instance under check, saved or not,
+    # and does not reload. Replay passes a row just loaded in this tenant,
+    # so the persisted branch is what the database stored.
     def self.recorded_sources(application)
       return application.attribute_in_database("sources") if application.persisted?
 
@@ -262,7 +273,10 @@ module Corvid
       sources.all? { |source| FINDINGS.include?(source["finding"]) }
     end
 
-    # One replay of a recorded application; see the class comment.
+    # One replay of a recorded application. Reloads the stored row for this
+    # tenant and answers only from that row. When the row cannot be
+    # reloaded, the answer is could_not_determine
+    # (recorded_application_not_found). See the class comment.
     class Replay
       def initialize(application)
         @application = application
@@ -270,15 +284,17 @@ module Corvid
 
       def call
         tenant = application_tenant!
-        return unresolved_replay if recorded_unresolved?
+        stored = stored_application(tenant)
+        return application_not_found if stored.nil?
+        return unresolved_replay(stored) if recorded_unresolved?(stored)
 
-        policy = recorded_policy(tenant)
-        return not_found if policy.nil?
+        policy = recorded_policy(tenant, stored)
+        return not_found(stored) if policy.nil?
 
-        outcome, reason = replay_outcome(policy)
+        outcome, reason = replay_outcome(policy, stored)
         Result.new(
           outcome: outcome, reason: reason, policy: policy, policy_key: policy.policy_key,
-          policy_version: policy.version, rule_type: policy.rule_type, sources: recorded_sources
+          policy_version: policy.version, rule_type: policy.rule_type, sources: recorded_sources(stored)
         )
       end
 
@@ -294,36 +310,56 @@ module Corvid
         tenant
       end
 
+      # The row stored for this tenant, or nil when there is nothing to
+      # replay: the instance was never saved, the row is gone, or the read
+      # failed. Later reads use this row, never @application.
+      def stored_application(tenant)
+        return nil unless @application.persisted?
+
+        AlternateResourcePolicyApplication.unscoped.where(
+          tenant_identifier: tenant, id: @application.id
+        ).first
+      rescue ActiveRecord::ActiveRecordError
+        nil
+      end
+
+      def application_not_found
+        Result.new(
+          outcome: "could_not_determine", reason: RECORDED_APPLICATION_NOT_FOUND, policy: nil,
+          policy_key: nil, policy_version: nil, rule_type: nil, sources: [].freeze
+        )
+      end
+
       # A recorded decision in which no policy resolved: no policy fields
       # and an unresolved-policy reason.
-      def recorded_unresolved?
-        @application.outcome == "could_not_determine" &&
-          AlternateResourcePolicyApplication::UNRESOLVED_POLICY_REASONS.include?(@application.reason) &&
-          @application.alternate_resource_policy_id.nil? &&
-          @application.policy_key.nil? && @application.policy_version.nil? && @application.rule_type.nil?
+      def recorded_unresolved?(stored)
+        stored.outcome == "could_not_determine" &&
+          AlternateResourcePolicyApplication::UNRESOLVED_POLICY_REASONS.include?(stored.reason) &&
+          stored.alternate_resource_policy_id.nil? &&
+          stored.policy_key.nil? && stored.policy_version.nil? && stored.rule_type.nil?
       end
 
-      def unresolved_replay
-        could_not_determine(@application.reason)
+      def unresolved_replay(stored)
+        could_not_determine(stored.reason, stored)
       end
 
-      def not_found
-        could_not_determine(RECORDED_POLICY_NOT_FOUND)
+      def not_found(stored)
+        could_not_determine(RECORDED_POLICY_NOT_FOUND, stored)
       end
 
-      def could_not_determine(reason)
+      def could_not_determine(reason, stored)
         Result.new(
           outcome: "could_not_determine", reason: reason, policy: nil, policy_key: nil,
-          policy_version: nil, rule_type: nil, sources: recorded_sources
+          policy_version: nil, rule_type: nil, sources: recorded_sources(stored)
         )
       end
 
       # The one policy of this tenant with the recorded key, version and
       # rule type, and the recorded id when there is one; nil otherwise.
-      def recorded_policy(tenant)
-        key = @application.policy_key
-        version = @application.policy_version
-        rule_type = @application.rule_type
+      def recorded_policy(tenant, stored)
+        key = stored.policy_key
+        version = stored.policy_version
+        rule_type = stored.rule_type
         return nil if key.blank? || version.nil? || rule_type.blank?
 
         candidates = AlternateResourcePolicy
@@ -332,7 +368,7 @@ module Corvid
         return nil unless candidates.size == 1
 
         policy = candidates.first
-        recorded_id = @application.alternate_resource_policy_id
+        recorded_id = stored.alternate_resource_policy_id
         return nil unless recorded_id.nil? || policy.id == recorded_id
         return nil unless policy.tenant_identifier == tenant && policy.policy_key == key &&
           policy.version == version && policy.rule_type == rule_type
@@ -340,16 +376,16 @@ module Corvid
         policy
       end
 
-      def recorded_sources
-        AlternateResourcePolicyEvaluator.recorded_sources(@application)
+      def recorded_sources(stored)
+        AlternateResourcePolicyEvaluator.recorded_sources(stored)
       end
 
       # What the recorded sources give, when it is exactly the recorded
       # outcome and reason; could_not_determine unverified_resources on any
       # disagreement.
-      def replay_outcome(policy)
-        derived = AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, @application)
-        return derived if derived == [ @application.outcome, @application.reason ]
+      def replay_outcome(policy, stored)
+        derived = AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, stored)
+        return derived if derived == [ stored.outcome, stored.reason ]
 
         [ "could_not_determine", "unverified_resources" ]
       end
