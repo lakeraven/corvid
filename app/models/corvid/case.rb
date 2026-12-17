@@ -8,6 +8,20 @@ module Corvid
   #
   # patient_identifier is an opaque external token (per ADR 0001) — not
   # a Rails FK. Do NOT add belongs_to :patient.
+  #
+  # Care setting (#902): a Case declares where care happens. care_setting
+  # "facility" needs a facility_identifier and no community; "community"
+  # needs a trimmed community_identifier (an opaque host-owned token, ADR
+  # 0002) and no facility. A NULL care_setting is a legacy row that declared
+  # no setting. A setting is never inferred from the identifiers, and
+  # missing or unknown setting data never widens to a tenant-wide answer:
+  # care_setting_determination says :could_not_determine with a reason.
+  #
+  # Who can see a community-setting Case: only reads that name its community
+  # (for_community) or the explicit tenant-wide opt-in
+  # all_facilities_in_tenant. for_facility never returns one, and a missing
+  # facility or community filter returns nothing. Every read stays within
+  # the current tenant and raises MissingTenantContextError without one.
   class Case < ::ActiveRecord::Base
     self.table_name = "corvid_cases"
 
@@ -21,14 +35,59 @@ module Corvid
 
     enum :status, { active: "active", inactive: "inactive", closed: "closed" }
     LIFECYCLE_STATUSES = %w[intake active_followup closure closed].freeze
+    CARE_SETTINGS = %w[facility community].freeze
+
+    # The answer to "where does this Case sit?". status is :facility,
+    # :community or :could_not_determine; reason says why it could not.
+    CareSettingDetermination = Data.define(:status, :reason) do
+      def could_not_determine?
+        status == :could_not_determine
+      end
+    end
 
     validates :patient_identifier, presence: true
     validates :lifecycle_status, inclusion: { in: LIFECYCLE_STATUSES }
+    validates :care_setting, inclusion: { in: CARE_SETTINGS }, allow_nil: true
+    validate :care_setting_shape
 
     scope :for_program, lambda { |code|
       joins(:case_programs).where(corvid_case_programs: { program_code: code })
     }
     scope :in_lifecycle, ->(status) { where(lifecycle_status: status) }
+
+    class << self
+      # Cases in the named community, in the current tenant. A missing,
+      # blank or non-String identifier returns nothing.
+      def for_community(identifier)
+        tenant = Corvid::TenantContext.require_tenant!
+        return none unless identifier.is_a?(String) && identifier.present?
+
+        where(tenant_identifier: tenant, care_setting: "community", community_identifier: identifier)
+      end
+
+      # Overrides TenantScoped#for_facility for Case: the facility's Cases in
+      # the current tenant, never a community-setting Case. A missing or
+      # blank facility returns nothing.
+      def for_facility(identifier)
+        tenant = Corvid::TenantContext.require_tenant!
+        return none if identifier.blank?
+
+        where(tenant_identifier: tenant, facility_identifier: identifier, care_setting: [ nil, "facility" ])
+      end
+
+      # Cases in the current tenant whose setting can be determined: a
+      # declared facility or community setting, or a legacy row with a
+      # present facility. Legacy rows with neither are excluded.
+      def with_determinable_setting
+        tenant = Corvid::TenantContext.require_tenant!
+        in_tenant = where(tenant_identifier: tenant)
+        legacy_with_facility = in_tenant
+          .where(care_setting: nil, community_identifier: nil)
+          .where("btrim(#{quoted_table_name}.facility_identifier) <> ''")
+
+        in_tenant.where(care_setting: CARE_SETTINGS).or(legacy_with_facility)
+      end
+    end
 
     # Resolve patient via adapter. Returns a Corvid::PatientReference or nil.
     # Per ADR 0003, the engine never persists patient PHI; this is in-memory
@@ -49,6 +108,62 @@ module Corvid
 
     def program_case?
       case_programs.exists?
+    end
+
+    # Decides the Case's setting from its own attributes, by the same rules
+    # as the validations and the database check. Never a tenant-wide answer.
+    def care_setting_determination
+      case care_setting
+      when "community" then community_setting_determination
+      when "facility" then facility_setting_determination
+      when nil then legacy_setting_determination
+      else could_not_determine("care setting is not a known setting")
+      end
+    end
+
+    private
+
+    def community_setting_determination
+      return could_not_determine("community setting has no usable community identifier") unless usable_community_identifier?
+      return could_not_determine("community setting also names a facility") unless facility_identifier.nil?
+
+      CareSettingDetermination.new(status: :community, reason: nil)
+    end
+
+    def facility_setting_determination
+      return could_not_determine("facility setting has no facility identifier") if facility_identifier.blank?
+      return could_not_determine("facility setting also names a community") unless community_identifier.nil?
+
+      CareSettingDetermination.new(status: :facility, reason: nil)
+    end
+
+    def legacy_setting_determination
+      return could_not_determine("community identifier is present without a declared care setting") unless community_identifier.nil?
+      return could_not_determine("no care setting declared and neither a facility nor a community identifier") if facility_identifier.blank?
+
+      CareSettingDetermination.new(status: :facility, reason: nil)
+    end
+
+    def could_not_determine(reason)
+      CareSettingDetermination.new(status: :could_not_determine, reason: reason)
+    end
+
+    def usable_community_identifier?
+      community_identifier.is_a?(String) && community_identifier.present? &&
+        community_identifier == community_identifier.strip
+    end
+
+    def care_setting_shape
+      case care_setting
+      when "community"
+        errors.add(:community_identifier, "must be present without surrounding whitespace for a community setting") unless usable_community_identifier?
+        errors.add(:facility_identifier, "must be empty for a community setting") unless facility_identifier.nil?
+      when "facility"
+        errors.add(:facility_identifier, "must be present for a facility setting") if facility_identifier.blank?
+        errors.add(:community_identifier, "must be empty for a facility setting") unless community_identifier.nil?
+      when nil
+        errors.add(:community_identifier, "requires a community care setting") unless community_identifier.nil?
+      end
     end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -185,9 +185,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "closed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "care_setting"
+    t.string "community_identifier"
     t.index ["care_team_id"], name: "index_corvid_cases_on_care_team_id"
+    t.index ["tenant_identifier", "care_setting", "community_identifier"], name: "idx_corvid_cases_tenant_care_setting_community"
     t.index ["tenant_identifier", "facility_identifier", "patient_identifier"], name: "idx_on_tenant_identifier_facility_identifier_patien_a3dd76b8ca"
     t.index ["tenant_identifier", "status"], name: "index_corvid_cases_on_tenant_identifier_and_status"
+    t.check_constraint "care_setting IS NULL AND community_identifier IS NULL OR care_setting::text = 'facility'::text AND facility_identifier IS NOT NULL AND btrim(facility_identifier::text) <> ''::text AND community_identifier IS NULL OR care_setting::text = 'community'::text AND facility_identifier IS NULL AND community_identifier IS NOT NULL AND community_identifier::text = btrim(community_identifier::text) AND community_identifier::text <> ''::text", name: "corvid_cases_care_setting_shape_check"
+    t.check_constraint "care_setting IS NULL OR (care_setting::text = ANY (ARRAY['facility'::character varying, 'community'::character varying]::text[]))", name: "corvid_cases_care_setting_check"
     t.check_constraint "lifecycle_status::text = ANY (ARRAY['intake'::character varying, 'active_followup'::character varying, 'closure'::character varying, 'closed'::character varying]::text[])", name: "corvid_cases_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'closed'::character varying]::text[])", name: "corvid_cases_status_check"
   end
