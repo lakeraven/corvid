@@ -191,8 +191,10 @@ organisation.
      there is one lookup (the no-divergence rule of #453). #792 returns only `required`,
      `not_required`, `documentation_only`, `unknown` and `conflict`. Proposed mapping, to be confirmed
      by the owner (open question 3): `required` gives `auth-needed`. `not_required` gives `no-auth`.
-     `documentation_only` gives `no-auth` with `doc-needed` set as the rule says. `unknown` and
-     `conflict` give `indeterminate`. `no-auth` is written only from a matching `not_required` or
+     `documentation_only` gives `no-auth` with `doc-needed` set as the rule says. Any #792 result
+     other than `required`, `not_required` and `documentation_only` gives `indeterminate`: that
+     includes `unknown` (also when it is caused by missing data the rule needs, for example no
+     diagnosis code) and `conflict`. `no-auth` is written only from a matching `not_required` or
      `documentation_only` rule. **`required` and `not_required` say nothing about documentation, so
      for them `doc-needed` is `indeterminate`.** "No documentation needed" (omitting `doc-needed`) is
      therefore never emitted until a rule source that decides documentation exists.
@@ -222,17 +224,20 @@ organisation.
      `determined_no`. `Corvid::PriorAuthorizationApiService#covered_services` is not used.
 2. **Evaluation order and one invariant.** The outcome table is read top to bottom in this order:
    (1) authentication (401 or 503, no answer); (2) technical failure; (3) membership; (4) the rule
-   (#792) and the benefit; (5) missing data. The first step that applies sets the answer. The
-   invariant: **no element carries a positive or qualified-positive value unless (a) the membership
+   (#792) and the benefit. There is no separate missing-data step: #792 `unknown` caused by missing
+   data (for example no diagnosis code) is the `unknown` row of step 4. Row labels in the table never
+   decrease from top to bottom, so "the first row that applies" is well defined. The first row that
+   applies sets the answer. The
+   invariant: **no element carries a positive value unless (a) the membership
    source positively confirmed active coverage for this request, and, for `covered` specifically,
    (b) a benefit determination positively says the ordered service is covered under that coverage.**
-   The positive values are `covered`, `conditional`, `no-auth`, `satisfied`, a `conditional`
-   `doc-needed` and an omitted `doc-needed`. So when membership is not confirmed (source not built,
-   unreachable, no match, inactive, ambiguous), `pa-needed` is `indeterminate` (not "not set", and not
+   The positive values are `covered`, `no-auth`, `satisfied` and an omitted `doc-needed`. So when
+   membership is not confirmed (source not built, unreachable, member not identifiable, no match,
+   inactive, ambiguous), `pa-needed` is `indeterminate` (not "not set", and not
    taken from the rule), `doc-needed` is `indeterminate`, and `covered` follows the membership row.
    When membership is confirmed but no benefit determination exists, `covered` is `indeterminate`.
    `pa-needed` is emitted explicitly in every row, because an absent element may be read as no
-   requirement. `covered: conditional` is not produced by any row of the table.
+   requirement. No row of the table produces `conditional` for any element.
 3. **Fail closed.** Whenever Corvid cannot decide, the answer is never `covered`, never `no-auth`
    and never "no documentation needed". Where Corvid can say a value, it says it. Where it cannot,
    it says so on the wire.
@@ -259,7 +264,9 @@ organisation.
 - resp-45: if the patient resolves but has no active coverage or cannot resolve to a single
   coverage, the answer SHALL be `not-covered` with `coverage-not-found` or `no-active-coverage`.
 
-Corvid follows the specification. Open question 1 asks the owner to confirm that reading. The `indeterminate`,
+Corvid follows the specification for a member that the membership source was queried for and did
+not find. Open question 1 asks the owner to confirm that reading. An unidentifiable member is the
+one case where Corvid does not answer `not-covered` (below, and open question 15). The `indeterminate`,
 `technical` and `coverage-not-found` codes are taken from the 2.2.1 narrative (cards.html, resp-43
 to resp-45). The value sets in the 2.2.0 ballot FHIR package do not contain them. The exact
 CodeSystem and ValueSet bindings must be confirmed against the published 2.2.1 terminology before
@@ -269,24 +276,29 @@ code is written.
 `could_not_determine` when the cause is an absence of record, because absence of data is not
 verification. Corvid says "no record was found" and does not say "this person is not insured". The
 assertion stores `could_not_determine`, so a later reader does not mistake it for a payer's finding.
-It is written only after the membership source was queried successfully and returned no match. A
-query that failed or timed out is the technical row. `no-active-coverage` is written only when the
+It is written only after the membership source was queried successfully and positively returned no
+match. A query that failed or timed out is the technical row. A member who could not be identified,
+so that the source was never asked, is the unidentifiable-member case below. `no-active-coverage` is written only when the
 source returns a member record whose coverage is positively inactive on the date. That is
 `determined_no`, because a record said so.
 
 `coverage-not-found` is used only when the membership source resolved the member but could not resolve
 exactly one coverage (resp-45). It is never produced from the shape of client data.
 
-**An unidentifiable member follows resp-44, like the not-found row.** When the source is built, the
-prefetch does not identify a member and Corvid has no means to query (no `fhirAuthorization`), Corvid
-cannot resolve the patient for a reason other than technology failure. The answer is `not-covered` with
-`no-member-found`, all three classes `could_not_determine`, and `pa-needed` and `doc-needed`
-`indeterminate`. Open question 1 covers the wire reading. When a query was attempted and failed, that
-is the technical row.
+**An unidentifiable member is `indeterminate`, not `no-member-found`.** This is the case where the
+prefetch does not identify a member and Corvid has no means to query (no `fhirAuthorization`), or where
+a query to the client's FHIR server succeeded but yields no member identifier. The membership source
+was never asked, so Corvid says it could not determine. It does not say it determined no. The answer
+is `indeterminate` for all three elements, class `could_not_determine` for all three, with a reason per
+open question 2 (not `technical`). Whether resp-44 requires `not-covered` with `no-member-found` here
+is open question 15. Until it is answered the answer is `indeterminate`. `not-covered` with
+`no-member-found` stays as written above for a source that was queried successfully and positively
+returned no match (open question 1). When a query was attempted and failed, that is the technical row.
 
 **The outcome table.** Columns are the three values on the wire, the reason code, and the per-element
 internal class (stored as `covered_class`, `pa_needed_class`, `doc_needed_class`). `—` means the element is
-not part of that answer. Rows are in evaluation order, and the first row that applies sets the answer.
+not part of that answer. Rows are in evaluation order, the row labels never decrease from top to
+bottom, and the first row that applies sets the answer.
 "Rule" means the #792 result mapped as in open question 3, used only after membership is confirmed.
 **C** means the benefit determination for `covered`: `covered` (class `determined`) if a benefit source
 positively says the service is covered, `not-covered` (class `determined_no`) if it positively says
@@ -301,16 +313,15 @@ benefit source exists, C is always `indeterminate`. **D** means `doc-needed` fro
 | 1. Verification infrastructure down (JWKS fetch, replay store) | No answer. HTTP 503, no Coverage Information | — | — | — | Not recorded |
 | 2a. Technical failure (a query to the client's FHIR server was attempted and failed or timed out, rule store, membership or benefit source unreachable or timed out, evaluation deadline reached), and membership was already confirmed | C if decided before the failure, else `indeterminate` | The decided value if decided before the failure, else `indeterminate` | D if decided before the failure, else `indeterminate` | `technical` for each undecided element, details in `reason.text` | Decided elements keep their value and class `determined` (or `determined_no`). Undecided ones are `could_not_determine` |
 | 2b. Technical failure, otherwise. Vault or tokenizer unavailable is always this row, because a decided answer needs tokens | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine` for all three |
-| 2. Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
+| 2c. Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
 | 3. Membership source not built, or it returned could-not-determine | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 (not `technical`) | `could_not_determine` for all three |
-| 3. Source built, prefetch does not identify a member, and Corvid has no means to query | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
-| 3. Source queried successfully, positively no such member | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
+| 3. Prefetch does not identify a member and Corvid has no means to query, or a query to the client's FHIR server succeeded but yields no member identifier | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 (not `technical`) | `could_not_determine` for all three |
+| 3. Membership source queried successfully, positively returned no such member | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
 | 3. Member found, coverage positively inactive on the date | `not-covered` | `indeterminate` | `indeterminate` | `no-active-coverage` | `determined_no` for `covered`, `could_not_determine` for the others |
 | 3. Member found, cannot resolve to exactly one coverage | `not-covered` | `indeterminate` | `indeterminate` | `coverage-not-found` | `could_not_determine` for all three |
-| 4. Membership confirmed, no rule for the payer and service (`unknown`) | C | `indeterminate` | `indeterminate` | Open question 2 | C's class for `covered`, `could_not_determine` for the others |
+| 4. Membership confirmed, #792 `unknown` (no rule for the payer and service, or data the rule needs is missing, for example no diagnosis code or free text only), or any result other than `required`, `not_required`, `documentation_only` and `conflict` | C | `indeterminate` | `indeterminate` | Open question 2 | C's class for `covered`, `could_not_determine` for the others |
 | 4. Membership confirmed, conflicting rules (`conflict`) | C | `indeterminate` | `indeterminate` | Open question 2 | Same as the row above |
-| 5. Membership confirmed, data the rule needs is missing (for example, no diagnosis code or free text only) | C | `conditional` where the rule could not decide for lack of data | `indeterminate` | None for `pa-needed`: `info-needed` carries it | C's class for `covered`, `could_not_determine` for the others |
-| 4. Membership confirmed and the rule decides (no data missing) | C | The decided value | D | The rule's own reason, if any | C's class for `covered`. `determined` (or `determined_no` where the answer is a denial) for `pa-needed`. D's class for `doc-needed` |
+| 4. Membership confirmed and #792 returns `required`, `not_required` or `documentation_only` | C | The decided value | D | The rule's own reason, if any | C's class for `covered`. `determined` (or `determined_no` where the answer is a denial) for `pa-needed`. D's class for `doc-needed` |
 
 Where C is `indeterminate` the reason is open question 2's (a non-`technical` code), except in row
 2a, where a technical failure prevented the benefit determination and the reason is `technical`.
@@ -319,17 +330,15 @@ Notes on the table:
 
 - A request is a technical failure only when something broke. Data that the client simply did not
   send is not a failure when Corvid can query for it. Incomplete data is never an error: CRD says the
-  invocation is not in error and a coverage-information system action is still needed (cards.html). After membership is confirmed,
-  Corvid answers `conditional` for `pa-needed` when the rule could not decide for lack of data. Resp-42 does not support
-  `conditional`. It says the server prompts for the information through DTR or returns not-covered with
-  a reason. `conditional` is Corvid's choice, justified by hook-16 ("even if the response indicates
-  that further information is needed or that the level of detail provided is insufficient to determine
-  coverage") and by that cards.html paragraph. Open question 13 records it as a declared departure from
-  the issue, which lists "missing data" under `indeterminate`.
+  invocation is not in error and a coverage-information system action is still needed (cards.html).
+  Missing data the rule needs gives `pa-needed` `indeterminate`, class `could_not_determine`, reason
+  per open question 2 (not `technical`), the same as #792 `unknown`. Corvid does not answer
+  `conditional` with `info-needed`, because #792 has no "insufficient data" outcome to source it
+  from (open question 3).
 - **Corvid does not return HTTP 412** (permitted by CDS Hooks 2.0, restricted by CRD found-32).
   Whenever prefetch is missing and Corvid cannot query, it answers 200 and records the assertion:
-  `not-covered` with `no-member-found` when no member can be identified (row 3, resp-44), or
-  `indeterminate` with `technical` when a query was attempted and failed (resp-43). That leaves a
+  `indeterminate` with a non-`technical` reason when no member can be identified (row 3, open
+  question 15), or `indeterminate` with `technical` when a query was attempted and failed (resp-43). That leaves a
   record and satisfies hook-16.
 - `no-auth` is only ever written by a rule that matched. "No documentation needed" (omitting
   `doc-needed`) is never emitted until a rule source that decides documentation exists. Neither is a
@@ -360,8 +369,8 @@ write (decision 5). When the deadline is reached, the technical row of the outco
 element decided before the deadline keeps its value only if membership was confirmed (row 2a), and
 otherwise all three are `indeterminate` (row 2b), with reason `technical` and a `reason.text` that says the time limit was
 reached. The response is still HTTP 200 with the Coverage Information system action (hooks.md, hook-16),
-and an assertion is written for it unless an identical live assertion already exists (see "Repeat
-invocations"). Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
+and an assertion is written for it, unless the live assertion's `decision_inputs_digest` matches and
+that assertion is re-sent or suppressed instead (see "Repeat invocations"). Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
 found-3) and then has no record that Corvid was asked. If the assertion write cannot complete before the
 budget, the response is the HTTP 500 path in decision 5.
 
@@ -395,9 +404,16 @@ holding:
   digest proves which request was answered. It does not contain the request.
 - `request_lookup_digest`: an HMAC-SHA256 under the same versioned key over (registration identifier,
   request resource type, request resource FHIR id, hook context patient FHIR id), with the key
-  version. It is not PHI-revealing. It lets Corvid find its own live assertion. A partial unique index
-  on it, where the assertion is not superseded, enforces one live assertion per (registration, order,
-  patient) (to be built).
+  version. It is not PHI-revealing. It lets Corvid find its own live row and hold the lock. It is never
+  enough to reuse an answer (see `decision_inputs_digest` and "Repeat invocations"). A partial unique
+  index on it, where the assertion is not superseded, enforces one live assertion per (registration,
+  order, patient) (to be built).
+- `decision_inputs_digest`: an HMAC-SHA256 under the same host-supplied versioned key (ADR 0008), with
+  its key version, over the canonical decision inputs of that request resource: the registration
+  identifier, the hook name, the request resource's full content as received (canonicalised), the hook
+  context patient id, the Coverage resource(s) used to identify the member (as received or fetched),
+  and the evaluation date (UTC calendar day). It is keyed, so it is not PHI-revealing. It says which
+  inputs the stored answer was decided from. If no usable key exists, it and its version are null.
 - timestamps: when the answer was made, and the deadline outcome if one applied.
 
 Corvid stores nothing else from the hook. Whether this meets found-37 is open question 7. Open
@@ -434,11 +450,23 @@ new `jti` and a new assertion.
 something is new or changed (cards.html, resp-35), and that a system action is returned unless the
 resource already has a coverage-information extension and the server has no new information
 (resp-29, hooks.md hook-16). Suppression is therefore allowed only when the client already holds the
-live assertion. Corvid cannot know that from its own table, so it checks the incoming resource:
+live assertion, and only when the decision inputs are unchanged. Corvid cannot know what the client
+holds from its own table, so it checks the incoming resource. **A decided answer is never reused for a
+different order or different order content.**
 
 - On each call, for each request resource, Corvid computes `request_lookup_digest` and finds its live
   assertion by it. The digest covers the registration, the request resource type, the request resource
-  id and the hook context patient id (see the field above).
+  id and the hook context patient id (see the field above). It finds the row and holds the lock. It is
+  never enough to reuse an answer.
+- Corvid also computes `decision_inputs_digest` for the request resource. A stored assertion is
+  re-sent, or its system action suppressed, ONLY when the request's `decision_inputs_digest` equals the
+  stored one. The request's digest is computed under the stored key version (during rotation, under
+  each configured version). If the digests differ, or either cannot be computed (no usable key), the
+  stored assertion is not reused.
+- **Identical answer** means: the `decision_inputs_digest` matches AND the three values, the reason
+  codes and the per-element classes are equal. Anything else is a different answer. The Coverage is in
+  the digest, so a different Coverage always gets a new assertion and a new `coverage-assertion-id`
+  (cards.html, resp-32: distinct ids for differing insurance).
 - **Found, the new answer is identical, and the incoming resource carries a coverage-information
   extension whose `coverage-assertion-id` equals the live one:** no system action and no new row
   (resp-35). The earlier id stays the binding one.
@@ -446,24 +474,31 @@ live assertion. Corvid cannot know that from its own table, so it checks the inc
   system action carrying the LIVE assertion's values and id. No new row.
 - **Found and the answer differs, and the new evaluation is not technical:** Corvid writes a new
   assertion with a new id and returns it. The old assertion is marked superseded by the new one.
-- **A technical result never supersedes a decided assertion.** If the live assertion has any decided
-  element and the new evaluation is technical (outage, deadline, vault down), Corvid keeps the live
-  assertion. It does not supersede it and writes no new row. It then acts as in the two identical
-  cases: suppress if the client holds it, else re-send it. Only a non-technical evaluation with a
-  different answer supersedes. Whether a superseded assertion is still honoured for claims and PAS
+- **Technical evaluation (outage, deadline, vault down), digests match:** Corvid may re-send the live
+  assertion, or suppress it where the client already holds it (resp-29, resp-35), as in the two
+  identical cases. It does not supersede it and writes no new row. This holds for every live
+  assertion, whether or not it has a decided element: a live all-`indeterminate` assertion that is
+  re-sent is still fail-closed.
+- **Technical evaluation, digests do not match (or cannot be computed):** the answer is
+  all-`indeterminate` with reason `technical` (row 2b). A new assertion is written for it, and the old
+  live assertion is marked superseded, because it describes content the order no longer has. Corvid
+  never re-sends the old one. Whether a superseded assertion is still honoured for claims and PAS
   presented later is open question 6.
 - **Not found:** Corvid writes a new assertion.
 - The incoming `coverage-assertion-id` is a condition for suppression only. It is never a lookup key
   and never used for supersession, because the client supplies it and it is never trusted.
-- If no usable key exists, no digest can be computed. Corvid then skips suppression and always writes a
-  new assertion. That is safe, but it may duplicate.
+- **With no usable key**, there is no lookup digest and no decision digest. No live row is found and
+  nothing is ever re-sent or suppressed. Every evaluation writes a new assertion, and a technical
+  evaluation is always row 2b. That is safe, but it may duplicate.
 
 **Concurrency (hard surface).** Lookup, supersede and insert run in ONE database transaction that
 holds a lock keyed on the lookup digest: a row lock on the live row, or, when none exists, a
 transaction-scoped advisory lock on the digest. A unique-index violation re-runs the lookup once inside
 a new transaction. Only a second failure takes the HTTP 500 path above. During key rotation the lookup
 computes the digest under the current key version and under each previous version still configured (ADR
-0008 add-and-switch), so a rotation does not create a second live assertion.
+0008 add-and-switch), so a rotation does not create a second live assertion. The
+`decision_inputs_digest` comparison is made inside the same transaction, against the locked live row,
+under the stored key version (or each configured version during rotation).
 
 ### 6. Program neutrality
 
@@ -491,8 +526,9 @@ the service.
   calling (open question 11). A claim only selects among the caller's own registrations.
 - CRD and PAS read one rule lookup for prior authorization. They cannot drift (#453).
 - A wrong "covered" or "no authorization needed" cannot come from a missing record, a failed lookup,
-  client-supplied coverage or a timeout. Every uncertain path ends in `indeterminate`, `not-covered`,
-  or, after membership is confirmed, `conditional` for `pa-needed`. `covered` needs both confirmed
+  client-supplied coverage, a timeout, or a stored answer re-sent for different order content. Every
+  uncertain path ends in `indeterminate`, or in `not-covered` where a source positively says no.
+  `covered` needs both confirmed
   membership and a positive benefit determination. The assertion records which of "could not determine"
   and "determined no" it was, per element.
 - Hook data is not kept. A database dump holds tokens, codes, ids and keyed digests, not clinical
@@ -511,7 +547,7 @@ the service.
   the vault copy is added. Production use is blocked until then.
 - Rejecting every bad call with no detail makes onboarding harder to debug. Corvid's own logs carry
   the reason for support.
-- The answer for an unknown member is `not-covered` on the wire. A client or a provider may read
+- The answer for an unknown member (membership source queried, no match) is `not-covered` on the wire. A client or a provider may read
   that as "uninsured". The assertion's internal class and the reason code are the guard, and open
   question 1 asks whether the spec reading is right.
 - An assertion write failure becomes an HTTP 500, visible to the clinician. The budget for
@@ -544,19 +580,26 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
    CRD STU 2.2.1 resp-44 gives `not-covered` with `no-member-found`, and resp-45 and resp-43 split
    the other cases as in decision A. This ADR follows the specification and records the internal
    class `could_not_determine`. The owner must confirm the reading, and the codes must be checked
-   against the published 2.2.1 terminology before code is written.
+   against the published 2.2.1 terminology before code is written. This question is about a member
+   the membership source was queried for and did not find. A member that cannot be identified is open
+   question 15.
 2. **Reason code where nothing is technically wrong but Corvid cannot decide.** This covers no rule,
-   conflicting rules, no membership source, and no benefit determination. `technical` misstates the
-   cause, and the CRD reason value set has no "no rule" code. Options: (a) `technical` with an
-   explanation in `reason.text`. (b) A Corvid-local code in a Corvid CodeSystem, if the binding allows
-   extension. (c) Answer `conditional` with `info-needed`. Recommendation: (b) if the binding is
+   conflicting rules, missing data the rule needs, no membership source, an unidentifiable member, and
+   no benefit determination. `technical` misstates the cause, and the CRD reason value set has no "no
+   rule" code. Options: (a) `technical` with an explanation in `reason.text`. (b) A Corvid-local code
+   in a Corvid CodeSystem, if the binding allows extension. Recommendation: (b) if the binding is
    extensible, otherwise (a). Whatever is chosen, the answer is never `no-auth` and never `covered`.
    The same code question applies to a `not-covered` that a benefit source returns.
 3. **Mapping from #792 to the wire.** Proposed: `required` to `auth-needed`, `not_required` to
-   `no-auth`, `documentation_only` to `no-auth` with `doc-needed` set as the rule says, `unknown`
-   and `conflict` to `indeterminate`. `required` and `not_required` say nothing about documentation, so
+   `no-auth`, `documentation_only` to `no-auth` with `doc-needed` set as the rule says, and every
+   other result (`unknown`, including `unknown` caused by missing data the rule needs, and `conflict`)
+   to `indeterminate`. `required` and `not_required` say nothing about documentation, so
    `doc-needed` is `indeterminate` for them, and "no documentation needed" is never emitted until a
    rule source that decides documentation exists. Confirm, or give the mapping to use.
+   Also open: #792 has no "insufficient data" outcome. Should it gain one, which would let Corvid
+   answer `conditional` with `info-needed` for `pa-needed` when the rule lacks data? The fail-closed
+   default until that is answered and built: missing data gives `indeterminate`, class
+   `could_not_determine`.
 4. **Membership and benefit source.** #792 says only whether authorization is required. It does not say
    whether a person is a member, whether coverage is active, or whether the ordered service is a
    covered benefit. Options: extend the #792 rule table with a coverage and benefit outcome; the
@@ -607,20 +650,26 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
     engine tables with no tenant default scope, and uses no `unscoped` call. Confirm that this fits ADR
     0002 §1, or treat it as an amendment to ADR 0002.
 13. **Departures from the issue.**
-    - Missing data answers `conditional`. The issue lists "missing data" among the `indeterminate`
-      cases. This ADR answers `conditional` for `pa-needed` after membership is confirmed, as a Corvid choice
-      justified by hook-16 and the cards.html paragraph on missing data (resp-42 does not support it).
     - An assertion-write failure gives HTTP 500 and a verification outage gives 503, where the issue
       says a timeout returns `indeterminate` and not nothing. The deadline still gives 200
       `indeterminate`. A 500 occurs only when Corvid cannot record an answer at all.
-    - `indeterminate` with a non-`technical` reason (no rule, conflict, no membership source, no
-      benefit determination, unidentifiable-member fallbacks). resp-43 ties `indeterminate` to technical
-      issues. This use is Corvid's fail-closed extension, pending open question 2.
-    Confirm all three.
+    - `indeterminate` with a non-`technical` reason (no rule, missing data the rule needs, conflict, no
+      membership source, no benefit determination, an unidentifiable member). resp-43 ties
+      `indeterminate` to technical issues. This use is Corvid's fail-closed extension, pending open
+      questions 2 and 15. Missing data answering `indeterminate` is what the issue asks.
+    Confirm both.
 14. **Records beyond the issue's list.** The design persists, beyond the issue's assertion: registry
     rows, `jti` rows, the JWKS cache (if a table), and the assertion's extra fields: registration id,
-    hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest
-    and the request lookup digest with key version. None holds PHI. Confirm.
+    hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest,
+    the request lookup digest and the decision inputs digest (`decision_inputs_digest`), each with key
+    version. None holds PHI. Confirm.
+15. **Unidentifiable member: wire code.** When the prefetch does not identify a member and Corvid has no
+    means to query, or a query to the client's FHIR server succeeded but yields no member identifier,
+    the membership source is never asked. Does resp-44 require `not-covered` with `no-member-found`
+    for that case? Default until answered: `indeterminate` for all three elements, class
+    `could_not_determine`, reason per open question 2 (not `technical`). `not-covered` with
+    `no-member-found` stays for a source that was queried successfully and positively returned no match
+    (open question 1).
 
 ## References
 
