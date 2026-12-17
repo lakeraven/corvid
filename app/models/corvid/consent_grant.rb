@@ -137,7 +137,10 @@ module Corvid
     # (see rolledback! below), so the instance matches the stored row again:
     # unrevoked when the rollback undid the revocation, revoked when it did
     # not.
-    after_commit { @revocation_uncommitted = false }
+    after_commit do
+      @revocation_uncommitted = false
+      @revocation_reread_failed = false
+    end
 
     # Only the single revocation made by revoke! may change a saved row.
     before_update { throw(:abort) unless revocation_in_progress? }
@@ -161,6 +164,14 @@ module Corvid
     # rolledback!): when the rollback undid the revocation the instance is
     # unrevoked and revoke! can be called again; when it did not (a savepoint
     # around a later refused save! or destroy) the instance stays revoked.
+    #
+    # If that re-read fails while a transaction is still open, the error
+    # (ActiveRecord::StatementInvalid for a database failure) is raised out
+    # of the rollback, past the caller's rescue of the inner error, and out
+    # of the enclosing transaction block. On PostgreSQL the failed read has
+    # aborted the enclosing transaction, so its revocation cannot commit; the
+    # raise is how the caller learns that. A rescue that drops it loses the
+    # revocation.
     #
     # After that re-read the revocation columns and updated_at hold the
     # stored values, with no pending change, so a retry is not refused as an
@@ -206,6 +217,10 @@ module Corvid
     # rollback undid a revocation, and a restore would overwrite an undo made
     # in an after_rollback callback. So after super, a pending revocation is
     # re-read from the database (see sync_revocation_from_database).
+    #
+    # Rails does not swallow an error raised here: the transaction it rolls
+    # back raises it in place of the error that caused the rollback, so a
+    # re-read that fails while a transaction is still open reaches the caller.
     def rolledback!(**)
       super
     ensure
@@ -286,13 +301,28 @@ module Corvid
     # still open on the connection (its commit or rollback settles it) and is
     # cleared otherwise.
     #
-    # Fails closed: if the re-read raises or finds no row, nothing is raised
-    # out of rolledback! (other records' rollback handling must still run),
-    # the instance is left as it is, so it stays revoked, and the flag stays
-    # set so a later rollback re-reads again.
+    # If the re-read raises while a transaction is still open on the
+    # connection (or that cannot be told), the error is raised. A swallowed
+    # failure would be silent loss: PostgreSQL aborts the enclosing
+    # transaction on the failed read, so its COMMIT becomes a ROLLBACK and
+    # the revocation is gone with nobody told. The instance is left as it is
+    # and the flag stays set. The failure is remembered, so the repeat call
+    # Rails makes for every record while that error propagates (and any
+    # rollback before the outermost one) neither queries the aborted
+    # transaction nor raises again over it; the next rollback with no
+    # transaction open re-reads.
+    #
+    # Only with no transaction open, after a full rollback, is a failed
+    # re-read swallowed: nothing is pending, the instance is left as it is,
+    # so it stays revoked (fail closed; ConsentCheck reads the stored row),
+    # and the flag stays set so a later rollback re-reads again. A re-read
+    # that finds no row is treated the same way, whether or not a
+    # transaction is open.
     def sync_revocation_from_database
       return unless @revocation_uncommitted
+      return if @revocation_reread_failed && transaction_may_be_open?
 
+      @revocation_reread_failed = false
       stored = stored_revocation_change
       return if stored.nil?
 
@@ -300,7 +330,16 @@ module Corvid
       clear_attribute_changes(REVOCATION_CHANGE)
       @revocation_uncommitted = revoked? && self.class.with_connection(&:transaction_open?)
     rescue StandardError
-      nil
+      raise if (@revocation_reread_failed = transaction_may_be_open?)
+    end
+
+    # Whether a transaction may still be open on this class's connection.
+    # True when the check itself fails, so an uncertain answer raises rather
+    # than swallows.
+    def transaction_may_be_open?
+      self.class.with_connection(&:transaction_open?)
+    rescue StandardError
+      true
     end
 
     # REVOCATION_CHANGE's stored values, or nil when the row is not found.
