@@ -74,33 +74,50 @@ class Corvid::DocumentExtractionReviewThreadTest < ActiveSupport::TestCase
     end
   end
 
-  def mutating_service(ref, facility: nil, **changes)
+  class ReferralDeletingExtractor < Corvid::DocumentExtractor::Base
+    def initialize(referral_id:, fields:)
+      @referral_id = referral_id
+      @fields = fields
+    end
+
+    def extract(document_token:, document_kind:)
+      Corvid::PrcReferral.unscoped.where(id: @referral_id).delete_all
+      @fields
+    end
+  end
+
+  def mutating_service(ref, facility: nil, vault: RecordingVault.new, **changes)
     extractor = ReferralMutatingExtractor.new(
       referral_id: ref.id, fields: [ field ], **changes
     )
     Corvid::DocumentExtractionReview.new(
-      tenant: TENANT, facility: facility, extractor: extractor, vault: RecordingVault.new
+      tenant: TENANT, facility: facility, extractor: extractor, vault: vault
     )
   end
 
-  def ingest_and_expect_cross_tenant_refusal(svc, ref)
+  # A referral change made during extraction is refused before any value is
+  # vaulted: no candidate rows and no vault stores.
+  def ingest_and_expect_cross_tenant_refusal(svc, ref, vault)
     assert_raises(Corvid::CrossTenantAccessError) do
       svc.ingest(referral: ref, document_kind: "invoice", document_token: DOC)
     end
     assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+    assert_empty vault.stores
   end
 
   test "ingest raises CrossTenantAccessError when facility changes during extract without service facility" do
     ref = referral
+    vault = RecordingVault.new
     ingest_and_expect_cross_tenant_refusal(
-      mutating_service(ref, facility_identifier: OTHER_FACILITY), ref
+      mutating_service(ref, vault: vault, facility_identifier: OTHER_FACILITY), ref, vault
     )
   end
 
   test "ingest raises CrossTenantAccessError when facility changes during extract with service facility" do
     ref = referral
+    vault = RecordingVault.new
     ingest_and_expect_cross_tenant_refusal(
-      mutating_service(ref, facility: FACILITY, facility_identifier: OTHER_FACILITY), ref
+      mutating_service(ref, facility: FACILITY, vault: vault, facility_identifier: OTHER_FACILITY), ref, vault
     )
   end
 
@@ -109,35 +126,49 @@ class Corvid::DocumentExtractionReviewThreadTest < ActiveSupport::TestCase
     other_case = with_tenant(TENANT) do
       Corvid::Case.create!(patient_identifier: "pt_398_rt_other_case", facility_identifier: FACILITY)
     end
+    vault = RecordingVault.new
     ingest_and_expect_cross_tenant_refusal(
-      mutating_service(ref, case_id: other_case.id), ref
+      mutating_service(ref, vault: vault, case_id: other_case.id), ref, vault
     )
   end
 
   test "ingest raises CrossTenantAccessError when tenant_identifier changes during extract" do
     ref = referral
+    vault = RecordingVault.new
     ingest_and_expect_cross_tenant_refusal(
-      mutating_service(ref, tenant_identifier: OTHER_TENANT), ref
+      mutating_service(ref, vault: vault, tenant_identifier: OTHER_TENANT), ref, vault
     )
   end
 
   test "ingest succeeds when the extractor does not mutate the stored referral" do
     ref = referral
+    vault = RecordingVault.new
     svc = Corvid::DocumentExtractionReview.new(
-      tenant: TENANT, extractor: FixedDocumentExtractor.new([ field ]), vault: RecordingVault.new
+      tenant: TENANT, extractor: FixedDocumentExtractor.new([ field ]), vault: vault
     )
     Corvid::TenantContext.reset!
     rows = svc.ingest(referral: ref, document_kind: "invoice", document_token: DOC)
     assert_equal 1, rows.size
     assert_equal 1, Corvid::ExtractionCandidate.unscoped.count
+    assert_equal 1, vault.stores.size
   end
 
   test "referral recheck during ingest is not satisfied from the query cache" do
     ref = referral
-    svc = mutating_service(ref, facility_identifier: OTHER_FACILITY)
+    vault = RecordingVault.new
+    svc = mutating_service(ref, vault: vault, facility_identifier: OTHER_FACILITY)
     ActiveRecord::Base.cache do
-      ingest_and_expect_cross_tenant_refusal(svc, ref)
+      ingest_and_expect_cross_tenant_refusal(svc, ref, vault)
     end
+  end
+
+  test "ingest raises CrossTenantAccessError when the referral row is deleted during extract" do
+    ref = referral
+    vault = RecordingVault.new
+    extractor = ReferralDeletingExtractor.new(referral_id: ref.id, fields: [ field ])
+    svc = Corvid::DocumentExtractionReview.new(tenant: TENANT, extractor: extractor, vault: vault)
+    ingest_and_expect_cross_tenant_refusal(svc, ref, vault)
+    assert_not Corvid::PrcReferral.unscoped.exists?(id: ref.id)
   end
 
   test "extract runs with the service tenant set and restores nil ambient afterward" do
