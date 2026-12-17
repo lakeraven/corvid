@@ -23,7 +23,7 @@ cannot say which documentation a payer wants for which service.
 - ADR 0009 (proposed, #880) is the CRD companion. It is being written in parallel and is not
   on main. This ADR relies on three things from it only: CRD answers come from the same rule
   rows PAS uses (#792); CRD reads the same `lookup` and answers `indeterminate` when it cannot
-  decide; and ADR 0009 defines the order date used below.
+  decide; and ADR 0009 (proposed, #880) defines the order date used below.
 - #792 (open, not built; `Corvid::PayerAuthorizationRequirement.lookup`) creates the
   tenant-maintained table `corvid_payer_authorization_rules`. A row holds `tenant_identifier`,
   `payer_identifier`, a service code or code range, `place_of_service`, `plan_identifier`, a
@@ -34,15 +34,16 @@ cannot say which documentation a payer wants for which service.
   needed". #881 decides the CRD codes.
 - ADR 0011 says Corvid serves payers and programs.
 - Corvid's own terminology layer (`lib/corvid/terminology`, `ValueSet/$expand`, #432) has a
-  process-global registry that is not tenant-scoped.
+  registry (`Corvid::Terminology::Registry`): an instance class holding code systems, not
+  tenant-scoped. Nothing tenant-authored goes into it.
 
 **Owner decision, 24 Nov 2026 (decided).** Corvid uses HAPI FHIR with the CQF clinical-reasoning
 module, run as a service beside Corvid. It is the same product as the terminology server chosen in
 lakeraven-ehr ADR 0018, but a separate deployment. The terminology server holds no patient data
 and stays outside the BAA boundary (lakeraven-ehr ADR 0018, decision 3). CQL evaluation sees
-patient data, so the clinical-reasoning service sits inside the BAA boundary. The service obtains
-value sets that come from the terminology server. Corvid fetches them on its behalf and passes
-them in (decision 5), so that no patient code leaves the boundary.
+patient data, so the clinical-reasoning service sits inside the BAA boundary. The clinical-reasoning
+service reads value sets from the terminology server over FHIR. Decision 5 layers requirements on that so that no
+patient code leaves the boundary.
 
 **Why this is a hard surface.** A wrong "no documentation needed" changes whether care is paid.
 Prepopulated answers are PHI. The engine is a shared product that must not mix tenants. See
@@ -59,8 +60,14 @@ itself, as DTR STU 2 expects.
 
 **CQL is used only for prepopulation.** CQL never decides whether documentation is needed, or
 which template version. Both come only from the #792 `lookup` result and the template record
-(decisions 2 and 4). An engine failure, timeout, data failure or terminology failure therefore
-never changes the documentation answer. It only means no prepopulation (below).
+(decisions 2 and 4). An engine failure, timeout, data failure or prepopulation-time terminology
+failure therefore never changes the documentation answer. It only means no prepopulation (below).
+Failing to build the package itself is different: if template content cannot be resolved (including
+a needed public expansion), or an expansion is paged or truncated, the answer is *could not
+determine* with reason `template-unavailable` (decision 3).
+
+Corvid never runs CQL to check a returned response, and never evaluates `enableWhenExpression`.
+CQL runs only for Corvid's own prepopulation.
 
 Corvid acting as a DTR client for another payer is out of scope.
 
@@ -70,11 +77,22 @@ per tenant, from a per-tenant registry, not one global instance. Tests inject a 
 
 ```ruby
 class DocumentationPackageService
-  def initialize(cql_evaluator: Corvid.cql_evaluator_for(Corvid.current_tenant_identifier))
+  def initialize(cql_evaluator: nil)
     @cql_evaluator = cql_evaluator
+  end
+
+  private
+
+  # Resolved per call, never once at construction. A nil tenant raises
+  # Corvid::MissingTenantContextError.
+  def cql_evaluator
+    @cql_evaluator || Corvid.cql_evaluator_for(Corvid.require_tenant!)
   end
 end
 ```
+
+`Corvid.require_tenant!` is exposed in `lib/corvid.rb` and defined in
+`lib/corvid/tenant_context.rb`. It raises when no tenant is set (ADR 0002, fail loud).
 
 The production adapter calls the HAPI FHIR clinical-reasoning service over FHIR REST, for example
 Questionnaire `$populate`.
@@ -102,18 +120,27 @@ It does not use the ADR 0007 chart read. Reusing that read for payer-side prepop
 own decision (see "What this ADR does not decide").
 
 Corvid cannot know that the data in a request is complete. So absence is never turned into an
-answer:
+answer. The controls are these, and only these:
 
-- Boolean items, choice items, and any item whose answer could assert absence are never
-  prepopulated by Corvid. Only value items (a date, quantity, code, reference or string) that have
-  a value present in the data are prepopulated.
-- A published template may not use `initial[x]` static defaults on any item. It may not use an
-  `initialExpression` that tests absence (`not exists`, `Count(...) = 0`, `IsNull`, negation).
-  Publish refuses such a template (a lint at publish).
-- An item the engine returns no answer for, or an error for, is left blank. An item missing from
-  the engine output is treated as no answer, never as a default.
-- Prepopulated answers carry the DTR information-origin extension (auto-filled), so a person can
-  see which answers need review. A partial prepopulation never marks the response complete.
+- **Template review is the control.** Publishing a template is a hard-surface change. A second
+  person, different from the author, reviews it. The checklist has an item: no define used for
+  prepopulation or enablement derives a value from absence, including counts, defaults and
+  `Coalesce`.
+- **The publish lint is an aid, not a guarantee.** It checks Questionnaire expressions and the
+  Library defines it can parse. It refuses `initial[x]` static defaults on any item, and an
+  `initialExpression` or `enableWhenExpression` that tests absence (`not exists`, `Count(...) = 0`,
+  `IsNull`, negation, `Coalesce`, `if exists ... else`). It cannot see absence logic hidden inside a
+  Library define that an expression only names, so review is what the system relies on.
+- **Item types.** Corvid prepopulates only these item types, and only as reviewed: `date`,
+  `dateTime`, `decimal`, `quantity`, `reference`, and `string` filled from a retrieved value. It
+  never prepopulates `boolean`, `choice`, `open-choice` or `integer` (counts).
+- **The adjudication rule is the backstop.** At adjudication a negative or absence answer is not
+  accepted unless a person gave it (decision 3).
+- An item the engine returns no answer for, or an error for, is left blank. An item missing from the
+  engine output is treated as no answer, never as a default.
+- Prepopulated answers carry the DTR information-origin extension with an automatic source, so a
+  person can see which answers need review. A partial prepopulation never marks the response
+  complete.
 
 The DTR client may run the CQL itself. Corvid's guarantees for client prepopulation are only what
 it checks on receipt (decision 3).
@@ -148,33 +175,40 @@ unavailable.
   off; name to verify).
 - Writes of patient-compartment resources are refused (for example an interceptor).
 - Request and response body logging is off, and errors are sanitized.
-- Remote terminology validation is off. Value-set expansions are supplied with the call, so no
-  patient code leaves for the terminology server. Corvid fetches expansions by pinned
-  `url|version` from the terminology server (codes only, no patient data) and passes them to the
-  engine. A paged or truncated expansion is `terminology_unavailable`.
-- Templates and Libraries are sent inline with each call. If the engine must resolve Libraries
-  from its own store, loading is allowed only with a content hash that Corvid checks. That is a
-  weaker posture. The engine's compiled-library cache is keyed by `url|version`, which is why
-  canonicals must be tenant-unique (below).
+- Per-patient terminology calls are off: `$validate-code`, and `$lookup` with a patient's code, to
+  the terminology server. Membership is tested against an expansion. The engine reads only
+  expansions of allowlisted public value sets, by `url|version` (decision 5). The HAPI settings that
+  do this are to verify against the pinned version. A paged or truncated expansion is
+  `terminology_unavailable` for prepopulation.
+- Templates, tenant Libraries and tenant value sets are sent inline with each call, from Corvid's
+  store. If the engine must resolve Libraries from its own store, loading is allowed only with a
+  content hash that Corvid checks. That is a weaker posture. CQL engines identify and cache
+  libraries by CQL library name, version and namespace, not by the FHIR canonical URL, so tenant
+  Libraries must also be unique by CQL namespace (below).
 
 #### Tenant isolation
 
 The requirements are decided. The deployment shape is the owner's choice (Open questions).
 
-- Every Questionnaire, and every Library other than the shared allowlist below, has a tenant
-  segment in its canonical URL. Two tenants never share a `url|version`.
+- Every Questionnaire, every tenant-authored ValueSet, and every Library other than the shared
+  allowlist below, has a tenant segment in its canonical URL. Two tenants never share a
+  `url|version`.
+- A tenant Library also declares a tenant-unique CQL namespace (or library name prefix), because
+  the engine keys libraries by CQL name, version and namespace, not by canonical URL. Every CQL
+  `include` names a version. `codesystem` and `valueset` declarations are versioned too. Every
+  included tenant Library is part of the hashed template content.
 - The engine authenticates Corvid. The tenant is bound to the credential or deployment, not
   asserted by the caller.
-- Corvid refuses a call without tenant context (`Corvid.current_tenant_identifier`, ADR 0002, fail
-  loud).
+- Corvid refuses a call without tenant context (`Corvid.require_tenant!`, ADR 0002, fail loud).
 - A cross-tenant isolation test passes against the pinned HAPI version before any tenant's data is
-  sent.
+  sent. It includes two tenants with the same CQL library name and version and different content.
 - A canonical that does not resolve for the requesting tenant is an error. There is no fallback to
   a shared copy, with one exception: an explicit, version-pinned allowlist of shared non-tenant
   Libraries (FHIRHelpers and the common DTR and CQF libraries, which have fixed canonicals). They
   are treated like value sets and hold no tenant or patient data.
-- Per-tenant engine credentials are host-configured, like other adapters (ADR 0002 host hooks).
-  Nothing more is decided about them.
+- Per-tenant engine credentials follow the key custody of ADR 0007 decision 3 (each clinic's
+  connection is configured by the host, which holds the keys), as the nearer precedent. Nothing more
+  is decided about them.
 
 Until the owner chooses a deployment shape and the isolation test passes, no patient data goes to
 the engine, and prepopulation is unavailable.
@@ -202,10 +236,16 @@ Corvid answers *could not determine* when any of these hold:
 - `lookup` returns `conflict`;
 - the row returned has any requirement other than a single `not_required`, and no current template;
 - more than one template version is current (overlap);
-- the template content (Questionnaire, Library, pinned shared library or pinned value set) cannot
-  be resolved for serving.
+- the template's period is not inside the row's current period (checked at serve time and at
+  receipt; a #792 row edited after the template was attached can cause this);
+- the template content (Questionnaire, Library, tenant value set, pinned shared library or pinned
+  public value set) cannot be resolved for serving, or a pinned public expansion is empty,
+  truncated, paged, or differs from the hash recorded at publish (decision 5).
 
 Engine failure is not on this list. It only means no prepopulation (decision 1).
+
+Until each `required` rule has a template, its PA requests are *could not determine* for
+documentation. This is the intended fail-closed cost.
 
 *Could not determine* is a different answer from *determined no documentation needed*. "Determined
 no documentation needed" is produced only when `lookup` returns a single `not_required` row.
@@ -217,39 +257,53 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
 - *Could not determine* is an OperationOutcome issue with code `could-not-determine` and one
   reason: `no-rule`, `rule-conflict`, `no-current-template`, `template-unavailable` or
   `no-order-date`. It is never a bare 404 and never an empty Bundle.
+- `issue.code` uses the FHIR IssueType binding (for example `incomplete` for could-not-determine,
+  `informational` for the information issues, `not-found` where nothing exists). The Corvid codes
+  (`could-not-determine` and its reasons, `no-documentation-required`,
+  `prepopulation-unavailable`) go in `issue.details.coding` with a Corvid code system.
 - *Determined no documentation needed* is an OperationOutcome information issue that names the
-  order, with code `no-documentation-required`. It is distinct from every could-not-determine code
+  order, with the Corvid code `no-documentation-required`. It is distinct from every could-not-determine code
   and from an empty package. A client must never infer "no" from the absence of a package.
 - `prepopulation-unavailable` is a warning (decision 1).
 - No outward code reveals why patient data was missing.
 
 **Requests without an order.** `$questionnaire-package` by questionnaire canonical only serves the
 current version of that tenant's form. It is never prepopulated. It makes no documentation
-decision, and says so in an OperationOutcome information issue. A `changedsince` query with
-nothing newer returns the DTR-defined empty result for that query type only. That is not a
-documentation answer.
+decision, and says so in an OperationOutcome information issue. It still gets an issuance record
+(decision 4). A `changedSince` query with nothing newer returns the DTR-defined empty result for
+that query type only. That is not a documentation answer. A response from this flow is accepted for
+adjudication only if the PA request's order date selects the same template version. Otherwise it is
+rejected and kept for the person to redo.
 
 **Checking a returned response.** A client may prepopulate with its own engine, so Corvid does not
-trust a returned response's completeness. On receipt it checks, against the issuance record
-(decision 4) and not a fresh lookup:
+trust a returned response's completeness. On receipt it dereferences the issuance blob (decision 4)
+and checks against it, not against a fresh lookup:
 
 - the tenant, order token and patient token match;
 - the questionnaire `url|version` matches what was issued;
-- a required item is missing only if it is enabled given the response's answers. An unanswered
-  gate item whose dependents include a required item makes the response incomplete. A legitimately
-  disabled optional gate does not;
+- every required item is answered, with these rules for enablement. Corvid never evaluates
+  `enableWhen` or `enableWhenExpression` against its own partial data to decide that a required item
+  is disabled. A required item gated by `enableWhenExpression` always counts as required. A required
+  item gated by plain `enableWhen` is evaluated only from the response's own answers, and an
+  unanswered gate counts as enabled. A legitimately disabled gate on an answered response therefore
+  needs the client to have answered the gate;
 - the response status.
 
-These checks are structural. Where an `enableWhenExpression` needs evaluation and the engine is
-unavailable, the response is incomplete for adjudication.
+Publish refuses absence tests in `enableWhenExpression` only as an aid (decision 1). The check above
+does not depend on it.
 
-**Client-filled answers.** An answer carrying the DTR information-origin extension marked as
-automatically filled and not confirmed by a person is not accepted as documentation for
-adjudication. The item counts as unanswered. So is a negative or absence answer (boolean false,
-"No", none) with auto origin.
+**Answer origin.** Corvid's adjudication cannot tell what a client engine actually ran. It relies on
+the Library and value-set versions it served. At adjudication, an answer that asserts absence or a
+negative is not accepted as documentation unless it carries the DTR information-origin extension
+with a manual source. Those answers are: boolean false; a choice or string meaning none, not tried or
+not documented; a count of zero. An answer with no origin extension is treated as automatic. Positive
+and value answers are accepted whatever their origin, as DTR intends. This is the interim fail-closed
+rule (absence of data is never verification). Whether automatic positive answers need a person's
+confirmation, and how a payer reads a negative answer a person gave, is adjudication policy (Open
+questions).
 
-An incomplete or mismatched response is *could not determine* for adjudication. It is never
-"documentation provided".
+An incomplete, mismatched, or unaccepted response is *could not determine* for adjudication. It is
+never "documentation provided".
 
 ### 4. Versioning and issuance
 
@@ -259,28 +313,36 @@ bindings) is immutable and hashed. A change is a new version.
 - **Versioned canonicals.** A published Questionnaire's library references (`cqf-library`) and
   every value-set reference (`answerValueSet`, CQL `valueset` declarations) must be versioned
   canonicals (`url|version`). Publish refuses an unversioned one. So a returned response's
-  `Questionnaire.url|version` fixes the Library and value-set versions, including when the client
-  ran the CQL.
+  `Questionnaire.url|version` fixes the Library and value-set versions Corvid served. It does not
+  show what a client engine ran.
 - **Lifecycle metadata.** Status and the end of `effectivePeriod` are held by Corvid outside the
   content hash. They may only be narrowed: an end set or moved earlier, never extended, never
-  reopened. This happens in the same guarded publish transaction that refuses overlap. Publishing
+  reopened. The end may not be moved earlier than the order date of any open issuance against that
+  version. This happens in the same guarded publish transaction that refuses overlap. Publishing
   v2 sets v1's end. The served Questionnaire's `effectivePeriod` is rendered from that metadata.
 - **Date.** The date is the one CRD and PAS use for that lookup: the order's date as ADR 0009
   (proposed, #880) defines it. A missing date is *could not determine*, never today.
 - **Row decides whether, template decides which.** The rule row's `effective_on` and `expires_on`
   decide whether documentation is needed. The template's `effectivePeriod` only selects which
-  version of the form, and it must fall inside the row's period.
+  version of the form, and it must fall inside the row's current period. Corvid checks this at serve time and at receipt.
+  #792 edits rows in place, so a row edited so that the period no longer holds gives *could not
+  determine* (`no-current-template`).
 - **No overlap.** Publishing is one guarded transaction that refuses overlap with another current
   version for the same row. If overlap is found anyway, the answer is *could not determine*.
 - Retired versions are kept while any response or PA request references them.
 
-**Issuance record.** When Corvid serves a package for an order, it records (non-PHI, tenant
-scoped): the context id, the order reference token, the rule row id and the row's version or
-updated-at, the template id and version, the shared-library and value-set versions, the expansion
-identifiers, and whether Corvid prepopulated. When the client ran the CQL, the recorded library
-versions are those Corvid served, and the record says the client prepopulated. A row edited after
-issue does not change what was issued. A response for a version Corvid did not issue for that
-context is rejected for adjudication. It is kept for the person to redo, never silently re-mapped.
+**Issuance record.** When Corvid serves a package, with or without an order, it records an
+issuance. In clear columns it keeps only the tenant, the context id and timestamps (including the
+date served). Everything that ties a patient or PA request to a template is stored as one vault blob
+token, which Corvid dereferences at receipt: the patient token and order token, the rule row id and
+the row's version or updated-at as issued, the template id and version, the Library, value-set and
+expansion versions, and who prepopulated (Corvid, or the client). For a canonical-only request the
+blob holds the context and the template version served. When the client ran the CQL, the recorded
+versions are those Corvid served, and the record says the client prepopulated. #792 edits rows in
+place, so #792's edit history is a dependency: without it Corvid cannot show which row version was
+issued against. A row edited after issue does not change what was issued. A response for a version
+Corvid did not issue for that context is rejected for adjudication. It is kept for the person to
+redo, never silently re-mapped.
 
 **Adaptive forms.** Adaptive design is not decided. As the DTR server, Corvid would serve
 `$next-question`. Whether HAPI's module can back it is not established. The same fail-closed
@@ -288,18 +350,27 @@ outcomes are required of any adaptive design.
 
 ### 5. Value sets
 
-Templates pin each value set by versioned canonical. Membership is tested locally against an
-expansion. Corvid expands the pinned value sets, either through its own terminology layer (backed
-by the ADR 0018 terminology server) or directly from that server. The implementing slice picks one
-and records which. The recorded expansion identifier names its source.
+The clinical-reasoning service reads value sets from the terminology server over FHIR (owner
+decision). Requirements layered on that:
 
-Value sets hold no tenant or patient data, so the layer's global registry is acceptable for them.
-Nothing tenant-specific or patient-specific goes through it.
-
-A pinned value set that cannot be resolved, an empty expansion of a pinned value set that is not
-empty, or the terminology server being down, means template content cannot be resolved for serving
-(*could not determine*, `template-unavailable`) when Corvid must serve the expansion, and means
-`terminology_unavailable` (no prepopulation) when only prepopulation needs it.
+- **Public value sets** are those built from published code systems with no tenant content. A
+  template pins each by versioned canonical (`url|version`) from an allowlist. The engine reads
+  their expansions by `url|version`. An expansion request carries no patient codes. Per-patient code
+  validation calls to the terminology server are off. Membership is tested against the expansion.
+  The HAPI settings for this are to verify against the pinned version.
+- **Expected expansions.** At publish Corvid records each pinned public value set's expected
+  expansion size and hash. At serve time Corvid requests the expansion by `url|version`. An
+  expansion that is empty, truncated or paged, or whose hash differs, means *could not determine*
+  with reason `template-unavailable`.
+- **Tenant-authored value sets** (payer- or tenant-authored) are tenant template content. They carry
+  a tenant segment in their canonical. They are stored and versioned in Corvid with the template and
+  are included in the hashed template content. Corvid sends them to the engine with the call, and
+  includes them in the package, from Corvid's store. They never go to the shared terminology server
+  and never into Corvid's terminology registry, which is not tenant-scoped.
+- If the terminology server is down or a pinned public value set cannot be resolved, then template
+  content cannot be resolved for serving (*could not determine*, `template-unavailable`) when Corvid
+  must serve or check the expansion. When only prepopulation needs it, the result is
+  `terminology_unavailable` (no prepopulation).
 
 ### 6. PHI
 
@@ -309,14 +380,20 @@ QuestionnaireResponses and the data sent to the engine are PHI.
   returned and dropped, in memory only.
 - **Stored responses.** Corvid stores a QuestionnaireResponse only when it arrives as part of a PA
   request (PAS `supportingInfo`, #754, or an answer to a pended request, #53). The owning token is
-  always that PA request. Storage is through the vault, as one blob token with a new `qr_` prefix
-  (ADR 0003, decisions 1 to 3).
-- **Metadata at rest.** Beside the `qr_` token Corvid keeps an opaque internal template id and
-  version (not a descriptive canonical URL), tenant, status, timestamps, and the PA request
-  reference. The descriptive canonical is looked up from the template record.
-- **Vault port.** `store_text(case_token:, kind:, text:)` needs an owning case token. The PA
-  request token is that owner. A `qr_` kind is an addition to the vault port. lakeraven-ehr
-  implements the vault (ADR 0003, decision 2). This is a cross-repo dependency.
+  always that PA request. Storage is through the vault, as one blob token with a new `qr_` prefix.
+  `qr_` extends the prefix list of ADR 0003 decision 4.
+- **Linkage at rest.** Anything that ties a patient token or a PA request to a template (template
+  id or version, rule row id, value-set and library versions) is stored inside a vault blob, not in
+  clear columns. Beside the `qr_` token Corvid keeps only the tenant, status, timestamps and the PA
+  request reference. The issuance record (decision 4) keeps in clear only the tenant, context id and
+  timestamps, and holds the rest in one vault blob token. So ADR 0003 decision 1's acceptance
+  criterion holds. A dump viewed without vault access cannot join a patient or PA request to a
+  template.
+- **Vault port.** The port is Corvid's own (`lib/corvid/adapters/ports/vault.rb`).
+  `store_text(case_token:, kind:, text:)` needs an owning case token, which is the PA request token.
+  Adding a delete operation and a PA-request-owned store is a Corvid port change, implemented by the
+  vault (lakeraven-ehr is the reference implementation, ADR 0003 decision 2). The port's `kind:` is
+  not the token prefix. The vault implementation is a cross-repo dependency.
 - **Where they never appear.** Logs, metrics, exception messages, job arguments, caches (the Rails
   cache, Redis, the engine), and the engine's own store. Patient-level results and responses are
   never cached. Only template, Library and expansion artifacts may be cached, keyed by tenant and
@@ -326,8 +403,9 @@ QuestionnaireResponses and the data sent to the engine are PHI.
 - **Retention (owner decision, as written in the issue).** A response is kept only as long as the
   PA request it supports. The mechanism stays with ADR 0003 decision 12: the host or vault deletes.
   Corvid runs no purge timeline of its own. It exposes which response tokens belong to a closed PA
-  request. The vault port has no delete operation today (`lib/corvid/adapters/ports/vault.rb`), so
-  one must be added, in lakeraven-ehr. How this interacts with appeals, audits and records-retention
+  request. The vault port has no delete operation today, so one must be added to the port (above).
+  **Storage of `qr_` blobs is not enabled until the delete operation exists.** Otherwise PHI would
+  outlive the PA request, against the owner's retention decision. How this interacts with appeals, audits and records-retention
   law is an open question.
 
 ### 7. Tenancy
@@ -348,8 +426,9 @@ it needs a second, independent review by a different reviewer than the author, a
 reading of failure paths.
 
 - **Eligibility and coverage determinations.** Whether documentation is needed or not (decisions 2
-  and 3). Responses feed PAS adjudication (decision 3). A wrong "no documentation needed" changes
-  whether care is paid.
+  and 3). Responses feed PAS adjudication (decision 3). Publishing a template is a change on this
+  surface, because the template review is the absence control (decision 1). A wrong "no
+  documentation needed" changes whether care is paid.
 - **Handling and export of patient-identifying data.** QuestionnaireResponses and the data sent to
   the engine (decision 6).
 - **Locking and concurrency around any of the above.** Publishing a template version is a guarded
@@ -367,12 +446,14 @@ reading of failure paths.
 - CRD, DTR and PAS read the same lookup result, so they work from one rule source.
 - The documentation answer never depends on the engine, so an engine outage cannot change it.
 - A returned response is checked against what Corvid issued, and `Questionnaire.url|version` fixes
-  the Library and value-set versions.
+  the Library and value-set versions Corvid served.
 - The engine can be replaced without losing templates, because Corvid owns them.
-- Within Corvid's own prepopulation and Corvid's own adjudication, missing data is never read as a
-  negative answer. This claim goes no wider. A client may prepopulate on its own, and Corvid then
-  only checks what it receives.
-- No PHI at rest in `corvid_*` tables or in the engine's store (ADR 0003 acceptance criterion holds).
+- Corvid's own prepopulation is limited to reviewed item types and a reviewed template. At
+  adjudication a negative or absence answer needs a manual source. The publish lint is an aid and
+  the control is template review. The claim goes no wider: Corvid cannot see what a client engine
+  ran, and it only checks what it receives.
+- No PHI at rest in `corvid_*` tables or in the engine's store, and no clear link from a patient or
+  PA request to a template (ADR 0003 acceptance criterion holds).
 
 ### Negative
 - A new service to deploy, secure and monitor inside the BAA boundary, and a new network hop that
@@ -381,19 +462,22 @@ reading of failure paths.
   record and per-call template sending.
 - The engine configuration requirements may not all be achievable in the pinned HAPI version. Until
   shown, prepopulation is unavailable.
-- Boolean and choice items are never prepopulated, so people answer more items by hand.
+- Boolean, choice, open-choice and integer items are never prepopulated, so people answer more items
+  by hand. Negative answers need a person.
+- A required item gated by `enableWhenExpression` always counts as required, so a client cannot skip
+  it by disabling the gate.
+- Until each `required` rule has a template, its PA requests are *could not determine* for
+  documentation.
+- Every template publish needs a second reviewer.
 - Corvid does not use the chart read, so prepopulation has less data than a client with chart
   access.
-- A new vault token type (`qr_`), a vault delete operation and a host retention hook, all in
-  lakeraven-ehr.
-- The template record is in the same database as PA requests. A dump can join a PA request to its
-  template and so to the kind of service. ADR 0003 already treats service codes on PA requests this
-  way, so this adds no new class of exposure, but forms for sensitive services carry that residual
-  risk.
+- A new vault token type (`qr_`) and an issuance blob, and a vault delete operation: a change to
+  Corvid's vault port, implemented in the vault (lakeraven-ehr is the reference).
+- One extra vault dereference at receipt.
 
 ### Alternatives considered
-- **FHIRPath-only prepopulation with no CQL.** Rejected. DTR clients run the CQL Libraries in the
-  package, so a package without CQL gives them nothing to prepopulate with.
+- **FHIRPath-only prepopulation with no CQL.** Rejected. DTR STU 2 expects payer population logic in
+  CQL, and FHIRPath cannot express the retrieval and terminology logic payer rules need.
 - **A CQL engine written in Ruby.** Rejected. It is fully in-house, but it is months of work and
   a high correctness risk on a hard surface.
 - **Running CQL inside the terminology server deployment.** Rejected. It would bring patient data
@@ -414,7 +498,10 @@ reading of failure paths.
 - The PAS hand-off details (#754, #53).
 - The CRD surface and codes (ADR 0009 (proposed, #880), #881).
 - The HAPI version and hosting shape.
-- Specific retention durations.
+- Specific retention durations, including how long issuance blobs live for requests that never
+  become a PA request.
+- Adjudication policy on automatic positive answers and on negative answers a person gave (Open
+  question 5).
 
 Once DTR templates exist, the static Questionnaire in
 `Corvid::PriorAuthorizationApiService.documentation_requirements_for` is retired. It is never a
@@ -445,18 +532,31 @@ fallback.
    - Adopt with the tenant's own canonical URL: keeps tenants isolated and versions independent,
      but copies drift.
    - Never: simplest, but every tenant authors its own.
+5. **Information origin at adjudication.** Interim behaviour, fail closed: a negative or absence
+   answer needs a manual source, and an answer with no origin extension counts as automatic.
+   Positive and value answers are accepted whatever their origin. Two points are policy:
+   - Should an automatic positive answer need a person's confirmation? Yes: more assurance that a
+     person saw it, more burden on staff and clients. No: less burden, and the answer rests on the
+     data and the reviewed template.
+   - How does a payer read a negative answer a person gave? Accept it as documentation: least
+     burden, but it is the person's word. Accept it and flag it for reviewer attention: more
+     assurance, more work. Never accept it alone: strongest, but some forms then cannot be
+     completed by a negative answer.
+   - Until the owner decides, the interim behaviour above applies.
 
 ## References
 
 **Repository**
-- ADR 0002 (architectural foundations; tenancy, decision 1; host hooks)
-- ADR 0003 (PHI tokenization; decisions 1 to 4, 10, 11, 12)
+- ADR 0002 (architectural foundations; tenancy, decision 1)
+- ADR 0003 (PHI tokenization; decisions 1, 2, 4 (token prefixes), 10, 11, 12)
 - ADR 0005 (proposed, adapter injection)
-- ADR 0007 (engine owns the referral loop; chart read, cited only as out of scope)
+- ADR 0007 (engine owns the referral loop; decision 3 key custody; chart read, cited only as out of scope)
 - ADR 0011 (product scope: referrals and payments)
 - ADR 0009 (proposed, #880), the CRD companion
 - `app/services/corvid/prior_authorization_api_service.rb`, `documentation_requirements_for`
-- `lib/corvid/adapters/ports/vault.rb`, `lib/corvid/adapter_error.rb`, `lib/corvid/terminology`
+- `lib/corvid/adapters/ports/vault.rb`, `lib/corvid/adapter_error.rb`, `lib/corvid/terminology`,
+  `lib/corvid/terminology/registry.rb`
+- `lib/corvid.rb` and `lib/corvid/tenant_context.rb` (`Corvid.require_tenant!`)
 - Issues #762, #880, #881, #792, #754, #53, #758, #432, #887
 
 **External specifications** (page-level citations; the live pages were not fetched for this draft)
