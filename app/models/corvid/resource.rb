@@ -1,0 +1,121 @@
+# frozen_string_literal: true
+
+module Corvid
+  # A tenant-scoped inventory row for a resource that can be handed out in
+  # units: a housing unit, a treatment bed, an in-home support slot
+  # (corvid#334). capacity is how many units exist; occupied is how many are
+  # taken. resource_identifier is an opaque external identifier, unique
+  # within a tenant.
+  #
+  # claim! and release! move occupied with one conditional UPDATE in the
+  # database, so the decision is made by the row as it is when the update
+  # runs, never by this object's in-memory occupied. The
+  # corvid_resources_* check constraints keep 0 <= occupied <= capacity even
+  # if a capacity change races a claim; the model validations are a
+  # convenience on top of that guarantee.
+  #
+  # Tenant handling fails closed: with no tenant context both methods raise
+  # MissingTenantContextError, and a row that belongs to another tenant (or
+  # no longer exists) raises ActiveRecord::RecordNotFound. Neither changes
+  # anything.
+  class Resource < ::ActiveRecord::Base
+    self.table_name = "corvid_resources"
+
+    include TenantScoped
+
+    # Raised by claim! when fewer than the requested units are free.
+    class CapacityExhausted < StandardError; end
+
+    # Raised by release! when fewer than the requested units are occupied.
+    class ReleaseExceedsOccupancy < StandardError; end
+
+    # capacity and occupied are PostgreSQL integer columns, so no claim or
+    # release can move more units than this.
+    MAX_UNITS = 2_147_483_647
+
+    validates :resource_identifier, presence: true
+    validates :resource_identifier, uniqueness: { scope: :tenant_identifier }, if: -> { resource_identifier.present? }
+    validates :capacity, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+    validates :occupied, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+    validate :resource_type_registered
+    validate :occupied_within_capacity
+
+    # Units free on this copy of the row. It may be stale; claim! and
+    # release! never rely on it.
+    def available
+      capacity - occupied
+    end
+
+    # Takes units from the resource. Returns true and reloads this record on
+    # success. Raises CapacityExhausted when fewer than units are free,
+    # ArgumentError for units that are not an Integer from 1 to MAX_UNITS or
+    # for an unsaved record. Reloading discards unsaved attribute changes on
+    # this object.
+    def claim!(units = 1)
+      move_occupied!(units, :claim)
+    end
+
+    # Returns units to the resource. Returns true and reloads this record on
+    # success. Raises ReleaseExceedsOccupancy when fewer than units are
+    # occupied; otherwise the same rules as claim!.
+    def release!(units = 1)
+      move_occupied!(units, :release)
+    end
+
+    private
+
+    def move_occupied!(units, direction)
+      unless units.is_a?(Integer) && units >= 1 && units <= MAX_UNITS
+        raise ArgumentError, "units must be an Integer between 1 and #{MAX_UNITS}, got #{units.inspect}"
+      end
+      raise ArgumentError, "cannot #{direction} units on an unsaved resource" unless persisted?
+
+      scope = row_for_current_tenant
+      updated =
+        if direction == :claim
+          scope.where("capacity - occupied >= ?", units)
+               .update_all([ "occupied = occupied + ?, updated_at = ?", units, Time.current ])
+        else
+          scope.where("occupied >= ?", units)
+               .update_all([ "occupied = occupied - ?, updated_at = ?", units, Time.current ])
+        end
+
+      if updated.zero?
+        # Could not determine (row gone or not visible) is not the same as
+        # determined no (not enough units); tell them apart with a fresh read.
+        raise ActiveRecord::RecordNotFound.new("Corvid::Resource #{id} not found for the current tenant", self.class.name, "id", id) unless scope.exists?
+        raise CapacityExhausted, "resource #{id} has fewer than #{units} unit(s) available" if direction == :claim
+
+        raise ReleaseExceedsOccupancy, "resource #{id} has fewer than #{units} unit(s) occupied"
+      end
+
+      reload
+      true
+    end
+
+    # This row, restricted explicitly to the current tenant. Raises when the
+    # tenant context is unset or names a different tenant from the record.
+    def row_for_current_tenant
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{self.class.name}" unless tenant
+      unless tenant == tenant_identifier
+        raise ActiveRecord::RecordNotFound.new("Corvid::Resource #{id} not found for the current tenant", self.class.name, "id", id)
+      end
+
+      self.class.where(id: id, tenant_identifier: tenant)
+    end
+
+    def resource_type_registered
+      return if Corvid::ResourceTypeRegistry.registered?(resource_type)
+
+      errors.add(:resource_type, :inclusion, value: resource_type)
+    end
+
+    def occupied_within_capacity
+      return unless capacity.is_a?(Integer) && occupied.is_a?(Integer)
+      return if occupied <= capacity
+
+      errors.add(:occupied, :less_than_or_equal_to, count: capacity)
+    end
+  end
+end
