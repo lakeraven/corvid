@@ -89,43 +89,79 @@ module Corvid
       CHR_TASK_TYPES.include?(task_type)
     end
 
-    # Keys a caller may not pass through record_chr_work!'s attrs: the type
-    # comes only from the task_type keyword, and the scope only from taskable.
-    CHR_WORK_RESERVED_KEYS = %w[
-      task_type tenant_identifier facility_identifier taskable taskable_id taskable_type
+    # Task columns record_chr_work! never takes from attrs: the type comes only
+    # from the task_type keyword, the scope only from the taskable, and the
+    # identity and timestamps only from the database.
+    CHR_WORK_EXCLUDED_COLUMNS = %w[
+      id created_at updated_at tenant_identifier facility_identifier taskable_type taskable_id task_type
     ].freeze
 
-    def self.record_chr_work!(taskable:, description:, task_type: nil, **attrs)
-      reserved = attrs.keys.map(&:to_s) & CHR_WORK_RESERVED_KEYS
-      if reserved.any?
-        raise ArgumentError,
-          "#{reserved.join(', ')} must not be passed in attrs; type comes from the task_type keyword and scope from the taskable"
-      end
+    # attrs is an allow-list: every key must name an ordinary Task column.
+    # Anything else (attributes:, multiparameter keys, associations, unknown
+    # names) is refused before any query or write.
+    def self.chr_work_attr_keys!(attrs)
+      allowed = column_names - CHR_WORK_EXCLUDED_COLUMNS
+      refused = attrs.keys.map(&:to_s).reject { |key| allowed.include?(key) }
+      return if refused.empty?
 
-      tenant_identifier = chr_work_tenant_identifier!(taskable)
+      raise ArgumentError,
+        "#{refused.join(', ')} must not be passed in attrs; " \
+        "type comes from the task_type keyword and scope from the taskable"
+    end
+    private_class_method :chr_work_attr_keys!
+
+    def self.record_chr_work!(taskable:, description:, task_type: nil, **attrs)
+      chr_work_attr_keys!(attrs)
+      scope = chr_work_scope!(taskable)
       task_type = resolve_chr_task_type!(task_type)
       create!(
         taskable: taskable, description: description, **attrs,
         task_type: task_type,
-        tenant_identifier: tenant_identifier,
-        facility_identifier: (taskable.facility_identifier if taskable.respond_to?(:facility_identifier))
+        tenant_identifier: scope[:tenant_identifier],
+        facility_identifier: scope[:facility_identifier]
       )
     end
 
-    # The taskable's tenant, which must be a present String equal to the
+    # The taskable's stored tenant and facility. The taskable must be a
+    # persisted record with no unsaved change to either, its tenant as stored
+    # in the database must be a present String, and that tenant must equal the
     # current tenant context. Missing data never confers a tenant.
-    def self.chr_work_tenant_identifier!(taskable)
-      taskable_tenant = taskable.respond_to?(:tenant_identifier) ? taskable.tenant_identifier : nil
+    def self.chr_work_scope!(taskable)
+      stored = chr_work_stored_scope(taskable)
+      tenant = stored&.fetch(:tenant_identifier)
       context_tenant = Corvid::TenantContext.current_tenant_identifier
-      unless taskable_tenant.is_a?(String) && taskable_tenant.present? &&
+      unless tenant.is_a?(String) && tenant.present? &&
              context_tenant.is_a?(String) && context_tenant.present?
         raise ArgumentError, "tenant could not be determined"
       end
-      raise ArgumentError, "tenant does not match the current tenant context" unless taskable_tenant == context_tenant
+      raise ArgumentError, "tenant does not match the current tenant context" unless tenant == context_tenant
 
-      taskable_tenant
+      stored
     end
-    private_class_method :chr_work_tenant_identifier!
+    private_class_method :chr_work_scope!
+
+    # Reads the taskable's scope columns from the database, bypassing any
+    # default scope. Returns nil when the scope cannot be trusted: not an
+    # Active Record model, not persisted, a scope column changed in memory, or
+    # no stored row.
+    def self.chr_work_stored_scope(taskable)
+      return nil unless taskable.is_a?(::ActiveRecord::Base) && taskable.persisted?
+
+      model = taskable.class
+      return nil unless model.column_names.include?("tenant_identifier")
+
+      columns = %w[tenant_identifier facility_identifier] & model.column_names
+      return nil if columns.any? { |column| taskable.attribute_changed?(column) }
+
+      row = model.unscoped.where(model.primary_key => taskable.id).pick(*columns)
+      return nil if row.nil?
+
+      values = columns.zip(Array(row)).to_h
+      return nil unless values["tenant_identifier"] == taskable.tenant_identifier
+
+      { tenant_identifier: values["tenant_identifier"], facility_identifier: values["facility_identifier"] }
+    end
+    private_class_method :chr_work_stored_scope
 
     def self.of_task_type(task_type, tenant_identifier:)
       unless tenant_identifier.is_a?(String) && tenant_identifier.present?
