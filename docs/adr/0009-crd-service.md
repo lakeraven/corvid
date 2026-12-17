@@ -37,27 +37,16 @@ Constraints from the repository and the specifications:
   - `Corvid::PayerAuthorizationRequirement` does not exist. It is the subject of open issue #792
     (look up whether a payer requires prior authorization for a service, with no rule meaning
     unknown). CRD depends on it and is blocked on it.
-  - `Corvid::PriorAuthorizationApiService#covered_services` returns placeholder data today. It is
-    not a decision source and CRD must not call it.
   - There is no CDS client registry, no JWKS fetcher, no `jti` store and no coverage-assertion
     table. All four are new and are marked "to be built" below.
-  - `Corvid::PayerAuthorizationRequirement` (#792) will return only `required`, `not_required`,
-    `documentation_only`, `unknown` or `conflict`. It decides the prior-authorization requirement
-    and documentation. It says nothing about membership or coverage.
   - `lib/corvid/adapters/ports/vault.rb` offers `store_text(case_token:, kind:, text:)`,
     `fetch_text`, `dereference` and `dereference_many`. `FhirAdapter#store_text` raises. There is
     no operation that tokenizes an external reference.
-  - `Api::V1::BaseController` sets the tenant thread-local and never clears it.
-  - `config/routes.rb` draws engine routes with `Corvid::Engine.routes.draw` and today holds only
-    `namespace :api` / `namespace :v1`.
+  - `Corvid::PriorAuthorizationApiService#covered_services` returns placeholder data. CRD must not
+    call it. `config/routes.rb` today holds only `namespace :api` / `namespace :v1`.
 
-Sources used. Section names are given by page and heading so a reader can find them:
-
-- CDS Hooks 2.0, https://cds-hooks.hl7.org/2.0/ : *Discovery*, *FHIR Resource Access*, *CDS Service
-  Response*, *Security and Safety → Trusting CDS Clients*, *JWT Signing Algorithm*.
-- CRD STU 2.2.1, https://hl7.org/fhir/us/davinci-crd/STU2.2.1/ : foundation.html, cards.html,
-  hooks.html, security.html, deviations.html. Conformance ids (for example resp-44) are quoted as
-  the page prints them.
+Sources are listed under References, by page and heading. Conformance ids (for example resp-44) are
+quoted as the page prints them.
 
 ## Decision
 
@@ -102,7 +91,7 @@ question 10). A row holds:
 | registration identifier | Opaque id, used in logs and on assertions |
 | `iss` | The exact issuer string the client puts in its JWT. Not unique on its own |
 | expected `tenant` claim | The `tenant` claim value this registration requires. Unique together with `iss` |
-| `single_organisation_issuer` | Set explicitly by the host when the issuer signs for one organisation only. Then the token must carry no `tenant` claim, or the registered one. A row has either an expected claim or this flag |
+| `single_organisation_issuer` | Set explicitly by the host when the issuer signs for one organisation only. It must be the only row for its `iss`. A token carrying any `tenant` claim is rejected for a flagged row. A row has either an expected claim or this flag |
 | tenant | Exactly one Corvid tenant. This is the only source of tenant for the request. It is stored as data in the row |
 | JWKS URL | Where the client's public keys are fetched, or a registered static key set |
 | allowed `jku` URLs | An allow-list. May be empty |
@@ -111,11 +100,15 @@ question 10). A row holds:
 
 **Finding the registration.** Corvid reads the unverified `iss` and `tenant` claims only to pick the
 registration whose key will verify the signature. It finds the rows for `iss`. If exactly one row
-exists and it is marked `single_organisation_issuer`, the token must carry no `tenant` claim or the
-registered one. Otherwise the token's `tenant` claim must equal the expected value of exactly one
-row. Zero rows, or an ambiguous match, is a rejection. The claim only selects among the caller's own
-registrations. The tenant still comes from the selected row, never from the claim. The signature
-check then proves the claim was signed by the holder of that registration's key.
+exists and it is flagged `single_organisation_issuer`, the token must carry no `tenant` claim at all.
+A token with any `tenant` claim is rejected there, so an issuer that starts signing for a second
+organisation fails closed. If the rows for `iss` are not flagged, the token must carry a `tenant` claim
+that equals the expected value of exactly one row. No `tenant` claim, zero rows, or an ambiguous match
+is a rejection. The claim only selects among the caller's own registrations. The tenant still comes
+from the selected row, never from the claim. Under an issuer that signs for many organisations, the
+signature proves only that the issuer vouches for the claim. Corvid trusts the issuer's mapping of
+`tenant` values to organisations, and the host must confirm that mapping at registration, out of band
+(open question 11).
 
 **Checks, in this order.** A failed token check is HTTP 401 with a generic OperationOutcome that does
 not say which check failed. Nothing in the body helps a caller probe. The reason is logged against the
@@ -133,14 +126,16 @@ registration identifier, or against "unknown issuer" when there is none, never w
 | 8 | Replay | `jti` present. The pair (registration identifier, `jti`) is inserted into the replay store. A second insert for the same pair is rejected |
 
 **Key resolution (check 3).** Keys come from the registered JWKS URL. A `jku` header is honoured
-only when that exact URL is on the registration's allow-list. This follows CDS Hooks 2.0
+only when that exact URL is on the registration's allow-list. A `jku` that is present but not on the
+allow-list is rejected with 401. Corvid does not fall back silently to the registered JWKS URL. This follows CDS Hooks 2.0
 (*Trusting CDS Clients*: services should limit trusted clients "by maintaining an allowlist of `iss`
 and `jku` urls"). Corvid never fetches a `jku` that is not registered. Fetching it would let a
 caller choose its own keys and make Corvid issue requests to a host the caller picks. The JWKS is
-fetched over TLS with a timeout and a bounded response size, and redirects are not followed. It is
-cached with a bounded lifetime. An unknown `kid` triggers a refetch at most once a minute per
-registration, and a failed lookup is cached negatively for the same time, so a stream of forged
-`kid` values cannot make Corvid hammer the client's host.
+fetched over TLS with its own timeout of 1 s and a bounded response size, and redirects are not
+followed. It is cached with a bounded lifetime. An unknown `kid` triggers a refetch at most once a
+minute per registration. Corvid caches negatively only "this `kid` was absent from a successfully
+fetched set", for the same time, so a stream of forged `kid` values cannot make Corvid hammer the
+client's host. A failed fetch is not cached as absence. It gives 503.
 
 **Replay (check 8).** The replay store is a database table with a unique index on
 (registration identifier, `jti`) and an expiry of `exp` plus the skew (to be built). It must be shared by
@@ -150,23 +145,26 @@ all processes, so process memory is not acceptable. Rows past expiry are deleted
 failed or the replay store is unreachable, it answers HTTP 503 with a generic OperationOutcome. There
 is still no answer and no Coverage Information, so the path still fails closed, but an outage is not
 reported to the client as a rejected credential. Forged, expired, replayed or wrongly addressed
-tokens stay 401.
+tokens stay 401. The evaluation budget (decision 4) starts when the request is received, so
+authentication time counts against it. A JWKS fetch that times out gives an early 503, not a late 500.
 
 **Tenant context.** The tenant is the one named by the selected registration, and nothing else. The
 JWT `tenant` claim (beyond selecting among registrations), any HTTP header (including
 `X-Tenant-Identifier`), the hook body, `fhirServer` and the Coverage or Organization resources in
-prefetch are never used to choose the tenant. Tenant context is reset at request entry, because
-`Corvid::Api::V1::BaseController` sets the thread-local and never clears it, so a reused thread
-could otherwise carry the previous request's tenant. Corvid then sets
+prefetch are never used to choose the tenant. Tenant context is reset at request entry with
+`Corvid::TenantContext.reset!`, which clears the tenant and the facility (the thread-local
+`current_facility_identifier` also exists). `Corvid::Api::V1::BaseController` sets the thread-local
+and never clears it, so a reused thread could otherwise carry the previous request's tenant. Corvid then sets
 `Corvid::TenantContext.current_tenant_identifier` from the registration, after check 8 and before
-any tenant-scoped query, and clears it when the request ends, including on error.
+any tenant-scoped query, and calls `reset!` again when the request ends, including on error.
+`Corvid::TenantContext.with_tenant` is an acceptable alternative.
 
 **Global tables and ADR 0002.** ADR 0002 §1 says the default scope fails loudly and there is no
 `unscoped` escape hatch in v1. This ADR keeps that. The CDS client registry, the `jti` replay store
 and any JWKS cache are global engine tables, like the engine's existing reference tables. They have no
 tenant default scope, and the registry stores a tenant identifier as data in its rows. No `unscoped`
 call is used. All three are read before tenant context is set, and they hold no tenant-scoped
-data. Open question 11 asks the owner to confirm this reading of ADR 0002, or to treat it as an
+data. Open question 12 asks the owner to confirm this reading of ADR 0002, or to treat it as an
 amendment.
 
 **The access token for the client's FHIR server.** `fhirAuthorization.access_token` is used only to
@@ -175,7 +173,9 @@ registration's allowed FHIR base URLs (CDS Hooks 2.0, *FHIR Resource Access*). I
 present and is not on the allow-list, Corvid rejects the request with 401 rather than answer from
 prefetch. A caller naming a server it is not registered for is not a caller Corvid trusts. The token
 is held in memory for the request. It is never logged, never stored and never forwarded to another
-system (CRD STU 2.2.1, security.html, sec-9).
+system (CRD STU 2.2.1, security.html, sec-5 and sec-6; CDS Hooks 2.0, *FHIR Resource Access*: the token
+"MUST be treated as a transient value"). See also sec-9, which is a SHOULD NOT addressed to the client
+organisation.
 
 ### 3. Decision source and fail-closed answers
 
@@ -192,22 +192,41 @@ system (CRD STU 2.2.1, security.html, sec-9).
    - **Coverage and membership** (`covered`) come from a payer-side membership and coverage source of
      the tenant. #792 does not provide this. It is a new adapter port (to be built). Candidates: the
      tenant's own enrollment records through the adapter, or a 270/271 call through the clearinghouse
-     (`check_eligibility_detailed` exists, but it bears a cost and is usually too slow for the budget
-     in decision 4). Which source is open question 4.
+     (it bears a cost and is usually too slow for the budget in decision 4). Which source is open
+     question 4. The source answers within the tenant: it knows the tenant's payer programs (ADR 0011).
+   - **`check_eligibility_detailed` is a stub and cannot be that source.**
+     `FhirAdapter#check_eligibility_detailed` returns `{ eligible: false, ... }` unconditionally
+     (`lib/corvid/adapters/fhir_adapter.rb:605-607`), and the port has no distinct "could not
+     determine" result. A boolean `eligible: false` cannot be a source of `no-active-coverage` or
+     `no-member-found`. Whatever source is chosen must return three distinct outcomes: confirmed
+     active, positively not, and could not determine. The stub must not be used.
    - **Client data identifies, it does not verify.** The prefetch `Coverage`, and any other
      client-supplied data, is used only to identify the member to look up (subscriber or member id,
-     payer). It is never evidence that coverage exists or is active.
-   - **Until a source positively confirms active coverage, `covered` is `indeterminate`**, with reason
-     `technical` (the no-source case) or the code chosen in open question 2. It is never `covered`.
-     `Corvid::PriorAuthorizationApiService#covered_services` is not used.
-2. **Fail closed.** Whenever Corvid cannot decide, the answer is never `covered`, never `no-auth`
+     payer). It is never evidence that coverage exists or is active, and never the basis of
+     `not-covered`. If the prefetch lacks the data needed to identify the member (no Coverage, unusable
+     identifiers) and Corvid cannot query, every element is `indeterminate`, with the reason chosen in
+     open question 2. That is not a "no".
+   - **Until a source positively confirms active coverage, every element is `indeterminate`**
+     (invariant below). `Corvid::PriorAuthorizationApiService#covered_services` is not used.
+2. **Evaluation order and one invariant.** The outcome table is read top to bottom in this order:
+   (1) authentication (401 or 503, no answer); (2) technical failure; (3) membership; (4) the rule
+   (#792); (5) missing data. The first step that applies sets the answer. The invariant: **no element
+   carries a positive or qualified-positive value (`covered`, `conditional`, `no-auth`, `satisfied`, a
+   `conditional` `doc-needed`, or an omitted `doc-needed`) unless the membership source positively
+   confirmed active coverage for this request.** So when membership is not confirmed (source not built,
+   unreachable, no match, inactive, ambiguous), `pa-needed` is `indeterminate` (not "not set", and not
+   taken from the rule), `doc-needed` is `indeterminate`, and `covered` follows the membership row.
+   `pa-needed` is emitted explicitly in every row, because an absent element may be read as no
+   requirement. `covered: conditional` exists only after membership is confirmed.
+3. **Fail closed.** Whenever Corvid cannot decide, the answer is never `covered`, never `no-auth`
    and never "no documentation needed". Where Corvid can say a value, it says it. Where it cannot,
    it says so on the wire.
-3. **Two questions, not one.** Each answer carries Corvid's own record of whether the system
+4. **Two questions, not one.** Each answer carries Corvid's own record of whether the system
    *could not determine* or *determined no*. The wire codes follow CRD STU 2.2.1 (decision A below).
-   The internal class is stored on the assertion (decision 5). It is `could_not_determine`,
+   The internal class is stored on the assertion (decision 5), once per element
+   (`covered_class`, `pa_needed_class`, `doc_needed_class`). Each is `could_not_determine`,
    `determined_no` or `determined`.
-4. **`doc-needed` is never silently absent.** `doc-needed` is 0..* in the extension. Clients read its
+5. **`doc-needed` is never silently absent.** `doc-needed` is 0..* in the extension. Clients read its
    absence as "no documentation needed". So whenever documentation cannot be determined, Corvid MUST
    emit `doc-needed` as `indeterminate` (or `conditional`). It never omits it.
 
@@ -240,39 +259,46 @@ query that failed or timed out is the technical row. `no-active-coverage` is wri
 source returns a member record whose coverage is positively inactive on the date. That is
 `determined_no`, because a record said so.
 
-**The outcome table.** Columns are the three values on the wire, the reason code, and the internal
-class. `—` means the element is not part of that answer.
+`coverage-not-found` is used only when the membership source resolved the member but could not resolve
+exactly one coverage (resp-45). It is never produced from the shape of client data.
 
-| Situation | `covered` | `pa-needed` | `doc-needed` | Reason code | Internal class |
-|-----------|-----------|-------------|--------------|-------------|----------------|
-| Caller unknown, ambiguous, revoked, token invalid, replayed, or `fhirServer` not allowed | No answer. HTTP 401, no Coverage Information | — | — | — | Not recorded (nothing is decided) |
-| Verification infrastructure down (JWKS fetch, replay store) | No answer. HTTP 503, no Coverage Information | — | — | — | Not recorded |
-| Technical failure: prefetch missing and Corvid cannot query (no `fhirAuthorization`, client FHIR API down or refused), rule store or membership source unreachable or timed out, vault or tokenizer unavailable, evaluation deadline reached | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine` |
-| Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
-| Membership source not built, or it did not positively confirm active coverage | `indeterminate` | From the rule | From the rule, or `indeterminate` | `technical`, or open question 2 | `could_not_determine` for `covered` |
-| No rule found for the payer and service (`unknown`) | From the membership source if it confirmed, else `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 | `could_not_determine` |
-| Conflicting rules for the payer and service (`conflict`) | From the membership source if it confirmed, else `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 | `could_not_determine` |
-| Membership source queried successfully, no match | `not-covered` | not set | `indeterminate` | `no-member-found` | `could_not_determine` |
-| Member found, coverage positively inactive on the date | `not-covered` | not set | `indeterminate` | `no-active-coverage` | `determined_no` |
-| Coverage in prefetch does not resolve to exactly one coverage of this tenant's registered payer | `not-covered` | not set | `indeterminate` | `coverage-not-found` | `could_not_determine` |
-| Data the rules need is missing, but the request is otherwise answerable (for example, no diagnosis code or free text only) | `conditional` only for elements not otherwise decided. A value decided from present data stays as decided | `conditional` where the rule depends on the missing data | `conditional` | None. `info-needed` and `doc-needed` carry it | `could_not_determine` for the missing element |
-| Rules and membership source decide | The decided value | The decided value | The decided value | The rule's own reason, if any | `determined` (or `determined_no` where the answer is a denial) |
+**The outcome table.** Columns are the three values on the wire, the reason code, and the per-element
+internal class (stored as `covered_class`, `pa_needed_class`, `doc_needed_class`). `—` means the element is
+not part of that answer. Rows are in evaluation order. "Rule" means the #792 result mapped as in open
+question 3, used only after membership is confirmed.
+
+| Situation | `covered` | `pa-needed` | `doc-needed` | Reason code | Per-element class |
+|-----------|-----------|-------------|--------------|-------------|-------------------|
+| 1. Caller unknown, ambiguous, revoked, token invalid, replayed, or `fhirServer` not allowed | No answer. HTTP 401, no Coverage Information | — | — | — | Not recorded (nothing is decided) |
+| 1. Verification infrastructure down (JWKS fetch, replay store) | No answer. HTTP 503, no Coverage Information | — | — | — | Not recorded |
+| 2. Technical failure: prefetch missing and Corvid cannot query, rule store or membership source unreachable or timed out, vault or tokenizer unavailable, evaluation deadline reached | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine`. An element decided before the failure keeps its value only if membership was confirmed. Otherwise all three are `indeterminate` |
+| 2. Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
+| 3. Member data cannot identify a member and Corvid cannot query | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 | `could_not_determine` |
+| 3. Membership source not built, or it did not positively confirm active coverage | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, or open question 2 | `could_not_determine` |
+| 3. Source queried successfully, member not found | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
+| 3. Member found, coverage positively inactive on the date | `not-covered` | `indeterminate` | `indeterminate` | `no-active-coverage` | `determined_no` for `covered`, `could_not_determine` for the others |
+| 3. Member found, cannot resolve to exactly one coverage | `not-covered` | `indeterminate` | `indeterminate` | `coverage-not-found` | `could_not_determine` for all three |
+| 4. Membership confirmed, no rule for the payer and service (`unknown`) | `covered` | `indeterminate` | `indeterminate` | Open question 2 | `determined` for `covered`, `could_not_determine` for the others |
+| 4. Membership confirmed, conflicting rules (`conflict`) | `covered` | `indeterminate` | `indeterminate` | Open question 2 | Same as the row above |
+| 5. Membership confirmed, data the rule needs is missing (for example, no diagnosis code or free text only) | `covered` | `conditional` where the rule could not decide for lack of data | `conditional` where the rule could not decide for lack of data | None. `info-needed` and `doc-needed` carry it | `could_not_determine` for the elements marked `conditional` |
+| Membership confirmed and the rule decides | `covered` | The decided value | The decided value | The rule's own reason, if any | `determined` (or `determined_no` where the answer is a denial) |
 
 Notes on the table:
 
 - A request is a technical failure only when something broke. Data that the client simply did not
   send is not a failure when Corvid can query for it. Data that is present but incomplete is never an
   error: CRD says the invocation is not in error and a coverage-information system action is still
-  needed (cards.html, the paragraph before resp-42). Corvid answers `conditional`. This follows
-  resp-42, which says the server prompts for the information through DTR or returns not-covered with
-  a reason. Open question 12 records that this departs from the issue, which lists "missing data"
-  under `indeterminate`.
+  needed (cards.html, the paragraph saying missing data is not an error). After membership is confirmed,
+  Corvid answers `conditional` for the elements the rule could not decide. Resp-42 does not support
+  `conditional`. It says the server prompts for the information through DTR or returns not-covered with
+  a reason. `conditional` is Corvid's choice, justified by hook-16 ("even if the response indicates
+  that further information is needed or that the level of detail provided is insufficient to determine
+  coverage") and by that cards.html paragraph. Open question 13 records it as a declared departure from
+  the issue, which lists "missing data" under `indeterminate`.
 - **Corvid does not return HTTP 412.** CDS Hooks 2.0 (*CDS Service Response*) permits 412 when the
   prefetch was missing and Corvid could not query, and CRD found-32 restricts it. Corvid never uses
   it. Whenever prefetch is missing and Corvid cannot query, it answers 200 with `indeterminate` and
   `technical` (resp-43) and records the assertion. That leaves a record and satisfies hook-16.
-- A "determined no" requires a positive finding: a payer rule or a coverage record said no. An
-  empty result from a lookup that failed, timed out or found nothing is not a finding.
 - `no-auth` and "no documentation needed" are only ever written by a rule that matched. They are not
   defaults. A test must show that no code path writes `covered` or `no-auth` when the rule lookup
   returns nothing, raises or times out, and that a prefetch Coverage alone never yields `covered`.
@@ -292,21 +318,19 @@ time 90% of the time. The issue asks for 5 s for `order-sign` and 10 s for `orde
 condition. It therefore uses the 5 s budget for both order hooks always. That is conformant, because
 it is stricter.
 
-| Hook | Budget |
-|------|--------|
-| `order-sign` | 5 s |
-| `order-dispatch` | 5 s |
-| `appointment-book` | 10 s |
+The budget is 5 s for `order-sign` and `order-dispatch`, and 10 s for `appointment-book`. The issue's 10 s for
+`order-dispatch` is narrowed (open question 8).
 
-The 10 s for `order-dispatch` in the issue is narrowed. Open question 8 records this.
-
-Corvid stops evaluating and answers at the budget minus 1 second. That margin also has to cover
-tokenization and the assertion write (decision 5). When the deadline is reached, every element not
-yet decided is `indeterminate` with reason `technical` and a `reason.text` that says the time limit
-was reached. The response is still HTTP 200 with the Coverage Information system action (hooks.md,
-hook-16), and an assertion is written for it. Silence is not an answer: a client that gets nothing
-may abandon the call (foundation.html, found-3) and then has no record that Corvid was asked. If the
-assertion write cannot complete before the budget, the response is the HTTP 500 path in decision 5.
+The budget starts when the request is received, so authentication time counts. Corvid stops evaluating
+and answers at the budget minus 1 second. That margin also has to cover tokenization and the assertion
+write (decision 5). When the deadline is reached, the technical row of the outcome table applies: an
+element decided before the deadline keeps its value only if membership was confirmed, and otherwise all
+three are `indeterminate`, with reason `technical` and a `reason.text` that says the time limit was
+reached. The response is still HTTP 200 with the Coverage Information system action (hooks.md, hook-16),
+and an assertion is written for it unless an identical live assertion already exists (see "Repeat
+invocations"). Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
+found-3) and then has no record that Corvid was asked. If the assertion write cannot complete before the
+budget, the response is the HTTP 500 path in decision 5.
 
 ### 5. What is stored, and what is not
 
@@ -326,7 +350,8 @@ holding:
   are not stored raw. CRD says they have no determinable relationship to business identifiers
   (security.html, sec-7), but they still identify a record in the client's system.
 - the three values (`covered`, `pa-needed`, `doc-needed`) and the reason codes.
-- Corvid's internal outcome class (`could_not_determine`, `determined_no`, `determined`).
+- Corvid's internal outcome class per element (`covered_class`, `pa_needed_class`, `doc_needed_class`),
+  each `could_not_determine`, `determined_no` or `determined`.
 - the rule version or rule identifier used, so the answer can be explained later.
 - the id of the assertion that supersedes this one, if any (see "Repeat invocations").
 - a keyed digest of the canonical hook request body, with the key version. It is an HMAC-SHA256 under
@@ -335,17 +360,22 @@ holding:
   still written, mirroring ADR 0008: the digest is audit evidence, not a precondition. A plain
   SHA-256 of a body that contains PHI would let anyone with a database copy confirm a guess. The
   digest proves which request was answered. It does not contain the request.
+- `request_lookup_digest`: an HMAC-SHA256 under the same versioned key over (registration identifier,
+  request resource type, request resource FHIR id), with the key version. It is not PHI-revealing. It
+  lets Corvid find its own live assertion for this registration and this order. A partial unique index
+  on it, where the assertion is not superseded, enforces one live assertion per (registration, order)
+  (to be built).
 - timestamps: when the answer was made, and the deadline outcome if one applied.
 
 Corvid stores nothing else from the hook. Whether this meets the CRD logging rule (found-37) is open
-question 7. Besides the assertion, the design persists two non-PHI records the issue did not mention:
-the client registry and the `jti` replay rows. Open question 13 asks the owner to accept them.
+question 7. Beyond the issue's list, the design persists more records. Open question 14 lists them and
+asks the owner to accept them.
 
 **Tokenizing references (to be built).** The vault port today has no operation that tokenizes an
 external reference. A new vault operation must take a client registration, a FHIR resource type and an
-id, and return an opaque token. It does not need to be deterministic. Corvid does not need to find the
-assertions of the same patient by token, because it looks assertions up by `coverage-assertion-id`
-and by the superseding rule below. The engine never generates the token (ADR 0003 §4).
+id, and return an opaque token. Tokens are not deterministic, because Corvid finds its own assertion by
+`request_lookup_digest` and not by token (see "Repeat invocations"). The engine never generates the
+token (ADR 0003 §4).
 
 **Tokens are required for any decided answer.** An assertion row may have null patient and order
 references only when every element of its answer is `indeterminate` for a technical reason. Such an
@@ -363,7 +393,9 @@ complete before the budget, Corvid cannot give an answer that carries an id it h
 extension requires the id (it is 1..1), so an answer without one would not be valid either. Corvid
 returns HTTP 500 with a generic OperationOutcome and no Coverage Information. CRD allows 4xx and 5xx
 responses for an internal failure of the service (foundation.html, *Error Handling*), and an id that
-cannot be honoured is worse than a failed call. The client may retry. A retry is a new request with a
+cannot be honoured is worse than a failed call. This and the 503 above depart from the issue (open
+question 13). A deadline still gives 200 `indeterminate`. The 500 occurs only when Corvid cannot record
+an answer at all. The client may retry. A retry is a new request with a
 new `jti` and a new assertion.
 
 **Repeat invocations.** CRD says a server SHALL NOT send a `systemAction` to update the order unless
@@ -371,13 +403,17 @@ something is new or changed (cards.html, resp-35), and that a system action is r
 resource already has a coverage-information extension and the server has no new information
 (resp-29, hooks.md hook-16). So:
 
-- If the request resource already carries a coverage-information extension whose `coverage-assertion-id`
-  belongs to this tenant, and the new answer is identical to the stored assertion, Corvid sends no
-  system action for that resource and writes no new assertion. The earlier id stays the binding one.
-- If the answer differs, Corvid writes a new assertion with a new id and returns it. The earlier
-  assertion is marked superseded by the new id, so only one is live per order.
-- An assertion id from another tenant, or unknown to Corvid, is ignored. It is treated as no prior
-  assertion and is never trusted.
+- On each call, for each request resource, Corvid computes `request_lookup_digest` and finds the live
+  assertion by it. If one is found and the new answer is identical, Corvid sends no system action for
+  that resource and writes no new assertion (resp-35). The earlier id stays the binding one.
+- If one is found and the answer differs, Corvid writes a new assertion with a new id and returns it.
+  The old assertion is marked superseded by the new one.
+- If none is found, Corvid writes a new assertion.
+- A `coverage-assertion-id` in the incoming resource's extension is not used for lookup, suppression or
+  supersession. At most Corvid checks that it equals the live assertion it found, and if not, it ignores
+  it. The client supplies that id, so it is never trusted.
+- If no usable key exists, no digest can be computed. Corvid then skips suppression and always writes a
+  new assertion. That is safe, but it may duplicate.
 
 ### 6. Program neutrality
 
@@ -388,14 +424,11 @@ the service.
 
 ## What this ADR does not decide
 
-- Non-primary hooks (`order-select`, `encounter-start`, `encounter-discharge`). If they are served,
-  they follow the same authentication, tenancy and fail-closed rules. This ADR does not say whether
-  they are served. CRD limits what they may say about documentation (hooks.md, hook-19).
-- Card types other than Coverage Information: alternate request, launch of DTR, and instructions.
-- DTR itself. The companion DTR ADR (corvid#887, proposed separately) covers it. This ADR only fixes
-  that `doc-needed` answers are recorded and carry a `coverage-assertion-id` that DTR can present.
-- Prior authorization requests (PAS), and how they use the `coverage-assertion-id` (#754).
-- Endpoint discovery, CRD configuration options and what-if invocation.
+- Non-primary hooks (`order-select`, `encounter-start`, `encounter-discharge`). If served, they follow
+  the same authentication, tenancy and fail-closed rules (hooks.md, hook-19 limits what they may say
+  about documentation). Card types other than Coverage Information.
+- DTR itself (companion ADR corvid#887), PAS and its use of the `coverage-assertion-id` (#754),
+  endpoint discovery, CRD configuration options and what-if invocation.
 - Rule content: what a payer requires for which service. That is #792.
 - Who may see assertions, and how long they are kept. See open question 6.
 
@@ -403,58 +436,51 @@ the service.
 
 ### Positive
 - A caller cannot choose its tenant. The tenant is a property of a registration, so a stolen
-  `X-Tenant-Identifier` or a forged `tenant` claim does nothing. A claim only selects among the
-  caller's own registrations.
+  `X-Tenant-Identifier` does nothing, and an unsigned or wrongly signed `tenant` claim does nothing. A
+  `tenant` claim that the issuer signs is trusted as the issuer's statement about which organisation is
+  calling (open question 11). A claim only selects among the caller's own registrations.
 - CRD and PAS read one rule lookup for prior authorization. They cannot drift (#453).
 - A wrong "covered" or "no authorization needed" cannot come from a missing record, a failed lookup,
   client-supplied coverage or a timeout. Every uncertain path ends in `indeterminate`, `not-covered`,
-  or `conditional`, and the assertion records which of "could not determine" and "determined no" it was.
-- Hook data is not kept. A Corvid database dump holds tokens, codes, ids and a keyed digest, not
-  clinical content (ADR 0003).
-- The wire follows CRD STU 2.2.1, so a conformant EHR reads the answers as the guide intends.
+  or, after membership is confirmed, `conditional`, and the assertion records which of "could not
+  determine" and "determined no" it was, per element.
+- Hook data is not kept. A database dump holds tokens, codes, ids and keyed digests, not clinical
+  content (ADR 0003). The wire follows CRD STU 2.2.1.
 
 ### Negative
 - A new registry, a JWKS fetcher, a replay store, an assertion table, a membership and coverage
   adapter port and a vault tokenizing operation must be built, and the host must run a way to
   register clients.
 - Corvid cannot go live until #792 lands, a membership source exists, and the CodeSystem questions in
-  decision A are settled. Until a source confirms coverage, `covered` is always `indeterminate`.
-- No CRD slice goes to production until open question 7 is answered, because the current design
-  (Option A) may not meet a SHALL.
-- Rejecting every unregistered or malformed call, with no detail, makes onboarding a client harder to
-  debug. The cost is accepted because the detail would help an attacker as much as an integrator.
-  Corvid's own logs carry the reason for support.
+  decision A are settled. Until a membership source is built, every answer is all-`indeterminate`. CRD
+  has no useful positive answers until open question 4 is answered and the source is built.
+- The design as written stores only what Option A stores. Production use is blocked until open
+  question 7 is answered, because Option A may not meet a SHALL.
+- Rejecting every bad call with no detail makes onboarding harder to debug. Corvid's own logs carry
+  the reason for support.
 - The answer for an unknown member is `not-covered` on the wire. A client or a provider may read
   that as "uninsured". The assertion's internal class and the reason code are the guard, and open
   question 1 asks whether the spec reading is right.
-- An assertion write failure becomes an HTTP 500, which is a visible failure for the clinician.
-- The `order-dispatch` budget is always 5 s, tighter than the issue's 10 s, so some answers will be
-  `indeterminate` that a 10 s budget could have decided.
+- An assertion write failure becomes an HTTP 500, visible to the clinician. The `order-dispatch`
+  budget is always 5 s, tighter than the issue's 10 s, so some answers will be `indeterminate`.
 - Registry and replay rows are global tables outside the tenant default scope. That needs the owner's
-  confirmation (open question 11).
+  confirmation (open question 12).
 
 ### Alternatives considered
 - **Tenant from a header or a JWT claim.** Rejected. A caller that names its own tenant can read or
-  write another tenant's data if one check is wrong. The claim is at most a selector among the
-  caller's registrations.
-- **One registration per `iss`.** Rejected. A third-party identity provider or a vendor-hosted EHR
-  signs for many organisations under one `iss`.
-- **Inherit from `Api::V1::BaseController`.** Rejected. It trusts `X-Tenant-Identifier`, which is a
-  host-authenticated contract, not an outside caller's.
-- **Accept any `jku`.** Rejected. It lets a caller supply its own keys and makes Corvid fetch URLs the
-  caller picks.
-- **Mutual TLS instead of JWT.** Not rejected, but not enough on its own. CDS Hooks says it is
-  impractical for many organizations and may be used alongside JWT. See open question 9.
-- **Process-memory replay cache.** Rejected. Two processes would each accept the same `jti` once.
-- **Return nothing on timeout.** Rejected. The client may abandon the call and has no record that it
-  was asked. `indeterminate` with `technical` is an answer.
-- **Use HTTP 412 when prefetch is missing.** Rejected. A 200 with `indeterminate` leaves a record.
-- **Take `covered` from the prefetch Coverage.** Rejected. Client data identifies the member. It does
-  not verify coverage.
-- **Call `PriorAuthorizationApiService#covered_services` now.** Rejected. It returns placeholder data.
-- **Store the whole hook request in the vault for every call.** Not decided. See open question 7.
-- **Use `indeterminate` for an unknown member, as the issue's example shows.** Not adopted. It
-  conflicts with CRD STU 2.2.1 resp-44. See open question 1.
+  write another tenant's data if one check is wrong. The claim is at most a selector.
+- **One registration per `iss`, or inheriting `Api::V1::BaseController`.** The first is open question
+  11 option (b). The second is rejected: it trusts `X-Tenant-Identifier`, a host-authenticated contract.
+- **Accept any `jku`, or a process-memory replay cache.** Rejected. The first lets a caller pick its own
+  keys. With the second, two processes would each accept the same `jti` once.
+- **Return nothing on timeout, or HTTP 412 for missing prefetch.** Rejected. A 200 with
+  `indeterminate` and `technical` leaves a record.
+- **Take `covered` from the prefetch Coverage, or from `covered_services`.** Rejected. Client data
+  identifies the member and does not verify coverage. `covered_services` returns placeholder data.
+- **Mutual TLS instead of JWT; store the whole request in the vault.** Not decided. See open
+  questions 9 and 7.
+- **`indeterminate` for an unknown member, as the issue's example shows.** Not adopted. It conflicts
+  with CRD STU 2.2.1 resp-44. See open question 1.
 
 ## Open questions
 
@@ -475,19 +501,20 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
    and `conflict` to `indeterminate`. Confirm, or give the mapping to use.
 4. **Source of membership and coverage.** #792 does not say whether a person is a member or whether
    coverage is active. Options: the tenant's own enrollment records through a new adapter port, or a
-   270/271 clearinghouse call (`check_eligibility_detailed`), which bears a cost and is usually too
-   slow for a 5 s budget. Which source, and who builds the port? Until one exists, `covered` is
-   `indeterminate`.
+   270/271 clearinghouse call, which bears a cost and is usually too slow for a 5 s budget. Either way
+   the source must return three distinct outcomes (confirmed active, positively not, could not
+   determine). `FhirAdapter#check_eligibility_detailed` is a stub that returns `eligible: false`
+   unconditionally, so it cannot be used as is. Which source, and who builds the port? Until one
+   exists, every answer is all-`indeterminate`.
 5. **PRC as a payer: how many CDS endpoints.** Options: one CDS service id per tenant, one discovery
    endpoint per tenant, or one shared endpoint for the deployment. CRD STU 2.2.1 (foundation.html,
    *CRD Servers*, found-15) says that a server without endpoint discovery exposes only one CRD
    endpoint capable of handling all coverages. Recommendation: one shared CDS endpoint per Corvid
    deployment. The tenant comes from the registration, and `aud` is checked against that one
    deployment URL. The URL path never carries the tenant.
-6. **Retention and access.** How long coverage assertions are kept, how long `jti` records are kept,
-   and who may see assertions. ADR 0003 §12 makes retention a host responsibility, and §14 does the
-   same for read audit. CRD found-11 says guidance is retained and may bind the payer for the period
-   the assertion is valid. `jti` records can be short: `exp` plus the skew.
+6. **Retention and access.** How long assertions and `jti` records are kept, and who may see
+   assertions. ADR 0003 §12 and §14 make retention and read audit host responsibilities. CRD found-11
+   says guidance may bind the payer while the assertion is valid. `jti` rows need only `exp` plus the skew.
 7. **Invocation log (found-37).** CRD STU 2.2.1 (foundation.html, *Additional Considerations*, found-37)
    says servers SHALL retain logs of all hook invocations and responses so that both sides can confirm
    "what information was in the hook invocation that led to that response". security.html (sec-6) says
@@ -498,37 +525,42 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
    the vault for as long as the logs are kept. This is a regulated-data posture choice reserved for the
    owner. This ADR does not choose. No CRD slice goes to production until this is answered.
 8. **Order dispatch budget.** The issue asks for 10 s for `order-dispatch`. Corvid cannot show the
-   spec's 24-hour condition, so it uses 5 s for `order-sign` and `order-dispatch`, and 10 s for
-   `appointment-book`. Confirm.
-9. **Mutual TLS.** Whether Corvid offers mutual TLS in addition to JWT. CDS Hooks 2.0 and CRD
-   security.html (sec-2) permit it. This ADR requires only TLS and JWT.
-10. **Who registers clients.** Whether registrations are made by a host admin screen or by seed or
-    configuration. The registry is host-administered. The engine owns the table.
-11. **ADR 0002 reading.** This ADR treats the registry, the `jti` store and the JWKS cache as global
+   spec's 24-hour condition, so it uses 5 s. Confirm.
+9. **Mutual TLS.** Whether Corvid offers it in addition to JWT (CDS Hooks 2.0 and sec-2 permit it).
+   This ADR requires only TLS and JWT.
+10. **Who registers clients.** A host admin screen, or seed or configuration. The engine owns the table.
+11. **Tenant-claim selection: a departure, and the trust it states.** The issue says the registry is
+    keyed by `iss`. This ADR keys it by (`iss`, expected `tenant` claim), for issuers that sign for many
+    organisations. Under such an issuer a signature proves only that the issuer vouches for the claim,
+    so Corvid trusts the issuer's mapping of `tenant` values to organisations, and the host must
+    confirm that mapping at registration, out of band. Options: (a) as written. (b) Refuse
+    multi-organisation issuers (one `iss` per tenant, the issue's text), which forbids shared
+    vendor-hosted EHRs. (c) Require per-registration keys (a `kid` set per organisation) where the
+    issuer supports it. Recommendation: (a), plus (c) where available.
+12. **ADR 0002 reading.** This ADR treats the registry, the `jti` store and the JWKS cache as global
     engine tables with no tenant default scope, and uses no `unscoped` call. Confirm that this fits ADR
     0002 §1, or treat it as an amendment to ADR 0002.
-12. **Missing data answers `conditional`.** The issue lists "missing data" among the `indeterminate`
-    cases. This ADR answers `conditional` with `info-needed` or `doc-needed`, because the CRD guide
-    says missing data is not an error and the server should prompt through DTR or answer not-covered
-    with a reason (resp-42). This is a departure from the issue. Confirm.
-13. **Records beyond the assertion.** The issue names the coverage assertion as the only persisted
-    record. The design also persists the client registry and the `jti` replay rows. Neither holds PHI.
-    Confirm.
+13. **Departures from the issue.**
+    - Missing data answers `conditional`. The issue lists "missing data" among the `indeterminate`
+      cases. This ADR answers `conditional` after membership is confirmed, as a Corvid choice
+      justified by hook-16 and the cards.html paragraph on missing data (resp-42 does not support it).
+    - An assertion-write failure gives HTTP 500 and a verification outage gives 503, where the issue
+      says a timeout returns `indeterminate` and not nothing. The deadline still gives 200
+      `indeterminate`. A 500 occurs only when Corvid cannot record an answer at all.
+    Confirm both.
+14. **Records beyond the issue's list.** The design persists, beyond the issue's assertion: registry
+    rows, `jti` rows, the JWKS cache (if a table), and the assertion's extra fields: registration id,
+    hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest
+    and the request lookup digest with key version. None holds PHI. Confirm.
 
 ## References
 
-- ADR 0002 (§1 tenancy, fail-loud default scope), ADR 0003 (§1, §2, §4, §10, §12, §14), ADR 0008
-  (keyed fingerprints), ADR 0011 (program-neutral scope)
-- #880 (this decision), #761 (parent feature), #792 (`PayerAuthorizationRequirement`), #453 (PAS and
-  CRD must not diverge), #754 (PAS round trip of `coverage-assertion-id`), corvid#887 (companion DTR ADR)
+- ADR 0002 (§1), ADR 0003 (§1, §2, §4, §10, §12, §14), ADR 0008, ADR 0011; #880, #761, #792, #453, #754,
+  corvid#887
 - CDS Hooks 2.0, https://cds-hooks.hl7.org/2.0/ : *Discovery*; *FHIR Resource Access*; *CDS Service
   Response*; *Security and Safety → Trusting CDS Clients*; *JWT Signing Algorithm*
-- CRD STU 2.2.1, https://hl7.org/fhir/us/davinci-crd/STU2.2.1/ :
-  - foundation.html: *Performance* (found-2, found-3), *Accuracy* (found-11), *CRD Servers*
-    (found-15), *Error Handling* (found-32), *Additional Considerations* (found-37, found-38)
-  - cards.html: *Coverage Information Response Type* (resp-25, resp-26, resp-29, resp-30, resp-31,
-    resp-35, resp-42 to resp-45)
-  - hooks.html: *Hook Categories* (hook-16, hook-19)
-  - security.html (sec-2, sec-5, sec-6, sec-7, sec-9)
-  - deviations.html: *Hook invocation for multi-coverage patients* (dev-29: the prefetch carries the
-    one primary coverage)
+- CRD STU 2.2.1, https://hl7.org/fhir/us/davinci-crd/STU2.2.1/ : foundation.html (found-2, found-3,
+  found-11, found-15, found-32, found-37, found-38); cards.html, *Coverage Information Response Type*
+  (resp-25 to resp-31, resp-35, resp-42 to resp-45); hooks.html (hook-16, hook-19); security.html
+  (sec-2, sec-5, sec-6, sec-7, sec-9); deviations.html (dev-29: the prefetch carries the one primary
+  coverage)
