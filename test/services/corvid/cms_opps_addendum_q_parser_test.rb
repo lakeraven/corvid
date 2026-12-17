@@ -5,19 +5,32 @@ require "test_helper"
 # Parser for the canonical CSV of OPPS Addendum Q tribal drug add-ons (#341).
 # All rates are synthetic.
 class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
+  HEADER = "calendar_year,hcpcs_code,facility_class,addon_payment"
+
   def parse(csv, year: 2026)
     Corvid::CmsOppsAddendumQParser.parse(csv, calendar_year: year)
   end
 
-  def assert_malformed(csv)
-    assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError) { parse(csv) }
+  def assert_malformed(csv, year: 2026)
+    assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError, "expected MalformedFileError for #{csv.inspect}") do
+      parse(csv, year: year)
+    end
+  end
+
+  # One data row under the canonical header.
+  def one_row(row)
+    "#{HEADER}\n#{row}\n"
+  end
+
+  def payment_of(raw)
+    parse(one_row("2026,J9999,ihs,#{raw}"))[0][:addon_payment]
   end
 
   test "returns rows with calendar year, hcpcs, facility class and BigDecimal add-on" do
     rows = parse(<<~CSV)
-      hcpcs_code,facility_class,addon_payment
-      J9999,ihs,111.11
-      Q9999,tribal,2222.22
+      calendar_year,hcpcs_code,facility_class,addon_payment
+      2026,J9999,ihs,111.11
+      2026,Q9999,tribal,2222.22
     CSV
     assert_equal 2, rows.size
     assert_equal({ calendar_year: 2026, hcpcs_code: "J9999", facility_class: "ihs",
@@ -27,12 +40,12 @@ class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
   end
 
   test "accepts an IO as well as a string" do
-    rows = parse(StringIO.new("hcpcs_code,facility_class,addon_payment\nJ0001,ihs,33.33\n"))
+    rows = parse(StringIO.new(one_row("2026,J0001,ihs,33.33")))
     assert_equal 1, rows.size
   end
 
   test "strips and upcases hcpcs, strips and downcases facility class" do
-    rows = parse("hcpcs_code,facility_class,addon_payment\n  j9999 , IHS ,111.11\n")
+    rows = parse(one_row("2026,  j9999 , IHS ,111.11"))
     assert_equal "J9999", rows[0][:hcpcs_code]
     assert_equal "ihs", rows[0][:facility_class]
   end
@@ -40,86 +53,163 @@ class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
   test "ignores UTF-8 BOM, comment lines and blank lines" do
     csv = "\xEF\xBB\xBF" + <<~CSV
       # synthetic addendum q
-      hcpcs_code,facility_class,addon_payment
+      calendar_year,hcpcs_code,facility_class,addon_payment
 
-      J9999,ihs,111.11
+      2026,J9999,ihs,111.11
       # trailing comment
 
-      Q9999,tribal,2222.22
+      2026,Q9999,tribal,2222.22
     CSV
     assert_equal 2, parse(csv).size
   end
 
   test "parses dollar sign and thousands separator" do
-    rows = parse(%(hcpcs_code,facility_class,addon_payment\nJ9999,ihs,"$1,234.50"\n))
-    assert_equal BigDecimal("1234.50"), rows[0][:addon_payment]
+    assert_equal BigDecimal("1234.50"), payment_of(%("$1,234.50"))
   end
 
   test "raises when a required column is missing" do
     assert_malformed("hcpcs_code,addon_payment\nJ9999,111.11\n")
     assert_malformed("hcpcs_code,facility_class\nJ9999,ihs\n")
     assert_malformed("facility_class,addon_payment\nihs,111.11\n")
+    assert_malformed("calendar_year,hcpcs_code,addon_payment\n2026,J9999,111.11\n")
+    assert_malformed("calendar_year,hcpcs_code,facility_class\n2026,J9999,ihs\n")
+    assert_malformed("calendar_year,facility_class,addon_payment\n2026,ihs,111.11\n")
+  end
+
+  test "raises when the calendar_year column is missing" do
+    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,111.11\n")
   end
 
   test "raises when header row is absent" do
-    assert_malformed("J9999,ihs,111.11\n")
+    assert_malformed("2026,J9999,ihs,111.11\n")
   end
 
   test "raises on non-numeric addon_payment" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,abc\n")
+    assert_malformed(one_row("2026,J9999,ihs,abc"))
   end
 
   test "raises on letter-O-as-zero addon_payment" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,12O.34\n")
+    assert_malformed(one_row("2026,J9999,ihs,12O.34"))
   end
 
   test "raises on empty addon_payment" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,\n")
+    assert_malformed(one_row("2026,J9999,ihs,"))
   end
 
   test "raises on zero addon_payment" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,0.00\n")
+    assert_malformed(one_row("2026,J9999,ihs,0.00"))
   end
 
   test "raises on negative addon_payment" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,ihs,-111.11\n")
+    assert_malformed(one_row("2026,J9999,ihs,-111.11"))
   end
 
   test "raises on facility class outside FACILITY_CLASSES" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,standard,111.11\n")
-    assert_malformed("hcpcs_code,facility_class,addon_payment\nJ9999,,111.11\n")
+    assert_malformed(one_row("2026,J9999,standard,111.11"))
+    assert_malformed(one_row("2026,J9999,,111.11"))
   end
 
   test "raises on blank hcpcs with a non-blank rest of row" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\n ,ihs,111.11\n")
+    assert_malformed(one_row("2026, ,ihs,111.11"))
   end
 
   test "raises on duplicate hcpcs and facility class within the file" do
     assert_malformed(<<~CSV)
-      hcpcs_code,facility_class,addon_payment
-      J9999,ihs,111.11
-      j9999 ,IHS,2222.22
+      calendar_year,hcpcs_code,facility_class,addon_payment
+      2026,J9999,ihs,111.11
+      2026,j9999 ,IHS,2222.22
     CSV
   end
 
   test "same hcpcs for both facility classes is not a duplicate" do
     rows = parse(<<~CSV)
-      hcpcs_code,facility_class,addon_payment
-      J9999,ihs,111.11
-      J9999,tribal,2222.22
+      calendar_year,hcpcs_code,facility_class,addon_payment
+      2026,J9999,ihs,111.11
+      2026,J9999,tribal,2222.22
     CSV
     assert_equal 2, rows.size
   end
 
   test "raises on a file with header only" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\n")
+    assert_malformed("#{HEADER}\n")
   end
 
   test "raises on a file with only comments and blanks after the header" do
-    assert_malformed("hcpcs_code,facility_class,addon_payment\n# nothing\n\n")
+    assert_malformed("#{HEADER}\n# nothing\n\n")
   end
 
   test "raises on an empty file" do
     assert_malformed("")
+  end
+
+  # -- gate round 1 ----------------------------------------------------------
+
+  test "raises when a row's calendar_year differs from the calendar_year argument" do
+    assert_malformed(one_row("2025,J9999,ihs,111.11"), year: 2026)
+    assert_malformed(<<~CSV, year: 2026)
+      calendar_year,hcpcs_code,facility_class,addon_payment
+      2026,J9999,ihs,111.11
+      2027,Q9999,tribal,2222.22
+    CSV
+  end
+
+  test "raises when a row's calendar_year is not an integer" do
+    [ "", "abc", "2026.0", "26", "2O26" ].each do |raw|
+      assert_malformed(one_row("#{raw},J9999,ihs,111.11"))
+    end
+  end
+
+  test "row calendar_year matching the argument is accepted for another year" do
+    rows = parse(one_row("2025,J9999,ihs,111.11"), year: 2025)
+    assert_equal 2025, rows[0][:calendar_year]
+  end
+
+  test "raises on a row with more fields than the header (unquoted thousands separator)" do
+    assert_malformed(one_row("2026,J9999,ihs,1,234.50"))
+  end
+
+  test "raises on a row with fewer fields than the header" do
+    assert_malformed(one_row("2026,J9999,ihs"))
+  end
+
+  test "raises on a duplicate header name" do
+    assert_malformed("calendar_year,hcpcs_code,facility_class,addon_payment,addon_payment\n2026,J9999,ihs,111.11,111.11\n")
+  end
+
+  test "raises on an unknown extra header" do
+    assert_malformed("calendar_year,hcpcs_code,facility_class,addon_payment,note\n2026,J9999,ihs,111.11,x\n")
+  end
+
+  test "raises on addon_payment outside the decimal grammar" do
+    [ %("12,50"), %("1,23"), %("111,11"), %("12,34.5"), "12.345", "0.004", "111.115",
+      "1.", ".50", "$", "$$1.00", "1 234.00", "+1.00", "1e3", %("1,2345.00") ].each do |raw|
+      assert_malformed(one_row("2026,J9999,ihs,#{raw}"))
+    end
+  end
+
+  test "accepts addon_payment forms inside the decimal grammar" do
+    assert_equal BigDecimal("1234.50"), payment_of(%("$1,234.50"))
+    assert_equal BigDecimal("1234.5"), payment_of("1234.5")
+    assert_equal BigDecimal("12345678.90"), payment_of(%("12,345,678.90"))
+    assert_equal BigDecimal("7"), payment_of("7")
+    assert_equal BigDecimal("111.11"), payment_of("$111.11")
+  end
+
+  test "strips header names before use" do
+    rows = parse(" calendar_year, hcpcs_code , facility_class,addon_payment\n2026,J9999,ihs,111.11\n")
+    assert_equal 1, rows.size
+    assert_equal "J9999", rows[0][:hcpcs_code]
+    assert_equal BigDecimal("111.11"), rows[0][:addon_payment]
+  end
+
+  test "raises on hcpcs that is not five alphanumeric characters" do
+    [ "J99999", "J99", "J-999", "J 999", "J999_" ].each do |hcpcs|
+      assert_malformed(one_row("2026,#{hcpcs},ihs,111.11"))
+    end
+  end
+
+  test "accepts five-character alphanumeric hcpcs after upcase" do
+    rows = parse(one_row("2026, q9999 ,tribal,111.11"))
+    assert_equal "Q9999", rows[0][:hcpcs_code]
   end
 end

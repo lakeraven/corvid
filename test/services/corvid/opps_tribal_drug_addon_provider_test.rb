@@ -102,6 +102,18 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
     assert_could_not_price(lookup(date: nil), :missing_date)
   end
 
+  test "non-Date date is could not price with invalid_date" do
+    [ "2026-06-15", 2026, Time.utc(2026, 6, 15) ].each do |bad|
+      assert_could_not_price(lookup(date: bad), :invalid_date)
+    end
+  end
+
+  test "checks hcpcs before date and date before facility class" do
+    assert_could_not_price(lookup(hcpcs_code: nil, date: "2026-06-15", facility_class: "cah"), :missing_hcpcs)
+    assert_could_not_price(lookup(date: "2026-06-15", facility_class: "cah"), :invalid_date)
+    assert_could_not_price(lookup(date: nil, facility_class: "cah"), :missing_date)
+  end
+
   test "nil, blank or unknown facility class is could not price with unknown_facility_class" do
     [ nil, "", "  ", "standard", "cah" ].each do |fc|
       assert_could_not_price(lookup(facility_class: fc), :unknown_facility_class)

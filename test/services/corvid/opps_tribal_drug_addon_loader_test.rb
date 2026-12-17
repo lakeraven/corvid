@@ -12,11 +12,16 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
   OLD_SHA = ("b2" * 32).freeze
 
   CSV_V1 = <<~CSV
-    hcpcs_code,facility_class,addon_payment
-    J9999,ihs,111.11
-    J9999,tribal,222.22
-    Q9999,ihs,2222.22
+    calendar_year,hcpcs_code,facility_class,addon_payment
+    2026,J9999,ihs,111.11
+    2026,J9999,tribal,222.22
+    2026,Q9999,ihs,2222.22
   CSV
+
+  # CSV_V1 with every row stamped for +year+.
+  def csv_v1_for(year)
+    CSV_V1.gsub(/^2026,/, "#{year},")
+  end
 
   setup do
     @dir = Dir.mktmpdir
@@ -105,8 +110,8 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     load!(path: path1, expected_sha256: sha(CSV_V1))
 
     v2 = <<~CSV
-      hcpcs_code,facility_class,addon_payment
-      J9999,ihs,333.33
+      calendar_year,hcpcs_code,facility_class,addon_payment
+      2026,J9999,ihs,333.33
     CSV
     path2 = write(v2, "v2.csv")
     result = load!(path: path2, expected_sha256: sha(v2), release_label: "synthetic_cy2026_q_correction")
@@ -134,7 +139,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
   test "parse error propagates and changes nothing" do
     seed_existing
     before = snapshot
-    bad = "hcpcs_code,facility_class,addon_payment\nJ9999,ihs,abc\n"
+    bad = "calendar_year,hcpcs_code,facility_class,addon_payment\n2026,J9999,ihs,abc\n"
     path = write(bad)
     assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError) do
       load!(path: path, expected_sha256: sha(bad))
@@ -191,10 +196,47 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
   end
 
   test "accepts boundary calendar years 2000 and 2100" do
-    path = write(CSV_V1)
-    load!(path: path, expected_sha256: sha(CSV_V1), calendar_year: 2000)
-    load!(path: path, expected_sha256: sha(CSV_V1), calendar_year: 2100)
+    [ 2000, 2100 ].each do |year|
+      content = csv_v1_for(year)
+      load!(path: write(content, "q#{year}.csv"), expected_sha256: sha(content), calendar_year: year)
+    end
     assert_equal 3, Corvid::OppsTribalDrugAddon.where(calendar_year: 2000).count
     assert_equal 3, Corvid::OppsTribalDrugAddon.where(calendar_year: 2100).count
+  end
+
+  # -- gate round 1 ----------------------------------------------------------
+
+  test "file whose rows say another year raises MalformedFileError and changes nothing" do
+    seed_existing
+    before = snapshot
+    content = csv_v1_for(2025)
+    path = write(content)
+    assert_raises(Corvid::CmsOppsAddendumQParser::MalformedFileError) do
+      load!(path: path, expected_sha256: sha(content), calendar_year: 2026)
+    end
+    assert_equal before, snapshot
+  end
+
+  test "stores source_url stripped of surrounding whitespace" do
+    path = write(CSV_V1)
+    load!(path: path, expected_sha256: sha(CSV_V1), source_url: "  https://example.test/q.csv  ")
+    assert_equal [ "https://example.test/q.csv" ],
+                 Corvid::OppsTribalDrugAddon.where(calendar_year: 2026).distinct.pluck(:source_url)
+  end
+
+  test "load succeeds inside an outer transaction and replaces the year snapshot" do
+    seed_existing
+    other = seed_existing(year: 2025, hcpcs: "J9999", amount: "44.44")
+    path = write(CSV_V1)
+    result = nil
+    ActiveRecord::Base.transaction do
+      result = load!(path: path, expected_sha256: sha(CSV_V1))
+    end
+    assert_equal 3, result.row_count
+    assert_equal [ [ "J9999", "ihs" ], [ "J9999", "tribal" ], [ "Q9999", "ihs" ] ],
+                 Corvid::OppsTribalDrugAddon.where(calendar_year: 2026)
+                   .order(:hcpcs_code, :facility_class).pluck(:hcpcs_code, :facility_class)
+    refute Corvid::OppsTribalDrugAddon.exists?(calendar_year: 2026, hcpcs_code: "J0001")
+    assert_equal BigDecimal("44.44"), other.reload.addon_payment
   end
 end
