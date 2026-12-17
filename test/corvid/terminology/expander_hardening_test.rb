@@ -152,6 +152,23 @@ class Corvid::Terminology::ExpanderHardeningTest < ActiveSupport::TestCase
     assert_equal :invalid_parameter, error.reason
   end
 
+  test "blank text filter is the same expansion as no filter" do
+    vs = value_set_include
+    omitted = @expander.expand(vs)
+
+    [ "", "   ", " \t\n ", "\u00A0" ].each do |filter|
+      result = @expander.expand(vs, filter: filter)
+      assert_nil expansion_parameter(result, "filter"), "filter #{filter.inspect} should be omitted"
+      assert_equal omitted.dig("expansion", "identifier"), result.dig("expansion", "identifier")
+      assert_equal expansion_codes(omitted), expansion_codes(result)
+    end
+
+    kept = @expander.expand(vs, filter: "alpha")
+    assert_equal "alpha", expansion_parameter(kept, "filter")["valueString"]
+    refute_equal omitted.dig("expansion", "identifier"), kept.dig("expansion", "identifier")
+    assert_equal [ "A1" ], expansion_codes(kept)
+  end
+
   test "expansion identifier ignores paging and includes value set url and version" do
     vs = value_set_include("concept" => [ { "code" => "A1" }, { "code" => "B1" } ]).merge(
       "url" => "http://example.org/fhir/ValueSet/hardening",

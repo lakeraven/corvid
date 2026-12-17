@@ -3,6 +3,11 @@
 require "test_helper"
 
 class Corvid::Terminology::CodeSystemHardeningTest < ActiveSupport::TestCase
+  PARENT_URI = "http://hl7.org/fhir/concept-properties#parent"
+  CHILD_URI = "http://hl7.org/fhir/concept-properties#child"
+  STATUS_URI = "http://hl7.org/fhir/concept-properties#status"
+  INACTIVE_URI = "http://hl7.org/fhir/concept-properties#inactive"
+
   test "duplicate concept codes are rejected and the message names the code" do
     error = assert_raises(ArgumentError) do
       system_with([
@@ -188,6 +193,119 @@ class Corvid::Terminology::CodeSystemHardeningTest < ActiveSupport::TestCase
     assert_equal false, agree.concept("D4").active
   end
 
+  test "reserved property codes with a nonstandard uri are rejected by name" do
+    {
+      "parent" => "urn:example:billing-parent",
+      "child" => "urn:example:group-b",
+      "status" => "urn:example:group-c",
+      "inactive" => "urn:example:group-d"
+    }.each do |code, uri|
+      error = assert_raises(ArgumentError) do
+        declared_system([ { "code" => "P", "display" => "P" } ], "property" => [ property_declaration(code, uri) ])
+      end
+      assert_includes error.message, "property #{code}"
+      assert_includes error.message, uri
+    end
+  end
+
+  test "a standard property uri with another code is rejected by name" do
+    {
+      "subsumedBy" => PARENT_URI,
+      "narrower" => CHILD_URI,
+      "workflowStatus" => STATUS_URI,
+      "retiredFlag" => INACTIVE_URI
+    }.each do |code, uri|
+      error = assert_raises(ArgumentError) do
+        declared_system([ { "code" => "P", "display" => "P" } ], "property" => [ property_declaration(code, uri) ])
+      end
+      assert_includes error.message, "property #{code}"
+      assert_includes error.message, uri
+    end
+  end
+
+  test "code system property must be an array of objects with string codes" do
+    concepts = [ { "code" => "P", "display" => "P" } ]
+
+    error = assert_raises(ArgumentError) do
+      declared_system(concepts, "property" => { "code" => "parent", "uri" => PARENT_URI })
+    end
+    assert_includes error.message, "property"
+
+    error = assert_raises(ArgumentError) do
+      declared_system(concepts, "property" => nil)
+    end
+    assert_includes error.message, "property"
+
+    error = assert_raises(ArgumentError) do
+      declared_system(concepts, "property" => [ "parent" ])
+    end
+    assert_includes error.message, "property"
+
+    error = assert_raises(ArgumentError) do
+      declared_system(concepts, "property" => [ { "code" => 12, "uri" => PARENT_URI } ])
+    end
+    assert_includes error.message, "12"
+
+    error = assert_raises(ArgumentError) do
+      declared_system(concepts, "property" => [ { "uri" => PARENT_URI } ])
+    end
+    assert_includes error.message, "nil"
+  end
+
+  test "aliased hierarchy properties fail at load" do
+    error = assert_raises(ArgumentError) do
+      declared_system(
+        [
+          { "code" => "P", "display" => "P" },
+          {
+            "code" => "Q",
+            "display" => "Q",
+            "property" => [ { "code" => "subsumedBy", "valueCode" => "P" } ]
+          },
+          {
+            "code" => "R",
+            "display" => "R",
+            "property" => [ { "code" => "parent", "valueCode" => "P" } ]
+          }
+        ],
+        "property" => [
+          property_declaration("subsumedBy", PARENT_URI),
+          property_declaration("parent", "urn:example:billing-parent")
+        ]
+      )
+    end
+    assert_match(/property subsumedBy|property parent|billing-parent/, error.message)
+  end
+
+  test "absent and matching property declarations still load hierarchy" do
+    concepts = [
+      { "code" => "P", "display" => "P" },
+      { "code" => "R", "display" => "R", "property" => [ { "code" => "parent", "valueCode" => "P" } ] }
+    ]
+    assert_includes declared_system(concepts).descendants_of("P"), "R"
+
+    empty = declared_system([ { "code" => "P", "display" => "P" } ], "property" => [])
+    assert_equal "P", empty.concept("P").code
+
+    matching = declared_system(
+      concepts,
+      "property" => [
+        property_declaration("parent", PARENT_URI),
+        property_declaration("child", CHILD_URI),
+        property_declaration("status", STATUS_URI),
+        property_declaration("inactive", INACTIVE_URI, "boolean"),
+        { "code" => "billingGroup", "uri" => "urn:example:billing-group", "type" => "code" }
+      ]
+    )
+    assert_includes matching.descendants_of("P"), "R"
+
+    omitted_uri = declared_system(concepts, "property" => [ { "code" => "parent", "type" => "code" } ])
+    assert_includes omitted_uri.descendants_of("P"), "R"
+
+    nil_uri = declared_system(concepts, "property" => [ { "code" => "parent", "uri" => nil, "type" => "code" } ])
+    assert_includes nil_uri.descendants_of("P"), "R"
+  end
+
   private
 
   def system_with(concepts)
@@ -196,6 +314,22 @@ class Corvid::Terminology::CodeSystemHardeningTest < ActiveSupport::TestCase
       "version" => "1",
       "concept" => concepts
     )
+  end
+
+  def declared_system(concepts, extra = {})
+    Corvid::Terminology::CodeSystem.from_fhir(
+      {
+        "url" => "http://example.org/fhir/CodeSystem/hardening",
+        "version" => "1",
+        "content" => "complete",
+        "hierarchyMeaning" => "is-a",
+        "concept" => concepts
+      }.merge(extra)
+    )
+  end
+
+  def property_declaration(code, uri, type = "code")
+    { "code" => code, "uri" => uri, "type" => type }
   end
 end
 

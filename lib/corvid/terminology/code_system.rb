@@ -18,12 +18,23 @@ module Corvid
 
       attr_reader :url, :version, :content, :hierarchy_meaning
 
+      # Codes Corvid reads on concepts, and the only uris those codes may declare.
+      STANDARD_CONCEPT_PROPERTIES = {
+        "parent" => "http://hl7.org/fhir/concept-properties#parent",
+        "child" => "http://hl7.org/fhir/concept-properties#child",
+        "status" => "http://hl7.org/fhir/concept-properties#status",
+        "inactive" => "http://hl7.org/fhir/concept-properties#inactive"
+      }.freeze
+      STANDARD_CONCEPT_PROPERTY_CODES = STANDARD_CONCEPT_PROPERTIES.invert.freeze
+      private_constant :STANDARD_CONCEPT_PROPERTIES, :STANDARD_CONCEPT_PROPERTY_CODES
+
       def self.from_fhir(hash)
         url = hash["url"]
         version = hash["version"]
         raise ArgumentError, "code system url is blank" if blank?(url)
         raise ExpansionError.new(:code_system_version_missing, url.to_s) if blank?(version)
 
+        assert_declared_properties!(hash["property"]) if hash.key?("property")
         new(
           url.to_s,
           version.to_s,
@@ -37,6 +48,47 @@ module Corvid
         value.nil? || value.to_s.strip.empty?
       end
       private_class_method :blank?
+
+      # Aliased hierarchy or status properties are not evaluated. Loading them
+      # would treat an incomplete reading as a complete code system.
+      def self.assert_declared_properties!(properties)
+        unless properties.is_a?(Array) && properties.all?(Hash)
+          raise ArgumentError, "code system property is not an array of objects"
+        end
+
+        properties.each { |prop| assert_declared_property!(prop) }
+      end
+      private_class_method :assert_declared_properties!
+
+      def self.assert_declared_property!(prop)
+        code = declared_property_code!(prop)
+        uri = prop["uri"]
+        return if acceptable_property_declaration?(code, uri)
+
+        raise ArgumentError, "code system property #{code} has uri #{uri.inspect}"
+      end
+      private_class_method :assert_declared_property!
+
+      def self.declared_property_code!(prop)
+        code = prop["code"]
+        return code if code.is_a?(String)
+
+        raise ArgumentError, "code system property code is not a string: #{code.inspect}"
+      end
+      private_class_method :declared_property_code!
+
+      def self.acceptable_property_declaration?(code, uri)
+        return true if uri.nil?
+        return true if STANDARD_CONCEPT_PROPERTIES[code] == uri
+
+        !reserved_property_declaration?(code, uri)
+      end
+      private_class_method :acceptable_property_declaration?
+
+      def self.reserved_property_declaration?(code, uri)
+        STANDARD_CONCEPT_PROPERTIES.key?(code) || STANDARD_CONCEPT_PROPERTY_CODES.key?(uri)
+      end
+      private_class_method :reserved_property_declaration?
 
       def initialize(url, version, raw_concepts, content: nil, hierarchy_meaning: nil)
         @url = url

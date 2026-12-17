@@ -55,6 +55,7 @@ module Corvid
         active_only = flag!(active_only, "activeOnly")
         include_designations = flag!(include_designations, "includeDesignations")
         validate_page!(count, offset)
+        filter = omit_blank_filter(filter)
         matched, used = gather(value_set, url)
         active_only = compose_active_only(value_set, active_only)
         matched = sort_entries(narrow(matched, filter, active_only))
@@ -324,6 +325,13 @@ module Corvid
         filtered = apply_filter(entries, filter)
         assert_known_status!(filtered) if active_only
         active_only ? filtered.select(&:active) : filtered
+      end
+
+      def omit_blank_filter(filter)
+        return nil if filter.nil?
+
+        text = utf8_parameter!(filter, "filter")
+        text.match?(/\A\p{White_Space}*\z/) ? nil : filter
       end
 
       def apply_filter(entries, filter)
