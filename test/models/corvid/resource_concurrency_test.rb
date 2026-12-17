@@ -63,11 +63,14 @@ class Corvid::ResourceConcurrencyTest < ActiveSupport::TestCase
   test "claims racing a capacity reduction never leave occupied above capacity" do
     resource = create_resource!(capacity: 4, occupied: 0)
     claimers = worker_count - 1
-    assert claimers >= 2, "need at least two claiming threads; pool too small"
-
     claim_attempts = 8
     shares = split(claim_attempts, claimers)
-    ready = Concurrent::CountDownLatch.new(claimers + 1)
+    assert shares.size >= 2, "need at least two claiming threads; pool too small"
+
+    # split drops zero shares, so a large pool starts fewer claiming threads
+    # than `claimers`; the latch counts the threads actually started plus the
+    # shrinker.
+    ready = Concurrent::CountDownLatch.new(shares.size + 1)
     go = Concurrent::CountDownLatch.new(1)
     claim_results = Concurrent::Array.new
     shrink_results = Concurrent::Array.new
