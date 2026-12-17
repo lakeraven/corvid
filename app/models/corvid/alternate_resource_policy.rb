@@ -20,13 +20,17 @@ module Corvid
   # path: save, save!, update, update!, save(validate: false),
   # update_attribute, update_column(s) (including a column named through
   # their touch: option, as a symbol, a string, an Array or an Array with
-  # trailing options) and touch with a column name. A plain touch, or
-  # update_columns with touch: true (updated_at only), stays allowed.
+  # trailing options), touch with a column name and touch_later with a
+  # column name (as a symbol, a string or an alias), which is refused
+  # before the instance changes or a deferred touch is registered. A plain
+  # touch or touch_later, or update_columns with touch: true (updated_at
+  # only), stays allowed.
   #
   # lock_version is not a caller's to write: a persisted policy whose
   # lock_version was assigned is refused on save, and update_column(s),
-  # increment!, decrement! and toggle! naming it are refused, so a stale
-  # writer cannot copy the current lock_version past optimistic locking.
+  # touch, touch_later, increment!, decrement! and toggle! naming it are
+  # refused, so a stale writer cannot copy the current lock_version past
+  # optimistic locking.
   # As a second line of defence, retirement re-reads expires_on from the
   # database under a row lock (SELECT ... FOR UPDATE) and raises if it is
   # already set or the row cannot be read, rather than trusting the
@@ -168,6 +172,17 @@ module Corvid
       super
     end
 
+    # touch_later writes the named columns into the instance at once and
+    # to the row when the transaction commits, through a touch that names
+    # no column, so the touch guard above never sees them. Naming an
+    # immutable column or lock_version is refused here, before the instance
+    # changes or a deferred touch is registered; a plain touch_later
+    # (updated_at only) is allowed.
+    def touch_later(*names)
+      refuse_immutable_columns!(names) if persisted?
+      super
+    end
+
     # decrement! goes through increment!.
     def increment!(attribute, by = 1, touch: nil)
       refuse_immutable_columns!([ attribute, *touch_names(touch) ]) if persisted?
@@ -204,6 +219,8 @@ module Corvid
       raise ImmutablePolicyError, "a recorded policy cannot change #{changed.join(', ')}"
     end
 
+    # Resolves each name through attribute_aliases, read at call time, so
+    # an alias of a guarded column is refused like the column.
     def refuse_immutable_columns!(names)
       named = names.map do |name|
         name = name.to_s

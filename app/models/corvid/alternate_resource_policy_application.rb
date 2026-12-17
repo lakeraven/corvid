@@ -5,10 +5,21 @@ module Corvid
   # against its tenant's alternate-resource policy. It records which policy
   # version was applied (or that none resolved), which sources were checked,
   # what was found for each, and the outcome. Written only by
-  # AlternateResourcePolicyEvaluator.record!.
+  # AlternateResourcePolicyEvaluator.record!, and a contradictory row is
+  # refused on validation, with errors on sources, before anything is
+  # written.
   #
   # could_not_determine always carries a reason; the two determined
   # outcomes never do and always name the policy that produced them.
+  #
+  # Every source must be consistent (its finding agrees with its status;
+  # see AlternateResourcePolicyEvaluator), on every row. A row naming a
+  # policy must record the outcome and reason its rule type gives for its
+  # sources, as AlternateResourcePolicyEvaluator.recorded_outcome_for
+  # answers it, the same answer replay gives: sources that are not well
+  # formed or not consistent, as cast or as assigned, give
+  # could_not_determine unverified_resources. A row naming no policy need
+  # not record every resource type; an empty sources array stays valid.
   # Codes only: no patient data (ADR 0003).
   class AlternateResourcePolicyApplication < ::ActiveRecord::Base
     self.table_name = "corvid_alternate_resource_policy_applications"
@@ -37,6 +48,8 @@ module Corvid
     validate :determination_on_same_tenant_and_referral
     validate :policy_fields_match_policy
     validate :policy_matches_outcome
+    validate :sources_consistent
+    validate :outcome_matches_sources
 
     scope :for_referral, ->(prc_referral) {
       where(tenant_identifier: prc_referral.tenant_identifier, prc_referral_id: prc_referral.id)
@@ -71,6 +84,31 @@ module Corvid
 
     def sources_is_an_array
       errors.add(:sources, "must be an Array") unless sources.is_a?(::Array)
+    end
+
+    # A finding that contradicts its status is refused on any row.
+    def sources_consistent
+      return unless sources.is_a?(::Array)
+      return if sources.all? { |source| AlternateResourcePolicyEvaluator.consistent_source?(source) }
+
+      errors.add(:sources, "must each have a finding that agrees with a known status")
+    end
+
+    # A row naming a policy records what its rule type gives for its
+    # sources. An unknown rule type is refused, never guessed.
+    def outcome_matches_sources
+      return if alternate_resource_policy.nil?
+
+      expected =
+        begin
+          AlternateResourcePolicyEvaluator.recorded_outcome_for(rule_type, self)
+        rescue ArgumentError
+          errors.add(:sources, "cannot be checked against an unknown rule type")
+          return
+        end
+      return if [ outcome, reason ] == expected
+
+      errors.add(:sources, "must give the recorded outcome and reason under the policy's rule type")
     end
 
     def prc_referral_in_same_tenant

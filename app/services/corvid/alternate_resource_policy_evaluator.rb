@@ -25,8 +25,19 @@ module Corvid
   # writes nothing. A named version that cannot be found, in that tenant
   # with those fields, is could_not_determine (recorded_policy_not_found),
   # never another version or another tenant's policy. Recorded sources that
-  # do not name every resource type exactly once with a known finding are
-  # could_not_determine (unverified_resources), never no_alternate_resource.
+  # do not name every resource type exactly once with a known finding, or
+  # that include an inconsistent source, are could_not_determine
+  # (unverified_resources), never a determined outcome.
+  #
+  # A source is consistent when its status is nil or an
+  # AlternateResourceCheck status and its finding agrees with it:
+  # "unavailable" needs a status in UNAVAILABLE_STATUSES, "available" needs
+  # "enrolled", and "unknown" takes any known status or nil. When a recorded
+  # finding and status disagree, neither is trusted. The sources evaluate
+  # builds from check rows are consistent by construction (finding_for).
+  # recorded_outcome_for is the one answer replay and
+  # AlternateResourcePolicyApplication's validation both use, so the two
+  # can never disagree.
   #
   # Accepted limit: evaluate and record! are a new decision, not a replay.
   # Their as_of query may see a policy row that committed after as_of with
@@ -173,6 +184,49 @@ module Corvid
     end
     private_class_method :payer_of_last_resort_outcome
 
+    # The outcome and reason rule_type gives for an application's recorded
+    # sources: outcome_for when the sources are well formed and consistent,
+    # both as cast (application.sources) and as assigned
+    # (read_attribute_before_type_cast, unless it is JSON text read back
+    # from the database), and could_not_determine unverified_resources
+    # otherwise. The jsonb type stringifies keys on cast, so symbol-keyed
+    # sources assigned in memory are caught only as assigned. Raises
+    # ArgumentError for a rule type outcome_for does not know.
+    def self.recorded_outcome_for(rule_type, application)
+      unless AlternateResourcePolicy::RULE_TYPES.include?(rule_type)
+        raise ArgumentError, "unknown alternate resource rule type"
+      end
+
+      sources = application.sources
+      assigned = application.read_attribute_before_type_cast("sources")
+      trusted = trusted_sources?(sources) && (assigned.is_a?(::String) || trusted_sources?(assigned))
+      return [ "could_not_determine", "unverified_resources" ] unless trusted
+
+      outcome_for(rule_type, sources)
+    end
+
+    # Well formed and every source consistent.
+    def self.trusted_sources?(sources)
+      well_formed_sources?(sources) && sources.all? { |source| consistent_source?(source) }
+    end
+
+    # A string-keyed Hash whose status is nil or an AlternateResourceCheck
+    # status and whose finding agrees with it (see the class comment).
+    # Anything else, including a finding outside FINDINGS, is inconsistent.
+    def self.consistent_source?(source)
+      return false unless source.is_a?(::Hash)
+
+      status = source["status"]
+      return false unless status.nil? || AlternateResourceCheck.statuses.value?(status)
+
+      case source["finding"]
+      when "unavailable" then AlternateResourceCheck::UNAVAILABLE_STATUSES.include?(status)
+      when "available" then status == "enrolled"
+      when "unknown" then true
+      else false
+      end
+    end
+
     # Recorded sources are well formed when they are an Array of
     # string-keyed Hashes naming each RESOURCE_TYPES entry exactly once,
     # each with a finding in FINDINGS.
@@ -264,23 +318,10 @@ module Corvid
         policy
       end
 
-      # Sources that are not well formed, as stored or as assigned, are
-      # unverified.
+      # Sources that are not well formed or not consistent, as stored or
+      # as assigned, are unverified.
       def replay_outcome(policy)
-        sources = @application.sources
-        unless AlternateResourcePolicyEvaluator.well_formed_sources?(sources) && assigned_sources_well_formed?
-          return [ "could_not_determine", "unverified_resources" ]
-        end
-
-        AlternateResourcePolicyEvaluator.outcome_for(policy.rule_type, sources)
-      end
-
-      # The jsonb type stringifies keys on cast, so an application whose
-      # sources were assigned in memory (not read back from the database as
-      # JSON text) is also checked as assigned.
-      def assigned_sources_well_formed?
-        raw = @application.read_attribute_before_type_cast("sources")
-        raw.is_a?(::String) || AlternateResourcePolicyEvaluator.well_formed_sources?(raw)
+        AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, @application)
       end
     end
   end
