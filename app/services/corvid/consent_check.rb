@@ -33,6 +33,10 @@ module Corvid
   # ConsentGrant.unscoped, so the answer never depends on whichever tenant
   # context the caller happens to have set, and the context is not changed.
   #
+  # This is the only access gate. It reads the stored rows on every call.
+  # ConsentGrant#revoked? on an instance is informational only and can lag
+  # the database; no caller may decide access from an in-memory grant.
+  #
   # Nothing calls this yet; no cross-tenant sharing is enabled.
   class ConsentCheck
     # The decision. Frozen, and carries no person identifier, so it can be

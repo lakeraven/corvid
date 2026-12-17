@@ -6,6 +6,12 @@ module Corvid
   # from granted_at until expires_at. Nothing here shares data:
   # Corvid::ConsentCheck reads these rows to answer yes or no.
   #
+  # Corvid::ConsentCheck is the only access gate. It reads the stored row
+  # every time. An instance of this class, and revoked? on it, is
+  # informational only: it can lag the database (for example across a
+  # transaction rollback), and no caller may decide access from an
+  # in-memory grant.
+  #
   # Every grant has an end. expires_at is required and must follow
   # granted_at, so there is no open-ended consent.
   #
@@ -127,10 +133,10 @@ module Corvid
     before_save :refuse_invalid_create, if: :new_record?
     before_create :remember_server_timestamps
 
-    # An enclosing transaction that rolls back after revoke! undoes the row;
-    # the instance follows it (see rolledback! below), so revoked? matches
-    # the database again. A savepoint rollback that leaves the revocation in
-    # place leaves the instance revoked too.
+    # A rollback after revoke! re-reads the revocation from the database
+    # (see rolledback! below), so the instance matches the stored row again:
+    # unrevoked when the rollback undid the revocation, revoked when it did
+    # not.
     after_commit { @revocation_uncommitted = false }
 
     # Only the single revocation made by revoke! may change a saved row.
@@ -149,21 +155,22 @@ module Corvid
     # purpose since removed) can still be revoked. The before_update guard
     # still allows only the nil-to-set revocation pair. If the save or its
     # commit raises, the in-memory revocation is undone, so revoked? does
-    # not report true for a row that is still active. If an enclosing
-    # transaction rolls back after revoke! returned, undoing the revocation,
-    # the instance's revocation is undone too, and revoke! can be called
-    # again. A savepoint rolled back after revoke! that does not undo it
-    # (for example around a refused save! or destroy) leaves the instance
-    # revoked.
+    # not report true for a row that is still active. If any transaction or
+    # savepoint holding this record rolls back after revoke! returned, the
+    # instance re-reads its revocation columns from the stored row (see
+    # rolledback!): when the rollback undid the revocation the instance is
+    # unrevoked and revoke! can be called again; when it did not (a savepoint
+    # around a later refused save! or destroy) the instance stays revoked.
     #
-    # After that rollback the instance holds the stored values again, with
-    # no pending change, so the retry is not refused as an unsaved edit even
-    # when the clock moved between the stored row and the rolled-back save.
-    # Only the rolled-back revocation's own columns are reset; any other
-    # unsaved edit stays and still makes revoke! refuse.
+    # After that re-read the revocation columns and updated_at hold the
+    # stored values, with no pending change, so a retry is not refused as an
+    # unsaved edit even when the clock moved between the stored row and the
+    # rolled-back save. Only those columns are reset; any other unsaved edit
+    # stays and still makes revoke! refuse.
     #
-    # The database row, not this instance, is the truth: ConsentCheck always
-    # reads the stored row and never an in-memory grant.
+    # The database row, not this instance, is the truth: ConsentCheck is the
+    # only access gate, always reads the stored row, and never an in-memory
+    # grant.
     #
     # Raises ArgumentError for an unacceptable `by`, NotPersistedError for a
     # grant that is not a stored row, and AlreadyRevokedError for a stored
@@ -192,24 +199,17 @@ module Corvid
     end
 
     # Rails calls this when a transaction holding this record rolls back. It
-    # runs the after_rollback callbacks first and only then, if the rollback
-    # undoes the record's whole part in the transaction (a full rollback, or
-    # a savepoint the record first joined), restores dirty tracking as it
-    # was when the transaction began: a value saved since then is kept but
-    # marked as an unsaved change from the value it held at the start.
-    # Undoing a rolled-back revocation in an after_rollback callback would be
-    # overwritten by that restore, which leaves updated_at dirty (the stored
-    # value against the rolled-back save's stamp) and makes the next revoke!
-    # refuse the record. So the undo runs here, after super.
-    #
-    # A savepoint rolled back after revoke! (a refused save! or destroy
-    # inside it) restores nothing and does not undo the revocation; the
-    # instance and its pending flag are left alone, and the enclosing
-    # transaction's commit or rollback settles it.
+    # runs the after_rollback callbacks first and then restores dirty
+    # tracking only when the record's transaction level is at most one; a
+    # refused save! inside the rolled-back savepoint raises that level, so
+    # the restore is skipped. Dirty marks therefore cannot tell whether the
+    # rollback undid a revocation, and a restore would overwrite an undo made
+    # in an after_rollback callback. So after super, a pending revocation is
+    # re-read from the database (see sync_revocation_from_database).
     def rolledback!(**)
       super
     ensure
-      forget_rolled_back_revocation
+      sync_revocation_from_database
     end
 
     # Instance writes that skip callbacks and validation. Refused outright,
@@ -244,6 +244,10 @@ module Corvid
 
     # Either column set means revoked: a row with only one of them (which
     # the database refuses) is still never treated as active.
+    #
+    # Informational only. It reports this instance, which can differ from
+    # the stored row; Corvid::ConsentCheck is the only access gate, and no
+    # caller may decide access from revoked? or any in-memory grant.
     def revoked?
       !revoked_at.nil? || !revoked_by_identifier.nil?
     end
@@ -270,29 +274,46 @@ module Corvid
       REVOCATION_ATTRIBUTES.each { |attr| write_attribute(attr, nil) } if revoked?
     end
 
-    # Runs only for a revocation this instance saved and saw rolled back.
-    # Rails' restore marks each revocation column as changed from nil (the
-    # stored, unrevoked value at the start of the transaction); that mark,
-    # not the rollback alone, is the sign the revocation was undone. A
-    # rollback that left the columns clean (a savepoint after revoke!), or
-    # with any other original, did not undo it, so nothing is touched and
-    # the flag stays for the enclosing commit or rollback.
+    # Runs only for a revocation this instance saved and has not yet seen
+    # committed. Reads revoked_at, revoked_by_identifier and updated_at from
+    # the stored row, as this connection now sees it, and makes the instance
+    # hold exactly those values with no pending change. Every other column,
+    # and any unsaved edit to it, is left alone, so revoke! still refuses
+    # such an edit.
     #
-    # When it was undone, only REVOCATION_CHANGE is put back to the values it
-    # held before the transaction and then marked clean. Restoring from a nil
-    # original yields nil, so no nil is written over anything else. A
-    # caller's edit to any other column is kept, and revoke! still refuses it.
-    def forget_rolled_back_revocation
+    # If the stored row shows no revocation, the rollback undid it and the
+    # flag is cleared. If it shows one, the flag stays while a transaction is
+    # still open on the connection (its commit or rollback settles it) and is
+    # cleared otherwise.
+    #
+    # Fails closed: if the re-read raises or finds no row, nothing is raised
+    # out of rolledback! (other records' rollback handling must still run),
+    # the instance is left as it is, so it stays revoked, and the flag stays
+    # set so a later rollback re-reads again.
+    def sync_revocation_from_database
       return unless @revocation_uncommitted
-      return unless revocation_rolled_back?
 
-      @revocation_uncommitted = false
-      restore_attributes(REVOCATION_CHANGE)
+      stored = stored_revocation_change
+      return if stored.nil?
+
+      REVOCATION_CHANGE.each_with_index { |attr, i| write_attribute(attr, stored[i]) }
       clear_attribute_changes(REVOCATION_CHANGE)
+      @revocation_uncommitted = revoked? && self.class.with_connection(&:transaction_open?)
+    rescue StandardError
+      nil
     end
 
-    def revocation_rolled_back?
-      REVOCATION_ATTRIBUTES.all? { |attr| attribute_changed?(attr) && attribute_was(attr).nil? }
+    # REVOCATION_CHANGE's stored values, or nil when the row is not found.
+    # Bypasses the ambient tenant's default scope and names this record's id
+    # and stored tenant explicitly, so the read is the same with no tenant
+    # context or another tenant's; bypasses the query cache so the values
+    # are the database's now, not ones cached before the rollback.
+    def stored_revocation_change
+      self.class.uncached do
+        self.class.unscoped
+            .where(id: id, tenant_identifier: attribute_in_database("tenant_identifier"))
+            .pick(*REVOCATION_CHANGE)
+      end
     end
 
     # Aborts the insert when the record breaks a create rule. Reached with
