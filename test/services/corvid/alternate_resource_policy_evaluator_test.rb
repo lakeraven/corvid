@@ -11,6 +11,10 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
   OTHER_TENANT = "tnt_arp_beta"
   NOW = "2025-06-15 12:00:00 UTC"
   DOS = Date.new(2025, 6, 15)
+  # Historical fixture: when the policies of these tests were recorded. The
+  # database clock records a policy (owner decision 3), so travel_to cannot
+  # place one in 2025; create_policy! backdates it here instead.
+  POLICY_RECORDED_AT = Time.utc(2025, 6, 14, 12, 0, 0)
   TYPES = Corvid::AlternateResourceCheck::RESOURCE_TYPES
 
   # -- Determined outcomes ---------------------------------------------------
@@ -262,7 +266,9 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
         referral = create_referral
         create_twelve!(referral)
       end
-      travel_to(as_of + 1.hour) { create_policy! }
+      # Recorded by the database clock now, long after as_of.
+      policy = create_policy!(recorded_at: nil)
+      assert_operator policy.reload.created_at, :>, as_of
 
       result = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: as_of)
       assert_could_not_determine(result, "no_policy_in_force")
@@ -287,11 +293,8 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
   test "replay: an as_of before a later backdated retirement stays ambiguous_policy after it" do
     with_tenant(TENANT) do
       as_of = Time.zone.parse(NOW)
-      retired = nil
-      travel_to(as_of - 1.day) do
-        retired = create_policy!(policy_key: "federal_baseline")
-        create_policy!(policy_key: "site_baseline")
-      end
+      retired = create_policy!(policy_key: "federal_baseline", recorded_at: as_of - 1.day)
+      create_policy!(policy_key: "site_baseline", recorded_at: as_of - 1.day)
       referral = nil
       travel_to(as_of) do
         referral = create_referral
@@ -302,7 +305,9 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
       assert_could_not_determine(before, "ambiguous_policy")
       assert_no_policy_fields(before)
 
-      travel_to(as_of + 5.days) { retired.update!(expires_on: DOS - 1) }
+      # The retirement is recorded by the database clock, after as_of.
+      retired.update!(expires_on: DOS - 1)
+      assert_operator retired.reload.expires_on_recorded_at, :>, as_of
 
       after = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: as_of)
       assert_could_not_determine(after, "ambiguous_policy")
@@ -444,14 +449,71 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
 
   # -- Arguments -------------------------------------------------------------
 
-  test "as_of defaults to Time.current" do
-    at_now do
-      create_policy!
+  # Owner decision 4: the default as_of, the app clock read before the
+  # query on the same host, is placeable, so a policy recorded just before
+  # resolves normally. No travel_to: the app clock is the real one.
+  test "as_of defaults to Time.current and resolves a policy recorded just before" do
+    with_tenant(TENANT) do
+      policy = create_policy!(recorded_at: nil)
       referral = create_referral
       create_twelve!(referral)
 
       result = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS)
       assert_equal "no_alternate_resource", result.outcome
+      assert_equal policy, result.policy
+    end
+  end
+
+  # -- could_not_determine: as_of not placeable ------------------------------
+  #
+  # Owner decision 4: an as_of at or after the database's current time may
+  # still gain policies recorded at or before it, so it is could not
+  # determine, never a policy match.
+
+  test "an as_of after the database clock is could_not_determine as_of_not_placeable" do
+    with_tenant(TENANT) do
+      create_policy!(recorded_at: nil)
+      referral = create_referral
+      create_twelve!(referral)
+      assert_equal "no_alternate_resource",
+        Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: database_now).outcome,
+        "precondition: the policy resolves as of now"
+
+      [ 1.minute, 1.day ].each do |ahead|
+        result = Corvid::AlternateResourcePolicyEvaluator.evaluate(
+          referral, date_of_service: DOS, as_of: database_now + ahead
+        )
+        assert_could_not_determine(result, "as_of_not_placeable")
+        assert_no_policy_fields(result)
+        assert_equal TYPES, result.sources.map { |s| s["resource_type"] }
+      end
+    end
+  end
+
+  test "an as_of after the database clock is as_of_not_placeable with no policy recorded either" do
+    with_tenant(TENANT) do
+      referral = create_referral
+      create_twelve!(referral)
+
+      result = Corvid::AlternateResourcePolicyEvaluator.evaluate(
+        referral, date_of_service: DOS, as_of: database_now + 1.hour
+      )
+      assert_could_not_determine(result, "as_of_not_placeable")
+      assert_no_policy_fields(result)
+    end
+  end
+
+  test "the default as_of under an app clock moved ahead by travel_to is as_of_not_placeable" do
+    with_tenant(TENANT) do
+      create_policy!(recorded_at: nil)
+      referral = create_referral
+      create_twelve!(referral)
+
+      result = travel_to(Time.utc(2031, 9, 1, 9, 0, 0)) do
+        Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS)
+      end
+      assert_could_not_determine(result, "as_of_not_placeable")
+      assert_no_policy_fields(result)
     end
   end
 
@@ -525,14 +587,19 @@ class Corvid::AlternateResourcePolicyEvaluatorTest < ActiveSupport::TestCase
     result.sources.find { |s| s["resource_type"] == type } || flunk("no source for #{type}")
   end
 
-  def create_policy!(policy_key: "federal_baseline", version: 1, effective_on: Date.new(2025, 1, 1), expires_on: nil)
-    Corvid::AlternateResourcePolicy.create!(
+  # Creates a policy and, unless recorded_at is nil, backdates its recorded
+  # moments to recorded_at (a historical fixture; see
+  # backdate_policy_recording!). recorded_at nil keeps the database clock.
+  def create_policy!(policy_key: "federal_baseline", version: 1, effective_on: Date.new(2025, 1, 1), expires_on: nil,
+    recorded_at: POLICY_RECORDED_AT)
+    policy = Corvid::AlternateResourcePolicy.create!(
       policy_key: policy_key,
       version: version,
       rule_type: "payer_of_last_resort",
       effective_on: effective_on,
       expires_on: expires_on
     )
+    recorded_at.nil? ? policy : backdate_policy_recording!(policy, to: recorded_at)
   end
 
   def create_case

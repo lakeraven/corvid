@@ -9,6 +9,9 @@ class Corvid::AlternateResourcePolicyApplicationConstraintsTest < ActiveSupport:
   OTHER_TENANT = "tnt_arp_beta"
   NOW = "2025-06-15 12:00:00 UTC"
   DOS = Date.new(2025, 6, 15)
+  # Historical fixture: when the policies of these tests were recorded (see
+  # backdate_policy_recording!); travel_to does not move the database clock.
+  POLICY_RECORDED_AT = Time.utc(2025, 6, 14, 12, 0, 0)
 
   test "database rejects a determined outcome without a policy" do
     at_now do
@@ -76,6 +79,34 @@ class Corvid::AlternateResourcePolicyApplicationConstraintsTest < ActiveSupport:
     end
   end
 
+  # Owner decision 4: as_of_not_placeable is a reason that no policy
+  # resolved, so it never names one.
+  test "as_of_not_placeable is a known reason for an unresolved policy" do
+    assert_includes Corvid::AlternateResourcePolicyApplication::REASONS, "as_of_not_placeable"
+    assert_includes Corvid::AlternateResourcePolicyApplication::UNRESOLVED_POLICY_REASONS, "as_of_not_placeable"
+  end
+
+  test "as_of_not_placeable without a policy is valid" do
+    at_now do
+      application = build_application(create_referral, reason: "as_of_not_placeable")
+      assert application.valid?, application.errors.full_messages.inspect
+    end
+  end
+
+  test "as_of_not_placeable naming a policy is invalid" do
+    at_now do
+      policy = create_policy!
+      application = build_application(
+        create_referral,
+        reason: "as_of_not_placeable",
+        alternate_resource_policy: policy, policy_key: policy.policy_key,
+        policy_version: policy.version, rule_type: policy.rule_type
+      )
+      refute application.valid?
+      assert application.errors[:alternate_resource_policy].any?
+    end
+  end
+
   test "evaluate refuses a referral of another tenant than the current context" do
     travel_to Time.zone.parse(NOW) do
       beta_referral = with_tenant(OTHER_TENANT) { create_referral }
@@ -122,9 +153,10 @@ class Corvid::AlternateResourcePolicyApplicationConstraintsTest < ActiveSupport:
   end
 
   def create_policy!
-    Corvid::AlternateResourcePolicy.create!(
+    policy = Corvid::AlternateResourcePolicy.create!(
       policy_key: "federal_baseline", version: 1, rule_type: "payer_of_last_resort", effective_on: Date.new(2025, 1, 1)
     )
+    backdate_policy_recording!(policy, to: POLICY_RECORDED_AT)
   end
 
   def create_referral

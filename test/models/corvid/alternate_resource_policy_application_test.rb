@@ -10,6 +10,10 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
   OTHER_TENANT = "tnt_arp_beta"
   NOW = "2025-06-15 12:00:00 UTC"
   DOS = Date.new(2025, 6, 15)
+  # Historical fixture: when the policies of these tests were recorded. The
+  # database clock records a policy (owner decision 3), so travel_to cannot
+  # place one in 2025; create_policy! backdates it here instead.
+  POLICY_RECORDED_AT = Time.utc(2025, 6, 14, 12, 0, 0)
   TYPES = Corvid::AlternateResourceCheck::RESOURCE_TYPES
 
   test "is tenant scoped" do
@@ -118,6 +122,29 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
       application = record!(referral)
       assert_equal "alternate_resource_available", application.outcome
       assert_nil application.reason
+    end
+  end
+
+  # Owner decision 4: an as_of the database clock has not reached is stored
+  # as could not determine, naming no policy.
+  test "record! with an as_of after the database clock stores could_not_determine as_of_not_placeable" do
+    with_tenant(TENANT) do
+      create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      as_of = database_now + 1.hour
+
+      application = Corvid::AlternateResourcePolicyEvaluator.record!(referral, date_of_service: DOS, as_of: as_of)
+      application = Corvid::AlternateResourcePolicyApplication.find(application.id)
+
+      assert_equal "could_not_determine", application.outcome
+      assert_equal "as_of_not_placeable", application.reason
+      assert_nil application.alternate_resource_policy_id
+      assert_nil application.policy_key
+      assert_nil application.policy_version
+      assert_nil application.rule_type
+      assert_equal as_of, application.evaluated_at
+      assert_equal TYPES.size, application.sources.size
     end
   end
 
@@ -306,9 +333,26 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
       assert_db_rejects(determined, reason: "unverified_resources")
       assert_db_rejects(undetermined, reason: nil)
       assert_db_rejects(undetermined, reason: "policy_missing")
-      %w[no_policy_in_force ambiguous_policy unverified_resources].each do |reason|
+      %w[no_policy_in_force ambiguous_policy unverified_resources as_of_not_placeable].each do |reason|
         assert_db_accepts(undetermined, reason: reason)
       end
+    end
+  end
+
+  # Owner decision 4: as_of_not_placeable means no policy resolved, so the
+  # database accepts it only without a policy.
+  test "database accepts as_of_not_placeable without a policy and rejects it with one" do
+    at_now do
+      undetermined = record!(create_referral)
+      assert_nil undetermined.alternate_resource_policy_id
+      assert_db_accepts(undetermined, reason: "as_of_not_placeable")
+
+      create_policy!
+      with_policy = record!(create_referral)
+      assert_equal "unverified_resources", with_policy.reason
+      refute_nil with_policy.alternate_resource_policy_id
+      assert_db_accepts(with_policy, reason: "unverified_resources")
+      assert_db_rejects(with_policy, reason: "as_of_not_placeable")
     end
   end
 
@@ -370,13 +414,16 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
     )
   end
 
+  # Creates a policy recorded at POLICY_RECORDED_AT (a historical fixture;
+  # see backdate_policy_recording!).
   def create_policy!(policy_key: "federal_baseline", version: 1, effective_on: Date.new(2025, 1, 1))
-    Corvid::AlternateResourcePolicy.create!(
+    policy = Corvid::AlternateResourcePolicy.create!(
       policy_key: policy_key,
       version: version,
       rule_type: "payer_of_last_resort",
       effective_on: effective_on
     )
+    backdate_policy_recording!(policy, to: POLICY_RECORDED_AT)
   end
 
   def create_case

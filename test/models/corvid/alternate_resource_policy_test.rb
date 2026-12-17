@@ -113,50 +113,168 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       .where(policy_key: "federal_baseline", version: 1).count
   end
 
-  test "database rejects update_columns that break a CHECK" do
+  # The CHECKs are the database's own guard, so they are exercised with a
+  # class-level update_all, which bypasses the model (out of scope here).
+  test "database rejects a row update that breaks a CHECK" do
     with_tenant(TENANT) do
       policy = create_policy!
       assert_db_rejects(policy, rule_type: "site_tightened")
       assert_db_rejects(policy, version: 0)
-      assert_db_rejects(policy, with_expiry_recorded({ expires_on: policy.effective_on - 1 }))
+      assert_db_rejects(policy, expires_on: policy.effective_on - 1, expires_on_recorded_at: policy.created_at)
     end
   end
 
-  # -- Immutability ----------------------------------------------------------
+  # -- Immutability: frozen attributes raise ---------------------------------
+  #
+  # Owner decision 1: on a persisted policy any change to a frozen attribute
+  # raises ImmutablePolicyError, on every write path, and leaves the row as
+  # it was. The one allowed change is expires_on from nil to a date through
+  # save or update, which records expires_on_recorded_at.
 
-  test "a persisted policy may set expires_on once from nil" do
+  RECORDED = Time.utc(2025, 6, 14, 10, 0, 0)
+  RETIREMENT = Date.new(2025, 12, 31)
+  BACKDATED_EXPIRY = Date.new(2025, 6, 14)
+
+  # [label, attribute, new value given the persisted policy]
+  FROZEN_CHANGES = [
+    [ "tenant_identifier", "tenant_identifier", ->(_p) { OTHER_TENANT } ],
+    [ "policy_key", "policy_key", ->(_p) { "federal_baseline_renamed" } ],
+    [ "version", "version", ->(p) { p.version + 1 } ],
+    [ "rule_type", "rule_type", ->(_p) { "payer_of_last_resort_v2" } ],
+    [ "effective_on", "effective_on", ->(p) { p.effective_on - 1.year } ],
+    [ "created_at", "created_at", ->(p) { p.created_at - 1.year } ],
+    [ "expires_on_recorded_at", "expires_on_recorded_at", ->(p) { p.expires_on_recorded_at + 1.year } ],
+    [ "expires_on date -> other date", "expires_on", ->(p) { p.expires_on + 1.year } ],
+    [ "expires_on date -> nil", "expires_on", ->(_p) { nil } ]
+  ].freeze
+
+  WRITERS = {
+    "save" => ->(p, attribute, value) { p[attribute] = value; p.save },
+    "save!" => ->(p, attribute, value) { p[attribute] = value; p.save! },
+    "save(validate: false)" => ->(p, attribute, value) { p[attribute] = value; p.save(validate: false) },
+    "update" => ->(p, attribute, value) { p.update(attribute => value) },
+    "update!" => ->(p, attribute, value) { p.update!(attribute => value) },
+    "update_attribute" => ->(p, attribute, value) { p.update_attribute(attribute, value) },
+    "update_column" => ->(p, attribute, value) { p.update_column(attribute, value) },
+    "update_columns" => ->(p, attribute, value) { p.update_columns(attribute => value) }
+  }.freeze
+
+  test "ImmutablePolicyError is an ActiveRecord::ActiveRecordError" do
+    assert_operator Corvid::AlternateResourcePolicy::ImmutablePolicyError, :<, ActiveRecord::ActiveRecordError
+  end
+
+  test "every write path raises ImmutablePolicyError on a frozen attribute and leaves the row unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      refute_nil policy.reload.expires_on_recorded_at
+
+      failures = []
+      FROZEN_CHANGES.each do |label, attribute, value_for|
+        WRITERS.each do |path, write|
+          failures.concat(refusal_failures(policy, "#{path} #{label}") do |fresh|
+            write.call(fresh, attribute, value_for.call(fresh))
+          end)
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "touch with a frozen attribute name raises ImmutablePolicyError and leaves the row unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      past = policy.reload.created_at - 1.year
+
+      touches = {
+        "touch(:created_at)" => ->(p) { p.touch(:created_at) },
+        "touch(:expires_on_recorded_at)" => ->(p) { p.touch(:expires_on_recorded_at) },
+        "touch(:effective_on)" => ->(p) { p.touch(:effective_on) },
+        "touch(:expires_on)" => ->(p) { p.touch(:expires_on) },
+        "touch(:created_at, time: past)" => ->(p) { p.touch(:created_at, time: past) },
+        "touch(:expires_on_recorded_at, time: past)" => ->(p) { p.touch(:expires_on_recorded_at, time: past) },
+        "touch(:effective_on, time: past)" => ->(p) { p.touch(:effective_on, time: past) }
+      }
+
+      failures = touches.flat_map { |name, touch| refusal_failures(policy, name, &touch) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "expires_on cannot be set from nil except through save or update" do
     with_tenant(TENANT) do
       policy = create_policy!(effective_on: Date.new(2025, 1, 1))
-      assert policy.update(expires_on: Date.new(2025, 12, 31)), policy.errors.full_messages.inspect
-      assert_equal Date.new(2025, 12, 31), policy.reload.expires_on
+      assert_nil policy.reload.expires_on
+
+      paths = {
+        "update_column(:expires_on)" => ->(p) { p.update_column(:expires_on, RETIREMENT) },
+        "update_columns(expires_on:)" => ->(p) { p.update_columns(expires_on: RETIREMENT) },
+        "update_columns(expires_on:, expires_on_recorded_at:)" => ->(p) {
+          p.update_columns(expires_on: RETIREMENT, expires_on_recorded_at: p.created_at)
+        },
+        "touch(:expires_on)" => ->(p) { p.touch(:expires_on) },
+        "touch(:expires_on_recorded_at)" => ->(p) { p.touch(:expires_on_recorded_at) }
+      }
+
+      failures = paths.flat_map { |name, write| refusal_failures(policy, name, &write) }
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # Without an enclosing savepoint: a write path must refuse before it
+  # writes, not write and then raise. Values here satisfy every CHECK, so
+  # only the model can stop them.
+  test "column writers and touch refuse before writing, with no transaction to roll them back" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      policy.reload
+
+      attempts = {
+        "update_column(:policy_key)" => ->(p) { p.update_column(:policy_key, "federal_baseline_renamed") },
+        "update_columns(created_at:)" => ->(p) { p.update_columns(created_at: p.created_at - 1.year) },
+        "update_columns(expires_on_recorded_at:)" => ->(p) {
+          p.update_columns(expires_on_recorded_at: p.expires_on_recorded_at + 1.year)
+        },
+        "update_column(:expires_on)" => ->(p) { p.update_column(:expires_on, RETIREMENT + 1) },
+        "touch(:expires_on_recorded_at)" => ->(p) { p.touch(:expires_on_recorded_at) },
+        "touch(:expires_on)" => ->(p) { p.touch(:expires_on) }
+      }
+
+      failures = []
+      attempts.each do |name, write|
+        before = stored_row(policy)
+        error = capture_error { write.call(Corvid::AlternateResourcePolicy.unscoped.find(policy.id)) }
+        failures << "#{name}: expected ImmutablePolicyError, got #{error&.class || 'no error'}" unless immutable?(error)
+        failures << "#{name}: the row changed" unless stored_row(policy) == before
+      end
+      assert_empty failures, failures.join("\n")
     end
   end
 
   test "a persisted policy cannot change an already set expires_on" do
     with_tenant(TENANT) do
-      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 12, 31))
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
 
-      refute policy.update(expires_on: Date.new(2026, 12, 31))
+      assert_refused(policy) { policy.update(expires_on: Date.new(2026, 12, 31)) }
       policy.reload
-      refute policy.update(expires_on: nil)
-      assert_equal Date.new(2025, 12, 31), policy.reload.expires_on
+      assert_refused(policy) { policy.update(expires_on: nil) }
+      assert_equal RETIREMENT, policy.reload.expires_on
     end
   end
 
   test "expires_on set once is then frozen" do
     with_tenant(TENANT) do
       policy = create_policy!(effective_on: Date.new(2025, 1, 1))
-      assert policy.update(expires_on: Date.new(2025, 12, 31))
+      assert policy.update(expires_on: RETIREMENT)
 
-      refute policy.update(expires_on: Date.new(2025, 7, 1))
-      assert_equal Date.new(2025, 12, 31), policy.reload.expires_on
+      assert_refused(policy) { policy.update(expires_on: Date.new(2025, 7, 1)) }
+      assert_equal RETIREMENT, policy.reload.expires_on
     end
   end
 
   test "a persisted policy cannot change rule_type" do
     with_tenant(TENANT) do
       policy = create_policy!
-      refute policy.update(rule_type: "payer_of_last_resort_v2")
+      assert_refused(policy) { policy.update(rule_type: "payer_of_last_resort_v2") }
       assert_equal "payer_of_last_resort", policy.reload.rule_type
     end
   end
@@ -164,7 +282,7 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
   test "a persisted policy cannot change effective_on" do
     with_tenant(TENANT) do
       policy = create_policy!(effective_on: Date.new(2025, 1, 1))
-      refute policy.update(effective_on: Date.new(2024, 1, 1))
+      assert_refused(policy) { policy.update(effective_on: Date.new(2024, 1, 1)) }
       assert_equal Date.new(2025, 1, 1), policy.reload.effective_on
     end
   end
@@ -172,7 +290,7 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
   test "a persisted policy cannot change version" do
     with_tenant(TENANT) do
       policy = create_policy!(version: 1)
-      refute policy.update(version: 2)
+      assert_refused(policy) { policy.update(version: 2) }
       assert_equal 1, policy.reload.version
     end
   end
@@ -180,7 +298,7 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
   test "a persisted policy cannot change policy_key" do
     with_tenant(TENANT) do
       policy = create_policy!(policy_key: "federal_baseline")
-      refute policy.update(policy_key: "federal_baseline_renamed")
+      assert_refused(policy) { policy.update(policy_key: "federal_baseline_renamed") }
       assert_equal "federal_baseline", policy.reload.policy_key
     end
   end
@@ -188,171 +306,425 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
   test "a persisted policy cannot change tenant_identifier" do
     with_tenant(TENANT) do
       policy = create_policy!
-      refute policy.update(tenant_identifier: OTHER_TENANT)
+      assert_refused(policy) { policy.update(tenant_identifier: OTHER_TENANT) }
       assert_equal TENANT, policy.reload.tenant_identifier
     end
   end
 
-  # -- resolve: in force -----------------------------------------------------
+  test "a persisted policy cannot change created_at" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      recorded = policy.reload.created_at
 
-  test "resolve returns the one policy in force" do
-    travel_to Time.zone.parse(NOW) do
-      policy = with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-
-      resolution = with_tenant(TENANT) { resolve(TENANT) }
-      assert_equal :resolved, resolution.status
-      assert_equal policy, resolution.policy
+      assert_refused(policy) { policy.update(created_at: recorded + 1.year) }
+      assert_refused(policy) { policy.update(created_at: recorded - 1.year) }
+      assert_equal recorded, policy.reload.created_at
     end
   end
 
-  test "resolve includes a policy taking effect on the date of service" do
-    travel_to Time.zone.parse(NOW) do
-      starts = with_tenant(TENANT) { create_policy!(policy_key: "starts_today", effective_on: DOS) }
-      with_tenant(TENANT) do
-        resolution = resolve(TENANT)
-        assert_equal :resolved, resolution.status
-        assert_equal starts, resolution.policy
+  # -- Immutability: what stays allowed --------------------------------------
+
+  test "a persisted policy may set expires_on once from nil through update" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      assert policy.update(expires_on: RETIREMENT), policy.errors.full_messages.inspect
+      policy.reload
+      assert_equal RETIREMENT, policy.expires_on
+      refute_nil policy.expires_on_recorded_at
+    end
+  end
+
+  test "a persisted policy may set expires_on once from nil through save" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.expires_on = RETIREMENT
+      assert policy.save, policy.errors.full_messages.inspect
+      policy.reload
+      assert_equal RETIREMENT, policy.expires_on
+      refute_nil policy.expires_on_recorded_at
+    end
+  end
+
+  test "a persisted policy may set expires_on once from nil through update!" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      assert_nothing_raised { policy.update!(expires_on: RETIREMENT) }
+      assert_equal RETIREMENT, policy.reload.expires_on
+    end
+  end
+
+  test "a plain touch is allowed and changes no frozen attribute" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      frozen = %w[tenant_identifier policy_key version rule_type effective_on created_at expires_on expires_on_recorded_at]
+      before = stored_row(policy).slice(*frozen)
+
+      assert_nothing_raised { Corvid::AlternateResourcePolicy.find(policy.id).touch }
+      assert_equal before, stored_row(policy).slice(*frozen)
+    end
+  end
+
+  test "the policies table has an integer lock_version column, not null, default 0" do
+    column = Corvid::AlternateResourcePolicy.columns_hash["lock_version"]
+    refute_nil column, "corvid_alternate_resource_policies must have a lock_version column"
+    assert_equal :integer, column.type
+    refute column.null, "lock_version must be NOT NULL"
+    assert_equal 0, column.default.to_i
+    refute_nil column.default, "lock_version must default to 0"
+  end
+
+  test "setting expires_on from two stale instances raises StaleObjectError and keeps the first" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      d1 = Date.new(2025, 12, 31)
+      d2 = Date.new(2026, 6, 30)
+
+      a = Corvid::AlternateResourcePolicy.find(policy.id)
+      b = Corvid::AlternateResourcePolicy.find(policy.id)
+      assert_nil a.expires_on
+      assert_nil b.expires_on
+
+      a.update!(expires_on: d1)
+      assert_raises(ActiveRecord::StaleObjectError) { b.update(expires_on: d2) }
+      assert_equal d1, Corvid::AlternateResourcePolicy.find(policy.id).expires_on
+    end
+  end
+
+  # -- Destroy is refused ----------------------------------------------------
+  #
+  # Owner decision 2: a recorded policy is never removed through the model.
+  # Class-level delete_all stays available (test cleanup uses it).
+
+  test "destroy, destroy! and delete raise ImmutablePolicyError and the row stays" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+
+      removals = {
+        "destroy" => ->(p) { p.destroy },
+        "destroy!" => ->(p) { p.destroy! },
+        "delete" => ->(p) { p.delete }
+      }
+      failures = removals.flat_map { |name, remove| refusal_failures(policy, name, &remove) }
+      assert_empty failures, failures.join("\n")
+      assert Corvid::AlternateResourcePolicy.unscoped.exists?(policy.id)
+    end
+  end
+
+  test "class-level delete_all still removes policies" do
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline")
+      create_policy!(policy_key: "site_baseline")
+    end
+
+    Corvid::AlternateResourcePolicy.unscoped.delete_all
+    assert_equal 0, Corvid::AlternateResourcePolicy.unscoped.count
+  end
+
+  # -- Recorded moments come from the database clock -------------------------
+  #
+  # Owner decision 3: created_at, updated_at on create, and
+  # expires_on_recorded_at are the database's own clock at the write. The
+  # app clock (travel_to) and caller values do not move them.
+
+  CLOCK_TOLERANCE = 5.seconds
+  FAR_PAST = Time.utc(2019, 3, 1, 9, 0, 0)
+  FAR_FUTURE = Time.utc(2031, 9, 1, 9, 0, 0)
+
+  test "created_at and updated_at on create come from the database clock, not travel_to" do
+    with_tenant(TENANT) do
+      [ FAR_PAST, FAR_FUTURE ].each_with_index do |travelled, index|
+        policy = travel_to(travelled) { create_policy!(policy_key: "travelled_#{index}") }
+        policy.reload
+
+        assert_recorded_now policy.created_at, "created_at under travel_to(#{travelled})"
+        assert_recorded_now policy.updated_at, "updated_at under travel_to(#{travelled})"
       end
+    end
+  end
+
+  test "a caller-supplied created_at on create is ignored and the database clock is stored" do
+    with_tenant(TENANT) do
+      claimed = database_now - 1.year
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), created_at: claimed, updated_at: claimed)
+      policy.reload
+
+      assert_recorded_now policy.created_at, "created_at"
+      assert_recorded_now policy.updated_at, "updated_at"
+    end
+  end
+
+  test "a caller-supplied created_at under travel_to is ignored too" do
+    with_tenant(TENANT) do
+      policy = travel_to(FAR_FUTURE) do
+        create_policy!(effective_on: Date.new(2025, 1, 1), created_at: FAR_PAST, updated_at: FAR_PAST)
+      end
+      assert_recorded_now policy.reload.created_at, "created_at"
+    end
+  end
+
+  test "the policies table has a nullable datetime expires_on_recorded_at column" do
+    Corvid::AlternateResourcePolicy.reset_column_information
+    column = Corvid::AlternateResourcePolicy.columns_hash["expires_on_recorded_at"]
+    refute_nil column, "corvid_alternate_resource_policies must have an expires_on_recorded_at column"
+    assert_equal :datetime, column.type
+    assert column.null, "expires_on_recorded_at must be nullable"
+  end
+
+  test "creating a policy with expires_on records expires_on_recorded_at at created_at" do
+    with_tenant(TENANT) do
+      policy = travel_to(FAR_FUTURE) do
+        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT)
+      end
+      policy.reload
+      refute_nil policy.expires_on_recorded_at
+      assert_equal policy.created_at, policy.expires_on_recorded_at
+      assert_recorded_now policy.expires_on_recorded_at, "expires_on_recorded_at"
+    end
+  end
+
+  test "creating a policy without expires_on leaves expires_on_recorded_at nil" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      assert_nil policy.reload.expires_on_recorded_at
+    end
+  end
+
+  test "setting expires_on from nil records expires_on_recorded_at from the database clock at the update" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: database_now - 1.hour)
+
+      [ FAR_PAST, FAR_FUTURE ].each do |travelled|
+        fresh = Corvid::AlternateResourcePolicy.find(policy.id)
+        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+          travel_to(travelled) { assert fresh.update(expires_on: BACKDATED_EXPIRY), fresh.errors.full_messages.inspect }
+          fresh.reload
+
+          assert_recorded_now fresh.expires_on_recorded_at, "expires_on_recorded_at under travel_to(#{travelled})"
+          assert_operator fresh.expires_on_recorded_at, :>, fresh.created_at + 59.minutes
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+  end
+
+  test "a caller-supplied expires_on_recorded_at on create is ignored" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: RETIREMENT,
+        expires_on_recorded_at: database_now - 1.year)
+      policy.reload
+      assert_equal policy.created_at, policy.expires_on_recorded_at
+    end
+  end
+
+  test "a caller-supplied expires_on_recorded_at on create without expires_on is ignored" do
+    with_tenant(TENANT) do
+      policy = build_policy(effective_on: Date.new(2025, 1, 1), expires_on_recorded_at: database_now - 1.year)
+      assert policy.save, policy.errors.full_messages.inspect
+      assert policy.persisted?
+      assert_nil Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
+    end
+  end
+
+  test "a caller-supplied expires_on_recorded_at on the update that sets expires_on is overwritten" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: database_now - 1.hour)
+      claimed = policy.created_at + 1.minute
+
+      assert policy.update(expires_on: BACKDATED_EXPIRY, expires_on_recorded_at: claimed),
+        policy.errors.full_messages.inspect
+      policy.reload
+      assert_equal BACKDATED_EXPIRY, policy.expires_on
+      refute_equal claimed, policy.expires_on_recorded_at
+      assert_recorded_now policy.expires_on_recorded_at, "expires_on_recorded_at"
+    end
+  end
+
+  test "expires_on_recorded_at cannot change once set" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      assert policy.update(expires_on: BACKDATED_EXPIRY)
+      recorded = policy.reload.expires_on_recorded_at
+      refute_nil recorded
+
+      [ recorded - 1.year, recorded + 1.year, nil ].each do |bad|
+        policy.reload
+        assert_refused(policy, "update of expires_on_recorded_at to #{bad.inspect}") do
+          policy.update(expires_on_recorded_at: bad)
+        end
+        assert_equal recorded, policy.reload.expires_on_recorded_at
+      end
+    end
+  end
+
+  test "an update setting only expires_on_recorded_at while expires_on stays nil raises" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+
+      assert_refused(policy) { policy.update(expires_on_recorded_at: database_now) }
+      policy.reload
+      assert_nil policy.expires_on
+      assert_nil policy.expires_on_recorded_at
+    end
+  end
+
+  test "database accepts a row whose expires_on_recorded_at equals created_at" do
+    Corvid::AlternateResourcePolicy.unscoped.insert_all!([
+      row(effective_on: DOS, expires_on: DOS, expires_on_recorded_at: RECORDED, created_at: RECORDED)
+    ])
+    assert_equal 1, Corvid::AlternateResourcePolicy.unscoped.where(expires_on_recorded_at: RECORDED).count
+  end
+
+  test "database rejects expires_on without expires_on_recorded_at" do
+    assert_insert_rejected(row(effective_on: DOS, expires_on: DOS, expires_on_recorded_at: nil))
+  end
+
+  test "database rejects expires_on_recorded_at without expires_on" do
+    assert_insert_rejected(row(expires_on: nil, expires_on_recorded_at: RECORDED, created_at: RECORDED))
+  end
+
+  test "database rejects expires_on_recorded_at earlier than created_at" do
+    assert_insert_rejected(
+      row(effective_on: DOS, expires_on: DOS, created_at: RECORDED, expires_on_recorded_at: RECORDED - 1.second)
+    )
+  end
+
+  # -- resolve: in force -----------------------------------------------------
+  #
+  # as_of is the database clock read after the policies are recorded, so it
+  # is at or after every created_at and before the clock at resolve.
+
+  test "resolve returns the one policy in force" do
+    policy = with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+
+    resolution = with_tenant(TENANT) { resolve(TENANT) }
+    assert_equal :resolved, resolution.status
+    assert_equal policy, resolution.policy
+  end
+
+  test "resolve includes a policy taking effect on the date of service" do
+    starts = with_tenant(TENANT) { create_policy!(policy_key: "starts_today", effective_on: DOS) }
+    with_tenant(TENANT) do
+      resolution = resolve(TENANT)
+      assert_equal :resolved, resolution.status
+      assert_equal starts, resolution.policy
     end
   end
 
   test "resolve includes a policy expiring on the date of service" do
-    travel_to Time.zone.parse(NOW) do
-      ends = with_tenant(TENANT) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS)
-      end
-      with_tenant(TENANT) do
-        resolution = resolve(TENANT)
-        assert_equal :resolved, resolution.status
-        assert_equal ends, resolution.policy
-      end
+    ends = with_tenant(TENANT) do
+      create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS)
+    end
+    with_tenant(TENANT) do
+      resolution = resolve(TENANT)
+      assert_equal :resolved, resolution.status
+      assert_equal ends, resolution.policy
     end
   end
 
   # -- resolve: absence never verifies ---------------------------------------
 
   test "resolve with no policy at all is none_in_force" do
-    travel_to Time.zone.parse(NOW) do
-      resolution = with_tenant(TENANT) { resolve(TENANT) }
+    resolution = with_tenant(TENANT) { resolve(TENANT) }
+    assert_equal :none_in_force, resolution.status
+    assert_nil resolution.policy
+  end
+
+  test "resolve ignores an expired policy" do
+    with_tenant(TENANT) do
+      create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS - 1)
+      resolution = resolve(TENANT)
       assert_equal :none_in_force, resolution.status
       assert_nil resolution.policy
     end
   end
 
-  test "resolve ignores an expired policy" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS - 1)
-        resolution = resolve(TENANT)
-        assert_equal :none_in_force, resolution.status
-        assert_nil resolution.policy
-      end
-    end
-  end
-
   test "resolve ignores a policy that takes effect after the date of service" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(effective_on: DOS + 1)
-        resolution = resolve(TENANT)
-        assert_equal :none_in_force, resolution.status
-        assert_nil resolution.policy
-      end
+    with_tenant(TENANT) do
+      create_policy!(effective_on: DOS + 1)
+      resolution = resolve(TENANT)
+      assert_equal :none_in_force, resolution.status
+      assert_nil resolution.policy
     end
   end
 
   test "resolve ignores a policy recorded after as_of" do
     with_tenant(TENANT) do
-      travel_to(Time.zone.parse(NOW)) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      recorded = policy.reload.created_at
 
-      resolution = Corvid::AlternateResourcePolicy.resolve(
-        tenant_identifier: TENANT,
-        date_of_service: DOS,
-        as_of: Time.zone.parse(NOW) - 1.second
-      )
+      resolution = resolve_at(recorded - 1.second)
       assert_equal :none_in_force, resolution.status
       assert_nil resolution.policy
 
-      at_creation = Corvid::AlternateResourcePolicy.resolve(
-        tenant_identifier: TENANT, date_of_service: DOS, as_of: Time.zone.parse(NOW)
-      )
+      at_creation = resolve_at(recorded)
       assert_equal :resolved, at_creation.status
+      assert_equal policy, at_creation.policy
     end
   end
 
   test "resolve with two policies of different keys in force is ambiguous" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
-        create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 3, 1))
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 3, 1))
 
-        resolution = resolve(TENANT)
-        assert_equal :ambiguous, resolution.status
-        assert_nil resolution.policy
-      end
+      resolution = resolve(TENANT)
+      assert_equal :ambiguous, resolution.status
+      assert_nil resolution.policy
     end
   end
 
   test "resolve with two versions of one key both in force is ambiguous" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(version: 1, effective_on: Date.new(2025, 1, 1))
-        create_policy!(version: 2, effective_on: Date.new(2025, 3, 1))
+    with_tenant(TENANT) do
+      create_policy!(version: 1, effective_on: Date.new(2025, 1, 1))
+      create_policy!(version: 2, effective_on: Date.new(2025, 3, 1))
 
-        resolution = resolve(TENANT)
-        assert_equal :ambiguous, resolution.status
-        assert_nil resolution.policy
-      end
+      resolution = resolve(TENANT)
+      assert_equal :ambiguous, resolution.status
+      assert_nil resolution.policy
     end
   end
 
   test "resolve with a superseded version expired is resolved to the newer version" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(version: 1, effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 2, 28))
-        v2 = create_policy!(version: 2, effective_on: Date.new(2025, 3, 1))
+    with_tenant(TENANT) do
+      create_policy!(version: 1, effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 2, 28))
+      v2 = create_policy!(version: 2, effective_on: Date.new(2025, 3, 1))
 
-        resolution = resolve(TENANT)
-        assert_equal :resolved, resolution.status
-        assert_equal v2, resolution.policy
-      end
+      resolution = resolve(TENANT)
+      assert_equal :resolved, resolution.status
+      assert_equal v2, resolution.policy
     end
   end
 
   # -- resolve: tenant isolation ---------------------------------------------
 
   test "resolve never returns another tenant's policy" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(OTHER_TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+    with_tenant(OTHER_TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
 
-      resolution = with_tenant(TENANT) { resolve(TENANT) }
+    resolution = with_tenant(TENANT) { resolve(TENANT) }
+    assert_equal :none_in_force, resolution.status
+    assert_nil resolution.policy
+  end
+
+  test "resolve never returns another tenant's policy even with that tenant's context set" do
+    with_tenant(OTHER_TENANT) do
+      create_policy!(effective_on: Date.new(2025, 1, 1))
+
+      resolution = resolve(TENANT)
       assert_equal :none_in_force, resolution.status
       assert_nil resolution.policy
     end
   end
 
-  test "resolve never returns another tenant's policy even with that tenant's context set" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(OTHER_TENANT) do
-        create_policy!(effective_on: Date.new(2025, 1, 1))
-
-        resolution = resolve(TENANT)
-        assert_equal :none_in_force, resolution.status
-        assert_nil resolution.policy
-      end
-    end
-  end
-
   test "another tenant's policy does not make this tenant's resolution ambiguous" do
-    travel_to Time.zone.parse(NOW) do
-      mine = with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      with_tenant(OTHER_TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+    mine = with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+    with_tenant(OTHER_TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
 
-      resolution = with_tenant(TENANT) { resolve(TENANT) }
-      assert_equal :resolved, resolution.status
-      assert_equal mine, resolution.policy
-      assert_equal TENANT, resolution.policy.tenant_identifier
-    end
+    resolution = with_tenant(TENANT) { resolve(TENANT) }
+    assert_equal :resolved, resolution.status
+    assert_equal mine, resolution.policy
+    assert_equal TENANT, resolution.policy.tenant_identifier
   end
 
   # -- resolve: argument checks ----------------------------------------------
@@ -393,219 +765,91 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
-  test "resolve accepts a plain Time and a TimeWithZone for as_of" do
-    travel_to Time.zone.parse(NOW) do
-      with_tenant(TENANT) do
-        create_policy!(effective_on: Date.new(2025, 1, 1))
-        [ Time.now, Time.current ].each do |as_of|
-          resolution = Corvid::AlternateResourcePolicy.resolve(
-            tenant_identifier: TENANT, date_of_service: DOS, as_of: as_of
-          )
-          assert_equal :resolved, resolution.status
-        end
+  # The app clock read on the same host, after the policy is recorded and
+  # before the query, is a placeable as_of (owner decision 4).
+  test "resolve accepts a plain Time and a TimeWithZone for as_of from the app clock" do
+    with_tenant(TENANT) do
+      create_policy!(effective_on: Date.new(2025, 1, 1))
+      [ Time.now, Time.current ].each do |as_of|
+        resolution = Corvid::AlternateResourcePolicy.resolve(
+          tenant_identifier: TENANT, date_of_service: DOS, as_of: as_of
+        )
+        assert_equal :resolved, resolution.status, "as_of #{as_of.inspect}"
       end
     end
   end
 
-  # -- Round 1 gate findings -------------------------------------------------
+  # -- resolve: an as_of that cannot be placed -------------------------------
+  #
+  # Owner decision 4: an as_of at or after the database's current time may
+  # still gain rows recorded at or before it, so it is indeterminate, never
+  # a policy match.
 
-  test "a persisted policy cannot change created_at" do
-    with_tenant(TENANT) do
-      policy = travel_to(Time.zone.parse(NOW)) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      recorded = policy.reload.created_at
-
-      refute policy.update(created_at: recorded + 1.year), "update of created_at must be invalid"
-      assert policy.errors[:created_at].any?
-      assert_equal recorded, policy.reload.created_at
-    end
-  end
-
-  test "the policies table has an integer lock_version column, not null, default 0" do
-    column = Corvid::AlternateResourcePolicy.columns_hash["lock_version"]
-    refute_nil column, "corvid_alternate_resource_policies must have a lock_version column"
-    assert_equal :integer, column.type
-    refute column.null, "lock_version must be NOT NULL"
-    assert_equal 0, column.default.to_i
-    refute_nil column.default, "lock_version must default to 0"
-  end
-
-  test "setting expires_on from two stale instances raises StaleObjectError and keeps the first" do
+  test "resolve is indeterminate for an as_of after the database clock even with one policy in force" do
     with_tenant(TENANT) do
       policy = create_policy!(effective_on: Date.new(2025, 1, 1))
-      d1 = Date.new(2025, 12, 31)
-      d2 = Date.new(2026, 6, 30)
+      assert_equal policy, resolve_at(database_now).policy, "precondition: the policy is in force now"
 
-      a = Corvid::AlternateResourcePolicy.find(policy.id)
-      b = Corvid::AlternateResourcePolicy.find(policy.id)
-      assert_nil a.expires_on
-      assert_nil b.expires_on
-
-      a.update!(expires_on: d1)
-      assert_raises(ActiveRecord::StaleObjectError) { b.update(expires_on: d2) }
-      assert_equal d1, Corvid::AlternateResourcePolicy.find(policy.id).expires_on
+      [ 1.minute, 1.day, 5.years ].each do |ahead|
+        resolution = resolve_at(database_now + ahead)
+        assert_equal :indeterminate, resolution.status, "as_of database_now + #{ahead.inspect}"
+        assert_nil resolution.policy
+        refute resolution.resolved?
+      end
     end
   end
 
-  # -- Expiry recorded-at (review thread) ------------------------------------
+  test "resolve is indeterminate for a future as_of whatever is in force" do
+    with_tenant(TENANT) do
+      assert_equal :indeterminate, resolve_at(database_now + 1.hour).status, "no policy recorded"
+
+      create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1))
+      assert_equal :ambiguous, resolve_at(database_now).status, "precondition: two in force now"
+      assert_equal :indeterminate, resolve_at(database_now + 1.hour).status, "two policies recorded"
+    end
+  end
+
+  test "an app clock moved ahead by travel_to gives an indeterminate as_of" do
+    with_tenant(TENANT) do
+      create_policy!(effective_on: Date.new(2025, 1, 1))
+
+      resolution = travel_to(FAR_FUTURE) do
+        Corvid::AlternateResourcePolicy.resolve(tenant_identifier: TENANT, date_of_service: DOS, as_of: Time.current)
+      end
+      assert_equal :indeterminate, resolution.status
+      assert_nil resolution.policy
+      refute resolution.resolved?
+    end
+  end
+
+  # -- Replay: a past as_of decides the same way later -----------------------
   #
-  # A decision for a past as_of must use only what was recorded by that
-  # as_of. created_at says when a policy was recorded; expires_on_recorded_at
-  # says when its expires_on was recorded, which may be later.
-
-  RECORDED = Time.utc(2025, 6, 14, 10, 0, 0)
-  QUERY_AS_OF = Time.utc(2025, 6, 15, 12, 0, 0)
-  RETIRED_AT = Time.utc(2025, 6, 20, 12, 0, 0)
-  BACKDATED_EXPIRY = Date.new(2025, 6, 14)
-
-  test "the policies table has a nullable datetime expires_on_recorded_at column" do
-    Corvid::AlternateResourcePolicy.reset_column_information
-    column = Corvid::AlternateResourcePolicy.columns_hash["expires_on_recorded_at"]
-    refute_nil column, "corvid_alternate_resource_policies must have an expires_on_recorded_at column"
-    assert_equal :datetime, column.type
-    assert column.null, "expires_on_recorded_at must be nullable"
-  end
-
-  test "creating a policy with expires_on records expires_on_recorded_at at created_at" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 12, 31))
-      end
-      policy.reload
-      refute_nil policy.expires_on_recorded_at
-      assert_equal policy.created_at, policy.expires_on_recorded_at
-    end
-  end
-
-  test "creating a policy without expires_on leaves expires_on_recorded_at nil" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      assert_nil policy.reload.expires_on_recorded_at
-    end
-  end
-
-  test "setting expires_on from nil records expires_on_recorded_at at the time of the update" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-
-      travel_to(RETIRED_AT) do
-        assert policy.update(expires_on: BACKDATED_EXPIRY), policy.errors.full_messages.inspect
-        assert_equal Time.current, policy.reload.expires_on_recorded_at
-      end
-      assert_equal RETIRED_AT, policy.reload.expires_on_recorded_at
-      refute_equal policy.created_at, policy.expires_on_recorded_at
-    end
-  end
-
-  test "a caller-supplied expires_on_recorded_at on create is ignored" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 12, 31),
-          expires_on_recorded_at: RECORDED - 1.year)
-      end
-      policy.reload
-      assert_equal policy.created_at, policy.expires_on_recorded_at
-    end
-  end
-
-  test "a caller-supplied expires_on_recorded_at on create without expires_on is ignored" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) do
-        build_policy(effective_on: Date.new(2025, 1, 1), expires_on_recorded_at: RECORDED - 1.year)
-      end
-      saved = travel_to(RECORDED) { policy.save }
-      assert saved, policy.errors.full_messages.inspect
-      assert policy.persisted?
-      assert_nil Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
-    end
-  end
-
-  test "a caller-supplied expires_on_recorded_at on the update that sets expires_on is overwritten" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-
-      travel_to(RETIRED_AT) do
-        assert policy.update(expires_on: BACKDATED_EXPIRY, expires_on_recorded_at: RETIRED_AT - 1.year),
-          policy.errors.full_messages.inspect
-      end
-      policy.reload
-      assert_equal BACKDATED_EXPIRY, policy.expires_on
-      assert_equal RETIRED_AT, policy.expires_on_recorded_at
-    end
-  end
-
-  test "expires_on_recorded_at cannot change once set" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      travel_to(RETIRED_AT) { assert policy.update(expires_on: BACKDATED_EXPIRY) }
-      recorded = policy.reload.expires_on_recorded_at
-      refute_nil recorded
-
-      [ recorded - 1.year, recorded + 1.year, nil ].each do |bad|
-        policy.reload
-        refute policy.update(expires_on_recorded_at: bad),
-          "update of expires_on_recorded_at to #{bad.inspect} must be invalid"
-        assert policy.errors[:expires_on_recorded_at].any?
-        assert_equal recorded, policy.reload.expires_on_recorded_at
-      end
-    end
-  end
-
-  test "an update setting only expires_on_recorded_at while expires_on stays nil is invalid" do
-    with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-
-      travel_to(RETIRED_AT) do
-        refute policy.update(expires_on_recorded_at: Time.current),
-          "expires_on_recorded_at without expires_on must be invalid"
-        assert policy.errors[:expires_on_recorded_at].any?
-      end
-      policy.reload
-      assert_nil policy.expires_on
-      assert_nil policy.expires_on_recorded_at
-    end
-  end
-
-  test "database accepts a row whose expires_on_recorded_at equals created_at" do
-    Corvid::AlternateResourcePolicy.unscoped.insert_all!([
-      row(effective_on: DOS, expires_on: DOS, expires_on_recorded_at: RECORDED, created_at: RECORDED)
-    ])
-    assert_equal 1, Corvid::AlternateResourcePolicy.unscoped.where(expires_on_recorded_at: RECORDED).count
-  end
-
-  test "database rejects expires_on without expires_on_recorded_at" do
-    assert_insert_rejected(row(effective_on: DOS, expires_on: DOS, expires_on_recorded_at: nil))
-  end
-
-  test "database rejects expires_on_recorded_at without expires_on" do
-    assert_insert_rejected(row(expires_on: nil, expires_on_recorded_at: RECORDED, created_at: RECORDED))
-  end
-
-  test "database rejects expires_on_recorded_at earlier than created_at" do
-    assert_insert_rejected(
-      row(effective_on: DOS, expires_on: DOS, created_at: RECORDED, expires_on_recorded_at: RECORDED - 1.second)
-    )
-  end
+  # A decision for a past as_of uses only what was recorded by then. The
+  # policies are arranged as recorded two hours ago (a historical fixture);
+  # the retirement is recorded now, by the database clock.
 
   test "replay: two policies ambiguous as of an earlier time stay ambiguous after a backdated retirement" do
     with_tenant(TENANT) do
-      retired, kept = travel_to(RECORDED) do
-        [
-          create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1)),
-          create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1))
-        ]
-      end
+      recorded = database_now - 2.hours
+      retired = create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      kept = create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1))
+      [ retired, kept ].each { |policy| backdate_policy_recording!(policy, to: recorded) }
+      query_as_of = recorded + 1.hour
 
-      before = resolve_at(QUERY_AS_OF)
+      before = resolve_at(query_as_of)
       assert_equal :ambiguous, before.status
       assert_nil before.policy
 
-      travel_to(RETIRED_AT) { retired.update!(expires_on: BACKDATED_EXPIRY) }
+      retired.update!(expires_on: BACKDATED_EXPIRY)
+      retired_at = retired.reload.expires_on_recorded_at
+      assert_operator retired_at, :>, query_as_of
 
-      after = resolve_at(QUERY_AS_OF)
-      assert_equal :ambiguous, after.status, "a decision as of #{QUERY_AS_OF} must not use an expiry recorded later"
+      after = resolve_at(query_as_of)
+      assert_equal :ambiguous, after.status, "a decision as of #{query_as_of} must not use an expiry recorded later"
       assert_nil after.policy
 
-      later = resolve_at(RETIRED_AT + 1.hour)
+      later = resolve_at(database_now)
       assert_equal :resolved, later.status
       assert_equal kept, later.policy
     end
@@ -613,14 +857,17 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
   test "replay: a single policy retired later with a backdated expiry stays resolved for an earlier as_of" do
     with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      travel_to(RETIRED_AT) { policy.update!(expires_on: BACKDATED_EXPIRY) }
+      recorded = database_now - 2.hours
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: recorded)
+      policy.update!(expires_on: BACKDATED_EXPIRY)
+      retired_at = policy.reload.expires_on_recorded_at
 
-      earlier = resolve_at(QUERY_AS_OF)
+      earlier = resolve_at(recorded + 1.hour)
       assert_equal :resolved, earlier.status
       assert_equal policy, earlier.policy
 
-      [ RETIRED_AT, RETIRED_AT + 1.day ].each do |as_of|
+      [ retired_at, database_now ].each do |as_of|
         resolution = resolve_at(as_of)
         assert_equal :none_in_force, resolution.status, "as_of #{as_of}"
         assert_nil resolution.policy
@@ -630,15 +877,17 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
   test "an expiry recorded exactly at as_of is honoured and one recorded a second later is not" do
     with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      travel_to(RETIRED_AT) { policy.update!(expires_on: BACKDATED_EXPIRY) }
-      assert_equal RETIRED_AT, policy.reload.expires_on_recorded_at
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: database_now - 1.hour)
+      policy.update!(expires_on: BACKDATED_EXPIRY)
+      retired_at = policy.reload.expires_on_recorded_at
+      assert_recorded_now retired_at, "expires_on_recorded_at"
 
-      at_record = resolve_at(RETIRED_AT)
+      at_record = resolve_at(retired_at)
       assert_equal :none_in_force, at_record.status
       assert_nil at_record.policy
 
-      just_before = resolve_at(RETIRED_AT - 1.second)
+      just_before = resolve_at(retired_at - 1.second)
       assert_equal :resolved, just_before.status
       assert_equal policy, just_before.policy
     end
@@ -646,13 +895,11 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
   test "a policy created already expired is ignored from its creation on" do
     with_tenant(TENANT) do
-      policy = travel_to(Time.zone.parse(NOW)) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS - 1)
-      end
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: DOS - 1)
       policy.reload
       assert_equal policy.created_at, policy.expires_on_recorded_at
 
-      [ policy.created_at, policy.created_at + 1.day ].each do |as_of|
+      [ policy.created_at, database_now ].each do |as_of|
         resolution = resolve_at(as_of)
         assert_equal :none_in_force, resolution.status, "as_of #{as_of}"
         assert_nil resolution.policy
@@ -660,61 +907,42 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
-  # -- Round 2 gate findings -------------------------------------------------
-  #
-  # created_at is the moment a policy was recorded, so on create it is the
-  # clock at save and a caller value is ignored; otherwise a later write
-  # could change a decision for an earlier as_of.
-
-  CREATED_LATER = RECORDED + 5.days
-  BACKDATED_CREATED_AT = RECORDED - 1.day
-
-  test "a caller-supplied created_at on create is ignored and the clock at save is stored" do
-    with_tenant(TENANT) do
-      policy = travel_to(CREATED_LATER) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), created_at: BACKDATED_CREATED_AT,
-          updated_at: BACKDATED_CREATED_AT)
-      end
-      policy.reload
-      assert_equal CREATED_LATER, policy.created_at
-      assert_equal CREATED_LATER, policy.updated_at
-    end
-  end
-
   test "replay: a policy created later with a backdated created_at does not make an earlier as_of ambiguous" do
     with_tenant(TENANT) do
-      first = travel_to(RECORDED) { create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1)) }
+      first = create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(first, to: database_now - 1.hour)
+      query_as_of = first.created_at + 1.minute
 
-      before = resolve_at(RECORDED)
+      before = resolve_at(query_as_of)
       assert_equal :resolved, before.status
       assert_equal first, before.policy
 
-      travel_to(CREATED_LATER) do
-        create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1),
-          created_at: BACKDATED_CREATED_AT)
-      end
+      create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1),
+        created_at: first.created_at - 1.day)
 
-      after = resolve_at(RECORDED)
-      assert_equal :resolved, after.status, "a decision as of #{RECORDED} must not use a policy recorded later"
+      after = resolve_at(query_as_of)
+      assert_equal :resolved, after.status, "a decision as of #{query_as_of} must not use a policy recorded later"
       assert_equal first, after.policy
 
-      later = resolve_at(CREATED_LATER)
+      later = resolve_at(database_now)
       assert_equal :ambiguous, later.status
       assert_nil later.policy
     end
   end
 
-  test "a lone policy created later with a backdated created_at is not in force for an earlier as_of" do
+  test "a lone policy created with a backdated created_at is not in force for an earlier as_of" do
     with_tenant(TENANT) do
-      policy = travel_to(CREATED_LATER) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), created_at: BACKDATED_CREATED_AT)
+      claimed = database_now - 1.day
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), created_at: claimed)
+      recorded = policy.reload.created_at
+
+      [ claimed + 1.hour, recorded - 1.second ].each do |as_of|
+        earlier = resolve_at(as_of)
+        assert_equal :none_in_force, earlier.status, "as_of #{as_of}"
+        assert_nil earlier.policy
       end
 
-      earlier = resolve_at(QUERY_AS_OF)
-      assert_equal :none_in_force, earlier.status
-      assert_nil earlier.policy
-
-      at_creation = resolve_at(CREATED_LATER)
+      at_creation = resolve_at(recorded)
       assert_equal :resolved, at_creation.status
       assert_equal policy, at_creation.policy
     end
@@ -722,47 +950,41 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
   test "a backdated created_at on create with expires_on does not backdate expires_on_recorded_at" do
     with_tenant(TENANT) do
-      policy = travel_to(CREATED_LATER) do
-        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: BACKDATED_EXPIRY,
-          created_at: BACKDATED_CREATED_AT)
-      end
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: BACKDATED_EXPIRY,
+        created_at: database_now - 1.day)
       policy.reload
-      assert_equal CREATED_LATER, policy.created_at
-      assert_equal CREATED_LATER, policy.expires_on_recorded_at
+      assert_recorded_now policy.created_at, "created_at"
+      assert_equal policy.created_at, policy.expires_on_recorded_at
     end
   end
 
   test "save without validation cannot rewrite expires_on_recorded_at on a retired policy" do
     with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
-      travel_to(RETIRED_AT) { policy.update!(expires_on: BACKDATED_EXPIRY) }
+      recorded = database_now - 2.hours
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: recorded)
+      policy.update!(expires_on: BACKDATED_EXPIRY)
       policy.reload
-      assert_equal RETIRED_AT, policy.expires_on_recorded_at
-      assert_equal :resolved, resolve_at(QUERY_AS_OF).status
+      retired_at = policy.expires_on_recorded_at
+      query_as_of = recorded + 1.hour
+      assert_equal :resolved, resolve_at(query_as_of).status
 
       policy.expires_on_recorded_at = policy.created_at
-      Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
-        travel_to(RETIRED_AT + 1.day) { policy.save(validate: false) }
-      end
+      assert_refused(policy) { policy.save(validate: false) }
 
-      assert_equal RETIRED_AT, Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
-      assert_equal RETIRED_AT, policy.reload.expires_on_recorded_at
-      earlier = resolve_at(QUERY_AS_OF)
-      assert_equal :resolved, earlier.status, "a decision as of #{QUERY_AS_OF} must not change"
+      assert_equal retired_at, Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
+      earlier = resolve_at(query_as_of)
+      assert_equal :resolved, earlier.status, "a decision as of #{query_as_of} must not change"
       assert_equal policy, earlier.policy
     end
   end
 
   test "save without validation cannot set expires_on_recorded_at while expires_on stays nil" do
     with_tenant(TENANT) do
-      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
 
-      policy.expires_on_recorded_at = RETIRED_AT
-      assert_nothing_raised do
-        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
-          travel_to(RETIRED_AT) { policy.save(validate: false) }
-        end
-      end
+      policy.expires_on_recorded_at = database_now
+      assert_refused(policy) { policy.save(validate: false) }
 
       policy.reload
       assert_nil policy.expires_on
@@ -772,9 +994,11 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
   private
 
+  # Resolves as of the database clock read now: after every policy recorded
+  # so far, and before the clock at resolve.
   def resolve(tenant)
     Corvid::AlternateResourcePolicy.resolve(
-      tenant_identifier: tenant, date_of_service: DOS, as_of: Time.current
+      tenant_identifier: tenant, date_of_service: DOS, as_of: database_now
     )
   end
 
@@ -832,13 +1056,72 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  # A CHECK is the database's guard, so it is exercised with a class-level
+  # update_all that bypasses the model.
   def assert_db_rejects(record, attrs)
     error = assert_raises(ActiveRecord::StatementInvalid) do
       record.class.transaction(requires_new: true) do
-        record.update_columns(attrs)
+        record.class.unscoped.where(id: record.id).update_all(attrs)
       end
     end
     message = error.cause&.message || error.message
     assert message.match?(/check constraint|violates/i), "expected CHECK violation, got: #{message}"
+  end
+
+  # The stored row's attributes, or nil once the row is gone.
+  def stored_row(policy)
+    Corvid::AlternateResourcePolicy.unscoped.find_by(id: policy.id)&.attributes
+  end
+
+  def immutable?(error)
+    error.is_a?(Corvid::AlternateResourcePolicy::ImmutablePolicyError)
+  end
+
+  def capture_error
+    yield
+    nil
+  rescue StandardError => e
+    e
+  end
+
+  # Asserts the block raises ImmutablePolicyError and leaves the stored row
+  # exactly as it was. The block runs in a savepoint so that a write the
+  # database refuses does not abort the test transaction.
+  def assert_refused(policy, message = nil, &block)
+    before = stored_row(policy)
+    expected = [ Corvid::AlternateResourcePolicy::ImmutablePolicyError, message ].compact
+    assert_raises(*expected) do
+      Corvid::AlternateResourcePolicy.transaction(requires_new: true, &block)
+    end
+    assert_equal before, stored_row(policy), "the row must be unchanged #{message}".strip
+  end
+
+  # Runs one refused write on a fresh instance of policy and returns the
+  # ways it fell short (empty when it raised ImmutablePolicyError and the
+  # row is unchanged). Every attempt is rolled back afterwards, so attempts
+  # never leak into each other.
+  def refusal_failures(policy, name)
+    failures = []
+    Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+      before = stored_row(policy)
+      error = capture_error do
+        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+          yield Corvid::AlternateResourcePolicy.unscoped.find(policy.id)
+        end
+      end
+      failures << "#{name}: expected ImmutablePolicyError, got #{error&.class || 'no error'}" unless immutable?(error)
+      failures << "#{name}: the row changed" unless stored_row(policy) == before
+      raise ActiveRecord::Rollback
+    end
+    failures
+  end
+
+  # A recorded moment taken from the database clock: within a few seconds
+  # of the database's current time.
+  def assert_recorded_now(moment, label)
+    refute_nil moment, "#{label} must be recorded"
+    now = database_now
+    assert_in_delta now.to_f, moment.to_f, CLOCK_TOLERANCE.to_f,
+      "#{label} #{moment.inspect} must come from the database clock (now #{now.inspect})"
   end
 end
