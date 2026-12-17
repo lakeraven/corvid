@@ -6,13 +6,28 @@ module Corvid
   #
   # Default deny. The answer is permitted only when a recorded grant from
   # exactly this grantor, to exactly this grantee, for exactly this person
-  # and purpose is unrevoked and in force (granted_at <= now < expires_at).
-  # Every other path denies, and the decision says which kind of no it is:
+  # and purpose is unrevoked, in force (granted_at <= now < expires_at), and
+  # not covered by a revocation. Every other path denies, and the decision
+  # says which kind of no it is:
   #
   # - determined_no: the lookup ran and found no grant in force (no_grant,
   #   revoked, expired, not_yet_effective).
   # - could_not_determine: the request was malformed (invalid_request) or the
-  #   lookup failed (lookup_failed). Absence of an answer is never a yes.
+  #   lookup failed or raised (lookup_failed). Absence of an answer is never
+  #   a yes, and the check never raises.
+  #
+  # Revoking one row revokes the consent. A revocation covers every grant
+  # on the same grantor, grantee, person and purpose that was recorded at
+  # or before it: a row covered by any revocation on that scope denies as
+  # revoked, so a double entry cannot keep permitting after one copy is
+  # revoked. Only a grant recorded after the revocation (a fresh consent)
+  # can permit. Order is by created_at against revoked_at. When they are
+  # equal, the grant is covered if its id is at or below the revoked row's
+  # (it was recorded no later than the revoked row, so before the
+  # revocation); an equal time with a higher id cannot be ordered from the
+  # stored columns and is read as recorded after. A row with no created_at
+  # cannot be ordered at all and never permits; a revoked row with no
+  # revoked_at covers every row on the scope.
   #
   # The query names grantor and grantee explicitly and goes through
   # ConsentGrant.unscoped, so the answer never depends on whichever tenant
@@ -21,12 +36,17 @@ module Corvid
   # Nothing calls this yet; no cross-tenant sharing is enabled.
   class ConsentCheck
     # The decision. Frozen, and carries no person identifier, so it can be
-    # logged or inspected without exposing who it is about.
+    # logged or inspected without exposing who it is about. Callers must
+    # obtain it from ConsentCheck.call and never accept one from outside.
     Decision = ::Data.define(:status, :reason, :grant_id) do
       def permitted?
         status == :permitted
       end
     end
+
+    # One looked-up grant row, in the order the lookup plucks it.
+    Row = ::Struct.new(:id, :created_at, :granted_at, :expires_at, :revoked_at, :revoked_by)
+    private_constant :Row
 
     def self.call(person_identifier:, grantor_tenant_identifier:, grantee_tenant_identifier:, purpose:)
       new(
@@ -51,21 +71,20 @@ module Corvid
       return could_not_determine(:lookup_failed) if rows.nil?
 
       decide(rows, Time.current)
+    rescue StandardError
+      could_not_determine(:lookup_failed)
     end
 
     private
 
-    # Validated before any query: a padded, blank or non-String value could
-    # otherwise match nothing and read as "no grant", which would claim a
+    # Validated before any query, by the model's own identifier rule: a
+    # padded, blank, non-String or control-character value could otherwise
+    # match nothing and read as "no grant", which would claim a
     # determination the system did not make.
     def valid_request?
-      [ @person, @grantor, @grantee, @purpose ].all? { |value| trimmed_string?(value) } &&
+      [ @person, @grantor, @grantee, @purpose ].all? { |value| ConsentGrant.identifier?(value) } &&
         ConsentGrant::PURPOSES.include?(@purpose) &&
         @grantor != @grantee
-    end
-
-    def trimmed_string?(value)
-      value.instance_of?(::String) && !value.strip.empty? && value == value.strip
     end
 
     # nil when the lookup failed, so the caller answers could_not_determine
@@ -79,21 +98,22 @@ module Corvid
           purpose: @purpose
         )
         .order(:id)
-        .pluck(:id, :granted_at, :expires_at, :revoked_at, :revoked_by_identifier)
-    rescue ::ActiveRecord::ActiveRecordError
+        .pluck(:id, :created_at, :granted_at, :expires_at, :revoked_at, :revoked_by_identifier)
+        .map { |values| Row.new(*values) }
+    rescue StandardError
       nil
     end
 
     # Every row is judged against the same `now`. A revoked row never
-    # permits, whatever its revoked_at value. When nothing permits, the
-    # reason names the nearest-to-usable state found, so staff see "not yet
-    # effective" before "expired" before "revoked"; each is still a no.
+    # permits, whatever its revoked_at value, and neither does a row covered
+    # by any revocation on the scope. When nothing permits, the reason names
+    # the nearest-to-usable state found, so staff see "not yet effective"
+    # before "expired" before "revoked"; each is still a no.
     def decide(rows, now)
       return determined_no(:no_grant) if rows.empty?
 
-      states = rows.map do |id, granted_at, expires_at, revoked_at, revoked_by|
-        [ id, state_of(granted_at, expires_at, revoked_at, revoked_by, now) ]
-      end
+      revocations = rows.select { |row| revoked_row?(row) }
+      states = rows.map { |row| [ row.id, state_of(row, revocations, now) ] }
 
       active = states.find { |_id, state| state == :active }
       return permitted(active.first) if active
@@ -106,15 +126,30 @@ module Corvid
       could_not_determine(:lookup_failed)
     end
 
-    def state_of(granted_at, expires_at, revoked_at, revoked_by, now)
-      return :revoked unless revoked_at.nil? && revoked_by.nil?
-      # The columns are NOT NULL; a row without its window cannot be judged,
-      # so it neither permits nor counts as a determined no.
-      return :unreadable if granted_at.nil? || expires_at.nil?
-      return :not_yet_effective if now < granted_at
-      return :expired if now >= expires_at
+    def state_of(row, revocations, now)
+      return :revoked if revoked_row?(row)
+      # The columns are NOT NULL; a row without its window or its recording
+      # time cannot be judged, so it neither permits nor counts as a
+      # determined no.
+      return :unreadable if row.created_at.nil? || row.granted_at.nil? || row.expires_at.nil?
+      return :revoked if revocations.any? { |revocation| covers?(revocation, row) }
+      return :not_yet_effective if now < row.granted_at
+      return :expired if now >= row.expires_at
 
       :active
+    end
+
+    def revoked_row?(row)
+      !row.revoked_at.nil? || !row.revoked_by.nil?
+    end
+
+    # Whether the revocation was made at or after the grant was recorded.
+    # See the class comment for the equal-time rule.
+    def covers?(revocation, row)
+      return true if revocation.revoked_at.nil?
+      return true if revocation.revoked_at > row.created_at
+
+      revocation.revoked_at == row.created_at && row.id <= revocation.id
     end
 
     def permitted(grant_id)

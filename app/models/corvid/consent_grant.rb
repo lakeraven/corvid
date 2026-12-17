@@ -9,16 +9,25 @@ module Corvid
   # Every grant has an end. expires_at is required and must follow
   # granted_at, so there is no open-ended consent.
   #
+  # The grantor records its own grants: on create, tenant_identifier must
+  # be the ambient tenant (Corvid::TenantContext), so a grantee or a third
+  # tenant cannot record a grant owned by someone else.
+  #
   # Append-only. The row is never edited or deleted. The one change it ever
   # takes is its single revocation through revoke!, which sets revoked_at
   # and revoked_by_identifier together from nil. A revoked grant stays
   # revoked: it cannot be cleared, moved to another time, or revoked again.
-  # A change of consent after revocation is a new grant.
+  # A change of consent after revocation is a new grant. The instance
+  # writes that skip callbacks (update_column, update_columns, delete,
+  # increment!, decrement!, toggle!, touch) raise ReadOnlyRecord. The
+  # database holds the revocation pair's shape but not immutability; class
+  # level writes (insert_all, update_all, delete_all) are not blocked here.
   #
-  # Inputs fail closed. Identifiers must be non-blank Strings equal to their
-  # own strip; a number, a symbol or a padded value is refused rather than
-  # coerced, because a near-match identifier is a different person or
-  # tenant. granted_at and expires_at take a Time, a TimeWithZone, a
+  # Inputs fail closed. Identifiers must pass ConsentGrant.identifier?: a
+  # String in a valid encoding, with no control characters and no leading
+  # or trailing whitespace of any kind. A number, a symbol or a padded
+  # value is refused rather than coerced, because a near-match identifier
+  # is a different person or tenant. granted_at and expires_at take a Time, a TimeWithZone, a
   # DateTime, or an ISO-8601 timestamp with an explicit zone; a Date, a
   # zone-less or locale string, or any other value is a validation error
   # rather than stored as a guess about when consent began or ends.
@@ -29,6 +38,21 @@ module Corvid
 
     # Same set as corvid_consent_grants_purpose_check.
     PURPOSES = %w[coordinated_entry medical_care benefits_assistance].freeze
+
+    # An identifier starts and ends with a visible character and holds no
+    # control character (NUL, tab, newline...). [[:graph:]] excludes Unicode
+    # spaces such as U+00A0 and U+2003, so they cannot pad either end.
+    IDENTIFIER_FORMAT = /\A[[:graph:]](?:[^[:cntrl:]]*[[:graph:]])?\z/
+
+    # The one identifier rule, shared with Corvid::ConsentCheck. Never
+    # raises: a value the pattern cannot be matched against is refused.
+    def self.identifier?(value)
+      value.instance_of?(::String) && value.valid_encoding? && IDENTIFIER_FORMAT.match?(value)
+    rescue EncodingError, ArgumentError
+      false
+    end
+
+    IDENTIFIER_MESSAGE = "must be a non-blank String with no padding or control characters"
 
     # Raised by revoke! on a grant that is already revoked. A second
     # revocation would overwrite who revoked and when, so it is refused.
@@ -55,9 +79,15 @@ module Corvid
     REVOCATION_ATTRIBUTES = %w[revoked_at revoked_by_identifier].freeze
     REVOCATION_CHANGE = (REVOCATION_ATTRIBUTES + %w[updated_at]).freeze
 
+    # TenantScoped's presence check calls blank?, which raises on a String
+    # in an invalid encoding. Refuse such a tenant before validation runs, so
+    # save answers false instead of raising.
+    before_validation :refuse_unreadable_tenant_identifier
+
     validates :purpose, inclusion: { in: PURPOSES }
     validate :purpose_is_a_string
-    validate :identifiers_are_trimmed_strings
+    validate :identifiers_are_acceptable
+    validate :grantor_is_ambient_tenant, on: :create
     validate :grantee_is_not_grantor
     validate :granted_at_and_expires_at_are_times
     validate :expires_after_granted
@@ -73,24 +103,59 @@ module Corvid
     # alive. The row is locked and re-read first, so two concurrent revokes
     # cannot both succeed or overwrite each other: the second sees the first
     # one's revoked_at and raises AlreadyRevokedError.
+    #
+    # Fails toward revoking: the save skips record validation, so a stored
+    # row that fails some unrelated rule today (a padded recorded_by, a
+    # purpose since removed) can still be revoked. The before_update guard
+    # still allows only the nil-to-set revocation pair. If the save or its
+    # commit raises, the in-memory revocation is undone, so revoked? does
+    # not report true for a row that is still active.
     def revoke!(by:)
-      unless by.instance_of?(::String) && !by.strip.empty? && by == by.strip
-        raise ArgumentError, "by must be a non-blank String"
-      end
+      raise ArgumentError, "by must be a non-blank String" unless self.class.identifier?(by)
 
+      assigned = false
       with_lock do
         raise AlreadyRevokedError, "consent grant #{id} is already revoked" if revoked?
 
         self.revoked_at = Time.current
         self.revoked_by_identifier = by
-        @revoking = true
-        begin
-          save!
-        ensure
-          @revoking = false
-        end
+        assigned = true
+        save_revocation!
       end
       self
+    rescue StandardError
+      forget_revocation if assigned
+      raise
+    end
+
+    # Instance writes that skip callbacks and validation. Refused outright,
+    # before any query, so they cannot edit, delete or re-time a grant.
+    def update_column(*)
+      refuse_write(:update_column)
+    end
+
+    def update_columns(*)
+      refuse_write(:update_columns)
+    end
+
+    def delete
+      refuse_write(:delete)
+    end
+
+    def increment!(*, **)
+      refuse_write(:increment!)
+    end
+
+    def decrement!(*, **)
+      refuse_write(:decrement!)
+    end
+
+    def toggle!(*)
+      refuse_write(:toggle!)
+    end
+
+    def touch(*, **)
+      refuse_write(:touch)
     end
 
     # Either column set means revoked: a row with only one of them (which
@@ -100,6 +165,25 @@ module Corvid
     end
 
     private
+
+    def refuse_write(method)
+      raise ::ActiveRecord::ReadOnlyRecord, "#{self.class.name} is append-only; #{method} is not allowed"
+    end
+
+    def save_revocation!
+      @revoking = true
+      save!(validate: false)
+    ensure
+      @revoking = false
+    end
+
+    # Puts the revocation columns back to their stored (nil) values after a
+    # failed revoke!. Both were nil before revoke! set them, so anything left
+    # set is the failed attempt, not a stored revocation.
+    def forget_revocation
+      restore_attributes(REVOCATION_CHANGE)
+      REVOCATION_ATTRIBUTES.each { |attr| write_attribute(attr, nil) } if revoked?
+    end
 
     # True only inside revoke!, and only when the pending change is exactly
     # the nil-to-set revocation pair (plus updated_at). Anything else,
@@ -123,12 +207,31 @@ module Corvid
       errors.add(:purpose, "must be a String") unless errors.added?(:purpose, "must be a String")
     end
 
-    def identifiers_are_trimmed_strings
+    def identifiers_are_acceptable
       %i[person_identifier grantee_tenant_identifier recorded_by_identifier].each do |attr|
-        raw = read_attribute_before_type_cast(attr)
-        next if raw.instance_of?(::String) && !raw.strip.empty? && raw == raw.strip
+        next if self.class.identifier?(read_attribute_before_type_cast(attr))
 
-        errors.add(attr, "must be a non-blank String")
+        errors.add(attr, IDENTIFIER_MESSAGE)
+      end
+    end
+
+    def refuse_unreadable_tenant_identifier
+      raw = read_attribute_before_type_cast(:tenant_identifier)
+      return unless raw.is_a?(::String) && !raw.valid_encoding?
+
+      errors.add(:tenant_identifier, IDENTIFIER_MESSAGE)
+      throw(:abort)
+    end
+
+    # The raw value, so a Symbol or padded tenant is refused rather than
+    # cast, and it must be the tenant whose context is set now.
+    def grantor_is_ambient_tenant
+      raw = read_attribute_before_type_cast(:tenant_identifier)
+      ambient = Corvid::TenantContext.current_tenant_identifier
+      if !self.class.identifier?(raw)
+        errors.add(:tenant_identifier, IDENTIFIER_MESSAGE)
+      elsif ambient.nil? || raw != ambient
+        errors.add(:tenant_identifier, "must be the current tenant")
       end
     end
 

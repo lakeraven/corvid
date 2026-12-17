@@ -8,9 +8,11 @@
 #
 # Rows are append-only. The only change a row ever takes is its single
 # revocation, which sets revoked_at and revoked_by_identifier together. The
-# constraints below hold that shape even for writes that skip the model, so
-# a half-revoked row (a time with no revoker, or the reverse) cannot exist
-# and be read as either revoked or not.
+# constraints below hold the revocation pair's shape only, so a half-revoked
+# row (a time with no revoker, or the reverse) cannot exist and be read as
+# either revoked or not. They do not make a row immutable: that is enforced
+# in Corvid::ConsentGrant, not in the database. There are no triggers,
+# because the dummy app's schema.rb cannot carry them.
 class CreateCorvidConsentGrants < ActiveRecord::Migration[8.1]
   PURPOSES = %w[coordinated_entry medical_care benefits_assistance].freeze
 
