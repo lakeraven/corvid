@@ -42,7 +42,8 @@ module Corvid
       end
 
       def parse_conversion_factors(io_or_string, calendar_year:, release_label: nil)
-        rows = read_csv(io_or_string, required_headers: CF_HEADERS)
+        table = read_csv(io_or_string, required_headers: CF_HEADERS)
+        rows = ConversionFactorPeriodColumns.rows(table, error_class: MalformedFileError)
         rows.filter_map do |row|
           locality = row["locality"].to_s.strip
           cf_raw = row["conversion_factor"]

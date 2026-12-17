@@ -69,12 +69,14 @@ module Corvid
         normalized_locality = locality.to_s.strip.empty? ? OppsConversionFactor::NATIONAL_LOCALITY : locality
 
         cy = calendar_year(date)
-        weight_row = OppsApcWeight.find_by(apc_code: apc_code.to_s, calendar_year: cy)
-        return nil unless weight_row
-
+        # The CF period is resolved first (#352): an unresolved period is
+        # "could not price" whether or not the weight row is loaded.
         cf = OppsConversionFactor.resolve(calendar_year: cy, locality: normalized_locality, on: date)
         return nil if cf.status == :not_loaded
         return Lookup.new(unpriced_reason: CF_PERIOD_UNRESOLVED) unless cf.found?
+
+        weight_row = OppsApcWeight.find_by(apc_code: apc_code.to_s, calendar_year: cy)
+        return nil unless weight_row
 
         cf_row = cf.row
 

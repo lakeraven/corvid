@@ -98,7 +98,13 @@ A row with both blank is a whole-year row, which is what every file
 without the columns produces, and those files load and price exactly
 as before. `CmsOppsParser` raises `MalformedFileError` on a date that
 is not `YYYY-MM-DD`, a date outside the calendar year, or an `end_date`
-before its `effective_date`. The database rejects two rows with the
+before its `effective_date`. Headers are checked strictly: after
+stripping surrounding whitespace, every column must be one of
+`locality`, `conversion_factor`, `wage_index`, `effective_date`,
+`end_date` (case-sensitive, none repeated), and a data row may not have
+more cells than the header row. A misspelt date column such as
+`Effective_Date` or `start_date` fails the file rather than silently
+loading a whole-year row. The database rejects two rows with the
 same `(calendar_year, locality, effective_date)`, two whole-year rows
 included, so an import that repeats a period fails instead of keeping
 one of them.
@@ -111,10 +117,13 @@ Resolution (`OppsConversionFactor.resolve(calendar_year:, locality:, on:)`):
    service date.
 3. No row for the year at the locality or NATIONAL is `:not_loaded`;
    `OppsRateProvider` returns nil and the analyzer uses the stub
-   estimate, as before.
+   estimate, as before (also when the APC weight row is missing).
 4. A gap (no row covers the date) or an overlap (two rows cover it) is
    `:unresolved`, which means *could not price*. It never borrows
-   NATIONAL, the year's other value, or the stub. `OppsRateProvider`
+   NATIONAL, the year's other value, or the stub. The period is
+   resolved before the APC weight row is read, so this holds even when
+   the weight is not loaded. A `Time` service date is taken as its
+   calendar date. `OppsRateProvider`
    returns a `Lookup` with a nil `rate` and `unpriced_reason`
    `:conversion_factor_period_unresolved`, and the analyzer reports the
    claim at `:no_rate_for_year` with no Medicare-equivalent amount and

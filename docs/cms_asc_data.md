@@ -124,15 +124,17 @@ NATIONAL,40.0000,1.0000,2026-07-01,2026-12-31
 (Synthetic figures.) Blank or absent dates mean January 1 and
 December 31, so files without the columns load whole-year rows and
 price exactly as before. `CmsAscParser` raises `MalformedFileError` on
-a malformed date, a date outside the calendar year, or an `end_date`
-before its `effective_date`, and the database rejects a repeated
+a malformed date, a date outside the calendar year, an `end_date`
+before its `effective_date`, an unknown or repeated column, or a data
+row with more cells than headers, and the database rejects a repeated
 `(calendar_year, locality, effective_date)`.
 
 `AscConversionFactor.resolve` follows the OPPS rule (see
 [cms_opps_data.md](cms_opps_data.md#mid-year-conversion-factor-periods-352)):
 the requested locality when it has any row for the year, else
 NATIONAL; then exactly one covering period. A gap or an overlap is
-*could not price*: `AscRateProvider` returns a `Lookup` with a nil
+*could not price*, even when the HCPCS rate row is missing:
+`AscRateProvider` returns a `Lookup` with a nil
 `rate` and `unpriced_reason` `:conversion_factor_period_unresolved`,
 and `analyze_outpatient` reports the claim as ASC at
 `:no_rate_for_year`. It does not fall through to OPPS or to the stub;

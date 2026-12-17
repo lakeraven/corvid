@@ -37,6 +37,8 @@ module Corvid
       def resolve(calendar_year:, locality:, on:)
         raise ArgumentError, "resolve needs a date (on:)" if on.nil?
 
+        # A Time or TimeWithZone service date is its calendar date.
+        on = on.to_date
         national = self::NATIONAL_LOCALITY
         by_locality = where(calendar_year: calendar_year, locality: [ locality, national ].uniq)
                         .to_a.group_by(&:locality)
@@ -63,7 +65,7 @@ module Corvid
     def covers?(date)
       return false if date.nil? || calendar_year.nil?
 
-      date.between?(period_start, period_end)
+      date.to_date.between?(period_start, period_end)
     end
 
     private
