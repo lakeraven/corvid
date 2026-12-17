@@ -129,13 +129,14 @@ module Corvid
       stored_facility
     end
 
-    # A document already ingested for this referral is refused before the
-    # extractor runs, so nothing is vaulted. The unique index backs this up.
     # Only an already loaded case is compared: loading it here would run a
     # tenant-scoped read outside with_service_tenant.
     def loaded_case_matches?(referral, stored_case_id)
       association = referral.association(:case)
-      !association.loaded? || association.target&.id == stored_case_id
+      return true unless association.loaded?
+
+      target = association.target
+      !target.nil? && target.id == stored_case_id && target.tenant_identifier == tenant
     end
 
     def validate_referral!(referral)
@@ -145,6 +146,8 @@ module Corvid
       raise ArgumentError, "referral must be saved" if referral.new_record? || referral.id.nil?
     end
 
+    # A document already ingested for this referral is refused before the
+    # extractor runs, so nothing is vaulted. The unique index backs this up.
     def refuse_repeat_ingest!(referral, document_token)
       exists = ExtractionCandidate.unscoped.where(
         tenant_identifier: tenant, prc_referral_id: referral.id, document_token: document_token
@@ -216,6 +219,7 @@ module Corvid
     def case_token_for(referral)
       record = referral&.case
       refuse_extraction!("extraction value could not be stored") if record.nil? || record.id.nil?
+      refuse_extraction!("extraction value could not be stored") unless record.tenant_identifier == tenant
 
       record.id.to_s
     end
