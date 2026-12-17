@@ -72,8 +72,9 @@ quoted as the page prints them.
 ### 2. Who is calling, and which tenant
 
 Every request, discovery included, carries `Authorization: Bearer <JWT>`. CDS Hooks 2.0 (*Trusting
-CDS Clients*) requires the token on "every single CDS Service call, whether that be a Discovery call,
-a single CDS Service invocation, or multiple exchanges", and CRD STU 2.2.1 (security.html, sec-2)
+CDS Clients*) requires the JWT on each call to a service "which requires authentication" and says
+services SHOULD require it where there is risk. Requiring it on discovery as well is Corvid's choice,
+because the discovery document is built per registration. CRD STU 2.2.1 (security.html, sec-2)
 requires TLS. Corvid serves these routes over TLS only.
 
 **The issuer may serve many organisations.** CDS Hooks 2.0 says the JWT "MAY be self-issued by the CDS
@@ -91,7 +92,7 @@ question 10). A row holds:
 | registration identifier | Opaque id, used in logs and on assertions |
 | `iss` | The exact issuer string the client puts in its JWT. Not unique on its own |
 | expected `tenant` claim | The `tenant` claim value this registration requires. Unique together with `iss` |
-| `single_organisation_issuer` | Set explicitly by the host when the issuer signs for one organisation only. It must be the only row for its `iss`. A token carrying any `tenant` claim is rejected for a flagged row. A row has either an expected claim or this flag |
+| `single_organisation_issuer` | Set explicitly by the host when the issuer signs for one organisation only. A flagged row must be the only row for its `iss`: a database constraint prevents any other row for that `iss`, and a flagged row cannot be added where another row for the `iss` exists. A token carrying any `tenant` claim is rejected for a flagged row. A row has either an expected claim or this flag |
 | tenant | Exactly one Corvid tenant. This is the only source of tenant for the request. It is stored as data in the row |
 | JWKS URL | Where the client's public keys are fetched, or a registered static key set |
 | allowed `jku` URLs | An allow-list. May be empty |
@@ -102,7 +103,8 @@ question 10). A row holds:
 registration whose key will verify the signature. It finds the rows for `iss`. If exactly one row
 exists and it is flagged `single_organisation_issuer`, the token must carry no `tenant` claim at all.
 A token with any `tenant` claim is rejected there, so an issuer that starts signing for a second
-organisation fails closed. If the rows for `iss` are not flagged, the token must carry a `tenant` claim
+organisation fails closed. If a flagged row and any other row exist for the same `iss` (the
+constraint above should make that impossible), the token is rejected. If the rows for `iss` are not flagged, the token must carry a `tenant` claim
 that equals the expected value of exactly one row. No `tenant` claim, zero rows, or an ambiguous match
 is a rejection. The claim only selects among the caller's own registrations. The tenant still comes
 from the selected row, never from the claim. Under an issuer that signs for many organisations, the
@@ -135,7 +137,9 @@ fetched over TLS with its own timeout of 1 s and a bounded response size, and re
 followed. It is cached with a bounded lifetime. An unknown `kid` triggers a refetch at most once a
 minute per registration. Corvid caches negatively only "this `kid` was absent from a successfully
 fetched set", for the same time, so a stream of forged `kid` values cannot make Corvid hammer the
-client's host. A failed fetch is not cached as absence. It gives 503.
+client's host. A failed fetch is not cached as absence. It gives 503. An unknown `kid` while a fetch has failed
+within the refetch window also gives 503, because absence was not established. An accepted cost: 401
+versus 503 reveals whether an `iss` is registered. An `iss` is not secret.
 
 **Replay (check 8).** The replay store is a database table with a unique index on
 (registration identifier, `jti`) and an expiry of `exp` plus the skew (to be built). It must be shared by
@@ -157,7 +161,8 @@ prefetch are never used to choose the tenant. Tenant context is reset at request
 and never clears it, so a reused thread could otherwise carry the previous request's tenant. Corvid then sets
 `Corvid::TenantContext.current_tenant_identifier` from the registration, after check 8 and before
 any tenant-scoped query, and calls `reset!` again when the request ends, including on error.
-`Corvid::TenantContext.with_tenant` is an acceptable alternative.
+`with_tenant` is not used as the reset: it restores prior values and does not clear the facility. It
+may appear only inside the `reset!` calls at entry and exit.
 
 **Global tables and ADR 0002.** ADR 0002 §1 says the default scope fails loudly and there is no
 `unscoped` escape hatch in v1. This ADR keeps that. The CDS client registry, the `jti` replay store
@@ -172,7 +177,7 @@ query the `fhirServer` named in the same request, and only if that URL matches o
 registration's allowed FHIR base URLs (CDS Hooks 2.0, *FHIR Resource Access*). If `fhirServer` is
 present and is not on the allow-list, Corvid rejects the request with 401 rather than answer from
 prefetch. A caller naming a server it is not registered for is not a caller Corvid trusts. The token
-is held in memory for the request. It is never logged, never stored and never forwarded to another
+is held in memory for the request and sent only on queries that follow no redirects. It is never logged, never stored and never forwarded to another
 system (CRD STU 2.2.1, security.html, sec-5 and sec-6; CDS Hooks 2.0, *FHIR Resource Access*: the token
 "MUST be treated as a transient value"). See also sec-9, which is a SHOULD NOT addressed to the client
 organisation.
@@ -180,44 +185,54 @@ organisation.
 ### 3. Decision source and fail-closed answers
 
 1. **Who decides which element.** There are two sources, and neither is the client.
-   - **Prior authorization and documentation** (`pa-needed`, `doc-needed`) come from the same rule
-     lookup that prior authorization requests (PAS) use: `Corvid::PayerAuthorizationRequirement`
+   - **Prior authorization** (`pa-needed`) and, where a rule says so, `doc-needed` come from the same
+     rule lookup that prior authorization requests (PAS) use: `Corvid::PayerAuthorizationRequirement`
      (#792). CRD and PAS cannot give different answers for the same payer, service and date, because
      there is one lookup (the no-divergence rule of #453). #792 returns only `required`,
      `not_required`, `documentation_only`, `unknown` and `conflict`. Proposed mapping, to be confirmed
      by the owner (open question 3): `required` gives `auth-needed`. `not_required` gives `no-auth`.
      `documentation_only` gives `no-auth` with `doc-needed` set as the rule says. `unknown` and
      `conflict` give `indeterminate`. `no-auth` is written only from a matching `not_required` or
-     `documentation_only` rule.
-   - **Coverage and membership** (`covered`) come from a payer-side membership and coverage source of
-     the tenant. #792 does not provide this. It is a new adapter port (to be built). Candidates: the
-     tenant's own enrollment records through the adapter, or a 270/271 call through the clearinghouse
-     (it bears a cost and is usually too slow for the budget in decision 4). Which source is open
-     question 4. The source answers within the tenant: it knows the tenant's payer programs (ADR 0011).
-   - **`check_eligibility_detailed` is a stub and cannot be that source.**
-     `FhirAdapter#check_eligibility_detailed` returns `{ eligible: false, ... }` unconditionally
-     (`lib/corvid/adapters/fhir_adapter.rb:605-607`), and the port has no distinct "could not
-     determine" result. A boolean `eligible: false` cannot be a source of `no-active-coverage` or
-     `no-member-found`. Whatever source is chosen must return three distinct outcomes: confirmed
-     active, positively not, and could not determine. The stub must not be used.
+     `documentation_only` rule. **`required` and `not_required` say nothing about documentation, so
+     for them `doc-needed` is `indeterminate`.** "No documentation needed" (omitting `doc-needed`) is
+     therefore never emitted until a rule source that decides documentation exists.
+   - **Membership and benefit** (`covered`) come from a payer-side source of the tenant. #792 does
+     not provide it: it answers only whether authorization is required. It is a new adapter port (to
+     be built). Candidates: the tenant's own enrollment and benefit records through the adapter, or a
+     270/271 call through the clearinghouse (it bears a cost and is usually too slow for the budget in
+     decision 4). Which source is open question 4. The source answers within the tenant: it knows the
+     tenant's payer programs (ADR 0011). Two questions are asked of it, and they are different:
+     (i) is coverage active for this member on the date (membership), and (ii) is the ordered service
+     a covered benefit under that coverage (benefit determination). Active membership says nothing
+     about (ii). Neither #792 nor a membership or eligibility lookup is a benefit determination, and
+     foundation.html *Performance*'s remark that a server "can return cards indicating the service is
+     covered" is not permission to answer `covered` without one.
+   - **The port returns three outcomes per question:** positively yes, positively no, could not
+     determine. `FhirAdapter#check_eligibility_detailed` is a stub and cannot be that source. It
+     returns `{ eligible: false, ... }` unconditionally (`lib/corvid/adapters/fhir_adapter.rb:605-607`)
+     and has no "could not determine" result. A boolean `eligible: false` cannot be a source of
+     `no-active-coverage` or `no-member-found`. The stub must not be used.
    - **Client data identifies, it does not verify.** The prefetch `Coverage`, and any other
      client-supplied data, is used only to identify the member to look up (subscriber or member id,
      payer). It is never evidence that coverage exists or is active, and never the basis of
-     `not-covered`. If the prefetch lacks the data needed to identify the member (no Coverage, unusable
-     identifiers) and Corvid cannot query, every element is `indeterminate`, with the reason chosen in
-     open question 2. That is not a "no".
-   - **Until a source positively confirms active coverage, every element is `indeterminate`**
-     (invariant below). `Corvid::PriorAuthorizationApiService#covered_services` is not used.
+     `not-covered`.
+   - **Until a benefit source exists, `covered` is `indeterminate` in every row where membership is
+     confirmed.** `pa-needed` may still be decided by #792 once membership is confirmed. If a
+     benefit source positively says the service is not covered, `covered` is `not-covered`, class
+     `determined_no`. `Corvid::PriorAuthorizationApiService#covered_services` is not used.
 2. **Evaluation order and one invariant.** The outcome table is read top to bottom in this order:
    (1) authentication (401 or 503, no answer); (2) technical failure; (3) membership; (4) the rule
-   (#792); (5) missing data. The first step that applies sets the answer. The invariant: **no element
-   carries a positive or qualified-positive value (`covered`, `conditional`, `no-auth`, `satisfied`, a
-   `conditional` `doc-needed`, or an omitted `doc-needed`) unless the membership source positively
-   confirmed active coverage for this request.** So when membership is not confirmed (source not built,
+   (#792) and the benefit; (5) missing data. The first step that applies sets the answer. The
+   invariant: **no element carries a positive or qualified-positive value unless (a) the membership
+   source positively confirmed active coverage for this request, and, for `covered` specifically,
+   (b) a benefit determination positively says the ordered service is covered under that coverage.**
+   The positive values are `covered`, `conditional`, `no-auth`, `satisfied`, a `conditional`
+   `doc-needed` and an omitted `doc-needed`. So when membership is not confirmed (source not built,
    unreachable, no match, inactive, ambiguous), `pa-needed` is `indeterminate` (not "not set", and not
    taken from the rule), `doc-needed` is `indeterminate`, and `covered` follows the membership row.
+   When membership is confirmed but no benefit determination exists, `covered` is `indeterminate`.
    `pa-needed` is emitted explicitly in every row, because an absent element may be read as no
-   requirement. `covered: conditional` exists only after membership is confirmed.
+   requirement. `covered: conditional` is not produced by any row of the table.
 3. **Fail closed.** Whenever Corvid cannot decide, the answer is never `covered`, never `no-auth`
    and never "no documentation needed". Where Corvid can say a value, it says it. Where it cannot,
    it says so on the wire.
@@ -228,7 +243,8 @@ organisation.
    `determined_no` or `determined`.
 5. **`doc-needed` is never silently absent.** `doc-needed` is 0..* in the extension. Clients read its
    absence as "no documentation needed". So whenever documentation cannot be determined, Corvid MUST
-   emit `doc-needed` as `indeterminate` (or `conditional`). It never omits it.
+   emit `doc-needed` as `indeterminate`. It never omits it. Until a rule source that decides
+   documentation exists, that is every answer except `documentation_only`.
 
 **Decision A: wire codes follow CRD STU 2.2.1.** The issue's example puts `no-member-found` under
 `indeterminate`. CRD STU 2.2.1 (cards.html, *Coverage Information Response Type*) says otherwise:
@@ -243,8 +259,7 @@ organisation.
 - resp-45: if the patient resolves but has no active coverage or cannot resolve to a single
   coverage, the answer SHALL be `not-covered` with `coverage-not-found` or `no-active-coverage`.
 
-Corvid follows the specification, so a conformant client reads the answer as intended. Open
-question 1 asks the owner to confirm that reading against the issue text. The `indeterminate`,
+Corvid follows the specification. Open question 1 asks the owner to confirm that reading. The `indeterminate`,
 `technical` and `coverage-not-found` codes are taken from the 2.2.1 narrative (cards.html, resp-43
 to resp-45). The value sets in the 2.2.0 ballot FHIR package do not contain them. The exact
 CodeSystem and ValueSet bindings must be confirmed against the published 2.2.1 terminology before
@@ -262,46 +277,65 @@ source returns a member record whose coverage is positively inactive on the date
 `coverage-not-found` is used only when the membership source resolved the member but could not resolve
 exactly one coverage (resp-45). It is never produced from the shape of client data.
 
+**An unidentifiable member follows resp-44, like the not-found row.** When the source is built, the
+prefetch does not identify a member and Corvid has no means to query (no `fhirAuthorization`), Corvid
+cannot resolve the patient for a reason other than technology failure. The answer is `not-covered` with
+`no-member-found`, all three classes `could_not_determine`, and `pa-needed` and `doc-needed`
+`indeterminate`. Open question 1 covers the wire reading. When a query was attempted and failed, that
+is the technical row.
+
 **The outcome table.** Columns are the three values on the wire, the reason code, and the per-element
 internal class (stored as `covered_class`, `pa_needed_class`, `doc_needed_class`). `—` means the element is
-not part of that answer. Rows are in evaluation order. "Rule" means the #792 result mapped as in open
-question 3, used only after membership is confirmed.
+not part of that answer. Rows are in evaluation order, and the first row that applies sets the answer.
+"Rule" means the #792 result mapped as in open question 3, used only after membership is confirmed.
+**C** means the benefit determination for `covered`: `covered` (class `determined`) if a benefit source
+positively says the service is covered, `not-covered` (class `determined_no`) if it positively says
+not, and otherwise `indeterminate` (class `could_not_determine`, reason per open question 2). Until a
+benefit source exists, C is always `indeterminate`. **D** means `doc-needed` from the rule:
+`documentation_only` decides it as the rule says (class `determined`). Every other rule result gives
+`indeterminate` (class `could_not_determine`).
 
 | Situation | `covered` | `pa-needed` | `doc-needed` | Reason code | Per-element class |
 |-----------|-----------|-------------|--------------|-------------|-------------------|
 | 1. Caller unknown, ambiguous, revoked, token invalid, replayed, or `fhirServer` not allowed | No answer. HTTP 401, no Coverage Information | — | — | — | Not recorded (nothing is decided) |
 | 1. Verification infrastructure down (JWKS fetch, replay store) | No answer. HTTP 503, no Coverage Information | — | — | — | Not recorded |
-| 2. Technical failure: prefetch missing and Corvid cannot query, rule store or membership source unreachable or timed out, vault or tokenizer unavailable, evaluation deadline reached | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine`. An element decided before the failure keeps its value only if membership was confirmed. Otherwise all three are `indeterminate` |
+| 2a. Technical failure (a query to the client's FHIR server was attempted and failed or timed out, rule store, membership or benefit source unreachable or timed out, evaluation deadline reached), and membership was already confirmed | C if decided before the failure, else `indeterminate` | The decided value if decided before the failure, else `indeterminate` | D if decided before the failure, else `indeterminate` | `technical` for each undecided element, details in `reason.text` | Decided elements keep their value and class `determined` (or `determined_no`). Undecided ones are `could_not_determine` |
+| 2b. Technical failure, otherwise. Vault or tokenizer unavailable is always this row, because a decided answer needs tokens | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine` for all three |
 | 2. Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
-| 3. Member data cannot identify a member and Corvid cannot query | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 | `could_not_determine` |
-| 3. Membership source not built, or it did not positively confirm active coverage | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, or open question 2 | `could_not_determine` |
-| 3. Source queried successfully, member not found | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
+| 3. Membership source not built, or it returned could-not-determine | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 (not `technical`) | `could_not_determine` for all three |
+| 3. Source built, prefetch does not identify a member, and Corvid has no means to query | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
+| 3. Source queried successfully, positively no such member | `not-covered` | `indeterminate` | `indeterminate` | `no-member-found` | `could_not_determine` for all three |
 | 3. Member found, coverage positively inactive on the date | `not-covered` | `indeterminate` | `indeterminate` | `no-active-coverage` | `determined_no` for `covered`, `could_not_determine` for the others |
 | 3. Member found, cannot resolve to exactly one coverage | `not-covered` | `indeterminate` | `indeterminate` | `coverage-not-found` | `could_not_determine` for all three |
-| 4. Membership confirmed, no rule for the payer and service (`unknown`) | `covered` | `indeterminate` | `indeterminate` | Open question 2 | `determined` for `covered`, `could_not_determine` for the others |
-| 4. Membership confirmed, conflicting rules (`conflict`) | `covered` | `indeterminate` | `indeterminate` | Open question 2 | Same as the row above |
-| 5. Membership confirmed, data the rule needs is missing (for example, no diagnosis code or free text only) | `covered` | `conditional` where the rule could not decide for lack of data | `conditional` where the rule could not decide for lack of data | None. `info-needed` and `doc-needed` carry it | `could_not_determine` for the elements marked `conditional` |
-| Membership confirmed and the rule decides | `covered` | The decided value | The decided value | The rule's own reason, if any | `determined` (or `determined_no` where the answer is a denial) |
+| 4. Membership confirmed, no rule for the payer and service (`unknown`) | C | `indeterminate` | `indeterminate` | Open question 2 | C's class for `covered`, `could_not_determine` for the others |
+| 4. Membership confirmed, conflicting rules (`conflict`) | C | `indeterminate` | `indeterminate` | Open question 2 | Same as the row above |
+| 5. Membership confirmed, data the rule needs is missing (for example, no diagnosis code or free text only) | C | `conditional` where the rule could not decide for lack of data | `indeterminate` | None for `pa-needed`: `info-needed` carries it | C's class for `covered`, `could_not_determine` for the others |
+| 4. Membership confirmed and the rule decides (no data missing) | C | The decided value | D | The rule's own reason, if any | C's class for `covered`. `determined` (or `determined_no` where the answer is a denial) for `pa-needed`. D's class for `doc-needed` |
+
+Where C is `indeterminate` the reason is open question 2's (a non-`technical` code), except in row
+2a, where a technical failure prevented the benefit determination and the reason is `technical`.
 
 Notes on the table:
 
 - A request is a technical failure only when something broke. Data that the client simply did not
-  send is not a failure when Corvid can query for it. Data that is present but incomplete is never an
-  error: CRD says the invocation is not in error and a coverage-information system action is still
-  needed (cards.html, the paragraph saying missing data is not an error). After membership is confirmed,
-  Corvid answers `conditional` for the elements the rule could not decide. Resp-42 does not support
+  send is not a failure when Corvid can query for it. Incomplete data is never an error: CRD says the
+  invocation is not in error and a coverage-information system action is still needed (cards.html). After membership is confirmed,
+  Corvid answers `conditional` for `pa-needed` when the rule could not decide for lack of data. Resp-42 does not support
   `conditional`. It says the server prompts for the information through DTR or returns not-covered with
   a reason. `conditional` is Corvid's choice, justified by hook-16 ("even if the response indicates
   that further information is needed or that the level of detail provided is insufficient to determine
   coverage") and by that cards.html paragraph. Open question 13 records it as a declared departure from
   the issue, which lists "missing data" under `indeterminate`.
-- **Corvid does not return HTTP 412.** CDS Hooks 2.0 (*CDS Service Response*) permits 412 when the
-  prefetch was missing and Corvid could not query, and CRD found-32 restricts it. Corvid never uses
-  it. Whenever prefetch is missing and Corvid cannot query, it answers 200 with `indeterminate` and
-  `technical` (resp-43) and records the assertion. That leaves a record and satisfies hook-16.
-- `no-auth` and "no documentation needed" are only ever written by a rule that matched. They are not
-  defaults. A test must show that no code path writes `covered` or `no-auth` when the rule lookup
-  returns nothing, raises or times out, and that a prefetch Coverage alone never yields `covered`.
+- **Corvid does not return HTTP 412** (permitted by CDS Hooks 2.0, restricted by CRD found-32).
+  Whenever prefetch is missing and Corvid cannot query, it answers 200 and records the assertion:
+  `not-covered` with `no-member-found` when no member can be identified (row 3, resp-44), or
+  `indeterminate` with `technical` when a query was attempted and failed (resp-43). That leaves a
+  record and satisfies hook-16.
+- `no-auth` is only ever written by a rule that matched. "No documentation needed" (omitting
+  `doc-needed`) is never emitted until a rule source that decides documentation exists. Neither is a
+  default. A test must show that no code path writes `covered` or `no-auth` when the rule lookup
+  returns nothing, raises or times out, that a prefetch Coverage alone never yields `covered`, and
+  that confirmed membership alone, with no benefit determination, never yields `covered`.
 - When a request carries several request resources, each one gets its own system action and its own
   answer. A failure for one does not hide a decided answer for another, and a decided answer for one
   is never copied to another.
@@ -310,22 +344,21 @@ Notes on the table:
 
 ### 4. Performance budget
 
-CRD STU 2.2.1 (foundation.html, *Performance*, found-2) sets 5 seconds for most hooks, and 10 seconds
-for Appointment Book and for Order Dispatch and Order Sign hooks "sent at least 24 hours after the
-last hook invocation for the same patient and ordering organization", and says servers SHALL meet the
-time 90% of the time. The issue asks for 5 s for `order-sign` and 10 s for `order-dispatch` and
-`appointment-book`. Corvid keeps no per-patient invocation history, so it cannot show the 24-hour
-condition. It therefore uses the 5 s budget for both order hooks always. That is conformant, because
-it is stricter.
-
-The budget is 5 s for `order-sign` and `order-dispatch`, and 10 s for `appointment-book`. The issue's 10 s for
-`order-dispatch` is narrowed (open question 8).
+CRD STU 2.2.1 (foundation.html, *Performance*, found-2) sets 5 seconds for most hooks and 10 seconds
+for some cases, and says servers SHALL meet the time 90% of the time. found-2 can be read as putting
+the 10 s allowance, which depends on the order hooks being "sent at least 24 hours after the last hook
+invocation for the same patient and ordering organization", on Appointment Book as well. The issue
+asks for 5 s for `order-sign` and 10 s for `order-dispatch` and `appointment-book`. Corvid keeps no
+per-patient invocation history, so it cannot show the 24-hour condition. It takes the stricter
+reading: the budget is **5 s for all three primary hooks**, `order-sign`, `order-dispatch` and
+`appointment-book`. That is conformant under either reading, because it is stricter. The issue's 10 s
+for `order-dispatch` and `appointment-book` is narrowed (open question 8).
 
 The budget starts when the request is received, so authentication time counts. Corvid stops evaluating
 and answers at the budget minus 1 second. That margin also has to cover tokenization and the assertion
 write (decision 5). When the deadline is reached, the technical row of the outcome table applies: an
-element decided before the deadline keeps its value only if membership was confirmed, and otherwise all
-three are `indeterminate`, with reason `technical` and a `reason.text` that says the time limit was
+element decided before the deadline keeps its value only if membership was confirmed (row 2a), and
+otherwise all three are `indeterminate` (row 2b), with reason `technical` and a `reason.text` that says the time limit was
 reached. The response is still HTTP 200 with the Coverage Information system action (hooks.md, hook-16),
 and an assertion is written for it unless an identical live assertion already exists (see "Repeat
 invocations"). Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
@@ -361,15 +394,14 @@ holding:
   SHA-256 of a body that contains PHI would let anyone with a database copy confirm a guess. The
   digest proves which request was answered. It does not contain the request.
 - `request_lookup_digest`: an HMAC-SHA256 under the same versioned key over (registration identifier,
-  request resource type, request resource FHIR id), with the key version. It is not PHI-revealing. It
-  lets Corvid find its own live assertion for this registration and this order. A partial unique index
-  on it, where the assertion is not superseded, enforces one live assertion per (registration, order)
-  (to be built).
+  request resource type, request resource FHIR id, hook context patient FHIR id), with the key
+  version. It is not PHI-revealing. It lets Corvid find its own live assertion. A partial unique index
+  on it, where the assertion is not superseded, enforces one live assertion per (registration, order,
+  patient) (to be built).
 - timestamps: when the answer was made, and the deadline outcome if one applied.
 
-Corvid stores nothing else from the hook. Whether this meets the CRD logging rule (found-37) is open
-question 7. Beyond the issue's list, the design persists more records. Open question 14 lists them and
-asks the owner to accept them.
+Corvid stores nothing else from the hook. Whether this meets found-37 is open question 7. Open
+question 14 lists the records beyond the issue's list.
 
 **Tokenizing references (to be built).** The vault port today has no operation that tokenizes an
 external reference. A new vault operation must take a client registration, a FHIR resource type and an
@@ -401,19 +433,37 @@ new `jti` and a new assertion.
 **Repeat invocations.** CRD says a server SHALL NOT send a `systemAction` to update the order unless
 something is new or changed (cards.html, resp-35), and that a system action is returned unless the
 resource already has a coverage-information extension and the server has no new information
-(resp-29, hooks.md hook-16). So:
+(resp-29, hooks.md hook-16). Suppression is therefore allowed only when the client already holds the
+live assertion. Corvid cannot know that from its own table, so it checks the incoming resource:
 
-- On each call, for each request resource, Corvid computes `request_lookup_digest` and finds the live
-  assertion by it. If one is found and the new answer is identical, Corvid sends no system action for
-  that resource and writes no new assertion (resp-35). The earlier id stays the binding one.
-- If one is found and the answer differs, Corvid writes a new assertion with a new id and returns it.
-  The old assertion is marked superseded by the new one.
-- If none is found, Corvid writes a new assertion.
-- A `coverage-assertion-id` in the incoming resource's extension is not used for lookup, suppression or
-  supersession. At most Corvid checks that it equals the live assertion it found, and if not, it ignores
-  it. The client supplies that id, so it is never trusted.
+- On each call, for each request resource, Corvid computes `request_lookup_digest` and finds its live
+  assertion by it. The digest covers the registration, the request resource type, the request resource
+  id and the hook context patient id (see the field above).
+- **Found, the new answer is identical, and the incoming resource carries a coverage-information
+  extension whose `coverage-assertion-id` equals the live one:** no system action and no new row
+  (resp-35). The earlier id stays the binding one.
+- **Found and identical, but the incoming resource lacks that extension or id:** Corvid re-sends the
+  system action carrying the LIVE assertion's values and id. No new row.
+- **Found and the answer differs, and the new evaluation is not technical:** Corvid writes a new
+  assertion with a new id and returns it. The old assertion is marked superseded by the new one.
+- **A technical result never supersedes a decided assertion.** If the live assertion has any decided
+  element and the new evaluation is technical (outage, deadline, vault down), Corvid keeps the live
+  assertion. It does not supersede it and writes no new row. It then acts as in the two identical
+  cases: suppress if the client holds it, else re-send it. Only a non-technical evaluation with a
+  different answer supersedes. Whether a superseded assertion is still honoured for claims and PAS
+  presented later is open question 6.
+- **Not found:** Corvid writes a new assertion.
+- The incoming `coverage-assertion-id` is a condition for suppression only. It is never a lookup key
+  and never used for supersession, because the client supplies it and it is never trusted.
 - If no usable key exists, no digest can be computed. Corvid then skips suppression and always writes a
   new assertion. That is safe, but it may duplicate.
+
+**Concurrency (hard surface).** Lookup, supersede and insert run in ONE database transaction that
+holds a lock keyed on the lookup digest: a row lock on the live row, or, when none exists, a
+transaction-scoped advisory lock on the digest. A unique-index violation re-runs the lookup once inside
+a new transaction. Only a second failure takes the HTTP 500 path above. During key rotation the lookup
+computes the digest under the current key version and under each previous version still configured (ADR
+0008 add-and-switch), so a rotation does not create a second live assertion.
 
 ### 6. Program neutrality
 
@@ -442,8 +492,9 @@ the service.
 - CRD and PAS read one rule lookup for prior authorization. They cannot drift (#453).
 - A wrong "covered" or "no authorization needed" cannot come from a missing record, a failed lookup,
   client-supplied coverage or a timeout. Every uncertain path ends in `indeterminate`, `not-covered`,
-  or, after membership is confirmed, `conditional`, and the assertion records which of "could not
-  determine" and "determined no" it was, per element.
+  or, after membership is confirmed, `conditional` for `pa-needed`. `covered` needs both confirmed
+  membership and a positive benefit determination. The assertion records which of "could not determine"
+  and "determined no" it was, per element.
 - Hook data is not kept. A database dump holds tokens, codes, ids and keyed digests, not clinical
   content (ADR 0003). The wire follows CRD STU 2.2.1.
 
@@ -451,18 +502,21 @@ the service.
 - A new registry, a JWKS fetcher, a replay store, an assertion table, a membership and coverage
   adapter port and a vault tokenizing operation must be built, and the host must run a way to
   register clients.
-- Corvid cannot go live until #792 lands, a membership source exists, and the CodeSystem questions in
-  decision A are settled. Until a membership source is built, every answer is all-`indeterminate`. CRD
-  has no useful positive answers until open question 4 is answered and the source is built.
-- The design as written stores only what Option A stores. Production use is blocked until open
-  question 7 is answered, because Option A may not meet a SHALL.
+- Corvid cannot go live until #792 lands, a membership and benefit source exists, and the CodeSystem
+  questions in decision A are settled. Until a membership source is built, every answer is
+  all-`indeterminate`. Until a benefit source is built, `covered` is `indeterminate` even for a confirmed
+  member, so CRD gives no positive `covered` answer until open question 4 is answered and the source is
+  built.
+- Until open question 7 is answered the design stores only what Option A stores. If Option B is chosen,
+  the vault copy is added. Production use is blocked until then.
 - Rejecting every bad call with no detail makes onboarding harder to debug. Corvid's own logs carry
   the reason for support.
 - The answer for an unknown member is `not-covered` on the wire. A client or a provider may read
   that as "uninsured". The assertion's internal class and the reason code are the guard, and open
   question 1 asks whether the spec reading is right.
-- An assertion write failure becomes an HTTP 500, visible to the clinician. The `order-dispatch`
-  budget is always 5 s, tighter than the issue's 10 s, so some answers will be `indeterminate`.
+- An assertion write failure becomes an HTTP 500, visible to the clinician. The budget for
+  `order-dispatch` and `appointment-book` is 5 s, tighter than the issue's 10 s, so some answers will be
+  `indeterminate`.
 - Registry and replay rows are global tables outside the tenant default scope. That needs the owner's
   confirmation (open question 12).
 
@@ -473,14 +527,14 @@ the service.
   11 option (b). The second is rejected: it trusts `X-Tenant-Identifier`, a host-authenticated contract.
 - **Accept any `jku`, or a process-memory replay cache.** Rejected. The first lets a caller pick its own
   keys. With the second, two processes would each accept the same `jti` once.
-- **Return nothing on timeout, or HTTP 412 for missing prefetch.** Rejected. A 200 with
-  `indeterminate` and `technical` leaves a record.
-- **Take `covered` from the prefetch Coverage, or from `covered_services`.** Rejected. Client data
-  identifies the member and does not verify coverage. `covered_services` returns placeholder data.
+- **Return nothing on timeout, or HTTP 412 for missing prefetch.** Rejected. A 200 leaves a record.
+- **Take `covered` from the prefetch Coverage, from `covered_services`, or from membership alone.**
+  Rejected. Client data identifies the member and does not verify coverage, `covered_services` returns
+  placeholder data, and active membership is not a benefit determination.
 - **Mutual TLS instead of JWT; store the whole request in the vault.** Not decided. See open
   questions 9 and 7.
-- **`indeterminate` for an unknown member, as the issue's example shows.** Not adopted. It conflicts
-  with CRD STU 2.2.1 resp-44. See open question 1.
+- **`indeterminate` for an unknown member, as the issue's example shows.** Not adopted (resp-44, open
+  question 1).
 
 ## Open questions
 
@@ -491,30 +545,40 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
    the other cases as in decision A. This ADR follows the specification and records the internal
    class `could_not_determine`. The owner must confirm the reading, and the codes must be checked
    against the published 2.2.1 terminology before code is written.
-2. **No rule, conflicting rules, or no coverage source: reason code.** `technical` misstates the
+2. **Reason code where nothing is technically wrong but Corvid cannot decide.** This covers no rule,
+   conflicting rules, no membership source, and no benefit determination. `technical` misstates the
    cause, and the CRD reason value set has no "no rule" code. Options: (a) `technical` with an
    explanation in `reason.text`. (b) A Corvid-local code in a Corvid CodeSystem, if the binding allows
    extension. (c) Answer `conditional` with `info-needed`. Recommendation: (b) if the binding is
    extensible, otherwise (a). Whatever is chosen, the answer is never `no-auth` and never `covered`.
+   The same code question applies to a `not-covered` that a benefit source returns.
 3. **Mapping from #792 to the wire.** Proposed: `required` to `auth-needed`, `not_required` to
    `no-auth`, `documentation_only` to `no-auth` with `doc-needed` set as the rule says, `unknown`
-   and `conflict` to `indeterminate`. Confirm, or give the mapping to use.
-4. **Source of membership and coverage.** #792 does not say whether a person is a member or whether
-   coverage is active. Options: the tenant's own enrollment records through a new adapter port, or a
-   270/271 clearinghouse call, which bears a cost and is usually too slow for a 5 s budget. Either way
-   the source must return three distinct outcomes (confirmed active, positively not, could not
-   determine). `FhirAdapter#check_eligibility_detailed` is a stub that returns `eligible: false`
-   unconditionally, so it cannot be used as is. Which source, and who builds the port? Until one
-   exists, every answer is all-`indeterminate`.
+   and `conflict` to `indeterminate`. `required` and `not_required` say nothing about documentation, so
+   `doc-needed` is `indeterminate` for them, and "no documentation needed" is never emitted until a
+   rule source that decides documentation exists. Confirm, or give the mapping to use.
+4. **Membership and benefit source.** #792 says only whether authorization is required. It does not say
+   whether a person is a member, whether coverage is active, or whether the ordered service is a
+   covered benefit. Options: extend the #792 rule table with a coverage and benefit outcome; the
+   tenant's own enrollment and benefit records through a new adapter port; a membership source that
+   answers per service; or a 270/271 clearinghouse call, which bears a cost and is usually too slow
+   for a 5 s budget. Whatever is chosen, the port returns three outcomes per question (positively yes,
+   positively no, could not determine), for membership and for benefit. `FhirAdapter#check_eligibility_detailed`
+   is a stub that returns `eligible: false` unconditionally, so it cannot be used as is. Which source,
+   and who builds the port? Until a membership source exists, every answer is all-`indeterminate`.
+   Until a benefit source exists, `covered` is `indeterminate` in every row.
 5. **PRC as a payer: how many CDS endpoints.** Options: one CDS service id per tenant, one discovery
    endpoint per tenant, or one shared endpoint for the deployment. CRD STU 2.2.1 (foundation.html,
    *CRD Servers*, found-15) says that a server without endpoint discovery exposes only one CRD
    endpoint capable of handling all coverages. Recommendation: one shared CDS endpoint per Corvid
-   deployment. The tenant comes from the registration, and `aud` is checked against that one
-   deployment URL. The URL path never carries the tenant.
+   deployment. The tenant comes from the registration. `aud` is the exact discovery URL or the exact
+   `/cds-services/{id}` URL under the one deployment base, never a match on the base URL alone. The
+   URL path never carries the tenant.
 6. **Retention and access.** How long assertions and `jti` records are kept, and who may see
    assertions. ADR 0003 §12 and §14 make retention and read audit host responsibilities. CRD found-11
-   says guidance may bind the payer while the assertion is valid. `jti` rows need only `exp` plus the skew.
+   says guidance may bind the payer while the assertion is valid. `jti` rows need only `exp` plus the skew. Also: whether a
+   superseded assertion is still honoured for claims and PAS presented later. Recommendation: honoured
+   for services rendered before the supersession time, and the live assertion thereafter. Owner decision.
 7. **Invocation log (found-37).** CRD STU 2.2.1 (foundation.html, *Additional Considerations*, found-37)
    says servers SHALL retain logs of all hook invocations and responses so that both sides can confirm
    "what information was in the hook invocation that led to that response". security.html (sec-6) says
@@ -523,9 +587,11 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
    may not meet found-37. Option B: also store a tokenized copy of the request in the vault (ADR 0003 §2,
    `store_text` or a blob token), with access restricted and logged. It meets found-37 but keeps PHI in
    the vault for as long as the logs are kept. This is a regulated-data posture choice reserved for the
-   owner. This ADR does not choose. No CRD slice goes to production until this is answered.
-8. **Order dispatch budget.** The issue asks for 10 s for `order-dispatch`. Corvid cannot show the
-   spec's 24-hour condition, so it uses 5 s. Confirm.
+   owner. This ADR does not choose. Until it is answered the design stores only what Option A
+   stores. If Option B is chosen, the vault copy is added. Production use is blocked until then.
+8. **Hook budget.** The issue asks for 10 s for `order-dispatch` and `appointment-book`. Corvid cannot
+   show the spec's 24-hour condition, and found-2 can be read as applying it to Appointment Book too,
+   so it uses 5 s for all three primary hooks. Confirm.
 9. **Mutual TLS.** Whether Corvid offers it in addition to JWT (CDS Hooks 2.0 and sec-2 permit it).
    This ADR requires only TLS and JWT.
 10. **Who registers clients.** A host admin screen, or seed or configuration. The engine owns the table.
@@ -542,12 +608,15 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
     0002 §1, or treat it as an amendment to ADR 0002.
 13. **Departures from the issue.**
     - Missing data answers `conditional`. The issue lists "missing data" among the `indeterminate`
-      cases. This ADR answers `conditional` after membership is confirmed, as a Corvid choice
+      cases. This ADR answers `conditional` for `pa-needed` after membership is confirmed, as a Corvid choice
       justified by hook-16 and the cards.html paragraph on missing data (resp-42 does not support it).
     - An assertion-write failure gives HTTP 500 and a verification outage gives 503, where the issue
       says a timeout returns `indeterminate` and not nothing. The deadline still gives 200
       `indeterminate`. A 500 occurs only when Corvid cannot record an answer at all.
-    Confirm both.
+    - `indeterminate` with a non-`technical` reason (no rule, conflict, no membership source, no
+      benefit determination, unidentifiable-member fallbacks). resp-43 ties `indeterminate` to technical
+      issues. This use is Corvid's fail-closed extension, pending open question 2.
+    Confirm all three.
 14. **Records beyond the issue's list.** The design persists, beyond the issue's assertion: registry
     rows, `jti` rows, the JWKS cache (if a table), and the assertion's extra fields: registration id,
     hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest
