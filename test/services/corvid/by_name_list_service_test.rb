@@ -344,4 +344,100 @@ class Corvid::ByNameListServiceTest < ActiveSupport::TestCase
     text = service.inspect
     refute_includes text, TENANT
   end
+
+  # -- Amendment: non-String tenants are refused at construction ---------------
+
+  test "an Array tenant is refused at construction and never returns rows" do
+    make_case(patient: "pt_bnl_arr_a")
+    make_case(patient: "pt_bnl_arr_b", tenant: OTHER_TENANT)
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    leaked = nil
+    assert_raises(ArgumentError, Corvid::MissingTenantContextError) do
+      leaked = Corvid::ByNameListService.new(tenant: [ TENANT, OTHER_TENANT ], lifecycle_status: LIFECYCLE).rows
+    end
+    assert_nil leaked
+  end
+
+  test "a Range tenant is refused at construction" do
+    make_case(patient: "pt_bnl_rng")
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert_raises(ArgumentError, Corvid::MissingTenantContextError) do
+      Corvid::ByNameListService.new(tenant: "a".."z", lifecycle_status: LIFECYCLE)
+    end
+  end
+
+  test "a Symbol tenant is refused at construction" do
+    make_case(patient: "pt_bnl_sym")
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert_raises(ArgumentError, Corvid::MissingTenantContextError) do
+      Corvid::ByNameListService.new(tenant: :tnt_bnl_a, lifecycle_status: LIFECYCLE)
+    end
+  end
+
+  test "an ActiveRecord relation tenant is refused at construction" do
+    make_case(patient: "pt_bnl_rel_a")
+    make_case(patient: "pt_bnl_rel_b", tenant: OTHER_TENANT)
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert_raises(ArgumentError, Corvid::MissingTenantContextError) do
+      Corvid::ByNameListService.new(
+        tenant: Corvid::Case.unscoped.select(:tenant_identifier),
+        lifecycle_status: LIFECYCLE
+      )
+    end
+  end
+
+  # -- Amendment: caller's strings are not aliased ------------------------------
+
+  test "mutating the caller's tenant string after construction does not change the tenant read" do
+    make_case(patient: "pt_bnl_mut_a")
+    make_case(patient: "pt_bnl_mut_b", tenant: OTHER_TENANT)
+
+    t = +"tnt_bnl_a"
+    s = Corvid::ByNameListService.new(tenant: t, lifecycle_status: "active_followup")
+    t.replace("tnt_bnl_b")
+
+    result = nil
+    assert_nothing_raised { result = s.rows }
+    assert_equal %w[pt_bnl_mut_a], result.map(&:patient_identifier)
+  end
+
+  test "mutating the caller's lifecycle_status string after construction changes neither inspect nor rows" do
+    make_case(patient: "pt_bnl_mut_l")
+
+    l = +"active_followup"
+    s = Corvid::ByNameListService.new(tenant: TENANT, lifecycle_status: l)
+    l.replace("pt_bnl_leak")
+
+    refute_includes s.inspect, "pt_bnl_leak"
+    assert_equal %w[pt_bnl_mut_l], s.rows.map(&:patient_identifier)
+  end
+
+  # -- Amendment: privacy hardening ---------------------------------------------
+
+  test "Row#inspect does not reveal the case ids" do
+    kase = make_case(patient: "pt_bnl_cid")
+
+    row = rows.first
+    refute_match(/case_ids/, row.inspect)
+    refute_match(/\b#{kase.id}\b/, row.inspect)
+  end
+
+  test "pretty-printing a Row or the service reveals no identifier, date or tenant" do
+    require "pp"
+    kase = make_case(patient: "pt_bnl_pp_secret")
+    make_task(kase, completed_at: T1)
+
+    svc = service
+    row = svc.rows.first
+    [ PP.pp(row, +""), PP.pp(svc, +"") ].each do |text|
+      refute_includes text, "pt_bnl_pp_secret"
+      refute_includes text, T1.iso8601
+      refute_includes text, "2026-03-01"
+      refute_includes text, TENANT
+    end
+  end
 end
