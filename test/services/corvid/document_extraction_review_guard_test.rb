@@ -309,4 +309,40 @@ class Corvid::DocumentExtractionReviewGuardTest < ActiveSupport::TestCase
     rows = ingest(service, ref)
     assert_equal 1, rows.size
   end
+  # -- gate round 5 ----------------------------------------------------------
+
+  test "ingest refuses a referral whose loaded case belongs to another tenant" do
+    other = with_tenant("tnt_398_sg_other") do
+      Corvid::Case.create!(patient_identifier: "pt_398_sg_x", facility_identifier: FACILITY)
+    end
+    ref = with_tenant(TENANT) do
+      Corvid::PrcReferral.create!(case: other, referral_identifier: "rf_398_sg_x", facility_identifier: FACILITY)
+    end
+    assert ref.association(:case).loaded?
+    vault = CountingVault.new
+    assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused, Corvid::CrossTenantAccessError) do
+      service(vault: vault).ingest(referral: ref, document_kind: "invoice", document_token: DOC)
+    end
+    assert_empty vault.texts
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+  end
+
+  test "ingest refuses the same cross-tenant referral when the case association is not loaded" do
+    other = with_tenant("tnt_398_sg_other") do
+      Corvid::Case.create!(patient_identifier: "pt_398_sg_y", facility_identifier: FACILITY)
+    end
+    id = with_tenant(TENANT) do
+      Corvid::PrcReferral.create!(
+        case: other, referral_identifier: "rf_398_sg_y", facility_identifier: FACILITY
+      ).id
+    end
+    ref = Corvid::PrcReferral.unscoped.find(id)
+    refute ref.association(:case).loaded?
+    vault = CountingVault.new
+    assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused, Corvid::CrossTenantAccessError) do
+      service(vault: vault).ingest(referral: ref, document_kind: "invoice", document_token: DOC)
+    end
+    assert_empty vault.texts
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+  end
 end
