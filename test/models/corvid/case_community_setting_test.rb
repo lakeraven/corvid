@@ -380,9 +380,9 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
     end
   end
 
-  # -- reads: for_facility accepts only a trimmed, non-blank String -------------
+  # -- reads: for_facility accepts only a non-blank String ----------------------
 
-  test "for_facility with a non-String, padded or blank identifier returns nothing" do
+  test "for_facility with a non-String or blank identifier returns nothing" do
     with_tenant(TENANT) do
       facility_case(patient: "pt_cs_fac_set")
       Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
@@ -390,7 +390,7 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
       Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
       community_case(patient: "pt_cs_alpha")
 
-      [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
+      [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, "\t" ].each do |bad|
         assert_empty Corvid::Case.for_facility(bad).to_a,
                      "for_facility(#{bad.inspect}) must fail closed"
       end
@@ -401,17 +401,43 @@ class Corvid::CaseCommunitySettingTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       legacy = Corvid::Case.create!(patient_identifier: "pt_cs_legacy")
 
-      [ nil, "", [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
+      [ nil, "", [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, "\t" ].each do |bad|
         refute_includes Corvid::Case.for_facility(bad).pluck(:id), legacy.id,
                         "for_facility(#{bad.inspect}) returned a legacy Case with no setting"
       end
     end
   end
 
-  test "for_facility with non-String or padded identifiers still raises without tenant context" do
+  test "for_facility with non-String, blank or padded identifiers still raises without tenant context" do
     [ [ nil ], [ nil, "fac_north" ], [ "fac_north" ], :fac_north, " fac_north", "\t" ].each do |bad|
       assert_raises(Corvid::MissingTenantContextError, "for_facility(#{bad.inspect}) must raise") do
         Corvid::Case.for_facility(bad).to_a
+      end
+    end
+  end
+
+  # Round 3: padding is not a rejection reason for facility reads. Legacy rows
+  # with padded facility identifiers exist and stay reachable by exact match,
+  # and a padded facility-setting Case is valid on write and determines
+  # :facility, so the read must find it too.
+  test "for_facility matches padded facility identifiers exactly and never returns a community Case" do
+    with_tenant(TENANT) do
+      facility_case(patient: "pt_cs_fac_set")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_legacy", facility_identifier: "fac_north")
+      Corvid::Case.create!(patient_identifier: "pt_cs_fac_padded", facility_identifier: " fac_north")
+      facility_case(patient: "pt_cs_fac_pad_set", facility: " fac_pad ")
+      community = community_case(patient: "pt_cs_alpha")
+
+      assert_equal [ "pt_cs_fac_padded" ],
+                   Corvid::Case.for_facility(" fac_north").pluck(:patient_identifier)
+      assert_equal [ "pt_cs_fac_pad_set" ],
+                   Corvid::Case.for_facility(" fac_pad ").pluck(:patient_identifier)
+      assert_equal %w[pt_cs_fac_legacy pt_cs_fac_set],
+                   Corvid::Case.for_facility("fac_north").pluck(:patient_identifier).sort
+
+      [ " fac_north", " fac_pad ", "fac_north" ].each do |id|
+        refute_includes Corvid::Case.for_facility(id).pluck(:id), community.id,
+                        "for_facility(#{id.inspect}) returned a community Case"
       end
     end
   end
