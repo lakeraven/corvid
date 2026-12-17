@@ -135,6 +135,78 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # Review fix 1: tenant and facility are scalar Strings. A collection would
+  # become an SQL IN predicate and read across tenants or facilities.
+  NON_STRING_SCOPES = {
+    "an Array of strings" => [ TENANT, OTHER_TENANT ],
+    "a Hash" => { tenant: TENANT },
+    "a Symbol" => :tnt_329,
+    "an Integer" => 329
+  }.freeze
+
+  def assert_argument_error_without_value(label, &block)
+    error = assert_raises(ArgumentError, label, &block)
+    refute_includes error.message, OTHER_TENANT, "#{label}: the message must not echo the given value"
+    refute_includes error.message, OTHER_FACILITY, "#{label}: the message must not echo the given value"
+    error
+  end
+
+  test "a tenant that is not a String raises ArgumentError at construction" do
+    NON_STRING_SCOPES.each do |label, tenant|
+      assert_argument_error_without_value("tenant as #{label}") do
+        Corvid::AfterHoursIntakeService.new(tenant: tenant, vault: RecordingVault.new)
+      end
+    end
+  end
+
+  test "a facility that is not nil or a String raises ArgumentError at construction" do
+    # A blank String facility is still stored as nil.
+    [ "", "   " ].each { |blank| assert_nil service(facility: blank).facility }
+    {
+      "an Array of strings" => [ FACILITY, OTHER_FACILITY ],
+      "a Hash" => { facility: FACILITY },
+      "a Symbol" => :fac_329,
+      "an Integer" => 329
+    }.each do |label, facility|
+      assert_argument_error_without_value("facility as #{label}") do
+        Corvid::AfterHoursIntakeService.new(tenant: TENANT, facility: facility, vault: RecordingVault.new)
+      end
+    end
+  end
+
+  test "a tenant or facility String that is not valid UTF-8 or US-ASCII raises ArgumentError at construction" do
+    unreadable = {
+      "invalid UTF-8" => "tnt_329\xFF".dup.force_encoding("UTF-8"),
+      "UTF-16LE" => TENANT.encode("UTF-16LE")
+    }
+    unreadable.each do |label, value|
+      assert_raises(ArgumentError, "tenant as #{label}") do
+        Corvid::AfterHoursIntakeService.new(tenant: value, vault: RecordingVault.new)
+      end
+      assert_raises(ArgumentError, "facility as #{label}") do
+        Corvid::AfterHoursIntakeService.new(tenant: TENANT, facility: value, vault: RecordingVault.new)
+      end
+    end
+  end
+
+  test "regression: an Array tenant naming another tenant cannot build a service that reads its intake" do
+    service(tenant: OTHER_TENANT).record(valid_fields)
+    assert_equal 1, intake_count
+    assert_argument_error_without_value("tenant: [TENANT, OTHER_TENANT]") do
+      Corvid::AfterHoursIntakeService.new(tenant: [ TENANT, OTHER_TENANT ], vault: RecordingVault.new)
+    end
+  end
+
+  test "regression: an Array facility naming another facility cannot build a service that reads its intake" do
+    service(facility: OTHER_FACILITY).record(valid_fields)
+    assert_equal 1, intake_count
+    assert_argument_error_without_value("facility: [FACILITY, OTHER_FACILITY]") do
+      Corvid::AfterHoursIntakeService.new(
+        tenant: TENANT, facility: [ FACILITY, OTHER_FACILITY ], vault: RecordingVault.new
+      )
+    end
+  end
+
   test "default vault is Corvid.vault_text_gateway and round-trips through the MockAdapter" do
     result = Corvid::AfterHoursIntakeService.new(tenant: TENANT).record(valid_fields)
     assert result.accepted?, result.errors.inspect
@@ -324,6 +396,50 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_rejected_with(result, { notes: [ :unrecognized ] }, vault)
   end
 
+  # Review fix 2: a String key that is not readable UTF-8 or US-ASCII is never
+  # converted to a Symbol; it is named as unrecognized and other fields are
+  # still checked.
+  def record_without_raising(fields, vault)
+    service(vault: vault).record(fields)
+  rescue StandardError => e
+    flunk "expected a rejected Result, got #{e.class}"
+  end
+
+  # Compares errors without a diff: a key in a foreign encoding cannot be
+  # rendered into a UTF-8 failure message.
+  def assert_errors_safely(expected, result, label = nil)
+    shown = result.errors.map { |k, v| "#{k.to_s.dump}(#{k.to_s.encoding})=>#{v.inspect}" }.join(", ")
+    assert expected == result.errors, "#{label}: expected #{expected.inspect}, got {#{shown}}"
+  end
+
+  test "an invalidly encoded string key is unrecognized and other fields are still checked" do
+    bad_key = "\xFF".dup.force_encoding("UTF-8")
+    refute bad_key.valid_encoding?
+    vault = RecordingVault.new
+    result = record_without_raising(valid_fields(vendor: nil).merge(bad_key => "x"), vault)
+    assert_rejected_with(result, { unrecognized_key: [ :unrecognized ], vendor: [ :missing ] }, vault)
+  end
+
+  test "a string key in an encoding other than UTF-8 or US-ASCII is unrecognized" do
+    {
+      "UTF-16LE" => "notes".encode("UTF-16LE"),
+      "binary with a high byte" => "notes\xFF".b,
+      "binary ASCII-only" => "notes".b
+    }.each do |label, bad_key|
+      vault = RecordingVault.new
+      result = record_without_raising(valid_fields(vendor: nil).merge(bad_key => "x"), vault)
+      assert_errors_safely({ unrecognized_key: [ :unrecognized ], vendor: [ :missing ] }, result, label)
+      assert_rejected_with(result, { unrecognized_key: [ :unrecognized ], vendor: [ :missing ] }, vault)
+    end
+  end
+
+  test "a UTF-16LE key spelling vendor is unrecognized, not accepted as vendor" do
+    vault = RecordingVault.new
+    result = record_without_raising(valid_fields.except(:vendor).merge("vendor".encode("UTF-16LE") => VENDOR), vault)
+    assert_errors_safely({ unrecognized_key: [ :unrecognized ], vendor: [ :missing ] }, result, "UTF-16LE vendor")
+    assert_rejected_with(result, { unrecognized_key: [ :unrecognized ], vendor: [ :missing ] }, vault)
+  end
+
   # -- string fields --------------------------------------------------------
 
   %i[patient_name vendor nature_of_emergency].each do |field|
@@ -373,6 +489,37 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_field_rejected(:date_of_birth, Date.new(1899, 12, 31), :invalid)
   end
 
+  # Review fix 3: a Date is read as its Gregorian equivalent before any
+  # comparison or serialisation. Julian 1900-02-29 is Gregorian 1900-03-13.
+  def vault_text(vault, kind)
+    vault.calls.find { |c| c[:kind] == kind }&.fetch(:text)
+  end
+
+  test "a Julian-calendar date_of_birth is accepted and the vault receives its Gregorian date" do
+    vault = RecordingVault.new
+    result = service(vault: vault).record(valid_fields(date_of_birth: Date.new(1900, 2, 29, Date::JULIAN)))
+    assert result.accepted?, result.errors.inspect
+    assert_equal "1900-03-13", vault_text(vault, :intake_date_of_birth)
+
+    # A proleptic Gregorian Date is accepted unchanged.
+    Corvid::AfterHoursIntake.unscoped.delete_all
+    vault = RecordingVault.new
+    result = service(vault: vault).record(valid_fields(date_of_birth: Date.new(1980, 4, 12, Date::GREGORIAN)))
+    assert result.accepted?, result.errors.inspect
+    assert_equal DOB, vault_text(vault, :intake_date_of_birth)
+  end
+
+  test "a Julian-calendar date_of_birth is bounded by its Gregorian date" do
+    # Julian 1899-12-25 is Gregorian 1900-01-06; Julian 1899-12-15 is Gregorian 1899-12-27.
+    vault = RecordingVault.new
+    result = service(vault: vault).record(valid_fields(date_of_birth: Date.new(1899, 12, 25, Date::JULIAN)))
+    assert result.accepted?, result.errors.inspect
+    assert_equal "1900-01-06", vault_text(vault, :intake_date_of_birth)
+
+    Corvid::AfterHoursIntake.unscoped.delete_all
+    assert_field_rejected(:date_of_birth, Date.new(1899, 12, 15, Date::JULIAN), :invalid)
+  end
+
   # -- service_date ---------------------------------------------------------
 
   test "service_date must be a real ISO calendar date" do
@@ -407,6 +554,17 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
     assert_equal Date.new(2026, 3, 2), Corvid::AfterHoursIntake.unscoped.find(result.intake.id).service_date
     Corvid::AfterHoursIntake.unscoped.delete_all
     assert_field_rejected(:service_date, Date.new(2026, 3, 5), :invalid)
+  end
+
+  test "a Julian-calendar service_date is stored as its Gregorian date and bounded by it" do
+    # Julian 2026-02-17 is Gregorian 2026-03-02; Julian 2026-03-02 is Gregorian 2026-03-15.
+    result = assert_field_accepted(:service_date, Date.new(2026, 2, 17, Date::JULIAN))
+    stored = Corvid::AfterHoursIntake.unscoped.find(result.intake.id).service_date
+    assert_equal Date.new(2026, 3, 2), stored
+    assert_equal "2026-03-02", stored.iso8601
+
+    Corvid::AfterHoursIntake.unscoped.delete_all
+    assert_field_rejected(:service_date, Date.new(2026, 3, 2, Date::JULIAN), :invalid)
   end
 
   # -- received_at ----------------------------------------------------------
@@ -710,5 +868,24 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
   test "find without a facility returns any facility's intake in the tenant" do
     id = service(facility: FACILITY).record(valid_fields).intake.id
     assert_equal id, service.find(id)&.id
+  end
+
+  # Review fix 1: find takes one Integer or String id and never picks one of
+  # several rows.
+  test "find with an Array or Hash id returns nil without raising, even for this tenant's own ids" do
+    a = service.record(valid_fields).intake.id
+    b = service.record(valid_fields(patient_name: "Synthetic Caller B")).intake.id
+    # An Integer or a String id is accepted.
+    assert_equal a, service.find(a)&.id
+    assert_equal b, service.find(b.to_s)&.id
+    [ [ a, b ], [ a ], [ a.to_s ], { id: a }, { "id" => a.to_s } ].each do |bad|
+      found = :unset
+      begin
+        found = service.find(bad)
+      rescue StandardError => e
+        flunk "find(#{bad.class}) should return nil, got #{e.class}"
+      end
+      assert_nil found, "find(#{bad.inspect}) must return nil"
+    end
   end
 end

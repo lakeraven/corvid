@@ -63,6 +63,19 @@ class Corvid::AfterHoursIntakeTest < ActiveSupport::TestCase
     assert_equal expected.sort, Corvid::AfterHoursIntake.column_names.sort
   end
 
+  # ADR 0002: every Case-domain table has a compound (tenant_identifier,
+  # facility_identifier, ...) index.
+  test "indexes include tenant, facility and received_at alongside the existing indexes" do
+    indexes = ActiveRecord::Base.connection.indexes(:corvid_after_hours_intakes)
+    columns = indexes.map(&:columns)
+
+    assert_includes columns, %w[tenant_identifier facility_identifier received_at]
+    assert_includes columns, %w[tenant_identifier received_at]
+    unique = indexes.find { |index| index.columns == %w[intake_identifier] }
+    refute_nil unique, "the intake_identifier index must remain"
+    assert unique.unique, "the intake_identifier index must remain unique"
+  end
+
   test "the model is tenant scoped" do
     assert Corvid::AfterHoursIntake.include?(Corvid::TenantScoped)
     assert_raises(Corvid::MissingTenantContextError) { Corvid::AfterHoursIntake.count }
