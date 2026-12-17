@@ -79,7 +79,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     path = write(CSV_V1)
     load!(path: path, expected_sha256: "  #{sha(CSV_V1).upcase}\n")
     assert_equal 3, Corvid::OppsTribalDrugAddon.where(calendar_year: 2026).count
-    assert_equal [sha(CSV_V1)], Corvid::OppsTribalDrugAddon.distinct.pluck(:source_checksum_sha256)
+    assert_equal [ sha(CSV_V1) ], Corvid::OppsTribalDrugAddon.distinct.pluck(:source_checksum_sha256)
   end
 
   test "checksum mismatch raises and leaves existing rows untouched" do
@@ -115,7 +115,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     rows = Corvid::OppsTribalDrugAddon.where(calendar_year: 2026)
     assert_equal 1, rows.count
     row = rows.first
-    assert_equal ["J9999", "ihs", BigDecimal("333.33")], [row.hcpcs_code, row.facility_class, row.addon_payment]
+    assert_equal [ "J9999", "ihs", BigDecimal("333.33") ], [ row.hcpcs_code, row.facility_class, row.addon_payment ]
     assert_equal "synthetic_cy2026_q_correction", row.release_label
     assert_equal sha(v2), row.source_checksum_sha256
     refute Corvid::OppsTribalDrugAddon.exists?(calendar_year: 2026, hcpcs_code: "Q9999")
@@ -146,7 +146,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     seed_existing
     before = snapshot
     path = write(CSV_V1)
-    [nil, "", "  ", "http://example.test/q.csv", "ftp://example.test/q.csv"].each do |url|
+    [ nil, "", "  ", "http://example.test/q.csv", "ftp://example.test/q.csv" ].each do |url|
       assert_raises(ArgumentError, "expected ArgumentError for #{url.inspect}") do
         load!(path: path, expected_sha256: sha(CSV_V1), source_url: url)
       end
@@ -158,7 +158,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     seed_existing
     before = snapshot
     path = write(CSV_V1)
-    [nil, "", "abc", "z" * 64, sha(CSV_V1) + "0"].each do |bad|
+    [ nil, "", "abc", "z" * 64, sha(CSV_V1) + "0" ].each do |bad|
       assert_raises(ArgumentError, "expected ArgumentError for #{bad.inspect}") do
         load!(path: path, expected_sha256: bad)
       end
@@ -170,7 +170,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     seed_existing
     before = snapshot
     path = write(CSV_V1)
-    [nil, "", "   "].each do |label|
+    [ nil, "", "   " ].each do |label|
       assert_raises(ArgumentError, "expected ArgumentError for #{label.inspect}") do
         load!(path: path, expected_sha256: sha(CSV_V1), release_label: label)
       end
@@ -182,7 +182,7 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
     seed_existing
     before = snapshot
     path = write(CSV_V1)
-    [nil, "2026", 2026.0, 1999, 2101].each do |year|
+    [ nil, "2026", 2026.0, 1999, 2101 ].each do |year|
       assert_raises(ArgumentError, "expected ArgumentError for #{year.inspect}") do
         load!(path: path, expected_sha256: sha(CSV_V1), calendar_year: year)
       end

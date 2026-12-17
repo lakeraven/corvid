@@ -22,7 +22,7 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
   def insert_bypassing_validations(overrides = {})
     now = Time.current
     Corvid::OppsTribalDrugAddon.transaction(requires_new: true) do
-      Corvid::OppsTribalDrugAddon.insert_all([attrs(overrides).merge(created_at: now, updated_at: now)])
+      Corvid::OppsTribalDrugAddon.insert_all!([ attrs(overrides).merge(created_at: now, updated_at: now) ])
     end
   end
 
@@ -60,7 +60,7 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
   end
 
   test "addon_payment must be greater than zero" do
-    [BigDecimal("0"), BigDecimal("-1.00")].each do |amount|
+    [ BigDecimal("0"), BigDecimal("-1.00") ].each do |amount|
       record = Corvid::OppsTribalDrugAddon.new(attrs(addon_payment: amount))
       refute record.valid?, "expected invalid for #{amount}"
       assert record.errors[:addon_payment].any?
@@ -74,7 +74,7 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
   end
 
   test "source_checksum_sha256 must be 64 lowercase hex chars" do
-    ["abc", "A1" * 32, "g" * 64, ("a1" * 32) + "0"].each do |bad|
+    [ "abc", "A1" * 32, "g" * 64, ("a1" * 32) + "0" ].each do |bad|
       record = Corvid::OppsTribalDrugAddon.new(attrs(source_checksum_sha256: bad))
       refute record.valid?, "expected invalid for #{bad.inspect}"
       assert record.errors[:source_checksum_sha256].any?
@@ -82,7 +82,7 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
   end
 
   test "source_url must start with https://" do
-    ["http://example.test/q.csv", "ftp://example.test/q.csv", "example.test/q.csv"].each do |bad|
+    [ "http://example.test/q.csv", "ftp://example.test/q.csv", "example.test/q.csv" ].each do |bad|
       record = Corvid::OppsTribalDrugAddon.new(attrs(source_url: bad))
       refute record.valid?, "expected invalid for #{bad}"
       assert record.errors[:source_url].any?
@@ -103,7 +103,7 @@ class Corvid::OppsTribalDrugAddonTest < ActiveSupport::TestCase
   end
 
   test "database check constraint rejects addon_payment of zero or less" do
-    [BigDecimal("0"), BigDecimal("-5.00")].each do |amount|
+    [ BigDecimal("0"), BigDecimal("-5.00") ].each do |amount|
       assert_raises(ActiveRecord::StatementInvalid) do
         insert_bypassing_validations(addon_payment: amount)
       end

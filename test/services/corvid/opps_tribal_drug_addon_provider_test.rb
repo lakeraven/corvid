@@ -93,7 +93,7 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
   end
 
   test "nil or blank hcpcs is could not price with missing_hcpcs" do
-    [nil, "", "   "].each do |hcpcs|
+    [ nil, "", "   " ].each do |hcpcs|
       assert_could_not_price(lookup(hcpcs_code: hcpcs), :missing_hcpcs)
     end
   end
@@ -103,7 +103,7 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
   end
 
   test "nil, blank or unknown facility class is could not price with unknown_facility_class" do
-    [nil, "", "  ", "standard", "cah"].each do |fc|
+    [ nil, "", "  ", "standard", "cah" ].each do |fc|
       assert_could_not_price(lookup(facility_class: fc), :unknown_facility_class)
     end
   end

@@ -5,7 +5,6 @@ require "test_helper"
 # Parser for the canonical CSV of OPPS Addendum Q tribal drug add-ons (#341).
 # All rates are synthetic.
 class Corvid::CmsOppsAddendumQParserTest < ActiveSupport::TestCase
-
   def parse(csv, year: 2026)
     Corvid::CmsOppsAddendumQParser.parse(csv, calendar_year: year)
   end
