@@ -3,6 +3,7 @@
 require "test_helper"
 require "digest"
 require "tmpdir"
+require "minitest/mock"
 
 # Loader for OPPS Addendum Q tribal drug add-ons (#341). Loads only from a
 # published file whose SHA-256 matches the expected checksum, and replaces
@@ -269,6 +270,50 @@ class Corvid::OppsTribalDrugAddonLoaderTest < ActiveSupport::TestCase
         load!(path: path, expected_sha256: sha(CSV_V1), source_url: url)
       end
     end
+    assert_equal before, snapshot
+  end
+
+  # -- gate round 3 ----------------------------------------------------------
+
+  test "failure after delete inside a rescuing outer transaction leaves the year's rows unchanged" do
+    seed_existing
+    seed_existing(hcpcs: "J0002", amount: "88.88")
+    before = snapshot
+    path = write(CSV_V1)
+    raised = nil
+    Corvid::OppsTribalDrugAddon.transaction do
+      Corvid::OppsTribalDrugAddon.stub(:insert_all!, ->(*) { raise ArgumentError, "synthetic failure before SQL" }) do
+        load!(path: path, expected_sha256: sha(CSV_V1))
+      end
+    rescue ArgumentError => e
+      raised = e
+    end
+    assert_kind_of ArgumentError, raised
+    assert_equal "synthetic failure before SQL", raised.message
+    assert_equal before, snapshot
+  end
+
+  test "rejects a release_label containing a NUL byte and changes nothing" do
+    seed_existing
+    before = snapshot
+    path = write(CSV_V1)
+    assert_raises(ArgumentError) do
+      load!(path: path, expected_sha256: sha(CSV_V1), release_label: "synthetic\u0000label")
+    end
+    assert_equal before, snapshot
+  end
+
+  test "NUL byte release_label rejected inside a rescuing outer transaction leaves the year's rows unchanged" do
+    seed_existing
+    before = snapshot
+    path = write(CSV_V1)
+    raised = nil
+    Corvid::OppsTribalDrugAddon.transaction do
+      load!(path: path, expected_sha256: sha(CSV_V1), release_label: "synthetic\u0000label")
+    rescue ArgumentError => e
+      raised = e
+    end
+    assert_kind_of ArgumentError, raised
     assert_equal before, snapshot
   end
 end

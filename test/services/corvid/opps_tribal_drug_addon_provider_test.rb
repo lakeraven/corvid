@@ -125,7 +125,8 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
     Corvid::OppsApcWeight.create!(calendar_year: 2026, apc_code: "9999", relative_weight: 1.2345)
     Corvid::OppsConversionFactor.create!(calendar_year: 2026, locality: "NATIONAL", conversion_factor: 77.77)
     assert_could_not_price(lookup(hcpcs_code: "J8888"), :no_addendum_q_row)
-    assert_could_not_price(lookup(hcpcs_code: "9999"), :no_addendum_q_row)
+    # "9999" matches an APC code but is not a 5-character HCPCS: refused before any lookup.
+    assert_could_not_price(lookup(hcpcs_code: "9999"), :invalid_hcpcs)
   end
 
   test "empty table is could not price, never zero" do
@@ -152,5 +153,49 @@ class Corvid::OppsTribalDrugAddonProviderTest < ActiveSupport::TestCase
     empty_year = Date.new(2027, 3, 1)
     assert_could_not_price(lookup(hcpcs_code: nil, date: empty_year), :missing_hcpcs)
     assert_could_not_price(lookup(date: empty_year, facility_class: "cah"), :unknown_facility_class)
+  end
+
+  # -- gate round 3 ----------------------------------------------------------
+
+  MALFORMED_HCPCS = [
+    "\u017F9999",       # Latin small long s; Unicode upcase gives "S9999"
+    "\u01319999",       # Latin small dotless i; Unicode upcase gives "I9999"
+    " \u01319999 ",     # dotless i with surrounding ASCII whitespace
+    "\uFF339999",       # fullwidth S
+    "S999",             # 4 characters
+    "S99999",           # 6 characters
+    "S-999",
+    "S 999"
+  ].freeze
+
+  test "malformed hcpcs is could not price with invalid_hcpcs and never prices" do
+    add_row(2026, "S9999", "ihs", "444.44")
+    add_row(2026, "I9999", "ihs", "555.55")
+    MALFORMED_HCPCS.each do |hcpcs|
+      result = lookup(hcpcs_code: hcpcs)
+      assert_equal :could_not_price, result.status, "expected could_not_price for #{hcpcs.inspect}"
+      assert_nil result.addon_payment, "expected nil addon_payment for #{hcpcs.inspect}"
+      assert_equal :invalid_hcpcs, result.reason, "expected invalid_hcpcs for #{hcpcs.inspect}"
+    end
+  end
+
+  test "ASCII lower-case hcpcs with surrounding ASCII whitespace still prices" do
+    add_row(2026, "S9999", "ihs", "444.44")
+    result = lookup(hcpcs_code: " \ts9999 \n")
+    assert result.priced?
+    assert_equal BigDecimal("444.44"), result.addon_payment
+  end
+
+  test "malformed hcpcs is checked before date and facility class" do
+    add_row(2026, "S9999", "ihs", "444.44")
+    assert_could_not_price(lookup(hcpcs_code: "\u017F9999", date: nil), :invalid_hcpcs)
+    assert_could_not_price(lookup(hcpcs_code: "S999", date: "2026-06-15", facility_class: "cah"), :invalid_hcpcs)
+    assert_could_not_price(lookup(hcpcs_code: "S-999", facility_class: nil), :invalid_hcpcs)
+  end
+
+  test "nil or blank hcpcs stays missing_hcpcs, not invalid_hcpcs" do
+    [ nil, "", "   " ].each do |hcpcs|
+      assert_could_not_price(lookup(hcpcs_code: hcpcs, date: nil), :missing_hcpcs)
+    end
   end
 end
