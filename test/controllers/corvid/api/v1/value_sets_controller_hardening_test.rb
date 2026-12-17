@@ -23,6 +23,21 @@ class Corvid::Api::V1::ValueSetsControllerHardeningTest < ActionDispatch::Integr
     Corvid::TenantContext.reset!
   end
 
+  test "query string parameters on expand are rejected and never silently applied" do
+    url = "#{SNOMED_URL}?fhir_vs=isa/73211009"
+    body = parameters_json("name" => "url", "valueUri" => url)
+
+    post "#{EXPAND_PATH}?activeOnly=true", params: body, headers: headers
+    assert_invalid_parameter("activeOnly")
+
+    post "#{EXPAND_PATH}?exclude-system=http://example.org/fhir/CodeSystem/unused",
+         params: body, headers: headers
+    assert_invalid_parameter("exclude-system")
+
+    post "#{EXPAND_PATH}?count=1", params: body, headers: headers
+    assert_invalid_parameter("count")
+  end
+
   test "unsupported parameter names are rejected and never dropped" do
     url = "#{SNOMED_URL}?fhir_vs=isa/73211009"
     %w[system-version exclude-system activeonly].each do |name|

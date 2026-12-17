@@ -277,6 +277,118 @@ class Corvid::Terminology::CodeSystemHardeningTest < ActiveSupport::TestCase
     assert_match(/property subsumedBy|property parent|billing-parent/, error.message)
   end
 
+  test "hierarchy valueCoding rejects a foreign system or version and accepts matching ones" do
+    foreign_system = "http://example.org/fhir/CodeSystem/other"
+    cs_url = "http://example.org/fhir/CodeSystem/hardening"
+    cs_version = "1"
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        { "code" => "P", "display" => "Parent" },
+        {
+          "code" => "C",
+          "display" => "Child",
+          "property" => [
+            { "code" => "parent", "valueCoding" => { "system" => foreign_system, "code" => "P" } }
+          ]
+        }
+      ])
+    end
+    assert_match(/#{Regexp.escape(foreign_system)}/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        { "code" => "P", "display" => "Parent" },
+        {
+          "code" => "C",
+          "display" => "Child",
+          "property" => [
+            {
+              "code" => "parent",
+              "valueCoding" => { "system" => cs_url, "version" => "2", "code" => "P" }
+            }
+          ]
+        }
+      ])
+    end
+    assert_match(/2/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        { "code" => "P", "display" => "Parent" },
+        {
+          "code" => "C",
+          "display" => "Child",
+          "property" => [
+            { "code" => "parent", "valueCoding" => { "system" => 99, "code" => "P" } }
+          ]
+        }
+      ])
+    end
+    assert_match(/99/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        {
+          "code" => "P",
+          "display" => "Parent",
+          "property" => [
+            { "code" => "child", "valueCoding" => { "system" => foreign_system, "code" => "C" } }
+          ]
+        },
+        { "code" => "C", "display" => "Child" }
+      ])
+    end
+    assert_match(/#{Regexp.escape(foreign_system)}/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        {
+          "code" => "P",
+          "display" => "Parent",
+          "property" => [
+            {
+              "code" => "child",
+              "valueCoding" => { "system" => cs_url, "version" => "9", "code" => "C" }
+            }
+          ]
+        },
+        { "code" => "C", "display" => "Child" }
+      ])
+    end
+    assert_match(/9/, error.message)
+
+    matching_parent = system_with([
+      { "code" => "P", "display" => "Parent" },
+      {
+        "code" => "C",
+        "display" => "Child",
+        "property" => [
+          {
+            "code" => "parent",
+            "valueCoding" => { "system" => cs_url, "version" => cs_version, "code" => "P" }
+          }
+        ]
+      }
+    ])
+    assert_includes matching_parent.descendants_of("P"), "C"
+
+    matching_child = system_with([
+      {
+        "code" => "P",
+        "display" => "Parent",
+        "property" => [
+          {
+            "code" => "child",
+            "valueCoding" => { "system" => cs_url, "version" => cs_version, "code" => "C" }
+          }
+        ]
+      },
+      { "code" => "C", "display" => "Child" }
+    ])
+    assert_includes matching_child.descendants_of("P"), "C"
+  end
+
   test "absent and matching property declarations still load hierarchy" do
     concepts = [
       { "code" => "P", "display" => "P" },

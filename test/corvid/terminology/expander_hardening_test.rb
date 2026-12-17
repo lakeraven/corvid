@@ -186,6 +186,53 @@ class Corvid::Terminology::ExpanderHardeningTest < ActiveSupport::TestCase
     refute_equal first.dig("expansion", "identifier"), other_version.dig("expansion", "identifier")
   end
 
+  test "mutating expansion contains does not affect a later identical expansion" do
+    alias_url = "http://example.org/fhir/CodeSystem/expansion-alias"
+    concepts = [
+      {
+        "code" => "D1",
+        "display" => +"Original display",
+        "property" => [ { "code" => "status", "valueCode" => "active" } ],
+        "designation" => [ { "language" => "en", "value" => +"Alias one" } ]
+      }
+    ]
+    registry = Corvid::Terminology::Registry.new
+    registry.register(code_system(alias_url, VERSION, concepts))
+    expander = Corvid::Terminology::Expander.new(registry: registry)
+    vs = include_for(alias_url, VERSION, "concept" => [ { "code" => "D1" } ])
+    options = { filter: "Original", include_designations: true }
+
+    first = expander.expand(vs, **options)
+    row = first.dig("expansion", "contains", 0)
+    original_designations = row["designation"].map(&:dup)
+    identifier = first.dig("expansion", "identifier")
+    total = first.dig("expansion", "total")
+
+    begin
+      row["display"].replace("Mutated display")
+    rescue FrozenError
+    end
+
+    begin
+      row["designation"] << { "language" => "de", "value" => "Extra alias" }
+    rescue FrozenError
+    end
+
+    begin
+      row["designation"][0]["value"] = "Mutated alias"
+    rescue FrozenError
+    end
+
+    second = expander.expand(vs, **options)
+    assert_equal total, second.dig("expansion", "total"), "second expansion total must match after mutation"
+    row2 = second.dig("expansion", "contains", 0)
+    assert_equal "Original display", row2["display"]
+    assert_equal [ { "language" => "en", "value" => "Alias one" } ], original_designations
+    assert_equal original_designations, row2["designation"]
+    assert_equal identifier, second.dig("expansion", "identifier")
+    assert_equal total, second.dig("expansion", "total")
+  end
+
   test "unknown concept status is marked when active_only is false" do
     expander = registry_for(code_system(
       "http://example.org/fhir/CodeSystem/mixed-status",
