@@ -319,6 +319,75 @@ class Corvid::ConversionFactorPeriodsTest < ActiveSupport::TestCase
     assert_cf_unresolved(result, payment_system: :asc, service_date: service_date)
   end
 
+  # -- Round 3 (#352): a missing procedure code does not mask an unresolved CF
+  # Synthetic year 2031, APC 9001, HCPCS 99901. A lookup with no code is
+  # still answered "could not determine" when the CF period for the date
+  # is unresolved; it stays nil (not loaded / no code) otherwise.
+
+  R3_YEAR = 2031
+
+  test "asc: lookup_for with a nil HCPCS reports an unresolved ASC CF period" do
+    seed_gap(Corvid::AscConversionFactor, R3_YEAR)
+    lookup = Corvid::AscRateProvider.lookup_for(hcpcs_code: nil, locality: "NATIONAL",
+                                                date: Date.new(R3_YEAR, 7, 15))
+    refute_nil lookup, "a missing HCPCS must not mask an unresolved ASC CF as 'not loaded'"
+    assert_nil lookup.rate
+    assert_equal UNRESOLVED, lookup.unpriced_reason
+  end
+
+  test "asc (control): lookup_for with a nil HCPCS returns nil when the ASC CF is found" do
+    Corvid::AscConversionFactor.create!(calendar_year: R3_YEAR, locality: "NATIONAL",
+                                        conversion_factor: BigDecimal("40.0000"))
+    assert_nil Corvid::AscRateProvider.lookup_for(hcpcs_code: nil, locality: "NATIONAL",
+                                                  date: Date.new(R3_YEAR, 7, 15))
+  end
+
+  test "asc (control): lookup_for with a nil HCPCS returns nil when no ASC CF is loaded" do
+    assert_nil Corvid::AscRateProvider.lookup_for(hcpcs_code: nil, locality: "NATIONAL",
+                                                  date: Date.new(R3_YEAR, 7, 15))
+  end
+
+  test "opps: lookup_for with a nil APC reports an unresolved OPPS CF period" do
+    seed_gap(Corvid::OppsConversionFactor, R3_YEAR)
+    lookup = Corvid::OppsRateProvider.lookup_for(apc_code: nil, locality: "NATIONAL",
+                                                 date: Date.new(R3_YEAR, 7, 15))
+    refute_nil lookup, "a missing APC must not mask an unresolved OPPS CF as 'not loaded'"
+    assert_nil lookup.rate
+    assert_equal UNRESOLVED, lookup.unpriced_reason
+  end
+
+  test "opps (control): lookup_for with a nil APC returns nil when the OPPS CF is found" do
+    Corvid::OppsConversionFactor.create!(calendar_year: R3_YEAR, locality: "NATIONAL",
+                                         conversion_factor: BigDecimal("50.0000"))
+    assert_nil Corvid::OppsRateProvider.lookup_for(apc_code: nil, locality: "NATIONAL",
+                                                   date: Date.new(R3_YEAR, 7, 15))
+  end
+
+  test "opps (control): lookup_for with a nil APC returns nil when no OPPS CF is loaded" do
+    assert_nil Corvid::OppsRateProvider.lookup_for(apc_code: nil, locality: "NATIONAL",
+                                                   date: Date.new(R3_YEAR, 7, 15))
+  end
+
+  test "analyzer: ASC vendor, procedure with an APC but no HCPCS, unresolved ASC CF is unpriced, no OPPS, no stub" do
+    Corvid::PrcProcedureDictionary.register(
+      "OUTPATIENT_CF_R3", hcpcs: nil, apc: "9001",
+      description: "Synthetic outpatient procedure without HCPCS (round 3)"
+    )
+    Corvid::AscFacility.create!(ccn: "ASC-VENDOR-R3", effective_date: Date.new(R3_YEAR, 1, 1))
+    seed_gap(Corvid::AscConversionFactor, R3_YEAR)
+    # OPPS data that WOULD price this date if the analyzer fell through.
+    Corvid::OppsApcWeight.create!(calendar_year: R3_YEAR, apc_code: "9001", relative_weight: OPPS_WEIGHT)
+    Corvid::OppsConversionFactor.create!(calendar_year: R3_YEAR, locality: "NATIONAL",
+                                         conversion_factor: BigDecimal("50.0000"))
+
+    service_date = Date.new(R3_YEAR, 7, 15)
+    result = with_stub_forbidden do
+      analyze_single_obligation(procedure: "OUTPATIENT_CF_R3", paid: 1_000,
+                                service_date: service_date, vendor_id: "ASC-VENDOR-R3").results.first
+    end
+    assert_cf_unresolved(result, payment_system: :asc, service_date: service_date)
+  end
+
   private
 
   def seed_r2_weight(name)

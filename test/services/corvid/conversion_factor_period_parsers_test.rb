@@ -181,5 +181,75 @@ class Corvid::ConversionFactorPeriodParsersTest < ActiveSupport::TestCase
       assert_nil rows.first[:effective_date]
       assert_nil rows.first[:end_date]
     end
+
+    # -- Round 3: rows that would silently become whole-year rows (#352) --
+
+    test "#{name}: a row with only date cells (locality, CF and wage blank) raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date,end_date
+          NATIONAL,50.0000,1.0000,2031-01-01,2031-06-30
+          ,,,2031-07-01,2031-12-31
+        CSV
+      end
+    end
+
+    test "#{name}: a row with only an effective_date cell raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date,end_date
+          ,,,2031-07-01,
+        CSV
+      end
+    end
+
+    test "#{name}: a row with only an end_date cell raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date,end_date
+          ,,,,2031-06-30
+        CSV
+      end
+    end
+
+    test "#{name} (control): a fully blank row is still skipped" do
+      rows = parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+        locality,conversion_factor,wage_index,effective_date,end_date
+        NATIONAL,50.0000,1.0000,,
+        ,,,,
+      CSV
+      assert_equal 1, rows.size
+      assert_equal BigDecimal("50.0000"), rows.first[:conversion_factor]
+    end
+
+    test "#{name}: a data row with fewer cells than headers raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date,end_date
+          NATIONAL,50,1
+        CSV
+      end
+    end
+
+    test "#{name}: a short row after a full row raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date,end_date
+          NATIONAL,50.0000,1.0000,2031-01-01,2031-06-30
+          NATIONAL,40.0000,1.0000,2031-07-01
+        CSV
+      end
+    end
+
+    test "#{name} (control): all cells present with empty date cells is a whole-year row" do
+      rows = parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+        locality,conversion_factor,wage_index,effective_date,end_date
+        NATIONAL,50,1,,
+      CSV
+      assert_equal 1, rows.size
+      assert_equal BigDecimal("50"), rows.first[:conversion_factor]
+      assert_nil rows.first[:effective_date]
+      assert_nil rows.first[:end_date]
+    end
   end
 end

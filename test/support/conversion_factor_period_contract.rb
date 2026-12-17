@@ -212,6 +212,50 @@ module ConversionFactorPeriodContract
         assert_equal :not_loaded, res.status
         assert_nil res.row
       end
+
+      # -- Round 3: rows whose bounds leave their calendar year ------------
+      # Validation stops these rows, but insert_all! bypasses it. A row
+      # whose effective_date or end_date lies outside its calendar_year is
+      # malformed and covers no date at all; and no row covers a date
+      # whose year differs from its calendar_year.
+
+      test "covers? is false for a date outside calendar_year reached only by an out-of-year end_date" do
+        row = insert_unvalidated_cf!(effective_date: nil, end_date: Date.new(2032, 1, 5))
+        refute row.covers?(Date.new(2032, 1, 3)), "a 2031 row must not cover a 2032 date"
+      end
+
+      test "covers? is false for a date outside calendar_year reached only by an out-of-year effective_date" do
+        row = insert_unvalidated_cf!(effective_date: Date.new(2030, 5, 5), end_date: nil)
+        refute row.covers?(Date.new(2030, 6, 1)), "a 2031 row must not cover a 2030 date"
+      end
+
+      test "a row with an effective_date before its calendar_year covers no date at all" do
+        row = insert_unvalidated_cf!(effective_date: Date.new(2030, 5, 5), end_date: nil)
+        [ Date.new(2031, 1, 3), Date.new(2031, 7, 1), Date.new(2031, 12, 31) ].each do |on|
+          refute row.covers?(on), "malformed row must not cover #{on}"
+        end
+      end
+
+      test "a row with an end_date after its calendar_year covers no date at all" do
+        row = insert_unvalidated_cf!(effective_date: nil, end_date: Date.new(2032, 1, 5))
+        [ Date.new(2031, 1, 3), Date.new(2031, 7, 1), Date.new(2031, 12, 31) ].each do |on|
+          refute row.covers?(on), "malformed row must not cover #{on}"
+        end
+      end
+
+      test "resolve is :unresolved when the only row has an effective_date before its calendar_year" do
+        insert_unvalidated_cf!(effective_date: Date.new(2030, 5, 5), end_date: nil)
+        res = cf_model.resolve(calendar_year: 2031, locality: "NATIONAL", on: Date.new(2031, 1, 3))
+        assert_equal :unresolved, res.status, "rows exist but none is valid: could not determine"
+        assert_nil res.row
+      end
+
+      test "resolve is :unresolved when the only row has an end_date after its calendar_year" do
+        insert_unvalidated_cf!(effective_date: nil, end_date: Date.new(2032, 1, 5))
+        res = cf_model.resolve(calendar_year: 2031, locality: "NATIONAL", on: Date.new(2031, 1, 3))
+        assert_equal :unresolved, res.status, "rows exist but none is valid: could not determine"
+        assert_nil res.row
+      end
     end
   end
 
@@ -228,5 +272,15 @@ module ConversionFactorPeriodContract
     second = cf_model.create!(calendar_year: CY, locality: locality, conversion_factor: 40.0,
                               effective_date: Date.new(CY, 7, 1), end_date: Date.new(CY, 12, 31))
     [ first, second ]
+  end
+
+  # Inserts a 2031 NATIONAL row without validation, as a bulk load could.
+  def insert_unvalidated_cf!(effective_date:, end_date:)
+    now = Time.current
+    cf_model.insert_all!([ {
+      calendar_year: 2031, locality: "NATIONAL", conversion_factor: 50.0, wage_index: 1.0,
+      effective_date: effective_date, end_date: end_date, created_at: now, updated_at: now
+    } ])
+    cf_model.find_by!(calendar_year: 2031, locality: "NATIONAL")
   end
 end
