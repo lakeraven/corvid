@@ -2,6 +2,8 @@
   "resourceType": "CodeSystem",
   "url": "http://snomed.info/sct",
   "version": "http://snomed.info/sct/900000000000207008/version/20250101",
+  "content": "complete",
+  "hierarchyMeaning": "is-a",
   "copyright": "This material includes SNOMED Clinical Terms\u00ae (SNOMED CT\u00ae) which is used by permission of SNOMED International. All rights reserved.",
   "concept": [
     {

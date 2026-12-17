@@ -349,7 +349,110 @@ class Corvid::Terminology::ExpanderTest < ActiveSupport::TestCase
     assert_match(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, ts)
   end
 
+  test "whole-system include over content fragment raises incomplete_code_system" do
+    version = "2.77-fragment-spec"
+    expander = expander_for_code_system(build_loinc_code_system(version: version, content: "fragment"))
+    vs = value_set_with_include(system: LOINC_URL, version: version)
+    error = assert_raises(Corvid::Terminology::ExpansionError) { expander.expand(vs) }
+    assert_equal :incomplete_code_system, error.reason
+    assert_includes error.message, "#{LOINC_URL}|#{version}"
+  end
+
+  test "whole-system include over code system without content raises incomplete_code_system" do
+    version = "2.77-no-content-spec"
+    expander = expander_for_code_system(build_loinc_code_system(version: version, content: nil))
+    vs = value_set_with_include(system: LOINC_URL, version: version)
+    error = assert_raises(Corvid::Terminology::ExpansionError) { expander.expand(vs) }
+    assert_equal :incomplete_code_system, error.reason
+    assert_includes error.message, "#{LOINC_URL}|#{version}"
+  end
+
+  test "is-a filter over content fragment raises incomplete_code_system" do
+    version = "2.77-fragment-filter-spec"
+    expander = expander_for_code_system(build_loinc_code_system(version: version, content: "fragment"))
+    vs = value_set_with_include(
+      system: LOINC_URL,
+      version: version,
+      filters: [ { "property" => "concept", "op" => "is-a", "value" => "4548-4" } ]
+    )
+    error = assert_raises(Corvid::Terminology::ExpansionError) { expander.expand(vs) }
+    assert_equal :incomplete_code_system, error.reason
+    assert_includes error.message, "#{LOINC_URL}|#{version}"
+  end
+
+  test "enumerated concept list over content fragment expands normally" do
+    version = "2.77-fragment-enum-spec"
+    expander = expander_for_code_system(build_loinc_code_system(version: version, content: "fragment"))
+    vs = value_set_with_include(system: LOINC_URL, version: version, concepts: %w[4548-4])
+    result = expander.expand(vs)
+    assert_equal [ [ LOINC_URL, "4548-4" ] ], expansion_codes(result)
+  end
+
+  test "implicit SNOMED isa url over content fragment raises incomplete_code_system" do
+    hash = JSON.parse(File.read(File.join(FIXTURES, "snomed_fixture.json")))
+    hash["content"] = "fragment"
+    expander = expander_for_code_system(Corvid::Terminology::CodeSystem.from_fhir(hash))
+    error = assert_raises(Corvid::Terminology::ExpansionError) do
+      expander.expand(url: "http://snomed.info/sct?fhir_vs=isa/73211009")
+    end
+    assert_equal :incomplete_code_system, error.reason
+    assert_includes error.message, SNOMED_URL
+    assert_includes error.message, hash["version"]
+  end
+
+  test "is-a filter over complete system with hierarchyMeaning part-of raises unsupported_filter" do
+    hash = JSON.parse(File.read(File.join(FIXTURES, "snomed_fixture.json")))
+    hash["hierarchyMeaning"] = "part-of"
+    expander = expander_for_code_system(Corvid::Terminology::CodeSystem.from_fhir(hash))
+    vs = value_set_with_include(
+      system: SNOMED_URL,
+      filters: [ { "property" => "concept", "op" => "is-a", "value" => "73211009" } ]
+    )
+    error = assert_raises(Corvid::Terminology::ExpansionError) { expander.expand(vs) }
+    assert_equal :unsupported_filter, error.reason
+  end
+
+  test "is-a filter over complete system without hierarchyMeaning raises unsupported_filter" do
+    hash = JSON.parse(File.read(File.join(FIXTURES, "snomed_fixture.json")))
+    hash.delete("hierarchyMeaning")
+    expander = expander_for_code_system(Corvid::Terminology::CodeSystem.from_fhir(hash))
+    vs = value_set_with_include(
+      system: SNOMED_URL,
+      filters: [ { "property" => "concept", "op" => "is-a", "value" => "73211009" } ]
+    )
+    error = assert_raises(Corvid::Terminology::ExpansionError) { expander.expand(vs) }
+    assert_equal :unsupported_filter, error.reason
+  end
+
   private
+
+  def expander_for_code_system(code_system)
+    registry = Corvid::Terminology::Registry.new
+    registry.register(code_system)
+    Corvid::Terminology::Expander.new(registry: registry)
+  end
+
+  def build_loinc_code_system(version:, content:)
+    hash = {
+      "url" => LOINC_URL,
+      "version" => version,
+      "hierarchyMeaning" => "is-a",
+      "concept" => [
+        {
+          "code" => "4548-4",
+          "display" => "Hemoglobin A1c/Hemoglobin.total in Blood",
+          "property" => [ { "code" => "status", "valueCode" => "active" } ]
+        },
+        {
+          "code" => "2345-7",
+          "display" => "Glucose [Mass/volume] in Serum or Plasma",
+          "property" => [ { "code" => "status", "valueCode" => "active" } ]
+        }
+      ]
+    }
+    hash["content"] = content unless content.nil?
+    Corvid::Terminology::CodeSystem.from_fhir(hash)
+  end
 
   def load_code_system(filename)
     Corvid::Terminology::CodeSystem.from_fhir(
@@ -369,6 +472,8 @@ class Corvid::Terminology::ExpanderTest < ActiveSupport::TestCase
     Corvid::Terminology::CodeSystem.from_fhir(
       "url" => IHS_URL,
       "version" => IHS_VERSION,
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => concepts
     )
   end
@@ -377,6 +482,8 @@ class Corvid::Terminology::ExpanderTest < ActiveSupport::TestCase
     Corvid::Terminology::CodeSystem.from_fhir(
       "url" => "http://example.org/fhir/CodeSystem/inactive-fixture",
       "version" => "1.0",
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => [
         { "code" => "ACTIVE-1", "display" => "Active concept", "property" => [ { "code" => "status", "valueCode" => "active" } ] },
         { "code" => "RETIRED-1", "display" => "Retired concept", "property" => [ { "code" => "status", "valueCode" => "retired" } ] }
@@ -388,6 +495,8 @@ class Corvid::Terminology::ExpanderTest < ActiveSupport::TestCase
     Corvid::Terminology::CodeSystem.from_fhir(
       "url" => "http://example.org/fhir/CodeSystem/unknown-status-fixture",
       "version" => "1.0",
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => [
         { "code" => "UNK-1", "display" => "No status property" }
       ]

@@ -126,6 +126,44 @@ class Corvid::Api::V1::ValueSetsControllerTest < ActionDispatch::IntegrationTest
     assert_response :bad_request
   end
 
+  test "expand returns 422 OperationOutcome for incomplete code system on whole-system include" do
+    version = "2.77-fragment-controller-spec"
+    registry = Corvid::Terminology::Registry.new
+    registry.register(load_code_system("snomed_fixture.json"))
+    registry.register(
+      Corvid::Terminology::CodeSystem.from_fhir(
+        "url" => LOINC_URL,
+        "version" => version,
+        "content" => "fragment",
+        "hierarchyMeaning" => "is-a",
+        "concept" => [
+          {
+            "code" => "4548-4",
+            "display" => "Hemoglobin A1c/Hemoglobin.total in Blood",
+            "property" => [ { "code" => "status", "valueCode" => "active" } ]
+          }
+        ]
+      )
+    )
+    Corvid.configure { |c| c.terminology_registry = registry }
+
+    vs = {
+      "resourceType" => "ValueSet",
+      "compose" => {
+        "include" => [ { "system" => LOINC_URL, "version" => version } ]
+      }
+    }
+    post EXPAND_PATH, params: expand_parameters(valueSet: vs), headers: headers
+
+    assert_response :unprocessable_entity
+    outcome = JSON.parse(response.body)
+    assert_equal "OperationOutcome", outcome["resourceType"]
+    issue = outcome.fetch("issue").first
+    assert_equal "incomplete", issue["code"]
+    assert_equal "incomplete_code_system", issue["diagnostics"]
+    refute outcome.key?("expansion")
+  end
+
   private
 
   def load_code_system(filename)

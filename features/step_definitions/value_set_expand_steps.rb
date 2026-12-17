@@ -23,8 +23,8 @@ def load_terminology_fixture(filename)
   )
 end
 
-def build_ihs_code_system
-  concepts = (1..500).map do |n|
+def build_ihs_code_system(count = 500)
+  concepts = (1..count).map do |n|
     num = format("%04d", n)
     {
       "code" => "LOCAL-#{num}",
@@ -35,6 +35,8 @@ def build_ihs_code_system
   Corvid::Terminology::CodeSystem.from_fhir(
     "url" => IHS_URL,
     "version" => IHS_VERSION,
+    "content" => "complete",
+    "hierarchyMeaning" => "is-a",
     "concept" => concepts
   )
 end
@@ -43,6 +45,8 @@ def build_inactive_code_system
   Corvid::Terminology::CodeSystem.from_fhir(
     "url" => "http://example.org/fhir/CodeSystem/inactive-cucumber",
     "version" => "1.0",
+    "content" => "complete",
+    "hierarchyMeaning" => "is-a",
     "concept" => [
       { "code" => "ACTIVE-1", "display" => "Active concept", "property" => [ { "code" => "status", "valueCode" => "active" } ] },
       { "code" => "RETIRED-1", "display" => "Retired concept", "property" => [ { "code" => "status", "valueCode" => "retired" } ] }
@@ -133,8 +137,8 @@ Given(/^a ValueSet that includes LOINC 4548-4$/) do
   @expand_parameters = parameters_payload(valueSet: @value_set)
 end
 
-Given("a local IHS ValueSet of {int} concepts") do |_count|
-  terminology_registry.register(build_ihs_code_system)
+Given("a local IHS ValueSet of {int} concepts") do |count|
+  terminology_registry.register(build_ihs_code_system(count))
   @value_set = {
     "resourceType" => "ValueSet",
     "compose" => {

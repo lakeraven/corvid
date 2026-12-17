@@ -75,6 +75,8 @@ class Corvid::Terminology::CodeSystemTest < ActiveSupport::TestCase
     hash = {
       "url" => "http://example.org/cs-parent-prop",
       "version" => "1",
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => [
         { "code" => "P", "display" => "Parent", "property" => [ { "code" => "status", "valueCode" => "active" } ] },
         {
@@ -112,6 +114,8 @@ class Corvid::Terminology::CodeSystemTest < ActiveSupport::TestCase
     Corvid::Terminology::CodeSystem.from_fhir(
       "url" => url,
       "version" => version,
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => concepts
     )
   end
