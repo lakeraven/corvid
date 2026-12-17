@@ -16,12 +16,16 @@ module Corvid
     class InvalidTaskType < ArgumentError
       attr_reader :reason
 
+      REASONS = %i[could_not_determine determined_no].freeze
+
       def initialize(reason)
+        raise ArgumentError, "reason must be one of #{REASONS.inspect}, got #{reason.inspect}" unless REASONS.include?(reason)
+
         @reason = reason
         super(
           case reason
           when :could_not_determine then "task type could not be determined (nil or blank)"
-          else "task type determined not to be a CHR task type"
+          when :determined_no then "task type determined not to be a CHR task type"
           end
         )
       end
@@ -86,22 +90,25 @@ module Corvid
     end
 
     def self.record_chr_work!(taskable:, task_type:, description:, **attrs)
-      resolve_chr_task_type!(task_type)
+      task_type = resolve_chr_task_type!(task_type)
       create!(taskable: taskable, task_type: task_type, description: description, **attrs)
     end
 
     def self.of_task_type(task_type, tenant_identifier:)
       raise ArgumentError, "tenant_identifier is required" if tenant_identifier.blank?
 
-      resolve_chr_task_type!(task_type)
+      task_type = resolve_chr_task_type!(task_type)
       where(tenant_identifier: tenant_identifier, task_type: task_type)
     end
 
     def self.resolve_chr_task_type!(task_type)
-      raise InvalidTaskType, :could_not_determine if task_type.nil? || task_type.to_s.strip.empty?
-      raise InvalidTaskType, :determined_no unless CHR_TASK_TYPES.include?(task_type)
+      raise InvalidTaskType, :could_not_determine if task_type.blank?
 
-      task_type
+      # Judge the value the way the attribute will store it (a string).
+      stored = task_type.to_s
+      raise InvalidTaskType, :determined_no unless CHR_TASK_TYPES.include?(stored)
+
+      stored
     end
     private_class_method :resolve_chr_task_type!
 
@@ -163,7 +170,7 @@ module Corvid
     def task_type_known
       return if task_type.nil? || CHR_TASK_TYPES.include?(task_type)
 
-      if task_type.to_s.strip.empty?
+      if task_type.blank?
         errors.add(:task_type, :blank)
       else
         errors.add(:task_type, :inclusion, value: task_type)
