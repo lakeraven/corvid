@@ -216,13 +216,16 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
     end
   end
 
-  test "of_task_type filters by the explicit tenant, not only the context" do
+  test "of_task_type rejects a tenant other than the context tenant" do
     with_tenant("tnt_b") do
       create_task(description: "B visit", task_type: "home_visit")
     end
     with_tenant(TENANT) do
       create_task(description: "A visit", task_type: "home_visit")
-      assert_empty Corvid::Task.of_task_type("home_visit", tenant_identifier: "tnt_b").to_a
+      error = assert_raises(ArgumentError) do
+        Corvid::Task.of_task_type("home_visit", tenant_identifier: "tnt_b")
+      end
+      refute_kind_of Corvid::Task::InvalidTaskType, error
     end
   end
 
