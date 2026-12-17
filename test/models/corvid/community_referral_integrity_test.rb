@@ -646,6 +646,49 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
       "a terminal referral whose opening transition occurred_at is '-infinity' must stay in open_loops"
   end
 
+  test "status_confirmed? is false for a history with an infinite occurred_at" do
+    with_tenant(TENANT) do
+      future_inf = initiate("inf_confirm")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          future_inf,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 1.hour
+        )
+      ])
+      Corvid::CommunityReferralTransition.connection.execute(
+        "UPDATE corvid_community_referral_transitions SET occurred_at = 'infinity' " \
+        "WHERE community_referral_id = #{future_inf.id} AND sequence = 2"
+      )
+      future_inf.update_columns(status: "declined")
+
+      past_inf = initiate("neg_inf_confirm")
+      Corvid::CommunityReferralTransition.connection.execute(
+        "UPDATE corvid_community_referral_transitions SET occurred_at = '-infinity' " \
+        "WHERE community_referral_id = #{past_inf.id} AND sequence = 1"
+      )
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          past_inf,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 1.hour
+        )
+      ])
+      past_inf.update_columns(status: "declined")
+
+      assert_not future_inf.reload.status_confirmed?,
+        "a history whose latest occurred_at is 'infinity' must not be confirmed"
+      assert_not past_inf.reload.status_confirmed?,
+        "a history whose opening occurred_at is '-infinity' must not be confirmed"
+    end
+  end
+
   # -- immutable identifiers ------------------------------------------------
 
   test "tenant patient referral and receiving organization cannot change and facility can" do

@@ -45,8 +45,9 @@ module Corvid
   # that matches the destination, the history row count equals that latest
   # sequence, sequence 1 is from nothing to initiated, and every later row
   # continues the row before it: its from_status equals that row's to_status
-  # and its occurred_at is not earlier. A null occurred_at or from_status
-  # leaves the referral listed. A blank or non-string tenant raises
+  # and its occurred_at is not earlier. A null occurred_at or from_status,
+  # or a non-finite occurred_at ('infinity' or '-infinity') on any row of
+  # the chain, leaves the referral listed. A blank or non-string tenant raises
   # ArgumentError.
   class CommunityReferral < ::ActiveRecord::Base
     self.table_name = "corvid_community_referrals"
@@ -192,9 +193,11 @@ module Corvid
       # sequence), whose sequence 1 row is from null to initiated, and in
       # which no row after sequence 1 is a broken link. A row is a broken
       # link unless a row at the sequence before it has to_status equal to
-      # its from_status and an occurred_at no later than its own. A null in
-      # any of those columns makes the comparison not true, so the link
-      # counts as broken and the referral stays listed. The latest-row
+      # its from_status and an occurred_at no later than its own, and both
+      # occurred_at values are finite. A null in any of those columns makes
+      # the comparison not true, and an 'infinity' or '-infinity'
+      # occurred_at on either row fails isfinite, so the link counts as
+      # broken and the referral stays listed. The latest-row
       # continuity check is kept though the broken-link check covers it.
       # Every subquery filters on tenant_identifier. Check constraints
       # enforce each row's own edge (null from_status with to_status
@@ -237,7 +240,8 @@ module Corvid
       end
 
       # A row after sequence 1 with no predecessor it continues in status
-      # and time. NULLs make the inner match fail, so they count as broken.
+      # and time. NULLs make the inner match fail, and a non-finite
+      # occurred_at on either row fails isfinite, so both count as broken.
       def broken_history_link_sql
         <<~SQL.squish
           SELECT 1
@@ -250,6 +254,8 @@ module Corvid
               WHERE #{history_row_scope_sql("predecessor")}
                 AND predecessor.sequence = linked.sequence - 1
                 AND predecessor.to_status = linked.from_status
+                AND isfinite(predecessor.occurred_at)
+                AND isfinite(linked.occurred_at)
                 AND predecessor.occurred_at <= linked.occurred_at
             )
         SQL
@@ -531,8 +537,16 @@ module Corvid
         occurred_at_does_not_decrease?(row[:occurred_at], previous[:occurred_at])
     end
 
+    # Fails closed: nil, or a non-finite value such as the Float infinity
+    # Rails loads for PostgreSQL 'infinity' and '-infinity', is not a
+    # checkable instant, so the step is not confirmed.
     def occurred_at_does_not_decrease?(occurred_at, previous_occurred_at)
-      !occurred_at.nil? && !previous_occurred_at.nil? && occurred_at >= previous_occurred_at
+      finite_time?(occurred_at) && finite_time?(previous_occurred_at) &&
+        occurred_at >= previous_occurred_at
+    end
+
+    def finite_time?(value)
+      value.is_a?(::ActiveSupport::TimeWithZone) || value.is_a?(::Time)
     end
 
     def reason_matches_destination?(to_status, reason_code)
