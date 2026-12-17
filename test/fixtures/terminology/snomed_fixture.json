@@ -1,0 +1,44 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "http://snomed.info/sct",
+  "version": "http://snomed.info/sct/900000000000207008/version/20250101",
+  "copyright": "This material includes SNOMED Clinical Terms\u00ae (SNOMED CT\u00ae) which is used by permission of SNOMED International. All rights reserved.",
+  "concept": [
+    {
+      "code": "73211009",
+      "display": "Diabetes mellitus",
+      "property": [
+        { "code": "status", "valueCode": "active" }
+      ],
+      "concept": [
+        {
+          "code": "44054006",
+          "display": "Type 2 diabetes mellitus",
+          "property": [
+            { "code": "status", "valueCode": "active" }
+          ],
+          "designation": [
+            {
+              "language": "en",
+              "value": "Type II diabetes mellitus"
+            }
+          ]
+        },
+        {
+          "code": "46635009",
+          "display": "Type 1 diabetes mellitus",
+          "property": [
+            { "code": "status", "valueCode": "active" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "271737000",
+      "display": "Anemia",
+      "property": [
+        { "code": "status", "valueCode": "active" }
+      ]
+    }
+  ]
+}
