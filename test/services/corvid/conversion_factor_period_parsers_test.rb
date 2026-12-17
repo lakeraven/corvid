@@ -134,5 +134,52 @@ class Corvid::ConversionFactorPeriodParsersTest < ActiveSupport::TestCase
         CSV
       end
     end
+
+    # -- Round 2: header strictness (#352) --------------------------------
+    # Allowed columns (after stripping surrounding whitespace,
+    # case-sensitive): locality, conversion_factor, wage_index,
+    # effective_date, end_date. Anything else is a malformed file, so a
+    # misspelt date column can never silently drop a period.
+
+    %w[Effective_Date start_date End_Date].each do |bad_header|
+      test "#{name}: unknown header #{bad_header} raises MalformedFileError" do
+        assert_raises(parser_name.constantize::MalformedFileError) do
+          parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+            locality,conversion_factor,wage_index,#{bad_header}
+            NATIONAL,40.0000,1.0000,2031-07-01
+          CSV
+        end
+      end
+    end
+
+    test "#{name}: date headers padded with whitespace are accepted and read" do
+      csv = "locality,conversion_factor,wage_index, effective_date,end_date \n" \
+            "NATIONAL,40.0000,1.0000,2031-07-01,2031-12-31\n"
+      rows = parser_name.constantize.parse_conversion_factors(csv, calendar_year: 2031)
+      assert_equal 1, rows.size
+      assert_equal Date.new(2031, 7, 1), rows.first[:effective_date]
+      assert_equal Date.new(2031, 12, 31), rows.first[:end_date]
+      assert_equal BigDecimal("40.0000"), rows.first[:conversion_factor]
+    end
+
+    test "#{name}: a data row with more cells than headers raises MalformedFileError" do
+      assert_raises(parser_name.constantize::MalformedFileError) do
+        parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+          locality,conversion_factor,wage_index,effective_date
+          NATIONAL,40.0000,1.0000,2031-07-01,2031-12-31
+        CSV
+      end
+    end
+
+    test "#{name}: three-column file still parses under the strict header check" do
+      rows = parser_name.constantize.parse_conversion_factors(<<~CSV, calendar_year: 2031)
+        locality,conversion_factor,wage_index
+        NATIONAL,50.0000,1.0000
+      CSV
+      assert_equal 1, rows.size
+      assert_equal BigDecimal("50.0000"), rows.first[:conversion_factor]
+      assert_nil rows.first[:effective_date]
+      assert_nil rows.first[:end_date]
+    end
   end
 end

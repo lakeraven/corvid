@@ -209,7 +209,138 @@ class Corvid::ConversionFactorPeriodsTest < ActiveSupport::TestCase
     assert_cf_unresolved(result, payment_system: :asc, service_date: service_date)
   end
 
+  # -- Round 2 (#352): provider precedence and date coercion ----------------
+  # Synthetic year 2031, APC 9001, HCPCS 99901. An unresolved CF period
+  # is reported even when the APC weight / ASC HCPCS rate row is missing:
+  # the CF answer "could not determine" must not be masked as "not
+  # loaded", which would let the analyzer reach the stub or OPPS.
+
+  R2_YEAR = 2031
+
+  PROVIDERS.each do |name, cfg|
+    weightless = lambda do |date|
+      code_key = cfg[:code_key]
+      code = name == :opps ? "9001" : "99901"
+      cfg[:provider].constantize.lookup_for(code_key => code, locality: "NATIONAL", date: date)
+    end
+
+    test "#{name}: unresolved CF is reported even when the #{name == :opps ? 'APC weight' : 'ASC HCPCS rate'} row is missing" do
+      seed_gap(cfg[:model].constantize, R2_YEAR)
+      lookup = weightless.call(Date.new(R2_YEAR, 7, 15))
+      refute_nil lookup, "an unresolved CF must not be masked as 'not loaded' by a missing weight row"
+      assert_nil lookup.rate
+      assert_equal UNRESOLVED, lookup.unpriced_reason
+    end
+
+    test "#{name}: found CF with a missing weight row still returns nil" do
+      cfg[:model].constantize.create!(calendar_year: R2_YEAR, locality: "NATIONAL",
+                                      conversion_factor: BigDecimal("50.0000"))
+      assert_nil weightless.call(Date.new(R2_YEAR, 7, 15))
+    end
+
+    test "#{name}: CF not loaded with a missing weight row still returns nil" do
+      assert_nil weightless.call(Date.new(R2_YEAR, 7, 15))
+    end
+
+    test "#{name}: a Time service date prices with a whole-year row on Dec 31" do
+      seed_r2_weight(name)
+      cfg[:model].constantize.create!(calendar_year: R2_YEAR, locality: "NATIONAL",
+                                      conversion_factor: BigDecimal("50.0000"))
+      lookup = r2_lookup(name, cfg, Time.utc(R2_YEAR, 12, 31, 10))
+      refute_nil lookup
+      assert_nil lookup.unpriced_reason, "a Time on Dec 31 is Dec 31, inside the whole-year row"
+      assert_equal (cfg[:weight] * BigDecimal("50")).round(2), lookup.rate
+    end
+
+    test "#{name}: a TimeWithZone service date prices with a whole-year row on Dec 31" do
+      seed_r2_weight(name)
+      cfg[:model].constantize.create!(calendar_year: R2_YEAR, locality: "NATIONAL",
+                                      conversion_factor: BigDecimal("50.0000"))
+      date = Time.utc(R2_YEAR, 12, 31, 10).in_time_zone("UTC")
+      lookup = r2_lookup(name, cfg, date)
+      refute_nil lookup
+      assert_nil lookup.unpriced_reason
+      assert_equal (cfg[:weight] * BigDecimal("50")).round(2), lookup.rate
+    end
+
+    test "#{name}: a Time on Jun 30 afternoon prices with the first period" do
+      seed_r2_weight(name)
+      seed_two_periods(cfg[:model].constantize, year: R2_YEAR)
+      lookup = r2_lookup(name, cfg, Time.utc(R2_YEAR, 6, 30, 14))
+      refute_nil lookup
+      assert_nil lookup.unpriced_reason, "Jun 30 14:00 is Jun 30, covered by the Jan 1-Jun 30 period"
+      assert_equal (cfg[:weight] * BigDecimal("50")).round(2), lookup.rate
+    end
+
+    test "#{name}: resolve(on:) treats a Time as its calendar date" do
+      model = cfg[:model].constantize
+      model.create!(calendar_year: R2_YEAR, locality: "NATIONAL", conversion_factor: BigDecimal("50.0000"))
+      res = model.resolve(calendar_year: R2_YEAR, locality: "NATIONAL", on: Time.utc(R2_YEAR, 12, 31, 10))
+      assert_equal :found, res.status
+      assert_equal BigDecimal("50.0000"), res.row.conversion_factor
+    end
+
+    test "#{name}: resolve(on:) with a Time on Jun 30 afternoon picks the first period" do
+      model = cfg[:model].constantize
+      seed_two_periods(model, year: R2_YEAR)
+      res = model.resolve(calendar_year: R2_YEAR, locality: "NATIONAL", on: Time.utc(R2_YEAR, 6, 30, 14))
+      assert_equal :found, res.status
+      assert_equal BigDecimal("50.0000"), res.row.conversion_factor
+      assert_equal Date.new(R2_YEAR, 6, 30), res.row.end_date
+    end
+  end
+
+  test "analyzer: OPPS claim with no APC weight and an unresolved OPPS CF is unpriced, no stub" do
+    register_r2_procedure
+    seed_gap(Corvid::OppsConversionFactor, R2_YEAR)
+
+    service_date = Date.new(R2_YEAR, 7, 15)
+    result = with_stub_forbidden do
+      analyze_single_obligation(procedure: "OUTPATIENT_CF_R2", paid: 5_000,
+                                service_date: service_date, vendor_id: "REGULAR-HOSPITAL").results.first
+    end
+    assert_cf_unresolved(result, payment_system: :opps, service_date: service_date)
+  end
+
+  test "analyzer: ASC vendor with no ASC HCPCS rate and an unresolved ASC CF does not fall through to OPPS" do
+    register_r2_procedure
+    Corvid::AscFacility.create!(ccn: "ASC-VENDOR-R2", effective_date: Date.new(R2_YEAR, 1, 1))
+    seed_gap(Corvid::AscConversionFactor, R2_YEAR)
+    # OPPS data that WOULD price this date if the analyzer fell through.
+    Corvid::OppsApcWeight.create!(calendar_year: R2_YEAR, apc_code: "9001", relative_weight: OPPS_WEIGHT)
+    Corvid::OppsConversionFactor.create!(calendar_year: R2_YEAR, locality: "NATIONAL",
+                                         conversion_factor: BigDecimal("50.0000"))
+
+    service_date = Date.new(R2_YEAR, 7, 15)
+    result = with_stub_forbidden do
+      analyze_single_obligation(procedure: "OUTPATIENT_CF_R2", paid: 1_000,
+                                service_date: service_date, vendor_id: "ASC-VENDOR-R2").results.first
+    end
+    assert_cf_unresolved(result, payment_system: :asc, service_date: service_date)
+  end
+
   private
+
+  def seed_r2_weight(name)
+    if name == :opps
+      Corvid::OppsApcWeight.create!(calendar_year: R2_YEAR, apc_code: "9001", relative_weight: OPPS_WEIGHT)
+    else
+      Corvid::AscHcpcsRate.create!(calendar_year: R2_YEAR, hcpcs_code: "99901", payment_indicator: "G2",
+                                   payment_weight: ASC_WEIGHT)
+    end
+  end
+
+  def r2_lookup(name, cfg, date)
+    code = name == :opps ? "9001" : "99901"
+    cfg[:provider].constantize.lookup_for(cfg[:code_key] => code, locality: "NATIONAL", date: date)
+  end
+
+  def register_r2_procedure
+    Corvid::PrcProcedureDictionary.register(
+      "OUTPATIENT_CF_R2", hcpcs: "99901", apc: "9001",
+      description: "Synthetic outpatient procedure (round 2)"
+    )
+  end
 
   def seed_two_periods(model, year: CY)
     model.create!(calendar_year: year, locality: "NATIONAL", conversion_factor: BigDecimal("50.0000"),
