@@ -42,13 +42,16 @@ module Corvid
       end
 
       def parse_conversion_factors(io_or_string, calendar_year:, release_label: nil)
-        table = read_csv(io_or_string, required_headers: CF_HEADERS)
-        rows = ConversionFactorPeriodColumns.rows(table, error_class: MalformedFileError)
+        rows = ConversionFactorPeriodColumns.rows(io_or_string, required_headers: CF_HEADERS,
+                                                         error_class: MalformedFileError)
         rows.filter_map do |row|
+          # Skip only a fully blank row. A row with dates but no locality,
+          # CF or wage fails on the blank CF below rather than vanishing.
+          next if row.values.all? { |cell| cell.to_s.strip.empty? }
+
           locality = row["locality"].to_s.strip
           cf_raw = row["conversion_factor"]
           wage_raw = row["wage_index"]
-          next if locality.empty? && cf_raw.to_s.strip.empty? && wage_raw.to_s.strip.empty?
           {
             calendar_year: calendar_year,
             locality: locality,

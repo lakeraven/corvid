@@ -43,16 +43,20 @@ module Corvid
       end
 
       def lookup_for(hcpcs_code:, locality: nil, date: nil)
-        return nil if hcpcs_code.nil? || date.nil?
+        return nil if date.nil?
 
         normalized_locality = locality.to_s.strip.empty? ? AscConversionFactor::NATIONAL_LOCALITY : locality
 
         cy = calendar_year(date)
         # The CF period is resolved first (#352): an unresolved period is
-        # "could not price" whether or not the weight row is loaded.
+        # "could not price" whether or not the code or weight row is there.
         cf = AscConversionFactor.resolve(calendar_year: cy, locality: normalized_locality, on: date)
         return nil if cf.status == :not_loaded
         return Lookup.new(unpriced_reason: CF_PERIOD_UNRESOLVED) unless cf.found?
+
+        # A missing hcpcs_code is checked after the CF (#352), so it cannot
+        # mask an unresolved period as "not loaded".
+        return nil if hcpcs_code.nil?
 
         rate_row = AscHcpcsRate.find_by(hcpcs_code: hcpcs_code.to_s, calendar_year: cy)
         return nil unless rate_row

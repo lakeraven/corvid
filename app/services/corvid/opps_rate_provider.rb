@@ -58,7 +58,7 @@ module Corvid
       end
 
       def lookup_for(apc_code:, locality: nil, date: nil)
-        return nil if apc_code.nil? || date.nil?
+        return nil if date.nil?
 
         # Normalize nil/blank locality to NATIONAL at the provider
         # boundary so the downstream IN-list never contains NULL —
@@ -70,10 +70,14 @@ module Corvid
 
         cy = calendar_year(date)
         # The CF period is resolved first (#352): an unresolved period is
-        # "could not price" whether or not the weight row is loaded.
+        # "could not price" whether or not the code or weight row is there.
         cf = OppsConversionFactor.resolve(calendar_year: cy, locality: normalized_locality, on: date)
         return nil if cf.status == :not_loaded
         return Lookup.new(unpriced_reason: CF_PERIOD_UNRESOLVED) unless cf.found?
+
+        # A missing apc_code is checked after the CF (#352), so it cannot
+        # mask an unresolved period as "not loaded".
+        return nil if apc_code.nil?
 
         weight_row = OppsApcWeight.find_by(apc_code: apc_code.to_s, calendar_year: cy)
         return nil unless weight_row

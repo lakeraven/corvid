@@ -61,11 +61,20 @@ module Corvid
     end
 
     # True when `date` falls inside this row's period. A date outside
-    # calendar_year is never covered, even by a whole-year row.
+    # calendar_year is never covered, even by a whole-year row, and a
+    # row whose own bounds leave calendar_year (possible only through a
+    # bulk insert that skips validation) is malformed and covers nothing.
     def covers?(date)
       return false if date.nil? || calendar_year.nil?
 
-      date.to_date.between?(period_start, period_end)
+      date = date.to_date
+      return false unless date.year == calendar_year && period_within_calendar_year?
+
+      date.between?(period_start, period_end)
+    end
+
+    def period_within_calendar_year?
+      [ effective_date, end_date ].compact.all? { |bound| bound.year == calendar_year }
     end
 
     private
