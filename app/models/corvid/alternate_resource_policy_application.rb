@@ -5,22 +5,27 @@ module Corvid
   # against its tenant's alternate-resource policy. It records which policy
   # version was applied (or that none resolved), which sources were checked,
   # what was found for each, and the outcome. Written only by
-  # AlternateResourcePolicyEvaluator.record!, and a contradictory row is
-  # refused on validation, with errors on sources, before anything is
-  # written.
+  # AlternateResourcePolicyEvaluator.record!.
   #
   # could_not_determine always carries a reason; the two determined
   # outcomes never do and always name the policy that produced them.
+  #
+  # sources= stores what the jsonb column would store (keys and symbol
+  # values become strings), so the value assigned, validated, written and
+  # read back are the same.
   #
   # Every source must be consistent (its finding agrees with its status;
   # see AlternateResourcePolicyEvaluator), on every row. A row naming a
   # policy must record the outcome and reason its rule type gives for its
   # sources, as AlternateResourcePolicyEvaluator.recorded_outcome_for
   # answers it, the same answer replay gives: sources that are not well
-  # formed or not consistent, as cast or as assigned, give
-  # could_not_determine unverified_resources. A row naming no policy need
-  # not record every resource type; an empty sources array stays valid.
-  # Codes only: no patient data (ADR 0003).
+  # formed or not consistent give could_not_determine unverified_resources.
+  # An unknown rule type is refused. A row naming no policy need not record
+  # every resource type; an empty sources array stays valid. These checks
+  # (sources_contradictions) run as validation and again in a before_save
+  # guard, so save(validate: false) refuses a contradictory row too: save
+  # returns false, save! raises ActiveRecord::RecordNotSaved, and nothing
+  # is written. Codes only: no patient data (ADR 0003).
   class AlternateResourcePolicyApplication < ::ActiveRecord::Base
     self.table_name = "corvid_alternate_resource_policy_applications"
 
@@ -43,13 +48,14 @@ module Corvid
     validates :reason, absence: true, unless: :could_not_determine?
     validates :date_of_service, presence: true
     validates :evaluated_at, presence: true
-    validate :sources_is_an_array
     validate :prc_referral_in_same_tenant
     validate :determination_on_same_tenant_and_referral
     validate :policy_fields_match_policy
     validate :policy_matches_outcome
-    validate :sources_consistent
-    validate :outcome_matches_sources
+    validate :sources_agree
+
+    # Runs whether or not validation did; see sources_contradictions.
+    before_save :refuse_contradictory_sources
 
     scope :for_referral, ->(prc_referral) {
       where(tenant_identifier: prc_referral.tenant_identifier, prc_referral_id: prc_referral.id)
@@ -72,6 +78,12 @@ module Corvid
       super
     end
 
+    # Assigns sources as the jsonb column stores them: the type's own cast,
+    # a JSON serialize and deserialize round trip.
+    def sources=(value)
+      super(self.class.type_for_attribute("sources").cast(value))
+    end
+
     def could_not_determine?
       outcome == "could_not_determine"
     end
@@ -82,33 +94,42 @@ module Corvid
       raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} is append-only" if readonly?
     end
 
-    def sources_is_an_array
-      errors.add(:sources, "must be an Array") unless sources.is_a?(::Array)
+    def sources_agree
+      sources_contradictions.each { |message| errors.add(:sources, message) }
     end
 
-    # A finding that contradicts its status is refused on any row.
-    def sources_consistent
-      return unless sources.is_a?(::Array)
-      return if sources.all? { |source| AlternateResourcePolicyEvaluator.consistent_source?(source) }
+    def refuse_contradictory_sources
+      contradictions = sources_contradictions
+      return if contradictions.empty?
 
-      errors.add(:sources, "must each have a finding that agrees with a known status")
+      contradictions.each { |message| errors.add(:sources, message) }
+      throw :abort
     end
 
-    # A row naming a policy records what its rule type gives for its
-    # sources. An unknown rule type is refused, never guessed.
-    def outcome_matches_sources
-      return if alternate_resource_policy.nil?
+    # The ways the sources contradict the row, shared by validation and the
+    # before_save guard: sources that are not an Array or include an
+    # inconsistent source, on any row; on a row naming a policy, an outcome
+    # and reason other than what its rule type gives for its sources, or an
+    # unknown rule type (refused, never guessed).
+    def sources_contradictions
+      contradictions = []
+      if !sources.is_a?(::Array)
+        contradictions << "must be an Array"
+      elsif !sources.all? { |source| AlternateResourcePolicyEvaluator.consistent_source?(source) }
+        contradictions << "must each have a finding that agrees with a known status"
+      end
+      return contradictions if alternate_resource_policy.nil?
 
       expected =
         begin
           AlternateResourcePolicyEvaluator.recorded_outcome_for(rule_type, self)
         rescue ArgumentError
-          errors.add(:sources, "cannot be checked against an unknown rule type")
-          return
+          return contradictions << "cannot be checked against an unknown rule type"
         end
-      return if [ outcome, reason ] == expected
-
-      errors.add(:sources, "must give the recorded outcome and reason under the policy's rule type")
+      unless [ outcome, reason ] == expected
+        contradictions << "must give the recorded outcome and reason under the policy's rule type"
+      end
+      contradictions
     end
 
     def prc_referral_in_same_tenant

@@ -20,14 +20,20 @@ module Corvid
   #
   # replay(application) answers a recorded decision again from what it
   # recorded: the policy named by its tenant, policy_key, version and
-  # rule_type (and its id, when recorded) and its recorded sources. It
-  # never runs a fresh as_of query (AlternateResourcePolicy.resolve) and
-  # writes nothing. A named version that cannot be found, in that tenant
-  # with those fields, is could_not_determine (recorded_policy_not_found),
-  # never another version or another tenant's policy. Recorded sources that
-  # do not name every resource type exactly once with a known finding, or
-  # that include an inconsistent source, are could_not_determine
-  # (unverified_resources), never a determined outcome.
+  # rule_type (and its id, when recorded) and its recorded sources. A
+  # persisted application's sources are read as stored in the database
+  # (attribute_in_database), never an in-memory copy changed after load,
+  # and those are the sources the Result carries. It never runs a fresh
+  # as_of query (AlternateResourcePolicy.resolve) and writes nothing. A
+  # named version that cannot be found, in that tenant with those fields,
+  # is could_not_determine (recorded_policy_not_found), never another
+  # version or another tenant's policy. Otherwise replay re-derives the
+  # outcome from the recorded sources and answers could_not_determine
+  # (unverified_resources), keeping the recorded policy, key, version and
+  # rule type, whenever the sources do not name every resource type exactly
+  # once with a known finding, include an inconsistent source, cannot be
+  # read, or give an outcome and reason other than those recorded. Replay
+  # never returns a determined outcome its own recorded sources do not give.
   #
   # A source is consistent when its status is nil or an
   # AlternateResourceCheck status and its finding agrees with it:
@@ -185,25 +191,41 @@ module Corvid
     private_class_method :payer_of_last_resort_outcome
 
     # The outcome and reason rule_type gives for an application's recorded
-    # sources: outcome_for when the sources are well formed and consistent,
-    # both as cast (application.sources) and as assigned
-    # (read_attribute_before_type_cast, unless it is JSON text read back
-    # from the database), and could_not_determine unverified_resources
-    # otherwise. The jsonb type stringifies keys on cast, so symbol-keyed
-    # sources assigned in memory are caught only as assigned. Raises
-    # ArgumentError for a rule type outcome_for does not know.
+    # sources (recorded_sources): outcome_for when they are well formed and
+    # consistent, and could_not_determine unverified_resources otherwise.
+    # Raises ArgumentError for a rule type outcome_for does not know.
     def self.recorded_outcome_for(rule_type, application)
       unless AlternateResourcePolicy::RULE_TYPES.include?(rule_type)
         raise ArgumentError, "unknown alternate resource rule type"
       end
 
-      sources = application.sources
-      assigned = application.read_attribute_before_type_cast("sources")
-      trusted = trusted_sources?(sources) && (assigned.is_a?(::String) || trusted_sources?(assigned))
-      return [ "could_not_determine", "unverified_resources" ] unless trusted
+      sources = trusted_recorded_sources(application)
+      return [ "could_not_determine", "unverified_resources" ] if sources.nil?
 
       outcome_for(rule_type, sources)
     end
+
+    # An application's recorded sources: for a persisted row, as stored in
+    # the database; otherwise as assigned (normalised by sources=).
+    def self.recorded_sources(application)
+      return application.attribute_in_database("sources") if application.persisted?
+
+      application.sources
+    end
+
+    # recorded_sources when they are trusted, nil otherwise. An unsaved row
+    # must also be trusted as assigned (read_attribute_before_type_cast),
+    # for a value written past sources=, unless that is JSON text read back
+    # from the database.
+    def self.trusted_recorded_sources(application)
+      sources = recorded_sources(application)
+      return nil unless trusted_sources?(sources)
+      return sources if application.persisted?
+
+      assigned = application.read_attribute_before_type_cast("sources")
+      assigned.is_a?(::String) || trusted_sources?(assigned) ? sources : nil
+    end
+    private_class_method :trusted_recorded_sources
 
     # Well formed and every source consistent.
     def self.trusted_sources?(sources)
@@ -256,7 +278,7 @@ module Corvid
         outcome, reason = replay_outcome(policy)
         Result.new(
           outcome: outcome, reason: reason, policy: policy, policy_key: policy.policy_key,
-          policy_version: policy.version, rule_type: policy.rule_type, sources: @application.sources
+          policy_version: policy.version, rule_type: policy.rule_type, sources: recorded_sources
         )
       end
 
@@ -292,7 +314,7 @@ module Corvid
       def could_not_determine(reason)
         Result.new(
           outcome: "could_not_determine", reason: reason, policy: nil, policy_key: nil,
-          policy_version: nil, rule_type: nil, sources: @application.sources
+          policy_version: nil, rule_type: nil, sources: recorded_sources
         )
       end
 
@@ -318,10 +340,18 @@ module Corvid
         policy
       end
 
-      # Sources that are not well formed or not consistent, as stored or
-      # as assigned, are unverified.
+      def recorded_sources
+        AlternateResourcePolicyEvaluator.recorded_sources(@application)
+      end
+
+      # What the recorded sources give, when it is exactly the recorded
+      # outcome and reason; could_not_determine unverified_resources on any
+      # disagreement.
       def replay_outcome(policy)
-        AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, @application)
+        derived = AlternateResourcePolicyEvaluator.recorded_outcome_for(policy.rule_type, @application)
+        return derived if derived == [ @application.outcome, @application.reason ]
+
+        [ "could_not_determine", "unverified_resources" ]
       end
     end
   end
