@@ -106,9 +106,10 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
       create_twelve!(referral)
       application = record!(referral)
 
-      assert_no_difference -> {
-        [ Corvid::AlternateResourcePolicyApplication.unscoped.count, Corvid::AlternateResourcePolicy.unscoped.count ]
-      } do
+      assert_no_difference [
+        -> { Corvid::AlternateResourcePolicyApplication.unscoped.count },
+        -> { Corvid::AlternateResourcePolicy.unscoped.count }
+      ] do
         replay(application)
       end
     end
