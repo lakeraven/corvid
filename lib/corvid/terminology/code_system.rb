@@ -38,8 +38,10 @@ module Corvid
         @by_code = {}
         @ordered = []
         @roots = []
-        @children = Hash.new { |map, key| map[key] = [] }
+        @children = {}
         ingest(raw_concepts, nil)
+        assert_references!
+        assert_no_cycle!
       end
 
       def concept(code)
@@ -58,7 +60,7 @@ module Corvid
 
       # Transitive child codes, excluding +code+ itself.
       def descendants_of(code)
-        pending = @children[code.to_s].dup
+        pending = child_list(code.to_s).dup
         seen = {}
         result = []
         until pending.empty?
@@ -67,7 +69,7 @@ module Corvid
 
           seen[child] = true
           result << child
-          pending.concat(@children[child])
+          pending.concat(child_list(child))
         end
         result
       end
@@ -75,25 +77,26 @@ module Corvid
       private
 
       def ingest(raw_concepts, nesting_parent)
-        Array(raw_concepts).each do |raw|
-          ingest_one(raw, nesting_parent)
-        end
+        return if raw_concepts.nil?
+        return raw_concepts.each { |raw| ingest_one(raw, nesting_parent) } if raw_concepts.is_a?(Array)
+
+        label = nesting_parent || "concept"
+        raise ArgumentError, "concept is not an array: #{label}"
       end
 
       def ingest_one(raw, nesting_parent)
-        return unless raw.is_a?(Hash)
+        raise ArgumentError, "concept entry is not an object: #{raw.inspect}" unless raw.is_a?(Hash)
 
-        code = raw["code"].to_s
-        raise ArgumentError, "concept code is blank" if code.empty?
-
+        code = string_code!(raw["code"])
         store_concept(code, raw, nesting_parent)
         link_parent(nesting_parent, code)
-        parent_codes(raw).each { |parent| link_parent(parent, code) }
+        referenced_codes(raw, "parent").each { |parent| link_parent(parent, code) }
+        referenced_codes(raw, "child").each { |child| link_parent(code, child) }
         ingest(raw["concept"], code)
       end
 
       def store_concept(code, raw, nesting_parent)
-        return if @by_code.key?(code)
+        raise ArgumentError, "duplicate concept code: #{code}" if @by_code.key?(code)
 
         @by_code[code] = build_concept(code, raw)
         @ordered << code
@@ -110,29 +113,114 @@ module Corvid
       end
 
       def link_parent(parent, child)
-        return if parent.nil? || parent.empty? || parent == child
+        return if parent.nil? || parent.empty?
 
-        @children[parent] << child unless @children[parent].include?(child)
+        add_child(parent, child)
       end
 
-      def parent_codes(raw)
-        Array(raw["property"]).filter_map do |prop|
-          next unless prop.is_a?(Hash) && prop["code"] == "parent"
+      def add_child(parent, child)
+        children = (@children[parent] ||= [])
+        children << child unless children.include?(child)
+      end
 
-          parent = prop["valueCode"].to_s
-          parent unless parent.empty?
+      def child_list(code)
+        @children.fetch(code, [])
+      end
+
+      def referenced_codes(raw, property_code)
+        Array(raw["property"]).filter_map do |prop|
+          next unless prop.is_a?(Hash) && prop["code"] == property_code
+
+          code_reference(prop, property_code)
         end
       end
 
+      def code_reference(prop, property_code)
+        has_code = prop.key?("valueCode")
+        has_coding = prop.key?("valueCoding")
+        raise ArgumentError, "#{property_code} property is missing a code" unless has_code || has_coding
+        raise ArgumentError, "#{property_code} property has multiple codes" if has_code && has_coding
+        return string_code!(prop["valueCode"]) if has_code
+
+        coding_code!(prop["valueCoding"])
+      end
+
+      def coding_code!(coding)
+        raise ArgumentError, "concept code is not an object: #{coding.inspect}" unless coding.is_a?(Hash)
+
+        string_code!(coding["code"])
+      end
+
+      def string_code!(code)
+        return code if code.is_a?(String) && !code.empty?
+
+        raise ArgumentError, "concept code is not a string: #{code.inspect}"
+      end
+
+      def assert_references!
+        @children.each do |parent, children|
+          assert_defined_code!(parent)
+          children.each { |child| assert_defined_code!(child) }
+        end
+      end
+
+      def assert_defined_code!(code)
+        return if @by_code.key?(code)
+
+        raise ArgumentError, "concept code is not defined: #{code}"
+      end
+
+      def assert_no_cycle!
+        state = {}
+        @by_code.each_key { |code| walk_hierarchy(code, state) }
+      end
+
+      def walk_hierarchy(code, state)
+        return if state[code] == :done
+        raise ArgumentError, "concept code cycles: #{code}" if state[code] == :open
+
+        state[code] = :open
+        child_list(code).each { |child| walk_hierarchy(child, state) }
+        state[code] = :done
+      end
+
       def active_flag(raw)
-        properties = Array(raw["property"]).select { |prop| prop.is_a?(Hash) }
-        status = properties.find { |prop| prop["code"] == "status" && prop.key?("valueCode") }
-        return status_active(status["valueCode"]) if status
+        properties = hash_properties(raw)
+        statuses = properties.select { |prop| prop["code"] == "status" }
+        inactives = properties.select { |prop| prop["code"] == "inactive" }
+        return nil if statuses.size > 1 || inactives.size > 1
 
-        inactive = properties.find { |prop| prop["code"] == "inactive" && prop.key?("valueBoolean") }
-        return if inactive.nil?
+        status_value = statuses.empty? ? nil : read_status(statuses.first)
+        inactive_value = inactives.empty? ? nil : read_inactive(inactives.first)
+        combine_active(status_value, inactive_value, statuses.size, inactives.size)
+      end
 
-        boolean_active(inactive["valueBoolean"])
+      def hash_properties(raw)
+        Array(raw["property"]).select { |prop| prop.is_a?(Hash) }
+      end
+
+      def read_status(prop)
+        return nil unless prop.key?("valueCode")
+
+        status_active(prop["valueCode"])
+      end
+
+      def read_inactive(prop)
+        return nil unless prop.key?("valueBoolean")
+
+        boolean_active(prop["valueBoolean"])
+      end
+
+      def combine_active(status_value, inactive_value, status_count, inactive_count)
+        if status_count == 1 && inactive_count == 1
+          return nil unless status_value == inactive_value
+
+          return status_value
+        end
+        return status_value if status_count == 1
+        return inactive_value if inactive_count == 1
+
+        nil
       end
 
       def status_active(value)

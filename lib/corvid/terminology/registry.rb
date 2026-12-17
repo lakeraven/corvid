@@ -6,7 +6,7 @@ module Corvid
     class Registry
       def initialize
         @by_key = {}
-        @by_url = Hash.new { |map, url| map[url] = [] }
+        @by_url = {}
       end
 
       def register(code_system)
@@ -16,13 +16,13 @@ module Corvid
         end
 
         @by_key[key] = code_system
-        @by_url[code_system.url] << code_system
+        (@by_url[code_system.url] ||= []) << code_system
         code_system
       end
 
       def resolve(url, version = nil)
         versions = @by_url[url]
-        raise ExpansionError.new(:unknown_code_system, url) if versions.empty?
+        raise ExpansionError.new(:unknown_code_system, url) if versions.nil? || versions.empty?
 
         return only_version(url, versions) if version.nil?
 

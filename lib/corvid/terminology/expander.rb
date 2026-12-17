@@ -13,6 +13,11 @@ module Corvid
       SNOMED_SYSTEM = "http://snomed.info/sct"
       ISA_URL = /\A#{Regexp.escape(SNOMED_SYSTEM)}\?fhir_vs=isa\/([^\/?#]+)\z/
       ALL_URL = /\A#{Regexp.escape(SNOMED_SYSTEM)}\?fhir_vs\z/
+      COMPOSE_KEYS = %w[include exclude inactive].freeze
+      CLAUSE_KEYS = %w[system version concept filter].freeze
+      CONCEPT_KEYS = %w[code display].freeze
+      FILTER_KEYS = %w[property op value].freeze
+      UNKNOWN_STATUS_URL = "urn:corvid:terminology:concept-status-unknown"
 
       Entry = Struct.new(
         :system, :version, :code, :display, :active, :designations,
@@ -22,33 +27,46 @@ module Corvid
           [ system, version, code ]
         end
 
+        def code_key
+          [ system, code ]
+        end
+
         def to_contains(include_designations)
           body = { "system" => system, "version" => version, "code" => code, "display" => display }
           body["inactive"] = true if active == false
+          body["extension"] = unknown_status_extension if active.nil?
           body["designation"] = designations if include_designations && designations.any?
           body
+        end
+
+        def unknown_status_extension
+          [ { "url" => UNKNOWN_STATUS_URL, "valueBoolean" => true } ]
         end
       end
 
       def initialize(registry:, max_expansion_size: DEFAULT_MAX_EXPANSION_SIZE)
-        raise ArgumentError, "registry is required" if registry.nil?
-
         @registry = registry
         @max_expansion_size = max_expansion_size
       end
 
       def expand(value_set = nil, url: nil, filter: nil, count: nil, offset: 0,
                  active_only: false, include_designations: false)
+        ensure_registry!
         active_only = flag!(active_only, "activeOnly")
         include_designations = flag!(include_designations, "includeDesignations")
         validate_page!(count, offset)
         matched, used = gather(value_set, url)
+        active_only = compose_active_only(value_set, active_only)
         matched = sort_entries(narrow(matched, filter, active_only))
         page = slice_page(matched, count, offset)
         assemble(value_set, url, matched, page, used, filter, count, offset, active_only, include_designations)
       end
 
       private
+
+      def ensure_registry!
+        fail!(:unknown_code_system, "no terminology registry configured") if @registry.nil?
+      end
 
       def flag!(value, name)
         return value if value == true || value == false
@@ -68,10 +86,15 @@ module Corvid
         entries = if value_set.nil?
           implicit_entries(url, used)
         else
-          fail!(:invalid_parameter, "valueSet") unless value_set.is_a?(Hash)
-          compose_entries(value_set, used)
+          explicit_entries(value_set, used)
         end
         [ entries, used.uniq ]
+      end
+
+      def explicit_entries(value_set, used)
+        fail!(:invalid_parameter, "valueSet") unless value_set.is_a?(Hash)
+        fail!(:invalid_parameter, "resourceType") unless value_set["resourceType"] == "ValueSet"
+        compose_entries(value_set, used)
       end
 
       def implicit_entries(url, used)
@@ -93,10 +116,27 @@ module Corvid
       def compose_entries(value_set, used)
         compose = value_set["compose"]
         fail!(:unsupported_compose, "compose") unless compose.is_a?(Hash)
-
+        assert_allowed!(compose, COMPOSE_KEYS)
+        assert_inactive_flag!(compose)
         included = union_entries(clause_list(compose, "include", used))
         excluded = union_entries(clause_list(compose, "exclude", used))
         subtract_entries(included, excluded)
+      end
+
+      def assert_inactive_flag!(compose)
+        return unless compose.key?("inactive")
+
+        flag = compose["inactive"]
+        fail!(:unsupported_compose, "inactive") unless flag == true || flag == false
+      end
+
+      def compose_active_only(value_set, active_only)
+        return active_only unless value_set.is_a?(Hash)
+
+        compose = value_set["compose"]
+        return active_only unless compose.is_a?(Hash) && compose["inactive"] == false
+
+        true
       end
 
       def clause_list(compose, key, used)
@@ -104,6 +144,7 @@ module Corvid
 
         clauses = compose[key]
         fail!(:unsupported_compose, key) unless clauses.is_a?(Array)
+        fail!(:unsupported_compose, key) if clauses.empty?
         clauses.map { |clause| clause_entries(clause, used) }
       end
 
@@ -120,12 +161,21 @@ module Corvid
 
       def validate_clause!(clause)
         fail!(:unsupported_compose, "include") unless clause.is_a?(Hash)
-        fail!(:unsupported_compose, "valueSet") if clause.key?("valueSet")
+        assert_allowed!(clause, CLAUSE_KEYS)
         fail!(:unsupported_compose, "system") if clause["system"].to_s.empty?
       end
 
       def clause_version(clause)
-        clause.key?("version") ? clause["version"] : nil
+        return nil unless clause.key?("version")
+
+        version = clause["version"]
+        fail!(:unsupported_compose, "version") unless version.is_a?(String) && !version.empty?
+        version
+      end
+
+      def assert_allowed!(hash, allowed)
+        extra = hash.keys.map(&:to_s) - allowed
+        fail!(:unsupported_compose, extra.first) if extra.any?
       end
 
       def filter_sets(cs, clause)
@@ -133,15 +183,16 @@ module Corvid
 
         filters = clause["filter"]
         fail!(:unsupported_filter, "filter") unless filters.is_a?(Array)
+        fail!(:unsupported_compose, "filter") if filters.empty?
         filters.map { |filter| entries_for_filter(cs, filter) }
       end
 
       def entries_for_filter(cs, filter)
         fail!(:unsupported_filter, "filter") unless filter.is_a?(Hash)
-
+        assert_allowed!(filter, FILTER_KEYS)
         property = filter["property"].to_s
         op = filter["op"].to_s
-        value = filter["value"].to_s
+        value = filter_value!(filter["value"])
         unless property == "concept" && (op == "is-a" || op == "descendent-of")
           fail!(:unsupported_filter, "#{property} #{op}")
         end
@@ -152,19 +203,52 @@ module Corvid
         codes.uniq.map { |code| entry_for(cs, code) }
       end
 
+      def filter_value!(value)
+        fail!(:unsupported_compose, "value") unless value.is_a?(String) && !value.empty?
+        value
+      end
+
       # Listed codes intersect filter results: a code must satisfy both.
       def concept_set(cs, clause)
         return nil unless clause.key?("concept")
 
         listed = clause["concept"]
         fail!(:unsupported_compose, "concept") unless listed.is_a?(Array)
-        listed.map { |item| required_code(cs, item) }.uniq.map { |code| entry_for(cs, code) }
+        fail!(:unsupported_compose, "concept") if listed.empty?
+        listed.map { |item| entry_for_listed(cs, item) }
+      end
+
+      def entry_for_listed(cs, item)
+        code = required_code(cs, item)
+        apply_display(entry_for(cs, code), item)
       end
 
       def required_code(cs, item)
-        code = item.is_a?(Hash) ? item["code"].to_s : ""
+        fail!(:unsupported_compose, "concept") unless item.is_a?(Hash)
+        assert_allowed!(item, CONCEPT_KEYS)
+        code = item["code"]
+        fail!(:unsupported_compose, "code") unless code.is_a?(String) && !code.empty?
         fail!(:unknown_code, "#{cs.url}|#{code}") if cs.concept(code).nil?
         code
+      end
+
+      def apply_display(entry, item)
+        return entry unless item.key?("display")
+
+        display = item["display"]
+        fail!(:unsupported_compose, "display") unless display.is_a?(String)
+        entry_with_display(entry, display)
+      end
+
+      def entry_with_display(entry, display)
+        Entry.new(
+          system: entry.system,
+          version: entry.version,
+          code: entry.code,
+          display: display,
+          active: entry.active,
+          designations: entry.designations
+        )
       end
 
       def all_entries(cs)
@@ -196,7 +280,7 @@ module Corvid
         return [] if shared.nil? || shared.empty?
 
         by_code = {}
-        sets.each { |entries| entries.each { |entry| by_code[entry.code] ||= entry } }
+        sets.each { |entries| entries.each { |entry| by_code[entry.code] = entry } }
         shared.map { |code| by_code[code] }
       end
 
@@ -206,9 +290,11 @@ module Corvid
         by_key.values
       end
 
+      # Exclusion is by system and code. A different version still removes the
+      # code, so an exclude never leaves a wider expansion than the include.
       def subtract_entries(included, excluded)
-        keys = excluded.to_h { |entry| [ entry.identity, true ] }
-        included.reject { |entry| keys[entry.identity] }
+        keys = excluded.to_h { |entry| [ entry.code_key, true ] }
+        included.reject { |entry| keys[entry.code_key] }
       end
 
       def narrow(entries, filter, active_only)
@@ -219,10 +305,21 @@ module Corvid
 
       def apply_filter(entries, filter)
         return entries if filter.nil?
-        fail!(:invalid_parameter, "filter") unless filter.is_a?(String)
 
-        needle = filter.downcase
-        entries.select { |entry| entry.display.to_s.downcase.include?(needle) }
+        needle = utf8_parameter!(filter, "filter").downcase
+        entries.select { |entry| display_text(entry).include?(needle) }
+      end
+
+      def display_text(entry)
+        utf8_parameter!(entry.display.to_s, "filter").downcase
+      end
+
+      def utf8_parameter!(value, name)
+        fail!(:invalid_parameter, name) unless value.is_a?(String)
+
+        text = value.dup.force_encoding(Encoding::UTF_8)
+        fail!(:invalid_parameter, name) unless text.valid_encoding?
+        text
       end
 
       def assert_known_status!(entries)
@@ -238,20 +335,32 @@ module Corvid
 
       def slice_page(entries, count, offset)
         assert_affordable!(entries.size, count, offset)
+        page_from(entries, count, offset)
+      rescue ExpansionError
+        raise
+      rescue StandardError
+        fail!(:invalid_parameter, "offset")
+      end
+
+      def page_from(entries, count, offset)
+        return [] if offset >= entries.size
+
         window = entries.drop(offset)
         count.nil? ? window : window.first(count)
       end
 
       def assert_affordable!(total, count, offset)
-        if count.nil?
-          remaining = [ total - offset, 0 ].max
-          return if remaining <= @max_expansion_size
-
-          fail!(:too_costly, "offset #{offset} selects #{remaining}")
-        end
+        return assert_unbounded!(total, offset) if count.nil?
         return if count <= @max_expansion_size
 
         fail!(:too_costly, "count #{count}")
+      end
+
+      def assert_unbounded!(total, offset)
+        remaining = offset >= total ? 0 : total - offset
+        return if remaining <= @max_expansion_size
+
+        fail!(:too_costly, "offset #{offset} selects #{remaining}")
       end
 
       def assemble(value_set, url, matched, page, used, filter, count, offset, active_only, include_designations)
@@ -277,7 +386,7 @@ module Corvid
 
       def expansion_body(value_set, url, matched, page, used, filter, count, offset, active_only, include_designations)
         {
-          "identifier" => identifier_for(value_set, url, filter, count, offset, active_only, include_designations, used),
+          "identifier" => identifier_for(value_set, url, filter, active_only, include_designations, used),
           "timestamp" => Time.now.utc.iso8601,
           "total" => matched.size,
           "offset" => offset,
@@ -296,17 +405,42 @@ module Corvid
         list
       end
 
-      def identifier_for(value_set, url, filter, count, offset, active_only, include_designations, used)
-        payload = {
-          "source" => value_set ? canonicalize(value_set["compose"]) : url,
+      def identifier_for(value_set, url, filter, active_only, include_designations, used)
+        payload = canonicalize(identifier_payload(value_set, url, filter, active_only, include_designations, used))
+        assert_utf8_tree!(payload)
+        "urn:corvid:expansion:#{Digest::SHA256.hexdigest(JSON.generate(payload))}"
+      rescue JSON::GeneratorError, EncodingError
+        fail!(:invalid_parameter, "valueSet")
+      end
+
+      def identifier_payload(value_set, url, filter, active_only, include_designations, used)
+        {
+          "source" => value_set ? value_set["compose"] : url,
+          "url" => value_set ? value_set["url"] : url,
+          "version" => value_set ? value_set["version"] : nil,
           "filter" => filter,
-          "count" => count,
-          "offset" => offset,
           "active_only" => active_only,
           "include_designations" => include_designations,
           "systems" => used.sort
         }
-        "urn:corvid:expansion:#{Digest::SHA256.hexdigest(JSON.generate(canonicalize(payload)))}"
+      end
+
+      def assert_utf8_tree!(value)
+        case value
+        when String
+          fail!(:invalid_parameter, "valueSet") unless utf8_text?(value)
+        when Hash
+          value.each do |key, nested|
+            assert_utf8_tree!(key)
+            assert_utf8_tree!(nested)
+          end
+        when Array
+          value.each { |nested| assert_utf8_tree!(nested) }
+        end
+      end
+
+      def utf8_text?(value)
+        value.dup.force_encoding(Encoding::UTF_8).valid_encoding?
       end
 
       def canonicalize(value)
