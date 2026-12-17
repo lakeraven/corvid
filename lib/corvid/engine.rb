@@ -43,5 +43,15 @@ module Corvid
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
       end
     end
+
+    # Same reason for case outcomes (corvid#332): the outcome code and its
+    # date are PHI, so they are filtered from SQL bind logs before
+    # CaseOutcome is autoloaded. The same pair as
+    # CaseOutcome::FILTERED_ATTRIBUTES.
+    initializer "corvid.case_outcome_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[outcome_code outcome_on]
+      end
+    end
   end
 end
