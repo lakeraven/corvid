@@ -43,8 +43,10 @@ module Corvid
   # first. A referral leaves the list only when its status is terminal, the
   # latest history row for the same tenant has that to_status and a reason
   # that matches the destination, the history row count equals that latest
-  # sequence, and the latest from_status equals the previous row's to_status
-  # (or the latest sequence is 1). A blank or non-string tenant raises
+  # sequence, sequence 1 is from nothing to initiated, and every later row
+  # continues the row before it: its from_status equals that row's to_status
+  # and its occurred_at is not earlier. A null occurred_at or from_status
+  # leaves the referral listed. A blank or non-string tenant raises
   # ArgumentError.
   class CommunityReferral < ::ActiveRecord::Base
     self.table_name = "corvid_community_referrals"
@@ -141,23 +143,19 @@ module Corvid
       # and does not query that other tenant. A row drops out only when status
       # is terminal, the latest history row for the same tenant has that
       # to_status and a matching reason, the history row count equals that
-      # latest sequence, and the latest from_status continues the previous
-      # row or the latest sequence is 1. Anything else stays listed. A blank
-      # or non-string argument raises ArgumentError.
+      # latest sequence, sequence 1 is from nothing to initiated, and every
+      # later row continues the previous row in status and time. Anything
+      # else stays listed. A blank or non-string argument raises
+      # ArgumentError.
       def open_loops(tenant_identifier:)
         raise ArgumentError, "tenant_identifier is required" if blank_tenant_argument?(tenant_identifier)
         return none if foreign_tenant_context?(tenant_identifier)
 
-        # Binds, in order: latest row, max sequence, row count, previous row.
+        # Binds, in order: latest row, max sequence, row count, previous row,
+        # opening row, linked row, predecessor row.
         unscoped
           .where(tenant_identifier: tenant_identifier)
-          .where(
-            open_loop_sql,
-            tenant_identifier,
-            tenant_identifier,
-            tenant_identifier,
-            tenant_identifier
-          )
+          .where(open_loop_sql, *Array.new(7, tenant_identifier))
           .order(created_at: :asc, id: :asc)
       end
 
@@ -191,13 +189,18 @@ module Corvid
       # Leave the list only for a terminal status whose latest history row,
       # in this tenant, repeats that status with a matching reason, whose
       # history has no sequence gap (the row count equals that latest
-      # sequence), and whose latest from_status continues the previous row
-      # (or the latest sequence is 1). Every subquery filters on
-      # tenant_identifier. Check constraints enforce each row's own edge
-      # (null from_status with to_status initiated, or an allowed pair), the
-      # reason for that destination, and from_status null exactly on sequence
-      # 1. They do not enforce a gap-free chain or that a row continues the
-      # previous one.
+      # sequence), whose sequence 1 row is from null to initiated, and in
+      # which no row after sequence 1 is a broken link. A row is a broken
+      # link unless a row at the sequence before it has to_status equal to
+      # its from_status and an occurred_at no later than its own. A null in
+      # any of those columns makes the comparison not true, so the link
+      # counts as broken and the referral stays listed. The latest-row
+      # continuity check is kept though the broken-link check covers it.
+      # Every subquery filters on tenant_identifier. Check constraints
+      # enforce each row's own edge (null from_status with to_status
+      # initiated, or an allowed pair), the reason for that destination, and
+      # from_status null exactly on sequence 1. They do not enforce a
+      # gap-free chain, that a row continues the previous one, or time order.
       def open_loop_sql
         terminals = quote_list(TERMINAL_STATUSES)
         <<~SQL.squish
@@ -216,7 +219,39 @@ module Corvid
                   OR latest.from_status = (#{previous_to_status_sql})
                 )
             )
+            AND EXISTS (#{opening_history_row_sql})
+            AND NOT EXISTS (#{broken_history_link_sql})
           )
+        SQL
+      end
+
+      def opening_history_row_sql
+        <<~SQL.squish
+          SELECT 1
+          FROM corvid_community_referral_transitions AS opening
+          WHERE #{history_row_scope_sql("opening")}
+            AND opening.sequence = 1
+            AND opening.from_status IS NULL
+            AND opening.to_status = 'initiated'
+        SQL
+      end
+
+      # A row after sequence 1 with no predecessor it continues in status
+      # and time. NULLs make the inner match fail, so they count as broken.
+      def broken_history_link_sql
+        <<~SQL.squish
+          SELECT 1
+          FROM corvid_community_referral_transitions AS linked
+          WHERE #{history_row_scope_sql("linked")}
+            AND linked.sequence > 1
+            AND NOT EXISTS (
+              SELECT 1
+              FROM corvid_community_referral_transitions AS predecessor
+              WHERE #{history_row_scope_sql("predecessor")}
+                AND predecessor.sequence = linked.sequence - 1
+                AND predecessor.to_status = linked.from_status
+                AND predecessor.occurred_at <= linked.occurred_at
+            )
         SQL
       end
 
