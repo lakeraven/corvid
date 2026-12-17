@@ -311,8 +311,7 @@ benefit source exists, C is always `indeterminate`. **D** means `doc-needed` fro
 |-----------|-----------|-------------|--------------|-------------|-------------------|
 | 1. Caller unknown, ambiguous, revoked, token invalid, replayed, or `fhirServer` not allowed | No answer. HTTP 401, no Coverage Information | — | — | — | Not recorded (nothing is decided) |
 | 1. Verification infrastructure down (JWKS fetch, replay store) | No answer. HTTP 503, no Coverage Information | — | — | — | Not recorded |
-| 2a. Technical failure (a query to the client's FHIR server was attempted and failed or timed out, rule store, membership or benefit source unreachable or timed out, evaluation deadline reached), and membership was already confirmed | C if decided before the failure, else `indeterminate` | The decided value if decided before the failure, else `indeterminate` | D if decided before the failure, else `indeterminate` | `technical` for each undecided element, details in `reason.text` | Decided elements keep their value and class `determined` (or `determined_no`). Undecided ones are `could_not_determine` |
-| 2b. Technical failure, otherwise. Vault or tokenizer unavailable is always this row, because a decided answer needs tokens | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine` for all three |
+| 2b. Technical failure: a query to the client's FHIR server was attempted and failed or timed out; the rule store, membership or benefit source is unreachable or timed out; the evaluation deadline was reached; or the vault or tokenizer is unavailable. Every technical failure is this row, whatever was decided before it | `indeterminate` | `indeterminate` | `indeterminate` | `technical`, details in `reason.text` | `could_not_determine` for all three |
 | 2c. Assertion row cannot be written, or the write cannot finish inside the budget | No answer. HTTP 500, no Coverage Information | — | — | — | Not recorded |
 | 3. Membership source not built, or it returned could-not-determine | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 (not `technical`) | `could_not_determine` for all three |
 | 3. Prefetch does not identify a member and Corvid has no means to query, or a query to the client's FHIR server succeeded but yields no member identifier | `indeterminate` | `indeterminate` | `indeterminate` | Open question 2 (not `technical`) | `could_not_determine` for all three |
@@ -323,8 +322,7 @@ benefit source exists, C is always `indeterminate`. **D** means `doc-needed` fro
 | 4. Membership confirmed, conflicting rules (`conflict`) | C | `indeterminate` | `indeterminate` | Open question 2 | Same as the row above |
 | 4. Membership confirmed and #792 returns `required`, `not_required` or `documentation_only` | C | The decided value | D | The rule's own reason, if any | C's class for `covered`. `determined` (or `determined_no` where the answer is a denial) for `pa-needed`. D's class for `doc-needed` |
 
-Where C is `indeterminate` the reason is open question 2's (a non-`technical` code), except in row
-2a, where a technical failure prevented the benefit determination and the reason is `technical`.
+Outside row 2b, where C is `indeterminate` the reason is open question 2's (a non-`technical` code).
 
 Notes on the table:
 
@@ -365,12 +363,10 @@ for `order-dispatch` and `appointment-book` is narrowed (open question 8).
 
 The budget starts when the request is received, so authentication time counts. Corvid stops evaluating
 and answers at the budget minus 1 second. That margin also has to cover tokenization and the assertion
-write (decision 5). When the deadline is reached, the technical row of the outcome table applies: an
-element decided before the deadline keeps its value only if membership was confirmed (row 2a), and
-otherwise all three are `indeterminate` (row 2b), with reason `technical` and a `reason.text` that says the time limit was
+write (decision 5). When the deadline is reached, row 2b of the outcome table applies: all three
+elements are `indeterminate`, with reason `technical` and a `reason.text` that says the time limit was
 reached. The response is still HTTP 200 with the Coverage Information system action (hooks.md, hook-16),
-and an assertion is written for it, unless the live assertion's `decision_inputs_digest` matches and
-that assertion is re-sent or suppressed instead (see "Repeat invocations"). Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
+and an assertion is written for it. Silence is not an answer: a client that gets nothing may abandon the call (foundation.html,
 found-3) and then has no record that Corvid was asked. If the assertion write cannot complete before the
 budget, the response is the HTTP 500 path in decision 5.
 
@@ -404,16 +400,10 @@ holding:
   digest proves which request was answered. It does not contain the request.
 - `request_lookup_digest`: an HMAC-SHA256 under the same versioned key over (registration identifier,
   request resource type, request resource FHIR id, hook context patient FHIR id), with the key
-  version. It is not PHI-revealing. It lets Corvid find its own live row and hold the lock. It is never
-  enough to reuse an answer (see `decision_inputs_digest` and "Repeat invocations"). A partial unique
+  version. It is not PHI-revealing. It lets Corvid find its own live row and hold the lock. It never
+  selects the answer that is sent (see "Repeat invocations"). A partial unique
   index on it, where the assertion is not superseded, enforces one live assertion per (registration,
   order, patient) (to be built).
-- `decision_inputs_digest`: an HMAC-SHA256 under the same host-supplied versioned key (ADR 0008), with
-  its key version, over the canonical decision inputs of that request resource: the registration
-  identifier, the hook name, the request resource's full content as received (canonicalised), the hook
-  context patient id, the Coverage resource(s) used to identify the member (as received or fetched),
-  and the evaluation date (UTC calendar day). It is keyed, so it is not PHI-revealing. It says which
-  inputs the stored answer was decided from. If no usable key exists, it and its version are null.
 - timestamps: when the answer was made, and the deadline outcome if one applied.
 
 Corvid stores nothing else from the hook. Whether this meets found-37 is open question 7. Open
@@ -448,57 +438,38 @@ new `jti` and a new assertion.
 
 **Repeat invocations.** CRD says a server SHALL NOT send a `systemAction` to update the order unless
 something is new or changed (cards.html, resp-35), and that a system action is returned unless the
-resource already has a coverage-information extension and the server has no new information
-(resp-29, hooks.md hook-16). Suppression is therefore allowed only when the client already holds the
-live assertion, and only when the decision inputs are unchanged. Corvid cannot know what the client
-holds from its own table, so it checks the incoming resource. **A decided answer is never reused for a
-different order or different order content.**
+resource already has a coverage-information extension and the server has no new information (resp-29,
+hooks.md hook-16). Corvid evaluates every call afresh. Every system action carries values decided in
+that call and the id of an assertion written in that call. Suppression is allowed only when the client
+already holds the live assertion and the fresh, non-technical answer is identical to it. Corvid cannot
+know what the client holds from its own table, so it checks the incoming resource.
 
 - On each call, for each request resource, Corvid computes `request_lookup_digest` and finds its live
-  assertion by it. The digest covers the registration, the request resource type, the request resource
-  id and the hook context patient id (see the field above). It finds the row and holds the lock. It is
-  never enough to reuse an answer.
-- Corvid also computes `decision_inputs_digest` for the request resource. A stored assertion is
-  re-sent, or its system action suppressed, ONLY when the request's `decision_inputs_digest` equals the
-  stored one. The request's digest is computed under the stored key version (during rotation, under
-  each configured version). If the digests differ, or either cannot be computed (no usable key), the
-  stored assertion is not reused.
-- **Identical answer** means: the `decision_inputs_digest` matches AND the three values, the reason
-  codes and the per-element classes are equal. Anything else is a different answer. The Coverage is in
-  the digest, so a different Coverage always gets a new assertion and a new `coverage-assertion-id`
-  (cards.html, resp-32: distinct ids for differing insurance).
-- **Found, the new answer is identical, and the incoming resource carries a coverage-information
-  extension whose `coverage-assertion-id` equals the live one:** no system action and no new row
-  (resp-35). The earlier id stays the binding one.
-- **Found and identical, but the incoming resource lacks that extension or id:** Corvid re-sends the
-  system action carrying the LIVE assertion's values and id. No new row.
-- **Found and the answer differs, and the new evaluation is not technical:** Corvid writes a new
-  assertion with a new id and returns it. The old assertion is marked superseded by the new one.
-- **Technical evaluation (outage, deadline, vault down), digests match:** Corvid may re-send the live
-  assertion, or suppress it where the client already holds it (resp-29, resp-35), as in the two
-  identical cases. It does not supersede it and writes no new row. This holds for every live
-  assertion, whether or not it has a decided element: a live all-`indeterminate` assertion that is
-  re-sent is still fail-closed.
-- **Technical evaluation, digests do not match (or cannot be computed):** the answer is
-  all-`indeterminate` with reason `technical` (row 2b). A new assertion is written for it, and the old
-  live assertion is marked superseded, because it describes content the order no longer has. Corvid
-  never re-sends the old one. Whether a superseded assertion is still honoured for claims and PAS
-  presented later is open question 6.
+  assertion by it (registration, request resource type, request resource id, hook context patient id).
+  It finds the row and holds the lock. It never selects the answer that is sent.
+- **Identical answer** means the three values, the reason codes and the per-element classes are equal.
+- **Found, the new evaluation is not technical, the answer is identical, and the incoming resource
+  carries a coverage-information extension whose `coverage-assertion-id` equals the live one:** no
+  system action and no new row (resp-35). The earlier id stays the binding one.
+- **Found, the new evaluation is not technical, and either the answer differs or the incoming resource
+  lacks that extension or id:** Corvid writes a new assertion with a new id and returns it. The old
+  assertion is marked superseded by the new one.
+- **Technical evaluation (outage, deadline, vault down):** the answer is row 2b, always. Corvid writes a
+  new all-`indeterminate` assertion with reason `technical`, returns it, and marks the old live
+  assertion superseded. A technical evaluation never suppresses. Whether a superseded assertion is
+  still honoured for claims and PAS presented later is open question 6.
 - **Not found:** Corvid writes a new assertion.
 - The incoming `coverage-assertion-id` is a condition for suppression only. It is never a lookup key
   and never used for supersession, because the client supplies it and it is never trusted.
-- **With no usable key**, there is no lookup digest and no decision digest. No live row is found and
-  nothing is ever re-sent or suppressed. Every evaluation writes a new assertion, and a technical
-  evaluation is always row 2b. That is safe, but it may duplicate.
+- **With no usable key**, there is no lookup digest. No live row is found and nothing is suppressed.
+  Every evaluation writes a new assertion. That is safe, but it may duplicate.
 
 **Concurrency (hard surface).** Lookup, supersede and insert run in ONE database transaction that
 holds a lock keyed on the lookup digest: a row lock on the live row, or, when none exists, a
 transaction-scoped advisory lock on the digest. A unique-index violation re-runs the lookup once inside
 a new transaction. Only a second failure takes the HTTP 500 path above. During key rotation the lookup
 computes the digest under the current key version and under each previous version still configured (ADR
-0008 add-and-switch), so a rotation does not create a second live assertion. The
-`decision_inputs_digest` comparison is made inside the same transaction, against the locked live row,
-under the stored key version (or each configured version during rotation).
+0008 add-and-switch), so a rotation does not create a second live assertion.
 
 ### 6. Program neutrality
 
@@ -526,10 +497,9 @@ the service.
   calling (open question 11). A claim only selects among the caller's own registrations.
 - CRD and PAS read one rule lookup for prior authorization. They cannot drift (#453).
 - A wrong "covered" or "no authorization needed" cannot come from a missing record, a failed lookup,
-  client-supplied coverage, a timeout, or a stored answer re-sent for different order content. Every
-  uncertain path ends in `indeterminate`, or in `not-covered` where a source positively says no.
-  `covered` needs both confirmed
-  membership and a positive benefit determination. The assertion records which of "could not determine"
+  client-supplied coverage, a timeout, or an earlier stored answer. Every uncertain path
+  ends in `indeterminate`, or in `not-covered` where a source positively says no. `covered` needs both
+  confirmed membership and a positive benefit determination. The assertion records which of "could not determine"
   and "determined no" it was, per element.
 - Hook data is not kept. A database dump holds tokens, codes, ids and keyed digests, not clinical
   content (ADR 0003). The wire follows CRD STU 2.2.1.
@@ -660,9 +630,8 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
     Confirm both.
 14. **Records beyond the issue's list.** The design persists, beyond the issue's assertion: registry
     rows, `jti` rows, the JWKS cache (if a table), and the assertion's extra fields: registration id,
-    hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest,
-    the request lookup digest and the decision inputs digest (`decision_inputs_digest`), each with key
-    version. None holds PHI. Confirm.
+    hook name and instance id, rule identifier, superseded-by, per-element classes, the request digest
+    and the request lookup digest, each with its key version. None holds PHI. Confirm.
 15. **Unidentifiable member: wire code.** When the prefetch does not identify a member and Corvid has no
     means to query, or a query to the client's FHIR server succeeded but yields no member identifier,
     the membership source is never asked. Does resp-44 require `not-covered` with `no-member-found`
