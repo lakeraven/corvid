@@ -2,10 +2,15 @@
 
 module Corvid
   # Records an after-hours intake (corvid#329): the structured voicemail a
-  # caller leaves outside clinic hours. `tenant:` is required and a blank
-  # value raises MissingTenantContextError; TenantContext is never read to
-  # fill one in (ADR 0002). `facility:` is optional and a blank value is
-  # stored as nil. The vault is injected (`vault:`, default
+  # caller leaves outside clinic hours. `tenant:` is required and a nil or
+  # blank value raises MissingTenantContextError; TenantContext is never
+  # read to fill one in (ADR 0002). `facility:` is optional and a blank
+  # value is stored as nil. Each is a single scalar: a tenant that is not a
+  # String, or a facility that is neither nil nor a String, raises
+  # ArgumentError, as does either one in an encoding other than UTF-8 or
+  # US-ASCII or with invalid bytes, so a collection can never widen a query
+  # into several tenants or facilities. The message never includes the
+  # value. The vault is injected (`vault:`, default
   # `Corvid.vault_text_gateway`).
   #
   # `#record(fields)` takes exactly these keys, as symbols or strings:
@@ -21,7 +26,9 @@ module Corvid
   # zero-width space), a control character (\p{Cc}, such as NUL) or one of
   # the invisible fillers U+034F, U+115F, U+1160, U+2800, U+3164 and
   # U+FFA0. A value of the wrong type or form is `:invalid`; a key outside
-  # the set is `:unrecognized`. Any error returns a rejected Result naming
+  # the set is `:unrecognized`; a String key that is not readable UTF-8 or
+  # US-ASCII is never converted to a Symbol and is reported as
+  # `unrecognized_key: [:unrecognized]`. Any error returns a rejected Result naming
   # every failing field, with no vault call and no row. Nothing is
   # defaulted, guessed or coerced from another type.
   #
@@ -30,7 +37,9 @@ module Corvid
   #
   # - patient_name, vendor, nature_of_emergency: Strings, stored trimmed.
   # - date_of_birth: an ISO 8601 calendar date (YYYY-MM-DD) or a Date, not
-  #   before 1900-01-01 and not after the UTC date of received_at.
+  #   before 1900-01-01 and not after the UTC date of received_at. A Date
+  #   (in any calendar, such as Date::JULIAN) is read as its Gregorian date
+  #   for the bounds, the vault text and the stored value.
   # - service_date: same forms, not before date_of_birth (or 1900-01-01) and
   #   at most one day after the UTC date of received_at.
   # - received_at: an ISO 8601 timestamp with a zone (Z or +hh:mm) or a
@@ -54,7 +63,9 @@ module Corvid
   # a log.
   #
   # `#find(id)` returns this tenant's intake (and this facility's, when the
-  # service has one) or nil. It filters by tenant explicitly rather than
+  # service has one) or nil. Only an Integer or a String id is looked up;
+  # any other id, such as an Array or Hash, returns nil without a query, so
+  # one call never selects among several rows. It filters by tenant explicitly rather than
   # relying on the TenantScoped default scope.
   class AfterHoursIntakeService
     include ExplicitTenantScope
@@ -147,6 +158,15 @@ module Corvid
     attr_reader :tenant, :facility
 
     def initialize(tenant:, facility: nil, vault: Corvid.vault_text_gateway)
+      # Type and encoding first; nil and blank then reach
+      # MissingTenantContextError in assign_explicit_scope!.
+      unless tenant.nil? || scope_string?(tenant)
+        raise ArgumentError, "tenant must be a String in UTF-8 or US-ASCII"
+      end
+      unless facility.nil? || scope_string?(facility)
+        raise ArgumentError, "facility must be nil or a String in UTF-8 or US-ASCII"
+      end
+
       assign_explicit_scope!(tenant: tenant, facility: facility)
       @vault = vault
     end
@@ -161,7 +181,7 @@ module Corvid
     end
 
     def find(id)
-      return if id.nil?
+      return unless id.is_a?(::Integer) || id.is_a?(::String)
 
       guard_ambient_tenant!
       scope.find_by(id: id)
@@ -170,6 +190,10 @@ module Corvid
     private
 
     attr_reader :vault
+
+    def scope_string?(value)
+      value.is_a?(::String) && readable_string?(value)
+    end
 
     def scope
       relation = AfterHoursIntake.unscoped.where(tenant_identifier: tenant)
@@ -230,13 +254,14 @@ module Corvid
       [ values, errors.to_h ]
     end
 
-    # Symbol and string keys are both accepted. A key outside FIELDS is
+    # Symbol and string keys are both accepted. A key outside FIELDS, or a
+    # String key that is not readable (never converted to a Symbol), is
     # named as unrecognized; a field given under both a symbol and a string
     # key is ambiguous and refused as invalid.
     def normalise_keys(fields, errors)
       raw = {}
       fields.each do |key, value|
-        name = key.is_a?(::String) || key.is_a?(::Symbol) ? key.to_sym : nil
+        name = key_name(key)
         if name.nil? || !FIELDS.include?(name)
           errors[name || :unrecognized_key] |= [ :unrecognized ]
         elsif raw.key?(name)
@@ -246,6 +271,12 @@ module Corvid
         end
       end
       raw
+    end
+
+    def key_name(key)
+      return key if key.is_a?(::Symbol)
+
+      key.to_sym if key.is_a?(::String) && readable_string?(key)
     end
 
     # Records :invalid for a String that is not readable (see
@@ -339,7 +370,9 @@ module Corvid
     end
 
     # A Date, or a String in ISO_DATE form naming a real calendar day. A
-    # DateTime is a Date subclass that carries a time, so it is refused.
+    # DateTime is a Date subclass that carries a time, so it is refused. A
+    # Date is returned as its Gregorian date, so a Julian-calendar Date is
+    # bounded, serialised and stored as the Gregorian day it names.
     def parse_date(value)
       if value.is_a?(::String)
         match = ISO_DATE.match(trim(value))
@@ -347,7 +380,7 @@ module Corvid
 
         Date.new(match[:year].to_i, match[:month].to_i, match[:day].to_i)
       elsif value.is_a?(::Date) && !value.is_a?(::DateTime)
-        value
+        value.gregorian
       end
     end
 

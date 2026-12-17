@@ -28,6 +28,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["intake_identifier"], name: "idx_corvid_after_hours_intakes_intake_identifier", unique: true
+    t.index ["tenant_identifier", "facility_identifier", "received_at"], name: "idx_corvid_after_hours_intakes_tenant_facility_received_at"
     t.index ["tenant_identifier", "received_at"], name: "idx_corvid_after_hours_intakes_tenant_received_at"
     t.check_constraint "btrim(callback_number_token::text) <> ''::text", name: "corvid_after_hours_intakes_callback_number_token_present_check"
     t.check_constraint "btrim(date_of_birth_token::text) <> ''::text", name: "corvid_after_hours_intakes_date_of_birth_token_present_check"

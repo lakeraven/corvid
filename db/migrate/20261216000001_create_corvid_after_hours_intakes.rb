@@ -29,6 +29,8 @@ class CreateCorvidAfterHoursIntakes < ActiveRecord::Migration[8.1]
               name: "idx_corvid_after_hours_intakes_intake_identifier"
     add_index :corvid_after_hours_intakes, [ :tenant_identifier, :received_at ],
               name: "idx_corvid_after_hours_intakes_tenant_received_at"
+    add_index :corvid_after_hours_intakes, [ :tenant_identifier, :facility_identifier, :received_at ],
+              name: "idx_corvid_after_hours_intakes_tenant_facility_received_at"
 
     add_check_constraint :corvid_after_hours_intakes,
       "btrim(intake_identifier) <> ''",
