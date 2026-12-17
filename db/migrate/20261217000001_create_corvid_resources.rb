@@ -30,9 +30,9 @@ class CreateCorvidResources < ActiveRecord::Migration[8.1]
                          name: "corvid_resources_occupied_non_negative_check"
     add_check_constraint :corvid_resources, "occupied <= capacity",
                          name: "corvid_resources_occupied_within_capacity_check"
-    add_check_constraint :corvid_resources, "btrim(resource_identifier) <> ''",
+    add_check_constraint :corvid_resources, "resource_identifier ~ '[^[:space:]]'",
                          name: "corvid_resources_resource_identifier_present_check"
-    add_check_constraint :corvid_resources, "btrim(tenant_identifier) <> ''",
+    add_check_constraint :corvid_resources, "tenant_identifier ~ '[^[:space:]]'",
                          name: "corvid_resources_tenant_identifier_present_check"
   end
 end

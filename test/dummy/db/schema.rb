@@ -743,8 +743,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "resource_identifier"], name: "idx_corvid_resources_tenant_resource_identifier", unique: true
     t.index ["tenant_identifier", "resource_type"], name: "idx_corvid_resources_tenant_resource_type"
-    t.check_constraint "btrim(resource_identifier::text) <> ''::text", name: "corvid_resources_resource_identifier_present_check"
-    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_resources_tenant_identifier_present_check"
+    t.check_constraint "resource_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_resource_identifier_present_check"
+    t.check_constraint "tenant_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_tenant_identifier_present_check"
     t.check_constraint "capacity >= 0", name: "corvid_resources_capacity_non_negative_check"
     t.check_constraint "occupied <= capacity", name: "corvid_resources_occupied_within_capacity_check"
     t.check_constraint "occupied >= 0", name: "corvid_resources_occupied_non_negative_check"
