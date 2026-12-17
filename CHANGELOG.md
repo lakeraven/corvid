@@ -64,6 +64,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `payment_rate`.
 
 ### Removed
+- `corvid_asc_conversion_factors.wage_index` and
+  `corvid_opps_conversion_factors.wage_index` (#370). The ASC and OPPS rate
+  providers take the wage index from `corvid_ipps_hospital_rates` (#369), so
+  the column was written but never read; no priced amount changes. The
+  conversion-factor CSV shape is now `locality,conversion_factor`; legacy
+  files with a `wage_index` column are still accepted and that column is
+  ignored. Passing `wage_index:` to `Corvid::AscConversionFactor` or
+  `Corvid::OppsConversionFactor` raises `ActiveModel::UnknownAttributeError`.
+  The migration's `down` restores the column with its default of 1.0.
 - `corvid_case_programs.program_name`. Issue #591 classified the column as
   patient PHI, and it duplicated `program_code`, which is NOT NULL, unique
   per case, and validated against `Corvid::ProgramRegistry`.

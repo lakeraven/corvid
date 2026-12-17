@@ -57,7 +57,7 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 
 ## corvid_asc_conversion_factors
 
-CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -68,7 +68,6 @@ CMS ASC conversion factor and wage index by calendar year and locality; referenc
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
-| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
 
 ## corvid_asc_facilities
 
@@ -551,7 +550,7 @@ CMS OPPS APC relative weight by calendar year; reference data for hospital outpa
 
 ## corvid_opps_conversion_factors
 
-CMS OPPS conversion factor and wage index by calendar year and locality.
+CMS OPPS conversion factor by calendar year and locality (the wage index comes from corvid_ipps_hospital_rates).
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -562,7 +561,6 @@ CMS OPPS conversion factor and wage index by calendar year and locality.
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
-| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
 
 ## corvid_payments
 
