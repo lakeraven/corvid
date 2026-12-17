@@ -231,6 +231,109 @@ class Corvid::CareTeamChrTest < ActiveSupport::TestCase
     end
   end
 
+  # --- fail-closed tenant binding (issue #904, round 2) -----------------------
+  # CareTeamMember has no tenant column, so a team instance loaded under one
+  # tenant must not hand its members to a caller in another tenant, or to a
+  # caller with no tenant context at all.
+
+  def team_with_chrs_in_tenant_a
+    with_tenant(TENANT) do
+      team = build_team("Team CHR Tenant Bound")
+      chr_ids = [
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_050").id,
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_051").id
+      ]
+      [ team, chr_ids ]
+    end
+  end
+
+  def member_count(team)
+    with_tenant(TENANT) { Corvid::CareTeamMember.where(care_team_id: team.id).count }
+  end
+
+  test "community_health_representatives with no tenant context raises MissingTenantContextError" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert_raises(Corvid::MissingTenantContextError) do
+      team.community_health_representatives.to_a
+    end
+  end
+
+  test "community_health_representatives under another tenant raises CrossTenantAccessError" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+
+    with_tenant(OTHER_TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.community_health_representatives.to_a
+      end
+    end
+  end
+
+  test "add_community_health_representative! under another tenant raises CrossTenantAccessError and creates no member" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    before = member_count(team)
+
+    with_tenant(OTHER_TENANT) do
+      assert_raises(Corvid::CrossTenantAccessError) do
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_052")
+      end
+    end
+
+    assert_equal before, member_count(team)
+  end
+
+  test "add_community_health_representative! with no tenant context raises MissingTenantContextError and creates no member" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+    before = member_count(team)
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    assert_raises(Corvid::MissingTenantContextError) do
+      team.add_community_health_representative!(practitioner_identifier: "pr_chr_053")
+    end
+
+    assert_equal before, member_count(team)
+  end
+
+  test "an unsaved tenant_identifier change does not expose the persisted team's CHRs" do
+    team, chr_ids = team_with_chrs_in_tenant_a
+    team.tenant_identifier = OTHER_TENANT
+
+    returned_ids = with_tenant(OTHER_TENANT) do
+      team.community_health_representatives.to_a.map(&:id)
+    rescue Corvid::CrossTenantAccessError
+      []
+    end
+
+    chr_ids.each do |id|
+      refute_includes returned_ids, id,
+        "a tnt_chr_a CHR must not be returned through an in-memory tenant change"
+    end
+  end
+
+  # --- start_date bound ------------------------------------------------------
+
+  test "community_health_representatives excludes a CHR whose start_date is in the future" do
+    with_tenant(TENANT) do
+      team = build_team
+      future_chr = team.add_community_health_representative!(
+        practitioner_identifier: "pr_chr_060", start_date: Date.current + 30
+      )
+      today_chr = team.add_community_health_representative!(
+        practitioner_identifier: "pr_chr_061", start_date: Date.current
+      )
+      past_chr = team.add_community_health_representative!(
+        practitioner_identifier: "pr_chr_062", start_date: Date.current - 30
+      )
+      undated_chr = team.add_community_health_representative!(practitioner_identifier: "pr_chr_063")
+
+      result_ids = team.community_health_representatives.map(&:id)
+
+      refute_includes result_ids, future_chr.id, "a CHR who has not started yet must not be listed"
+      assert_equal [ today_chr.id, past_chr.id, undated_chr.id ].sort, result_ids.sort
+    end
+  end
+
   test "to_fhir lists a CHR participant with the role text only" do
     with_tenant(TENANT) do
       team = build_team
