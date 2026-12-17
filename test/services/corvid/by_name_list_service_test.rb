@@ -209,6 +209,26 @@ class Corvid::ByNameListServiceTest < ActiveSupport::TestCase
     refute_includes row.last_touchpoint, "2026"
   end
 
+  test "last_touchpoint keeps fractional seconds and names the same instant as last_touchpoint_at" do
+    fractional = Time.utc(2026, 3, 1, 12, 0, Rational(123_456, 1_000_000))
+    kase = make_case(patient: "pt_bnl_frac")
+    make_task(kase, completed_at: fractional)
+
+    row = rows.first
+    assert_equal fractional, row.last_touchpoint_at
+    assert_equal "2026-03-01T12:00:00.123456Z", row.last_touchpoint
+    assert_equal row.last_touchpoint_at, Time.iso8601(row.last_touchpoint)
+  end
+
+  test "a whole-second touchpoint renders without fractional seconds padding" do
+    kase = make_case(patient: "pt_bnl_whole")
+    make_task(kase, completed_at: T1)
+
+    row = rows.first
+    assert_equal T1.iso8601, row.last_touchpoint
+    assert_equal "2026-03-01T12:00:00Z", row.last_touchpoint
+  end
+
   # -- Tenant isolation ---------------------------------------------------------
 
   test "tenant is required: nil, empty and blank raise MissingTenantContextError" do
