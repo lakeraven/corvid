@@ -120,6 +120,130 @@ class Corvid::TaskChrWorkScopingTest < ActiveSupport::TestCase
     assert_equal before, Corvid::Task.unscoped.count
   end
 
+  # -- 5. attrs is an allow-list (corvid#901 round 2) ----------------------------
+  #
+  # Only keys naming an ordinary Task column that is not a scoping or type
+  # column are accepted. Every other key -- the attributes: bulk-assignment
+  # route, multiparameter keys (anything containing "("), id, timestamps and
+  # unknown names -- raises ArgumentError (not InvalidTaskType) and creates no
+  # row in any tenant.
+
+  [ :symbol, :string ].each do |form|
+    test "record_chr_work! rejects #{form} key attributes carrying scope and type overrides and creates no row" do
+      other_case = with_tenant(TENANT_B) { create_case(facility_identifier: FACILITY_OTHER) }
+      with_tenant(TENANT_A) do
+        kase = create_case
+        forged_other_case = Corvid::Case.unscoped.find(other_case.id)
+        attr_key = form == :symbol ? :attributes : "attributes"
+        assert_rejected_override(kase, attr_key => {
+          tenant_identifier: TENANT_B,
+          taskable: forged_other_case,
+          task_type: nil,
+          facility_identifier: FACILITY_OTHER
+        })
+      end
+      assert_empty Corvid::Task.unscoped.where(tenant_identifier: TENANT_B).to_a
+    end
+  end
+
+  # Each entry: [multiparameter key, lambda(kase, other_case) => value].
+  MULTIPARAMETER_OVERRIDES = [
+    [ "task_type(1)", ->(_kase, _other) { "" } ],
+    [ "facility_identifier(1)", ->(_kase, _other) { "" } ],
+    [ "tenant_identifier(1)", ->(_kase, _other) { TENANT_B } ],
+    [ "taskable_id(1)", ->(_kase, other) { other.id } ]
+  ].freeze
+
+  MULTIPARAMETER_OVERRIDES.each do |key, value_for|
+    test "record_chr_work! rejects multiparameter key #{key} in attrs and creates no row" do
+      other_case = with_tenant(TENANT_B) { create_case(facility_identifier: FACILITY_OTHER) }
+      with_tenant(TENANT_A) do
+        kase = create_case
+        assert_rejected_override(kase, key => value_for.call(kase, other_case))
+      end
+    end
+  end
+
+  # Each entry: [key, lambda => value]. None of these is an ordinary,
+  # caller-settable Task column.
+  NON_ALLOWED_KEYS = [
+    [ "id", -> { 987_654_321 } ],
+    [ "created_at", -> { Time.utc(2001, 1, 1) } ],
+    [ "patient_identifier", -> { "pt_chr_scoping_synthetic_2" } ]
+  ].freeze
+
+  NON_ALLOWED_KEYS.each do |key, value_for|
+    [ :symbol, :string ].each do |form|
+      test "record_chr_work! rejects #{form} key #{key} in attrs and creates no row" do
+        with_tenant(TENANT_A) do
+          kase = create_case
+          attr_key = form == :symbol ? key.to_sym : key
+          assert_rejected_override(kase, attr_key => value_for.call)
+        end
+      end
+    end
+  end
+
+  test "record_chr_work! still accepts assignee_identifier, due_at and priority in attrs" do
+    due_at = Time.utc(2027, 1, 15, 9, 30)
+    with_tenant(TENANT_A) do
+      kase = create_case
+      task = Corvid::Task.record_chr_work!(
+        taskable: kase,
+        task_type: "home_visit",
+        description: "Visit",
+        assignee_identifier: "pr_chr_scoping_synthetic_1",
+        due_at: due_at,
+        priority: "urgent"
+      )
+      task.reload
+      assert_equal "pr_chr_scoping_synthetic_1", task.assignee_identifier
+      assert_equal due_at, task.due_at
+      assert_equal "urgent", task.priority
+      assert_equal "home_visit", task.task_type
+      assert_equal TENANT_A, task.tenant_identifier
+      assert_equal kase, task.taskable
+    end
+  end
+
+  # -- 6. Forged taskable fails closed ------------------------------------------
+
+  test "record_chr_work! with another tenant's case whose tenant is reassigned in memory raises ArgumentError and creates no row" do
+    other_id = with_tenant(TENANT_B) { create_case(facility_identifier: FACILITY_OTHER).id }
+    before = Corvid::Task.unscoped.count
+    with_tenant(TENANT_A) do
+      forged = Corvid::Case.unscoped.find(other_id)
+      forged.tenant_identifier = TENANT_A
+      assert forged.changed?
+      error = assert_raises(ArgumentError) do
+        Corvid::Task.record_chr_work!(taskable: forged, task_type: "home_visit", description: "Forged")
+      end
+      refute_kind_of Corvid::Task::InvalidTaskType, error
+    end
+    assert_equal before, Corvid::Task.unscoped.count
+    assert_equal TENANT_B, Corvid::Case.unscoped.find(other_id).tenant_identifier
+  end
+
+  test "record_chr_work! with an unsaved case raises ArgumentError and creates no task or case row" do
+    tasks_before = Corvid::Task.unscoped.count
+    cases_before = Corvid::Case.unscoped.count
+    with_tenant(TENANT_A) do
+      unsaved = Corvid::Case.new(
+        tenant_identifier: TENANT_A,
+        patient_identifier: "pt_chr_scoping_synthetic_3",
+        lifecycle_status: "intake",
+        facility_identifier: FACILITY_A
+      )
+      assert unsaved.new_record?
+      error = assert_raises(ArgumentError) do
+        Corvid::Task.record_chr_work!(taskable: unsaved, task_type: "home_visit", description: "Unsaved")
+      end
+      refute_kind_of Corvid::Task::InvalidTaskType, error
+    end
+    assert_equal tasks_before, Corvid::Task.unscoped.count
+    assert_equal cases_before, Corvid::Case.unscoped.count
+  end
+
   private
 
   def assert_rejected_override(kase, override)
