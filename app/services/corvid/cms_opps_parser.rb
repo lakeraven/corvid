@@ -9,7 +9,8 @@ module Corvid
   #
   # Two file shapes:
   #   APC weights:         `apc_code,relative_weight[,description]`
-  #   Conversion factors:  `locality,conversion_factor,wage_index`
+  #   Conversion factors:  `locality,conversion_factor,wage_index[,effective_date,end_date]`
+  #                        (optional ISO dates, #352; see ConversionFactorPeriodColumns)
   module CmsOppsParser
     APC_HEADERS = %w[apc_code relative_weight].freeze
     CF_HEADERS = %w[locality conversion_factor wage_index].freeze
@@ -45,7 +46,8 @@ module Corvid
             conversion_factor: parse_decimal(cf_raw, column: "conversion_factor", row: row),
             wage_index: parse_decimal(wage_raw, column: "wage_index", row: row),
             release_label: release_label
-          }
+          }.merge(ConversionFactorPeriodColumns.parse(row, calendar_year: calendar_year,
+                                                      error_class: MalformedFileError))
         end
       end
 

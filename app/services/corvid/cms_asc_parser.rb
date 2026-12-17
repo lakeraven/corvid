@@ -10,7 +10,8 @@ module Corvid
   #
   # Two file shapes:
   #   HCPCS rates:         `hcpcs_code,payment_indicator,payment_weight`
-  #   Conversion factors:  `locality,conversion_factor,wage_index`
+  #   Conversion factors:  `locality,conversion_factor,wage_index[,effective_date,end_date]`
+  #                        (optional ISO dates, #352; see ConversionFactorPeriodColumns)
   #
   # Strict numeric parsing (BigDecimal) raises MalformedFileError on
   # garbage like "abc" or "12O.34". This is the guardrail against
@@ -53,7 +54,8 @@ module Corvid
             conversion_factor: parse_decimal(cf_raw, column: "conversion_factor", row: row),
             wage_index: parse_decimal(wage_raw, column: "wage_index", row: row),
             release_label: release_label
-          }
+          }.merge(ConversionFactorPeriodColumns.parse(row, calendar_year: calendar_year,
+                                                      error_class: MalformedFileError))
         end
       end
 

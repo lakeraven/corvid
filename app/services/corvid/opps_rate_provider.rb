@@ -13,6 +13,13 @@ module Corvid
   # obligation still gets a directional dollar figure at :stub_estimate
   # confidence.
   #
+  # Conversion-factor periods (#352): the CF row is chosen by the
+  # service date. When CF rows exist for the year but no single period
+  # covers the date (a gap or an overlap), lookup_for returns a Lookup
+  # with a nil rate and unpriced_reason :conversion_factor_period_unresolved
+  # instead of nil, so the analyzer reports "could not price" rather than
+  # reaching for the stub.
+  #
   # OPPS uses **calendar year** boundaries (Jan 1) — not federal fiscal
   # year. Different from IPPS.
   #
@@ -33,7 +40,16 @@ module Corvid
     # wage_area is the locality of the IppsHospitalRate row actually
     # applied, or nil when no wage row was loaded and wage index 1.0
     # was used (#372). Rate math and release_label are unchanged.
-    Lookup = Struct.new(:rate, :release_label, :wage_area, keyword_init: true)
+    #
+    # unpriced_reason (#352) is nil for a priced lookup. It is
+    # :conversion_factor_period_unresolved when CF rows exist for the
+    # year but no single effective period covers the service date (a
+    # gap or an overlap); rate, release_label and wage_area are then
+    # nil. That is "could not price", never "not loaded": callers must
+    # not fall back to another provider or a stub.
+    Lookup = Struct.new(:rate, :release_label, :wage_area, :unpriced_reason, keyword_init: true)
+
+    CF_PERIOD_UNRESOLVED = :conversion_factor_period_unresolved
 
     class << self
       def rate_for(apc_code:, locality: nil, date: nil)
@@ -56,8 +72,11 @@ module Corvid
         weight_row = OppsApcWeight.find_by(apc_code: apc_code.to_s, calendar_year: cy)
         return nil unless weight_row
 
-        cf_row = OppsConversionFactor.lookup(calendar_year: cy, locality: normalized_locality)
-        return nil unless cf_row
+        cf = OppsConversionFactor.resolve(calendar_year: cy, locality: normalized_locality, on: date)
+        return nil if cf.status == :not_loaded
+        return Lookup.new(unpriced_reason: CF_PERIOD_UNRESOLVED) unless cf.found?
+
+        cf_row = cf.row
 
         wage_row = IppsHospitalRate.lookup(fiscal_year: federal_fiscal_year(date), locality: normalized_locality)
         wage_index = wage_row&.wage_index || BigDecimal("1.0")

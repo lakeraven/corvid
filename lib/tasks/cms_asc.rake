@@ -17,7 +17,7 @@ namespace :cms do
       now = Time.current
       ActiveRecord::Base.transaction do
         Corvid::AscConversionFactor.where(calendar_year: year).delete_all
-        Corvid::AscConversionFactor.insert_all(
+        Corvid::AscConversionFactor.insert_all!(
           rows.map { |r| r.merge(created_at: now, updated_at: now) }
         ) if rows.any?
       end

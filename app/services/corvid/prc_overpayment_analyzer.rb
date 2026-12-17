@@ -287,6 +287,12 @@ module Corvid
         # through to the OPPS path as a conservative default rather
         # than dropping straight to the stub provider.
         #
+        # Conversion-factor periods (#352): when CF rows exist for the
+        # year but no single effective period covers the service date
+        # (a gap or an overlap), the provider returns an unpriced
+        # lookup. That is "could not price": no stub, and an ASC claim
+        # does not fall through to OPPS.
+        #
         # Wage area (#372): resolve the facility CBSA once and record
         # it. Pass wage_area (nil), which both providers normalize to
         # NATIONAL. The CBSA must not reach the providers. Applying a
@@ -303,6 +309,10 @@ module Corvid
           locality: wage_area(facility),
           date: obligation.service_date
         ) : nil
+
+        if asc_lookup&.unpriced_reason
+          return cf_period_unresolved(obligation, proc_info, facility, payment_system: :asc)
+        end
 
         if asc_lookup
           stub_derived = asc_lookup.release_label.to_s.start_with?("stub")
@@ -331,6 +341,10 @@ module Corvid
           locality: wage_area(facility),
           date: obligation.service_date
         )
+
+        if lookup&.unpriced_reason
+          return cf_period_unresolved(obligation, proc_info, facility, payment_system: :opps)
+        end
 
         if lookup
           stub_derived = lookup.release_label.to_s.start_with?("stub")
@@ -371,6 +385,28 @@ module Corvid
             )
           )
         end
+      end
+
+      # An outpatient claim whose service date no single conversion-
+      # factor period covers (#352). Rows exist for the year, so this is
+      # "could not determine", not "not loaded"; nothing is priced.
+      def cf_period_unresolved(obligation, proc_info, facility, payment_system:)
+        label = payment_system == :asc ?
+          "Ambulatory surgical center (HCPCS #{proc_info.hcpcs})" :
+          "Hospital outpatient (APC #{proc_info.apc})"
+        Result.new(
+          base_fields(obligation, proc_info, facility).merge(
+            medicare_equivalent: nil,
+            overpayment: nil,
+            payment_system: payment_system,
+            rate_source: nil,
+            recovery_confidence: :no_rate_for_year,
+            notes: "#{label}. #{payment_system.to_s.upcase} conversion factor could not be " \
+                   "determined for #{obligation.service_date.iso8601}: the effective periods " \
+                   "loaded for CY #{obligation.service_date.year} leave that date uncovered or " \
+                   "cover it more than once. Not priced."
+          )
+        )
       end
 
       def unmapped_procedure(obligation, facility)
