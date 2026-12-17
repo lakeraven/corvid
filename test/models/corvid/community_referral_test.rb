@@ -165,7 +165,7 @@ class Corvid::CommunityReferralTest < ActiveSupport::TestCase
         initiate("dup")
       end
       assert_db_rejects do
-        Corvid::CommunityReferral.insert_all([ raw_referral_row(referral_identifier: "rf_411_dup") ])
+        Corvid::CommunityReferral.insert_all!([ raw_referral_row(referral_identifier: "rf_411_dup") ])
       end
     end
 
@@ -216,13 +216,13 @@ class Corvid::CommunityReferralTest < ActiveSupport::TestCase
   test "the database rejects whitespace-only identifiers on raw insert" do
     with_tenant(TENANT) do
       assert_db_rejects do
-        Corvid::CommunityReferral.insert_all([ raw_referral_row(referral_identifier: "   ") ])
+        Corvid::CommunityReferral.insert_all!([ raw_referral_row(referral_identifier: "   ") ])
       end
       assert_db_rejects do
-        Corvid::CommunityReferral.insert_all([ raw_referral_row(patient_identifier: "  ") ])
+        Corvid::CommunityReferral.insert_all!([ raw_referral_row(patient_identifier: "  ") ])
       end
       assert_db_rejects do
-        Corvid::CommunityReferral.insert_all([ raw_referral_row(receiving_organization_identifier: "  ") ])
+        Corvid::CommunityReferral.insert_all!([ raw_referral_row(receiving_organization_identifier: "  ") ])
       end
       assert_equal 0, Corvid::CommunityReferral.unscoped.count
     end
@@ -230,7 +230,7 @@ class Corvid::CommunityReferralTest < ActiveSupport::TestCase
 
   test "the database rejects an unknown status on raw insert" do
     with_tenant(TENANT) do
-      assert_db_rejects { Corvid::CommunityReferral.insert_all([ raw_referral_row(status: "shipped") ]) }
+      assert_db_rejects { Corvid::CommunityReferral.insert_all!([ raw_referral_row(status: "shipped") ]) }
       assert_equal 0, Corvid::CommunityReferral.unscoped.count
     end
   end
@@ -528,7 +528,7 @@ class Corvid::CommunityReferralTest < ActiveSupport::TestCase
       referral.update_columns(status: "accepted")
       refute referral.reload.status_confirmed?
 
-      Corvid::CommunityReferral.unscoped.insert_all([ raw_referral_row(
+      Corvid::CommunityReferral.unscoped.insert_all!([ raw_referral_row(
         referral_identifier: "rf_411_bare",
         status: "initiated"
       ) ])
