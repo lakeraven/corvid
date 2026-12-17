@@ -450,6 +450,29 @@ class Corvid::CareTeamChrTest < ActiveSupport::TestCase
     assert_equal before, raw_member_count(team.id)
   end
 
+  # Read path alone: no add-path call runs first, so no rolled-back savepoint
+  # clears the query cache before community_health_representatives is asked.
+  test "stale instance: community_health_representatives alone bypasses a warmed query cache" do
+    team, _chr_ids = team_with_chrs_in_tenant_a
+
+    with_tenant(TENANT) do
+      ActiveRecord::Base.cache do
+        assert_equal TENANT, Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier)
+
+        Corvid::CareTeam.connection.raw_connection.exec_params(
+          "UPDATE corvid_care_teams SET tenant_identifier = $1 WHERE id = $2",
+          [ OTHER_TENANT, team.id ]
+        )
+        assert_equal TENANT, Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier),
+          "precondition: the query cache still holds the old tenant"
+
+        assert_raises(Corvid::CrossTenantAccessError) do
+          team.community_health_representatives.to_a
+        end
+      end
+    end
+  end
+
   test "fresh instance: add_community_health_representative! and community_health_representatives still work" do
     team, chr_ids = team_with_chrs_in_tenant_a
 
