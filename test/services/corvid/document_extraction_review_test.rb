@@ -163,7 +163,7 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
     assert_raises(Corvid::CrossTenantAccessError) do
       service(tenant: TENANT).ingest(referral: referral, document_kind: "prc_authorization", document_token: DOC)
     end
-    assert_equal 0, Corvid::ExtractionCandidate.count
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
   end
 
   test "ingest refuses a referral from another facility when the service is facility scoped" do
@@ -180,7 +180,7 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
         service.ingest(referral: referral, document_kind: "prc_authorization", document_token: DOC)
       end
     end
-    assert_equal 0, Corvid::ExtractionCandidate.count
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
   end
 
   # -- ingest success --------------------------------------------------------
@@ -471,12 +471,12 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
       )
     end
     svc = service
-    count_before = Corvid::ExtractionCandidate.count
+    count_before = Corvid::ExtractionCandidate.unscoped.count
 
     assert_raises(Corvid::CrossTenantAccessError, ActiveRecord::RecordNotFound) do
       svc.accept(unpersisted, reviewer: STAFF)
     end
-    assert_equal count_before, Corvid::ExtractionCandidate.count
+    assert_equal count_before, Corvid::ExtractionCandidate.unscoped.count
   end
 
   test "review raises AlreadyReviewed when an in-memory candidate is stale versus the database row" do
