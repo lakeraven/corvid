@@ -56,14 +56,17 @@ class Corvid::CareTeamChrGuardTest < ActiveSupport::TestCase
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
         team.add_community_health_representative!(practitioner_identifier: "pr_chrg_004")
       end
-      assert sqls.any? { |sql| sql.include?("corvid_care_teams") && sql.include?("FOR UPDATE") },
-        "expected a locking read of the team row"
+      assert sqls.any? { |sql| sql.include?("corvid_care_teams") && sql.match?(/\bFOR\s+NO\s+KEY\s+UPDATE\b/i) },
+        "expected a FOR NO KEY UPDATE read of the team row"
+      refute sqls.any? { |sql| sql.match?(/\bFOR\s+UPDATE\b/i) },
+        "the add path must not take plain FOR UPDATE (it deadlocks with the FK's FOR KEY SHARE)"
 
       sqls.clear
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
         team.community_health_representatives.to_a
       end
-      refute sqls.any? { |sql| sql.include?("FOR UPDATE") }, "the read path must not lock"
+      refute sqls.any? { |sql| sql.match?(/\bFOR\s+(NO\s+KEY\s+UPDATE|UPDATE|SHARE|KEY\s+SHARE)\b/i) },
+        "the read path must not take any row lock"
     end
     assert_equal 1, raw_member_count(team.id)
   end
