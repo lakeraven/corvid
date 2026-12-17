@@ -28,7 +28,7 @@ module Corvid
     end
 
     def ingest(referral:, document_kind:, document_token:)
-      raise ArgumentError, "referral is required" if referral.nil?
+      validate_referral!(referral)
 
       validate_document!(document_kind, document_token)
       guard_referral!(referral)
@@ -85,7 +85,8 @@ module Corvid
       result = nil
       begin
         result = @extractor.extract(document_token: document_token, document_kind: document_kind)
-      rescue NotImplementedError, StandardError
+      rescue StandardError, ScriptError, SecurityError
+        # ScriptError covers NotImplementedError and LoadError.
         failed = true
       end
       refuse_extraction!("document extraction failed") if failed
@@ -117,6 +118,13 @@ module Corvid
 
     # A document already ingested for this referral is refused before the
     # extractor runs, so nothing is vaulted. The unique index backs this up.
+    def validate_referral!(referral)
+      raise ArgumentError, "referral must be a Corvid::PrcReferral" unless referral.instance_of?(PrcReferral)
+      # An unsaved referral would be inserted by the candidate's belongs_to
+      # autosave; this service never writes a referral.
+      raise ArgumentError, "referral must be saved" if referral.new_record? || referral.id.nil?
+    end
+
     def refuse_repeat_ingest!(referral, document_token)
       exists = ExtractionCandidate.unscoped.where(
         tenant_identifier: tenant, prc_referral_id: referral.id, document_token: document_token
@@ -153,7 +161,13 @@ module Corvid
     def write_candidates(referral, stored_facility, document_kind, document_token, fields)
       with_service_tenant do
         tokens = store_values(referral, fields)
-        ExtractionCandidate.transaction do
+        # requires_new: a savepoint, so a refused ingest rolls back its own
+        # rows even inside a caller's transaction that rescues the refusal.
+        ExtractionCandidate.transaction(requires_new: true) do
+          # The referral row lock serializes ingests of one referral, so the
+          # repeat-document check cannot race a concurrent ingest.
+          PrcReferral.unscoped.where(id: referral.id).lock.pick(:id)
+          refuse_repeat_ingest!(referral, document_token)
           fields.zip(tokens).map do |field, token|
             create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
           end
@@ -174,7 +188,7 @@ module Corvid
       rescue StandardError
         failed = true
       end
-      refuse_extraction!("extraction value could not be stored") if failed
+      refuse_extraction!("extraction value could not be stored") if failed || !usable_token?(token, text)
 
       token
     end
@@ -249,9 +263,17 @@ module Corvid
       rescue StandardError
         failed = true
       end
-      raise VaultTextGateway::StoreError, "corrected value could not be stored", cause: nil if failed
+      if failed || !usable_token?(token, value)
+        raise VaultTextGateway::StoreError, "corrected value could not be stored", cause: nil
+      end
 
       token
+    end
+
+    # A token must be a non-blank String and must not be the text itself: a
+    # vault that echoes its input would put the text in a token column.
+    def usable_token?(token, text)
+      non_blank_string?(token) && token != text
     end
 
     def validate_candidate_type!(candidate)
@@ -311,6 +333,8 @@ module Corvid
     end
 
     def candidate_rows(referral, statuses: nil)
+      raise ArgumentError, "referral must be a Corvid::PrcReferral" unless referral.instance_of?(PrcReferral)
+
       guard_ambient_tenant!
       return [] unless referral_visible?(referral)
 

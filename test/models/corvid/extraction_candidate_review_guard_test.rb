@@ -82,4 +82,31 @@ class Corvid::ExtractionCandidateReviewGuardTest < ActiveSupport::TestCase
       end
     end
   end
+  test "touch increment and decrement on a candidate are refused" do
+    with_tenant(TENANT) do
+      candidate = pending(source_page: 1)
+      accept!(candidate)
+      reviewed_at = Corvid::ExtractionCandidate.find(candidate.id).reviewed_at
+      assert_raises(ActiveRecord::ReadOnlyRecord) { candidate.touch(:reviewed_at, time: Time.utc(2030, 1, 1)) }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { candidate.increment!(:source_page, 5) }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { candidate.decrement!(:source_page) }
+      row = Corvid::ExtractionCandidate.find(candidate.id)
+      assert_equal reviewed_at, row.reviewed_at
+      assert_equal 1, row.source_page
+    end
+  end
+
+  test "effective_value_token answers only from saved state" do
+    with_tenant(TENANT) do
+      candidate = pending
+      stale = Corvid::ExtractionCandidate.find(candidate.id)
+      candidate.update!(status: "rejected", reviewed_by_identifier: STAFF, reviewed_at: Time.current,
+                        rejection_reason: "wrong_value")
+      refute stale.update(status: "accepted", reviewed_by_identifier: STAFF, reviewed_at: Time.current)
+      assert_nil stale.effective_value_token
+
+      unsaved = Corvid::ExtractionCandidate.new(status: "accepted", value_token: "tok_398_unsaved")
+      assert_nil unsaved.effective_value_token
+    end
+  end
 end

@@ -149,4 +149,80 @@ class Corvid::DocumentExtractionReviewGuardTest < ActiveSupport::TestCase
     refute_includes f.as_json.to_s, SECRET
     assert_equal SECRET, f.value
   end
+  # -- gate round 2 ----------------------------------------------------------
+
+  test "a refused ingest inside a caller's transaction leaves no candidate rows" do
+    ref = referral
+    with_tenant(TENANT) do
+      ActiveRecord::Base.transaction do
+        assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+          ingest(service([ field("invoice_number"), field("billed_amount", page: 0) ]), ref)
+        end
+        assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+      end
+    end
+  end
+
+  test "an unsaved referral or a non-referral is refused and no referral row is written" do
+    kase = with_tenant(TENANT) { Corvid::Case.create!(patient_identifier: "pt_398_sg_new", facility_identifier: nil) }
+    unsaved = with_tenant(TENANT) { Corvid::PrcReferral.new(case: kase, referral_identifier: "rf_398_sg_new") }
+    before = Corvid::PrcReferral.unscoped.count
+    assert_raises(ArgumentError) { ingest(service, unsaved) }
+    assert_raises(ArgumentError) { ingest(service, kase) }
+    assert_raises(ArgumentError) { service.candidates_for(nil) }
+    assert_equal before, Corvid::PrcReferral.unscoped.count
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+  end
+
+  test "an extractor raising a ScriptError is ExtractionRefused without its message" do
+    ref = referral
+    leaky = Class.new(Corvid::DocumentExtractor::Base) do
+      def extract(document_token:, document_kind:)
+        raise LoadError, "SYNTHETIC_LOAD_SECRET_398"
+      end
+    end
+    error = assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+      Corvid::DocumentExtractionReview.new(tenant: TENANT, extractor: leaky.new, vault: CountingVault.new)
+        .ingest(referral: ref, document_kind: "invoice", document_token: DOC)
+    end
+    refute_includes error.message, "SYNTHETIC_LOAD_SECRET_398"
+  end
+
+  test "an extractor_version that is not a short plain code is refused" do
+    ref = referral
+    [ { "note" => "SYNTHETIC_TEXT_398" }, "v" * 65, "ext 398 has spaces" ].each do |version|
+      assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+        ingest(service([ field("invoice_number", extractor_version: version) ]), ref)
+      end
+    end
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+  end
+
+  class EchoVault
+    def store(case_token:, kind:, text:)
+      text
+    end
+  end
+
+  class NilVault
+    def store(case_token:, kind:, text:)
+      nil
+    end
+  end
+
+  test "a vault that echoes the text or returns no token is refused on ingest and correct" do
+    ref = referral
+    [ EchoVault.new, NilVault.new ].each do |vault|
+      assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) { ingest(service(vault: vault), ref) }
+    end
+    assert_equal 0, Corvid::ExtractionCandidate.unscoped.count
+
+    candidate = ingest(service, ref).first
+    [ EchoVault.new, NilVault.new ].each do |vault|
+      assert_raises(Corvid::VaultTextGateway::StoreError) do
+        service(vault: vault).correct(candidate, reviewer: STAFF, value: "SYNTHETIC_ECHO_398")
+      end
+    end
+    assert_equal "pending", with_tenant(TENANT) { candidate.reload.status }
+  end
 end

@@ -49,7 +49,12 @@ module Corvid
     validates :document_kind, inclusion: { in: DOCUMENT_KINDS }
     validates :status, inclusion: { in: STATUSES }
     validates :rejection_reason, inclusion: { in: REJECTION_REASONS }, allow_nil: true
+    # A short plain code, so an extractor cannot put document text at rest
+    # through the one extractor-supplied string column.
+    EXTRACTOR_VERSION_FORMAT = /\A[A-Za-z0-9._:-]{1,64}\z/
+
     validates :document_token, :value_token, :extractor_version, presence: true
+    validate :extractor_version_is_code
     validates :reviewed_by_identifier, :corrected_value_token, presence: true, allow_nil: true
     validate :field_allowed_for_document_kind
     validate :prc_referral_in_same_tenant
@@ -65,7 +70,13 @@ module Corvid
 
     # Accepted keeps the extracted token. Corrected keeps the reviewer's
     # token. Pending, rejected, and a blank token have no effective value.
+    #
+    # Answers only from saved state: a new record or an object with unsaved
+    # changes (a refused review, say) has no effective value, whatever its
+    # in-memory status.
     def effective_value_token
+      return if new_record? || has_changes_to_save?
+
       token =
         case status
         when "accepted" then value_token
@@ -89,7 +100,27 @@ module Corvid
       raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} cannot be deleted"
     end
 
+    # touch and the counter writers skip callbacks and validations too.
+    def touch(*, **)
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} is changed only by its single review"
+    end
+
+    def increment!(*, **)
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} is changed only by its single review"
+    end
+
+    def decrement!(*, **)
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} is changed only by its single review"
+    end
+
     private
+
+    def extractor_version_is_code
+      raw = extractor_version_before_type_cast
+      return if raw.nil? || (raw.instance_of?(String) && raw.match?(EXTRACTOR_VERSION_FORMAT))
+
+      errors.add(:extractor_version, "must be a short code of letters, digits and . _ : -")
+    end
 
     def field_allowed_for_document_kind
       allowed = FIELDS_BY_KIND[document_kind]
