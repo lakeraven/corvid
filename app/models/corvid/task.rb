@@ -90,12 +90,21 @@ module Corvid
     end
 
     def self.record_chr_work!(taskable:, task_type:, description:, **attrs)
+      if attrs.key?("task_type") || attrs.key?(:task_type)
+        raise ArgumentError, "task_type must be passed only as the task_type keyword"
+      end
+
       task_type = resolve_chr_task_type!(task_type)
-      create!(taskable: taskable, task_type: task_type, description: description, **attrs)
+      create!(taskable: taskable, description: description, **attrs, task_type: task_type)
     end
 
     def self.of_task_type(task_type, tenant_identifier:)
-      raise ArgumentError, "tenant_identifier is required" if tenant_identifier.blank?
+      unless tenant_identifier.is_a?(String) && tenant_identifier.present?
+        raise ArgumentError, "tenant could not be determined"
+      end
+      unless tenant_identifier == Corvid::TenantContext.current_tenant_identifier
+        raise ArgumentError, "tenant does not match the current tenant context"
+      end
 
       task_type = resolve_chr_task_type!(task_type)
       where(tenant_identifier: tenant_identifier, task_type: task_type)
