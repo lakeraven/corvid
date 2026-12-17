@@ -36,7 +36,10 @@ module Corvid
       end
     end
 
+    # Refuses (before any write) without a tenant context, or when the
+    # current tenant is not this team's persisted tenant.
     def add_community_health_representative!(practitioner_identifier:, start_date: nil, end_date: nil)
+      assert_current_tenant!
       add_member!(
         role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE,
         practitioner_identifier: practitioner_identifier,
@@ -46,9 +49,19 @@ module Corvid
       )
     end
 
-    # Bounded by this team (loaded through the tenant default scope).
+    # This team's CHRs who have started (start_date unset or not after
+    # today) and not ended. CareTeamMember has no tenant column, so the
+    # team instance is checked against the current tenant before any query
+    # (refusing with no tenant or another tenant), and the query also
+    # filters on the team's tenant in SQL.
     def community_health_representatives
-      care_team_members.active.where(role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE)
+      tenant = assert_current_tenant!
+      care_team_members
+        .joins(:care_team)
+        .where(corvid_care_teams: { tenant_identifier: tenant })
+        .where(role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE)
+        .active
+        .where("corvid_care_team_members.start_date IS NULL OR corvid_care_team_members.start_date <= ?", Date.current)
     end
 
     def remove_member!(practitioner_identifier)
@@ -97,6 +110,24 @@ module Corvid
           }
         end
       }.compact
+    end
+
+    private
+
+    # Fails closed: no tenant context raises MissingTenantContextError; a
+    # current tenant other than the team's persisted tenant (nil for an
+    # unsaved team, and ignoring unsaved changes) raises
+    # CrossTenantAccessError. Returns the current tenant.
+    def assert_current_tenant!
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{self.class.name}" if tenant.blank?
+
+      persisted_tenant = tenant_identifier_in_database
+      if persisted_tenant.nil? || persisted_tenant != tenant
+        raise Corvid::CrossTenantAccessError, "care team does not belong to the current tenant"
+      end
+
+      tenant
     end
   end
 end
