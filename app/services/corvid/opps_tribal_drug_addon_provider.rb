@@ -3,9 +3,10 @@
 module Corvid
   # Lookup for the OPPS Addendum Q tribal drug add-on (#341). Prices only
   # from a loaded OppsTribalDrugAddon row for the HCPCS, calendar year
-  # (date.year, Jan 1 boundary) and facility class. Anything else is
-  # :could_not_price with a reason and a nil addon_payment: never zero,
-  # never a standard OPPS rate (OppsRateProvider is not consulted).
+  # (date.year, Jan 1 boundary; date must be a Date) and facility class.
+  # Anything else is :could_not_price with a reason and a nil
+  # addon_payment: never zero, never a standard OPPS rate
+  # (OppsRateProvider is not consulted).
   module OppsTribalDrugAddonProvider
     SOURCE = :opps_addendum_q
 
@@ -22,6 +23,7 @@ module Corvid
         klass = facility_class.to_s.strip.downcase
         return could_not_price(:missing_hcpcs) if hcpcs.empty?
         return could_not_price(:missing_date) if date.nil?
+        return could_not_price(:invalid_date) unless calendar_date?(date)
         return could_not_price(:unknown_facility_class) unless OppsTribalDrugAddon::FACILITY_CLASSES.include?(klass)
 
         year = date.year
@@ -38,6 +40,13 @@ module Corvid
       end
 
       private
+
+      # A Date only. A Time, DateTime, String or Integer is refused rather
+      # than guessed into a calendar year (a DateTime's year can depend on
+      # its zone).
+      def calendar_date?(date)
+        date.is_a?(Date) && !date.is_a?(DateTime)
+      end
 
       def could_not_price(reason, calendar_year: nil)
         Result.new(status: :could_not_price, addon_payment: nil, reason: reason, calendar_year: calendar_year)

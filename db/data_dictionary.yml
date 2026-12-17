@@ -586,9 +586,9 @@ corvid_opps_tribal_drug_addons:
   description: CMS OPPS Addendum Q add-on payment for drugs furnished by IHS and tribal hospitals, by calendar year, HCPCS and facility class; national reference data loaded only from a checksum-verified source file.
   columns:
     id: Primary key.
-    calendar_year: Calendar year the add-on applies to.
+    calendar_year: Calendar year the add-on applies to; every row of the source file must carry this year.
     hcpcs_code:
-      description: HCPCS code of the drug.
+      description: HCPCS code of the drug (five letters or digits).
       code: true
     facility_class:
       description: Facility class the add-on applies to (ihs or tribal).

@@ -8,9 +8,16 @@ module Corvid
   # expected checksum before anything is parsed; the year is then replaced
   # whole in one transaction. Any failure raises and leaves existing rows
   # unchanged.
+  #
+  # Inside that transaction a pg_advisory_xact_lock keyed on
+  # (ADVISORY_LOCK_NAMESPACE, calendar_year) is taken before the delete,
+  # so two concurrent loads of one year serialize and loads of other
+  # years do not share the lock. It is released at commit or rollback.
   module OppsTribalDrugAddonLoader
     YEAR_RANGE = (2000..2100)
     SHA256_FORMAT = /\A[0-9a-f]{64}\z/
+    # First key of pg_advisory_xact_lock(int, int); the issue number.
+    ADVISORY_LOCK_NAMESPACE = 341
 
     class ChecksumMismatch < StandardError; end
 
@@ -18,6 +25,7 @@ module Corvid
 
     class << self
       def load!(path:, calendar_year:, source_url:, expected_sha256:, release_label:)
+        source_url = source_url.to_s.strip
         expected = validate_args!(calendar_year, source_url, expected_sha256, release_label)
 
         bytes = File.binread(path)
@@ -32,6 +40,7 @@ module Corvid
         end
 
         OppsTribalDrugAddon.transaction do
+          lock_year!(calendar_year)
           OppsTribalDrugAddon.where(calendar_year: calendar_year).delete_all
           OppsTribalDrugAddon.insert_all!(records)
         end
@@ -41,11 +50,21 @@ module Corvid
 
       private
 
+      def lock_year!(calendar_year)
+        sql = OppsTribalDrugAddon.sanitize_sql_array(
+          [ "SELECT pg_advisory_xact_lock(?, ?)", ADVISORY_LOCK_NAMESPACE, calendar_year ]
+        )
+        OppsTribalDrugAddon.with_connection do |connection|
+          result = connection.execute(sql, "OPPS Addendum Q calendar year lock")
+          result.clear if result.respond_to?(:clear)
+        end
+      end
+
       def validate_args!(calendar_year, source_url, expected_sha256, release_label)
         unless calendar_year.is_a?(Integer) && YEAR_RANGE.cover?(calendar_year)
           raise ArgumentError, "calendar_year must be an Integer in #{YEAR_RANGE}, got #{calendar_year.inspect}"
         end
-        unless source_url.to_s.strip.start_with?("https://")
+        unless source_url.start_with?("https://")
           raise ArgumentError, "source_url must be an https URL, got #{source_url.inspect}"
         end
         raise ArgumentError, "release_label must be present" if release_label.to_s.strip.empty?
