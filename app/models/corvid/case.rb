@@ -26,10 +26,12 @@ module Corvid
   # for_community returns only the named community's Cases. Unfiltered
   # tenant reads (Case.all, Case.where, care_team.cases,
   # all_facilities_in_tenant) return every Case in the tenant, community
-  # Cases included, as before. for_facility matches a padded facility
-  # identifier exactly and returns nothing for a non-String or blank one;
-  # for_community returns nothing for a missing, blank, padded or
-  # non-String identifier. Every read stays within the current tenant and
+  # Cases included, as before. for_facility casts an Integer or Symbol
+  # identifier to a String as before, matches a padded facility identifier
+  # exactly, and returns nothing for nil, an Array, any other non-String, a
+  # blank identifier or one with invalid encoding; for_community returns
+  # nothing for a missing, blank, padded, invalid-encoding or non-String
+  # identifier. Every read stays within the current tenant and
   # raises MissingTenantContextError without one.
   class Case < ::ActiveRecord::Base
     self.table_name = "corvid_cases"
@@ -73,14 +75,17 @@ module Corvid
     class << self
       # True for a String with a non-whitespace character and no leading or
       # trailing whitespace: the only identifier a filtered read accepts.
+      # A String that is not valid in its encoding is never usable.
       def usable_identifier?(identifier)
-        identifier.is_a?(String) && identifier.match?(NON_SPACE) && !identifier.match?(EDGE_SPACE)
+        identifier.is_a?(String) && identifier.valid_encoding? &&
+          identifier.match?(NON_SPACE) && !identifier.match?(EDGE_SPACE)
       end
 
       # True for a String with a non-whitespace character: what counts as
-      # a present facility for a facility setting and a legacy row.
+      # a present facility for a facility setting and a legacy row. A String
+      # that is not valid in its encoding is never present.
       def present_identifier?(identifier)
-        identifier.is_a?(String) && identifier.match?(NON_SPACE)
+        identifier.is_a?(String) && identifier.valid_encoding? && identifier.match?(NON_SPACE)
       end
 
       # Cases in the named community, in the current tenant. A missing,
@@ -93,12 +98,16 @@ module Corvid
       end
 
       # Overrides TenantScoped#for_facility for Case: the facility's Cases in
-      # the current tenant, never a community-setting Case. A padded facility
-      # identifier matches exactly, padding included. A non-String identifier
-      # (including nil, or an Array, which would otherwise become an IN list
-      # that can match NULL) or a blank one returns nothing.
+      # the current tenant, never a community-setting Case. An Integer or
+      # Symbol identifier is cast to a String with to_s, as ActiveRecord's
+      # string cast did before #902, and then follows the String rule. A
+      # padded facility identifier matches exactly, padding included. nil, an
+      # Array (which would otherwise become an IN list that can match NULL),
+      # any other non-String, a blank identifier or one with invalid encoding
+      # returns nothing.
       def for_facility(identifier)
         tenant = Corvid::TenantContext.require_tenant!
+        identifier = identifier.to_s if identifier.is_a?(Integer) || identifier.is_a?(Symbol)
         return none unless present_identifier?(identifier)
 
         where(tenant_identifier: tenant, facility_identifier: identifier, care_setting: [ nil, "facility" ])
