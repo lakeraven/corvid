@@ -337,6 +337,92 @@ class Corvid::ConsentGrantHardeningTest < ActiveSupport::TestCase
     assert_equal :revoked, decision.reason
   end
 
+  # The clock moves between create and the rolled-back revoke, so the rolled-back
+  # save stamped a later updated_at than the stored row holds.
+  def roll_back_revoke_with_advanced_clock(grant)
+    travel_to(NOW + 1.second) do
+      Corvid::ConsentGrant.transaction(requires_new: true) do
+        grant.revoke!(by: REVOKER)
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
+
+  test "revoke! rolled back after the clock moved leaves the instance clean and retryable" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      roll_back_revoke_with_advanced_clock(grant)
+      refute grant.revoked?
+      assert_nil grant.revoked_at
+      assert_nil grant.revoked_by_identifier
+      refute grant.changed?, "dirty after rollback: #{grant.changed.inspect}"
+      stored = stored_row(grant.id)
+      assert_nil stored["revoked_at"]
+      assert_nil stored["revoked_by_identifier"]
+      assert check.permitted?
+
+      travel_to(NOW + 1.minute) { grant.revoke!(by: REVOKER) }
+      stored = stored_row(grant.id)
+      assert_equal NOW + 1.minute, stored["revoked_at"]
+      assert_equal REVOKER, stored["revoked_by_identifier"]
+    end
+    decision = check
+    refute decision.permitted?
+    assert_equal :revoked, decision.reason
+  end
+
+  test "revoke! rolled back after the clock moved can be retried in a committing transaction" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      roll_back_revoke_with_advanced_clock(grant)
+
+      travel_to(NOW + 1.minute) do
+        Corvid::ConsentGrant.transaction(requires_new: true) { grant.revoke!(by: REVOKER) }
+      end
+      assert grant.revoked?
+      stored = stored_row(grant.id)
+      assert_equal NOW + 1.minute, stored["revoked_at"]
+      assert_equal REVOKER, stored["revoked_by_identifier"]
+    end
+    refute check.permitted?
+  end
+
+  test "after a rolled-back revoke! a retry with an unrelated change still raises and writes nothing" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      roll_back_revoke_with_advanced_clock(grant)
+
+      grant.purpose = "benefits_assistance"
+      travel_to(NOW + 1.minute) do
+        assert_raises(StandardError) { grant.revoke!(by: REVOKER) }
+      end
+      stored = stored_row(grant.id)
+      assert_nil stored["revoked_at"]
+      assert_nil stored["revoked_by_identifier"]
+      assert_equal "medical_care", stored["purpose"]
+    end
+    assert check.permitted?
+  end
+
+  test "after a rolled-back revoke! a retry on a row another instance revoked raises AlreadyRevokedError" do
+    other_revoker = "stf_336_other"
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      roll_back_revoke_with_advanced_clock(grant)
+      travel_to(NOW + 30.seconds) do
+        Corvid::ConsentGrant.unscoped.find(grant.id).revoke!(by: other_revoker)
+      end
+
+      travel_to(NOW + 1.minute) do
+        assert_raises(Corvid::ConsentGrant::AlreadyRevokedError) { grant.revoke!(by: REVOKER) }
+      end
+      stored = stored_row(grant.id)
+      assert_equal NOW + 30.seconds, stored["revoked_at"]
+      assert_equal other_revoker, stored["revoked_by_identifier"]
+    end
+    refute check.permitted?
+  end
+
   test "a committed revoke! inside an enclosing transaction stays revoked" do
     with_tenant(GRANTOR) do
       grant = build_grant.tap(&:save!)
