@@ -26,10 +26,11 @@ module Corvid
   # for_community returns only the named community's Cases. Unfiltered
   # tenant reads (Case.all, Case.where, care_team.cases,
   # all_facilities_in_tenant) return every Case in the tenant, community
-  # Cases included, as before. for_facility and for_community return
-  # nothing for a missing, blank, padded or non-String identifier. Every
-  # read stays within the current tenant and raises
-  # MissingTenantContextError without one.
+  # Cases included, as before. for_facility matches a padded facility
+  # identifier exactly and returns nothing for a non-String or blank one;
+  # for_community returns nothing for a missing, blank, padded or
+  # non-String identifier. Every read stays within the current tenant and
+  # raises MissingTenantContextError without one.
   class Case < ::ActiveRecord::Base
     self.table_name = "corvid_cases"
 
@@ -92,13 +93,13 @@ module Corvid
       end
 
       # Overrides TenantScoped#for_facility for Case: the facility's Cases in
-      # the current tenant, never a community-setting Case. A missing,
-      # blank, padded or non-String identifier (including an Array, which
-      # would otherwise become an IN list that can match NULL) returns
-      # nothing.
+      # the current tenant, never a community-setting Case. A padded facility
+      # identifier matches exactly, padding included. A non-String identifier
+      # (including nil, or an Array, which would otherwise become an IN list
+      # that can match NULL) or a blank one returns nothing.
       def for_facility(identifier)
         tenant = Corvid::TenantContext.require_tenant!
-        return none unless usable_identifier?(identifier)
+        return none unless present_identifier?(identifier)
 
         where(tenant_identifier: tenant, facility_identifier: identifier, care_setting: [ nil, "facility" ])
       end
