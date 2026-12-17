@@ -517,6 +517,88 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     assert_not_includes ids, confirmed.id
   end
 
+  test "open_loops keeps a terminal history with a broken earlier link or a backwards time" do
+    broken_link = nil
+    backwards_time = nil
+    clean_chain = nil
+
+    with_tenant(TENANT) do
+      broken_link = initiate("early_link_loop")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          broken_link,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "accepted",
+          occurred_at: T0 + 1.hour
+        ),
+        raw_transition_row(
+          broken_link,
+          sequence: 3,
+          from_status: "scheduled",
+          to_status: "delivered",
+          occurred_at: T0 + 2.hours
+        ),
+        raw_transition_row(
+          broken_link,
+          sequence: 4,
+          from_status: "delivered",
+          to_status: "outcome_recorded",
+          occurred_at: T0 + 3.hours
+        )
+      ])
+      broken_link.update_columns(status: "outcome_recorded")
+
+      backwards_time = initiate("backwards_loop")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          backwards_time,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "accepted",
+          occurred_at: T0 + 3.hours
+        ),
+        raw_transition_row(
+          backwards_time,
+          sequence: 3,
+          from_status: "accepted",
+          to_status: "scheduled",
+          occurred_at: T0 + 1.hour
+        ),
+        raw_transition_row(
+          backwards_time,
+          sequence: 4,
+          from_status: "scheduled",
+          to_status: "delivered",
+          occurred_at: T0 + 4.hours
+        ),
+        raw_transition_row(
+          backwards_time,
+          sequence: 5,
+          from_status: "delivered",
+          to_status: "outcome_recorded",
+          occurred_at: T0 + 5.hours
+        )
+      ])
+      backwards_time.update_columns(status: "outcome_recorded")
+
+      clean_chain = initiate("clean_chain_loop")
+      clean_chain.transition!("accepted", actor_identifier: STAFF, occurred_at: T0 + 1.hour)
+      clean_chain.transition!("scheduled", actor_identifier: STAFF, occurred_at: T0 + 2.hours)
+      clean_chain.transition!("delivered", actor_identifier: STAFF, occurred_at: T0 + 3.hours)
+      clean_chain.transition!("outcome_recorded", actor_identifier: STAFF, occurred_at: T0 + 4.hours)
+
+      assert_not broken_link.reload.status_confirmed?
+      assert_not backwards_time.reload.status_confirmed?
+      assert clean_chain.reload.status_confirmed?
+    end
+
+    ids = Corvid::CommunityReferral.open_loops(tenant_identifier: TENANT).pluck(:id)
+    assert_includes ids, broken_link.id
+    assert_includes ids, backwards_time.id
+    assert_not_includes ids, clean_chain.id
+  end
+
   # -- immutable identifiers ------------------------------------------------
 
   test "tenant patient referral and receiving organization cannot change and facility can" do
