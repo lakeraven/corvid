@@ -123,17 +123,25 @@ module Corvid
       expires_on_changed? && expires_on_in_database.nil? && !expires_on.nil?
     end
 
-    # created_at and expires_on_recorded_at come from one clock reading, so
-    # an expiry given at creation is recorded at the same moment as the row.
+    # created_at, updated_at and expires_on_recorded_at come from one clock
+    # reading taken at save, whatever the caller gave, so the row and an
+    # expiry given at creation are recorded at the same moment.
     def record_expires_on_at_creation
       now = current_time_from_proper_timezone
-      self.created_at ||= now
-      self.updated_at ||= now
-      self.expires_on_recorded_at = expires_on.nil? ? nil : created_at
+      self.created_at = now
+      self.updated_at = now
+      self.expires_on_recorded_at = expires_on.nil? ? nil : now
     end
 
+    # Runs even when validation is skipped. Only the update that sets
+    # expires_on from nil records a moment; any other change to
+    # expires_on_recorded_at is discarded.
     def record_expires_on_when_set
-      self.expires_on_recorded_at = Time.current if expires_on_being_set?
+      if expires_on_being_set?
+        self.expires_on_recorded_at = Time.current
+      elsif expires_on_recorded_at_changed?
+        restore_attributes([ :expires_on_recorded_at ])
+      end
     end
   end
 end
