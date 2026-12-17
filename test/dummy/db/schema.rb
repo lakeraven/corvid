@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_16_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_16_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -54,8 +54,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000002) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "expires_on_recorded_at"
     t.index ["tenant_identifier", "policy_key", "version"], name: "idx_corvid_ar_policies_tenant_key_version", unique: true
+    t.check_constraint "expires_on IS NULL AND expires_on_recorded_at IS NULL OR expires_on IS NOT NULL AND expires_on_recorded_at IS NOT NULL", name: "corvid_ar_policies_expires_on_recorded_pair_check"
     t.check_constraint "expires_on IS NULL OR expires_on >= effective_on", name: "corvid_ar_policies_expires_on_check"
+    t.check_constraint "expires_on_recorded_at IS NULL OR expires_on_recorded_at >= created_at", name: "corvid_ar_policies_expires_on_recorded_at_check"
     t.check_constraint "rule_type::text = 'payer_of_last_resort'::text", name: "corvid_ar_policies_rule_type_check"
     t.check_constraint "version > 0", name: "corvid_ar_policies_version_check"
   end

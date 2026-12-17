@@ -51,6 +51,7 @@ corvid_alternate_resource_policies:
       code: true
     effective_on: First date of service the policy applies to.
     expires_on: Last date of service the policy applies to; null while open-ended.
+    expires_on_recorded_at: When expires_on was recorded, set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it.
     lock_version: Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers.
     created_at: When the policy was recorded; a policy recorded after an evaluation moment does not apply to it.
     updated_at: Row last-update time.
