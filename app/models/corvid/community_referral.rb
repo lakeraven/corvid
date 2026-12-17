@@ -10,7 +10,8 @@ module Corvid
   # save(validate: false) cannot change status. tenant_identifier,
   # referral_identifier, patient_identifier, and
   # receiving_organization_identifier are immutable after create.
-  # facility_identifier may change.
+  # facility_identifier may change. The create permit is cleared when the
+  # insert finishes, and dup and clone do not carry it.
   #
   # destroy is refused. delete, delete_all, and raw SQL bypass callbacks and
   # are not guarded by the model. The foreign key still blocks deleting a
@@ -20,19 +21,29 @@ module Corvid
   # invalid the status is left as it was and the savepoint rolls back.
   # transition! requires the current tenant to be this row's tenant, re-reads
   # the locked row with that tenant in the query, and refuses when the record
-  # has unsaved changes instead of discarding them.
+  # has unsaved changes instead of discarding them. After an outer transaction
+  # rolls back a successful transition!, the in-memory object is stale until
+  # reload.
+  #
+  # history, status_confirmed?, and delivery_recorded? use that same tenant
+  # rule. They raise MissingTenantContextError when no tenant is set, and
+  # ActiveRecord::RecordNotFound when the context is a different tenant.
+  # Their queries still filter on tenant_identifier.
   #
   # delivery_recorded? and status_confirmed? fail closed. Confirmation needs a
   # contiguous history: sequence 1 is from nothing to initiated, each later
-  # row continues the previous one along an allowed edge, and the status
-  # column matches the latest row. delivery_recorded? also requires status
-  # delivered or outcome_recorded, and a delivered row in that history.
+  # row continues the previous one along an allowed edge, each reason_code
+  # matches that row's destination, occurred_at never decreases, and the
+  # status column matches the latest row. delivery_recorded? also requires
+  # status delivered or outcome_recorded, and a delivered row in that history.
   #
-  # open_loops reads the tenant it is given, oldest first. A referral leaves
-  # that list only when its status is terminal and the latest history row for
-  # the same tenant has that same to_status. An unconfirmed row stays listed.
-  # Inside a different tenant context it returns none and does not query the
-  # other tenant. A blank or non-string tenant raises ArgumentError.
+  # open_loops takes an explicit tenant argument. It works with no tenant
+  # context set, and under a different context it returns none without
+  # querying that other tenant. It lists the named tenant's referrals oldest
+  # first. A referral leaves the list only when its status is terminal and
+  # the latest history row for the same tenant has that same to_status and a
+  # reason that matches the destination. A blank or non-string tenant raises
+  # ArgumentError.
   class CommunityReferral < ::ActiveRecord::Base
     self.table_name = "corvid_community_referrals"
 
@@ -82,15 +93,17 @@ module Corvid
     validate :immutable_identifiers_unchanged, on: :update
 
     before_create :abort_unless_initiating
+    after_create :clear_initiate_permit
     before_update :abort_disallowed_update
     before_destroy { throw(:abort) }
 
     class << self
       # Creates the referral and sequence 1 (from nothing to initiated) in
       # one savepoint. Raises before any write when no tenant is set.
-      # Takes keywords, or one Hash of the same keys.
+      # Takes keywords, or one Hash of the same keys. Any other positional
+      # argument raises ArgumentError.
       def initiate!(attributes = nil, **keywords)
-        keywords = attributes.to_h.symbolize_keys.merge(keywords) unless attributes.nil?
+        keywords = positional_attributes!(attributes).merge(keywords) unless attributes.nil?
         initiate_with!(**keywords)
       end
 
@@ -98,6 +111,7 @@ module Corvid
       def initiate_with!(referral_identifier:, patient_identifier:, receiving_organization_identifier:,
                          actor_identifier:, facility_identifier: nil, occurred_at: Time.current)
         require_current_tenant!
+        referral = nil
         transaction(requires_new: true) do
           referral = create!(
             referral_identifier: referral_identifier,
@@ -105,18 +119,24 @@ module Corvid
             receiving_organization_identifier: receiving_organization_identifier,
             facility_identifier: facility_identifier,
             status: "initiated"
-          ) { |record| record.send(:permit_initiate!) }
+          ) do |record|
+            referral = record
+            record.send(:permit_initiate!)
+          end
           referral.send(:record_initial_transition!, actor_identifier:, occurred_at:)
           referral
         end
+      ensure
+        referral&.send(:clear_initiate_permit)
       end
 
-      # Referrals for this tenant that are not a confirmed terminal, oldest
-      # first. A row drops out only when status is terminal and the latest
-      # history row for the same tenant has that to_status. Anything
-      # unconfirmed stays listed. A blank or non-string argument is refused.
-      # A context set to some other tenant yields none: this does not list
-      # that other tenant's rows.
+      # Referrals for the named tenant that are not a confirmed terminal,
+      # oldest first. The tenant is an explicit argument: this works when no
+      # tenant context is set. A context set to some other tenant yields none
+      # and does not query that other tenant. A row drops out only when status
+      # is terminal and the latest history row for the same tenant has that
+      # to_status and a reason that matches the destination. Anything else
+      # stays listed. A blank or non-string argument raises ArgumentError.
       def open_loops(tenant_identifier:)
         raise ArgumentError, "tenant_identifier is required" if blank_tenant_argument?(tenant_identifier)
         return none if foreign_tenant_context?(tenant_identifier)
@@ -135,6 +155,14 @@ module Corvid
         raise MissingTenantContextError, "current_tenant_identifier not set"
       end
 
+      def positional_attributes!(attributes)
+        unless attributes.is_a?(::Hash)
+          raise ArgumentError, "initiate! accepts a Hash or keywords"
+        end
+
+        attributes.symbolize_keys
+      end
+
       def blank_tenant_argument?(tenant_identifier)
         return true unless tenant_identifier.is_a?(::String)
 
@@ -147,13 +175,14 @@ module Corvid
       end
 
       # Leave the list only for a terminal status that the latest history
-      # row, in this tenant, repeats. Both sides of the comparison filter
-      # on tenant_identifier.
+      # row, in this tenant, repeats, with a reason that matches that
+      # destination. Both sides of the comparison filter on tenant_identifier.
+      # The chain itself is enforced by the transition check constraints.
       def open_loop_sql
-        quoted = TERMINAL_STATUSES.map { |status| connection.quote(status) }.join(", ")
+        terminals = quote_list(TERMINAL_STATUSES)
         <<~SQL.squish
           NOT (
-            corvid_community_referrals.status IN (#{quoted})
+            corvid_community_referrals.status IN (#{terminals})
             AND EXISTS (
               SELECT 1
               FROM corvid_community_referral_transitions AS latest
@@ -161,6 +190,7 @@ module Corvid
                 AND latest.tenant_identifier = corvid_community_referrals.tenant_identifier
                 AND latest.tenant_identifier = ?
                 AND latest.to_status = corvid_community_referrals.status
+                AND #{latest_row_reason_sql}
                 AND latest.sequence = (
                   SELECT MAX(prior.sequence)
                   FROM corvid_community_referral_transitions AS prior
@@ -171,6 +201,22 @@ module Corvid
             )
           )
         SQL
+      end
+
+      def latest_row_reason_sql
+        declined = quote_list(DECLINE_REASONS)
+        unreachable = quote_list(UNREACHABLE_REASONS)
+        <<~SQL.squish
+          (
+            (latest.to_status = 'declined' AND latest.reason_code IN (#{declined}))
+            OR (latest.to_status = 'unable_to_reach' AND latest.reason_code IN (#{unreachable}))
+            OR (latest.to_status NOT IN ('declined', 'unable_to_reach') AND latest.reason_code IS NULL)
+          )
+        SQL
+      end
+
+      def quote_list(values)
+        values.map { |value| connection.quote(value) }.join(", ")
       end
     end
 
@@ -192,8 +238,10 @@ module Corvid
 
     # History for this referral in this tenant, ordered by sequence.
     # Unscoped, with the tenant written in the query, so a missing default
-    # scope cannot widen the read.
+    # scope cannot widen the read. Raises when no tenant is set, and when
+    # the context is a different tenant, same as transition!.
     def history
+      require_transition_context!
       CommunityReferralTransition.unscoped
         .where(tenant_identifier: tenant_identifier, community_referral_id: id)
         .order(:sequence)
@@ -201,27 +249,51 @@ module Corvid
 
     # True only when status is delivered or outcome_recorded, a delivered
     # row is in a consistent history, and the status column agrees with the
-    # latest row. A bad chain is not a delivery.
+    # latest row. A bad chain is not a delivery. Requires this referral's
+    # tenant context.
     def delivery_recorded?
+      require_transition_context!
       return false unless status == "delivered" || status == "outcome_recorded"
 
       status_confirmed? && history.exists?(to_status: "delivered")
     end
 
     # Persisted, with a contiguous allowed chain whose latest to_status is
-    # the status column. A gap, a bad opening, or a disagreement is not
-    # confirmed.
+    # the status column, whose reasons match each destination, and whose
+    # occurred_at never decreases. A gap, a bad opening, a bad reason, a
+    # backwards time, or a disagreement is not confirmed. Requires this
+    # referral's tenant context.
     def status_confirmed?
+      require_transition_context!
       return false unless persisted?
       return false unless consistent_history_chain?
 
       latest_history_status == status
     end
 
+    def initialize_dup(other)
+      super
+      clear_copied_write_permits
+    end
+
+    def initialize_clone(other)
+      super
+      clear_copied_write_permits
+    end
+
     private
 
     def permit_initiate!
       @creating_via_initiate = true
+    end
+
+    def clear_initiate_permit
+      @creating_via_initiate = false
+    end
+
+    def clear_copied_write_permits
+      @creating_via_initiate = false
+      @status_change_via_transition = false
     end
 
     def initiating?
@@ -309,23 +381,54 @@ module Corvid
     end
 
     def latest_history_status
+      require_transition_context!
       history.reorder(sequence: :desc).pick(:to_status)
     end
 
     def consistent_history_chain?
-      rows = history.pluck(:sequence, :from_status, :to_status).sort_by(&:first)
+      require_transition_context!
+      rows = history_chain_rows
       return false if rows.empty?
-      return false unless rows.map(&:first) == (1..rows.size).to_a
+      return false unless rows.map { |row| row[:sequence] } == (1..rows.size).to_a
 
-      rows.each_with_index.all? { |row, index| history_step_allowed?(rows, row, index) }
+      rows.each_with_index.all? { |row, index| history_step_allowed?(row, index.zero? ? nil : rows[index - 1]) }
     end
 
-    def history_step_allowed?(rows, row, index)
-      _sequence, from_status, to_status = row
-      if index.zero?
-        from_status.nil? && to_status == "initiated"
+    def history_chain_rows
+      columns = [ :sequence, :from_status, :to_status, :reason_code, :occurred_at ]
+      history.pluck(*columns).map do |sequence, from_status, to_status, reason_code, occurred_at|
+        { sequence:, from_status:, to_status:, reason_code:, occurred_at: }
+      end.sort_by { |row| row[:sequence] }
+    end
+
+    def history_step_allowed?(row, previous)
+      return false unless reason_matches_destination?(row[:to_status], row[:reason_code])
+
+      if previous.nil?
+        row[:from_status].nil? && row[:to_status] == "initiated"
       else
-        from_status == rows[index - 1][2] && ALLOWED_TRANSITIONS.fetch(from_status, []).include?(to_status)
+        continues_previous_step?(row, previous)
+      end
+    end
+
+    def continues_previous_step?(row, previous)
+      row[:from_status] == previous[:to_status] &&
+        ALLOWED_TRANSITIONS.fetch(row[:from_status], []).include?(row[:to_status]) &&
+        occurred_at_does_not_decrease?(row[:occurred_at], previous[:occurred_at])
+    end
+
+    def occurred_at_does_not_decrease?(occurred_at, previous_occurred_at)
+      !occurred_at.nil? && !previous_occurred_at.nil? && occurred_at >= previous_occurred_at
+    end
+
+    def reason_matches_destination?(to_status, reason_code)
+      case to_status
+      when "declined"
+        DECLINE_REASONS.include?(reason_code)
+      when "unable_to_reach"
+        UNREACHABLE_REASONS.include?(reason_code)
+      else
+        reason_code.nil?
       end
     end
 

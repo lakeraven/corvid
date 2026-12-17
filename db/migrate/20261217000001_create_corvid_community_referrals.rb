@@ -6,10 +6,11 @@
 #
 # The database refuses what the model also refuses, so a raw insert cannot
 # bypass it: an unknown status, a whitespace-only tenant or other identifier,
-# a sequence below 1, a blank actor, or a reason code outside the two lists.
-# A null reason is allowed here; the model decides which destination requires
-# one.
-# from_status is null only for the opening row. Nothing in this slice
+# a sequence below 1, a blank actor, a reason that does not belong to the
+# destination, or a from_status that is not null exactly on sequence 1.
+# declined requires a decline reason, unable_to_reach requires an unreachable
+# reason, and every other destination requires a null reason.
+# from_status is null exactly when sequence is 1. Nothing in this slice
 # shares the referral with another agency or records the receiving
 # organisation's own confirmation.
 class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
@@ -22,7 +23,6 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
   UNREACHABLE_REASONS = %w[
     no_contact_after_attempts invalid_contact_information client_relocated other
   ].freeze
-  REASON_CODES = (DECLINE_REASONS + UNREACHABLE_REASONS).uniq.freeze
 
   def change
     create_referrals_table
@@ -115,8 +115,25 @@ class CreateCorvidCommunityReferrals < ActiveRecord::Migration[8.1]
       "sequence >= 1",
       name: "corvid_community_referral_tx_sequence_check"
     add_check_constraint :corvid_community_referral_transitions,
-      "reason_code IS NULL OR #{in_list('reason_code', REASON_CODES)}",
+      "(sequence = 1) = (from_status IS NULL)",
+      name: "corvid_community_referral_tx_sequence_from_check"
+    add_check_constraint :corvid_community_referral_transitions,
+      reason_for_destination_check,
       name: "corvid_community_referral_tx_reason_code_check"
+  end
+
+  def reason_for_destination_check
+    declined = in_list("reason_code", DECLINE_REASONS)
+    unreachable = in_list("reason_code", UNREACHABLE_REASONS)
+    # COALESCE(..., false): NULL IN (...) is NULL, and a check that
+    # evaluates to NULL passes, so without it a declined row with no reason
+    # would be accepted. (PostgreSQL drops a plain "reason_code IS NOT NULL"
+    # guard here when it stores the constraint.)
+    <<~SQL.squish
+      (to_status = 'declined' AND COALESCE(#{declined}, false))
+      OR (to_status = 'unable_to_reach' AND COALESCE(#{unreachable}, false))
+      OR (to_status NOT IN ('declined', 'unable_to_reach') AND reason_code IS NULL)
+    SQL
   end
 
   def add_present_check(table, column, name)

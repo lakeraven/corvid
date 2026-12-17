@@ -276,7 +276,7 @@ corvid_community_referral_transitions:
     community_referral_id: The community referral that changed status.
     sequence: Position of the transition in the referral's history, starting at 1; unique per referral.
     from_status:
-      description: Status before the transition; null only for the opening row.
+      description: Status before the transition; null exactly when sequence is 1.
       code: true
     to_status:
       description: Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach).
@@ -299,7 +299,7 @@ corvid_community_referrals:
     patient_identifier: Opaque patient token the referral is for.
     receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
     status:
-      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated and this column matches the latest transition.
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated, each reason matches its destination, occurred_at does not move backwards, and this column matches the latest transition.
       code: true
     created_at: Row creation time.
     updated_at: Row last-update time.

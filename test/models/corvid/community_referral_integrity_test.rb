@@ -66,6 +66,19 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     ).count
   end
 
+  # clone shares the attribute hash. Copy it, clear the id, and mark the
+  # copy new so save attempts an insert.
+  def clone_as_new_row(referral)
+    cloned = referral.clone
+    cloned.instance_variable_set(
+      :@attributes,
+      cloned.instance_variable_get(:@attributes).deep_dup
+    )
+    cloned.id = nil
+    cloned.instance_variable_set(:@new_record, true)
+    cloned
+  end
+
   # -- creation only through initiate! --------------------------------------
 
   test "plain create is refused and writes no row" do
@@ -100,6 +113,73 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
       assert_equal false, bypass.save(validate: false)
       assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_direct_raw")
     end
+  end
+
+  test "dup and clone cannot persist another initiated referral" do
+    with_tenant(TENANT) do
+      referral = initiate("permit")
+
+      duplicate = referral.dup
+      duplicate.referral_identifier = "rf_411_dup_copy"
+      duplicate.patient_identifier = "pt_411_dup_copy"
+      assert_equal false, duplicate.save
+      assert duplicate.errors[:base].any?
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_dup_copy")
+
+      bypassed = referral.dup
+      bypassed.referral_identifier = "rf_411_dup_bypass"
+      bypassed.patient_identifier = "pt_411_dup_bypass"
+      assert_equal false, bypassed.save(validate: false)
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_dup_bypass")
+
+      cloned = clone_as_new_row(referral)
+      cloned.referral_identifier = "rf_411_clone_copy"
+      cloned.patient_identifier = "pt_411_clone_copy"
+      assert_equal false, cloned.save
+      assert cloned.errors[:base].any?
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_clone_copy")
+
+      cloned_bypass = clone_as_new_row(referral)
+      cloned_bypass.referral_identifier = "rf_411_clone_bypass"
+      cloned_bypass.patient_identifier = "pt_411_clone_bypass"
+      assert_equal false, cloned_bypass.save(validate: false)
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_clone_bypass")
+
+      stored = Corvid::CommunityReferral.unscoped.find(referral.id)
+      assert_equal referral.id, stored.id
+      assert_equal "rf_411_permit", stored.referral_identifier
+      assert_equal "initiated", stored.status
+      assert_equal 1, history_count(referral)
+    end
+  end
+
+  test "a failed initiate! does not leave a record that can be saved" do
+    with_tenant(TENANT) do
+      error = assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::CommunityReferral.initiate!(
+          referral_identifier: "rf_411_retry",
+          patient_identifier: "",
+          receiving_organization_identifier: ORG,
+          actor_identifier: STAFF,
+          occurred_at: T0
+        )
+      end
+      record = error.record
+      record.patient_identifier = "pt_411_retry"
+      assert_equal false, record.save
+      assert_equal false, record.save(validate: false)
+      assert_not Corvid::CommunityReferral.unscoped.exists?(referral_identifier: "rf_411_retry")
+    end
+  end
+
+  test "initiate! rejects a non-Hash positional argument" do
+    assert_raises(ArgumentError) { Corvid::CommunityReferral.initiate!("x") }
+    assert_raises(ArgumentError) { Corvid::CommunityReferral.initiate!(:rf_411) }
+    with_tenant(TENANT) do
+      assert_raises(ArgumentError) { Corvid::CommunityReferral.initiate!([ "rf_411" ]) }
+    end
+    assert_equal 0, Corvid::CommunityReferral.unscoped.count
+    assert_equal 0, Corvid::CommunityReferralTransition.unscoped.count
   end
 
   # -- status cannot change outside transition! -----------------------------
@@ -280,16 +360,72 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
         )
       ])
       bad_open = Corvid::CommunityReferral.find_by!(referral_identifier: "rf_411_bad_open")
-      Corvid::CommunityReferralTransition.insert_all!([
+      # Sequence 1 with a from_status is refused by the database. An opening
+      # that is not "initiated" is still a legal row and an unconfirmed chain.
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
         raw_transition_row(
           bad_open,
           sequence: 1,
-          from_status: "accepted",
-          to_status: "initiated",
+          from_status: nil,
+          to_status: "accepted",
+          reason_code: nil,
           occurred_at: T0
         )
       ])
-      assert_not bad_open.status_confirmed?
+      bad_open.update_columns(status: "accepted")
+      assert_not bad_open.reload.status_confirmed?
+    end
+  end
+
+  test "status_confirmed? is false when occurred_at moves backwards" do
+    with_tenant(TENANT) do
+      referral = initiate("back_time")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          referral,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "accepted",
+          reason_code: nil,
+          occurred_at: T0 - 1.minute
+        )
+      ])
+      referral.update_columns(status: "accepted")
+      assert_not referral.reload.status_confirmed?
+
+      flat = initiate("flat_time")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          flat,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "accepted",
+          reason_code: nil,
+          occurred_at: T0
+        )
+      ])
+      flat.update_columns(status: "accepted")
+      assert flat.reload.status_confirmed?
+    end
+  end
+
+  test "history status_confirmed? and delivery_recorded? require this referral's tenant" do
+    referral = with_tenant(TENANT) do
+      created = initiate("read_ctx")
+      assert created.status_confirmed?
+      assert_not created.delivery_recorded?
+      assert_equal 1, created.history.count
+      created
+    end
+
+    assert_raises(Corvid::MissingTenantContextError) { referral.history }
+    assert_raises(Corvid::MissingTenantContextError) { referral.status_confirmed? }
+    assert_raises(Corvid::MissingTenantContextError) { referral.delivery_recorded? }
+
+    with_tenant(OTHER_TENANT) do
+      assert_raises(ActiveRecord::RecordNotFound) { referral.history }
+      assert_raises(ActiveRecord::RecordNotFound) { referral.status_confirmed? }
+      assert_raises(ActiveRecord::RecordNotFound) { referral.delivery_recorded? }
     end
   end
 
@@ -432,6 +568,111 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
         ])
       end
       assert_equal 1, history_count(referral)
+    end
+  end
+
+  test "the database rejects a reason that does not match the destination and a from_status that does not match sequence" do
+    with_tenant(TENANT) do
+      referral = initiate("db_gate")
+
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "declined",
+            reason_code: nil
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "unable_to_reach",
+            reason_code: nil
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "accepted",
+            reason_code: "other"
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "declined",
+            reason_code: "no_contact_after_attempts"
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: "initiated",
+            to_status: "unable_to_reach",
+            reason_code: "client_declined"
+          )
+        ])
+      end
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            referral,
+            sequence: 2,
+            from_status: nil,
+            to_status: "accepted",
+            reason_code: nil
+          )
+        ])
+      end
+
+      Corvid::CommunityReferral.unscoped.insert_all!([
+        raw_referral_row(
+          referral_identifier: "rf_411_seq_open",
+          patient_identifier: "pt_411_seq_open"
+        )
+      ])
+      bare = Corvid::CommunityReferral.unscoped.find_by!(referral_identifier: "rf_411_seq_open")
+      assert_db_rejects do
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            bare,
+            sequence: 1,
+            from_status: "initiated",
+            to_status: "initiated",
+            reason_code: nil,
+            occurred_at: T0
+          )
+        ])
+      end
+
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          referral,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "declined",
+          reason_code: "client_declined"
+        )
+      ])
+      assert_equal 2, history_count(referral)
+      assert_equal 0, history_count(bare)
     end
   end
 end

@@ -296,7 +296,7 @@ Append-only history of a community referral's status changes, one row per allowe
 | actor_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who made the transition. |
 | community_referral_id | bigint | no | corvid_community_referrals.id | identifier | The community referral that changed status. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| from_status | character varying | yes |  | code | Status before the transition; null only for the opening row. |
+| from_status | character varying | yes |  | code | Status before the transition; null exactly when sequence is 1. |
 | occurred_at | timestamp(6) without time zone | no |  | value | When the transition happened, never earlier than the previous row. |
 | reason_code | character varying | yes |  | code | Why a referral was declined or could not be reached, from that status's own list; null for every other transition. |
 | sequence | integer | no |  | value | Position of the transition in the referral's history, starting at 1; unique per referral. |
@@ -316,7 +316,7 @@ A tenant-scoped referral to a community organisation, codes only; its status cha
 | patient_identifier | character varying | no |  | identifier | Opaque patient token the referral is for. |
 | receiving_organization_identifier | character varying | no |  | identifier | Opaque identifier of the community organisation the referral is sent to. |
 | referral_identifier | character varying | no |  | identifier | Referral identifier, unique within the tenant. |
-| status | character varying | no |  | code | Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated and this column matches the latest transition. |
+| status | character varying | no |  | code | Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); confirmed only when the history is a contiguous allowed chain from initiated, each reason matches its destination, occurred_at does not move backwards, and this column matches the latest transition. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 

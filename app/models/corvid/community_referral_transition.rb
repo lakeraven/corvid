@@ -20,7 +20,8 @@ module Corvid
   # a DateTime. A String, a Date, or an Integer is refused rather than cast,
   # so a bare date is not stored as midnight in some zone. The moment cannot
   # be more than five minutes ahead of the clock, and cannot be earlier than
-  # the previous row on the same referral.
+  # the previous row on the same referral. A 4-minute-ahead opening timestamp
+  # blocks a default-time transition until the clock catches up.
   #
   # reason_code is required for declined and unable_to_reach, from that
   # destination's own list, and must be nil for every other destination.
