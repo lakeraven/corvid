@@ -15,6 +15,8 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
   # place one in 2025; create_policy! backdates it here instead.
   POLICY_RECORDED_AT = Time.utc(2025, 6, 14, 12, 0, 0)
   TYPES = Corvid::AlternateResourceCheck::RESOURCE_TYPES
+  # The reasons of a row on which no policy resolved.
+  UNRESOLVED_REASONS = %w[no_policy_in_force ambiguous_policy as_of_not_placeable].freeze
 
   test "is tenant scoped" do
     assert_includes Corvid::AlternateResourcePolicyApplication.ancestors, Corvid::TenantScoped
@@ -241,6 +243,205 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Sources must agree with their statuses and the recorded outcome -------
+  #
+  # Owner ruling (corvid#328): a source is consistent when its status is nil
+  # or an AlternateResourceCheck status, finding "unavailable" has a status
+  # in UNAVAILABLE_STATUSES, finding "available" has status "enrolled", and
+  # finding "unknown" has any known status or nil. An application with an
+  # inconsistent source is invalid, whatever its outcome. An application
+  # that names a policy must record the outcome and reason the policy's rule
+  # type gives for its sources; sources that are not well formed or not
+  # consistent give could_not_determine unverified_resources. Errors are on
+  # :sources, and create! writes nothing.
+
+  test "a source whose finding contradicts its status is invalid on a row naming a policy, whatever the outcome" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      contradictions = {
+        "charity_care unavailable with status nil" => with_source(twelve_unavailable, "charity_care", "status" => nil),
+        "charity_care unavailable with status pending_enrollment" =>
+          with_source(twelve_unavailable, "charity_care", "status" => "pending_enrollment"),
+        "charity_care unavailable with status not_checked" =>
+          with_source(twelve_unavailable, "charity_care", "status" => "not_checked"),
+        "charity_care unavailable with status checking" =>
+          with_source(twelve_unavailable, "charity_care", "status" => "checking"),
+        "charity_care unavailable with status enrolled" =>
+          with_source(twelve_unavailable, "charity_care", "status" => "enrolled"),
+        "every source unavailable with status nil" => twelve_unavailable.map { |s| s.merge("status" => nil) },
+        "medicaid available with status nil" =>
+          with_source(twelve_unavailable, "medicaid", "status" => nil, "finding" => "available"),
+        "medicaid available with status not_enrolled" =>
+          with_source(twelve_unavailable, "medicaid", "finding" => "available"),
+        "medicaid available with status pending_enrollment" =>
+          with_source(twelve_unavailable, "medicaid", "status" => "pending_enrollment", "finding" => "available"),
+        "medicaid unknown with status lottery" =>
+          with_source(twelve_unavailable, "medicaid", "status" => "lottery", "finding" => "unknown"),
+        "medicaid unavailable with status lottery" => with_source(twelve_unavailable, "medicaid", "status" => "lottery")
+      }
+      outcomes = [
+        [ "no_alternate_resource", nil ],
+        [ "alternate_resource_available", nil ],
+        [ "could_not_determine", "unverified_resources" ]
+      ]
+
+      failures = []
+      contradictions.each do |name, sources|
+        outcomes.each do |outcome, reason|
+          application = build_resolved_application(referral, policy, outcome: outcome, reason: reason, sources: sources)
+          failures.concat(refused_failures(application, "#{name}, recorded as #{outcome} #{reason}".strip))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a source whose finding contradicts its status is invalid on a row naming no policy" do
+    at_now do
+      referral = create_referral
+      contradictions = {
+        "charity_care unavailable with status enrolled" =>
+          with_source(twelve_unavailable, "charity_care", "status" => "enrolled"),
+        "medicaid available with status not_enrolled" =>
+          with_source(twelve_unavailable, "medicaid", "finding" => "available"),
+        "medicaid unknown with status lottery" =>
+          with_source(twelve_unavailable, "medicaid", "status" => "lottery", "finding" => "unknown"),
+        "a lone unavailable source with status nil" =>
+          [ { "resource_type" => "medicaid", "status" => nil, "finding" => "unavailable" } ]
+      }
+
+      failures = []
+      contradictions.each do |name, sources|
+        UNRESOLVED_REASONS.each do |reason|
+          application = build_application(referral).tap do |a|
+            a.reason = reason
+            a.sources = sources
+          end
+          failures.concat(refused_failures(application, "#{name}, #{reason}"))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a row naming a policy must record the outcome its rule type gives for its sources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      one_available = with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available")
+      one_unknown = with_source(twelve_unavailable, "medicaid", "status" => "pending_enrollment", "finding" => "unknown")
+      eleven = twelve_unavailable.reject { |s| s["resource_type"] == "charity_care" }
+
+      dishonest = [
+        [ "twelve unavailable", twelve_unavailable, "alternate_resource_available", nil ],
+        [ "twelve unavailable", twelve_unavailable, "could_not_determine", "unverified_resources" ],
+        [ "one available and enrolled", one_available, "no_alternate_resource", nil ],
+        [ "one available and enrolled", one_available, "could_not_determine", "unverified_resources" ],
+        [ "one unknown", one_unknown, "no_alternate_resource", nil ],
+        [ "one unknown", one_unknown, "alternate_resource_available", nil ],
+        [ "eleven sources (charity_care missing)", eleven, "no_alternate_resource", nil ],
+        [ "eleven sources (charity_care missing)", eleven, "alternate_resource_available", nil ],
+        [ "a source duplicated in addition", twelve_unavailable + [ twelve_unavailable.first ], "no_alternate_resource", nil ],
+        [ "an unknown resource type in place of one",
+          with_source(twelve_unavailable, "charity_care", "resource_type" => "lottery_winnings"), "no_alternate_resource", nil ],
+        [ "symbol-keyed sources", twelve_unavailable.map { |s| s.transform_keys(&:to_sym) }, "no_alternate_resource", nil ],
+        [ "an empty array", [], "no_alternate_resource", nil ]
+      ]
+
+      failures = []
+      dishonest.each do |name, sources, outcome, reason|
+        application = build_resolved_application(referral, policy, outcome: outcome, reason: reason, sources: sources)
+        failures.concat(refused_failures(application, "#{name}, recorded as #{outcome} #{reason}".strip))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # Guards for the ruling: an honest row naming a policy stays valid.
+  test "a row naming a policy that records the outcome its sources give is valid" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      unavailable = Corvid::AlternateResourceCheck::UNAVAILABLE_STATUSES
+      honest = [
+        [ "twelve unavailable", twelve_unavailable, "no_alternate_resource", nil ],
+        [ "twelve unavailable, every unavailable status",
+          twelve_unavailable.each_with_index.map { |s, i| s.merge("status" => unavailable[i % unavailable.size]) },
+          "no_alternate_resource", nil ],
+        [ "one available and enrolled",
+          with_source(twelve_unavailable, "medicaid", "status" => "enrolled", "finding" => "available"),
+          "alternate_resource_available", nil ],
+        [ "one unknown with status nil",
+          with_source(twelve_unavailable, "medicaid", "status" => nil, "finding" => "unknown"),
+          "could_not_determine", "unverified_resources" ],
+        [ "eleven sources (charity_care missing)",
+          twelve_unavailable.reject { |s| s["resource_type"] == "charity_care" },
+          "could_not_determine", "unverified_resources" ]
+      ] + Corvid::AlternateResourceCheck.statuses.keys.map do |status|
+        [ "one unknown with status #{status}",
+          with_source(twelve_unavailable, "medicaid", "status" => status, "finding" => "unknown"),
+          "could_not_determine", "unverified_resources" ]
+      end
+
+      failures = []
+      honest.each do |name, sources, outcome, reason|
+        application = build_resolved_application(referral, policy, outcome: outcome, reason: reason, sources: sources)
+        failures.concat(accepted_failures(application, "#{name}, recorded as #{outcome} #{reason}".strip))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # Guards for the ruling: every outcome record! can produce still records.
+  test "record! records every outcome it can produce" do
+    failures = []
+    expectations = {
+      "every check unavailable" => [ "no_alternate_resource", nil ],
+      "one check enrolled" => [ "alternate_resource_available", nil ],
+      "no checks" => [ "could_not_determine", "unverified_resources" ],
+      "one check missing" => [ "could_not_determine", "unverified_resources" ],
+      "every check status present, some pending" => [ "could_not_determine", "unverified_resources" ],
+      "an unavailable check not current" => [ "could_not_determine", "unverified_resources" ],
+      "an enrolled check not current" => [ "could_not_determine", "unverified_resources" ],
+      "no policy in force" => [ "could_not_determine", "no_policy_in_force" ],
+      "two policies in force" => [ "could_not_determine", "ambiguous_policy" ],
+      "as_of after the database clock" => [ "could_not_determine", "as_of_not_placeable" ]
+    }
+
+    expectations.each do |name, (outcome, reason)|
+      Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+        travel_to(Time.zone.parse(NOW)) do
+          with_tenant(TENANT) do
+            failures.concat(record_scenario_failures(name, outcome, reason))
+          end
+        end
+        raise ActiveRecord::Rollback
+      end
+    end
+    assert_empty failures, failures.join("\n")
+  end
+
+  test "rows naming no policy keep accepting the sources record! writes, and an empty sources array" do
+    at_now do
+      referral = create_referral
+      create_twelve!(referral, "medicaid" => "pending_enrollment", "medicare_a" => "enrolled", "medicare_b" => "checking")
+      written = Corvid::AlternateResourcePolicyEvaluator.evaluate(referral, date_of_service: DOS, as_of: Time.current).sources
+
+      failures = []
+      UNRESOLVED_REASONS.each do |reason|
+        { "record! sources" => written, "an empty array" => [] }.each do |label, sources|
+          application = build_application(referral).tap do |a|
+            a.reason = reason
+            a.sources = sources
+          end
+          failures.concat(accepted_failures(application, "#{reason} with #{label}"))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
   # -- Append-only -----------------------------------------------------------
 
   test "a persisted application cannot be updated" do
@@ -462,6 +663,123 @@ class Corvid::AlternateResourcePolicyApplicationTest < ActiveSupport::TestCase
 
   def create_twelve!(referral, overrides = {})
     TYPES.each { |type| create_check!(referral, type, overrides.fetch(type, "not_enrolled")) }
+  end
+
+  # Twelve consistent sources, one per resource type, each not_enrolled and
+  # unavailable.
+  def twelve_unavailable
+    TYPES.map { |type| { "resource_type" => type, "status" => "not_enrolled", "finding" => "unavailable" } }
+  end
+
+  # sources with the one source of resource_type merged with changes.
+  def with_source(sources, resource_type, changes)
+    sources.map { |s| s["resource_type"] == resource_type ? s.merge(changes) : s }
+  end
+
+  # An unsaved application that names policy, with the given outcome,
+  # reason and sources.
+  def build_resolved_application(referral, policy, outcome:, reason:, sources:)
+    build_application(referral).tap do |application|
+      application.alternate_resource_policy = policy
+      application.policy_key = policy.policy_key
+      application.policy_version = policy.version
+      application.rule_type = policy.rule_type
+      application.outcome = outcome
+      application.reason = reason
+      application.sources = sources
+    end
+  end
+
+  # The ways create! of application fell short of being refused with an
+  # error on :sources and nothing written. Runs in a savepoint rolled back
+  # afterwards, so an application wrongly written does not leak.
+  def refused_failures(application, name)
+    failures = []
+    Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+      before = Corvid::AlternateResourcePolicyApplication.unscoped.count
+      begin
+        application.save!
+        failures << "#{name}: was recorded"
+      rescue ActiveRecord::RecordInvalid => e
+        failures << "#{name}: invalid, but with no error on :sources (#{e.message})" if e.record.errors[:sources].empty?
+      rescue StandardError => e
+        failures << "#{name}: raised #{e.class}, not ActiveRecord::RecordInvalid"
+      end
+      failures << "#{name}: the application count changed" unless Corvid::AlternateResourcePolicyApplication.unscoped.count == before
+      raise ActiveRecord::Rollback
+    end
+    failures
+  end
+
+  # The ways create! of application fell short of recording one row.
+  # Rolled back afterwards.
+  def accepted_failures(application, name)
+    failures = []
+    Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+      before = Corvid::AlternateResourcePolicyApplication.unscoped.count
+      begin
+        application.save!
+      rescue StandardError => e
+        failures << "#{name}: raised #{e.class} (#{e.message})"
+      end
+      unless failures.any? || Corvid::AlternateResourcePolicyApplication.unscoped.count == before + 1
+        failures << "#{name}: no row was recorded"
+      end
+      raise ActiveRecord::Rollback
+    end
+    failures
+  end
+
+  # Sets up one record! scenario by name, records it, and returns the ways
+  # the row fell short of being stored with outcome and reason.
+  def record_scenario_failures(name, outcome, reason)
+    referral = create_referral
+    as_of = Time.current
+    case name
+    when "every check unavailable"
+      create_policy!
+      create_twelve!(referral)
+    when "one check enrolled"
+      create_policy!
+      create_twelve!(referral, "auto_insurance" => "enrolled")
+    when "no checks"
+      create_policy!
+    when "one check missing"
+      create_policy!
+      create_twelve!(referral)
+      referral.alternate_resource_checks.find_by!(resource_type: "charity_care").destroy!
+    when "every check status present, some pending"
+      create_policy!
+      statuses = Corvid::AlternateResourceCheck.statuses.keys - %w[enrolled]
+      create_twelve!(referral, TYPES.each_with_index.to_h { |type, i| [ type, statuses[i % statuses.size] ] })
+    when "an unavailable check not current", "an enrolled check not current"
+      create_policy!
+      TYPES.each { |type| create_check!(referral, type, "not_enrolled") unless type == "medicaid" }
+      status = name.start_with?("an enrolled") ? "enrolled" : "denied"
+      Corvid::AlternateResourceCheck.create!(prc_referral: referral, resource_type: "medicaid", status: status)
+    when "no policy in force"
+      create_twelve!(referral)
+    when "two policies in force"
+      create_policy!(policy_key: "federal_baseline")
+      create_policy!(policy_key: "site_baseline")
+      create_twelve!(referral)
+    when "as_of after the database clock"
+      create_policy!
+      create_twelve!(referral)
+      as_of = database_now + 1.hour
+    else
+      raise ArgumentError, "unknown scenario #{name}"
+    end
+
+    application = Corvid::AlternateResourcePolicyEvaluator.record!(referral, date_of_service: DOS, as_of: as_of)
+    stored = Corvid::AlternateResourcePolicyApplication.find(application.id)
+    return [] if stored.outcome == outcome && stored.reason == reason
+
+    [ "#{name}: recorded #{stored.outcome.inspect} #{stored.reason.inspect}, expected #{outcome.inspect} #{reason.inspect}" ]
+  rescue StandardError => e
+    raise if e.is_a?(NameError)
+
+    [ "#{name}: record! raised #{e.class} (#{e.message})" ]
   end
 
   # Bypasses the read-only model with a relation-level update_all.

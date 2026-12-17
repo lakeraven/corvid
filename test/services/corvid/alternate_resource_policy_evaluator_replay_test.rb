@@ -397,6 +397,129 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
     end
   end
 
+  # -- Recorded sources whose finding contradicts their status ---------------
+  #
+  # Owner ruling (corvid#328): a source is consistent when its status is nil
+  # or an AlternateResourceCheck status, finding "unavailable" has a status
+  # in UNAVAILABLE_STATUSES, finding "available" has status "enrolled", and
+  # finding "unknown" has any known status or nil. A replay whose sources
+  # include an inconsistent one answers could_not_determine
+  # (unverified_resources), never a determined outcome.
+
+  test "unavailable findings whose status is not an unavailable status never replay to no_alternate_resource" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+
+      failures = []
+      [ nil, "pending_enrollment", "not_checked", "checking", "enrolled" ].each do |status|
+        all_twelve = unavailable_sources.map { |s| s.merge("status" => status) }
+        one_of_twelve = with_source(unavailable_sources, "charity_care", "status" => status)
+        { "all twelve" => all_twelve, "only charity_care" => one_of_twelve }.each do |scope, sources|
+          failures.concat(unverified_failures(referral, policy, "#{scope} unavailable with status #{status.inspect}", sources))
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "an available finding whose status is not enrolled never replays to alternate_resource_available" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      statuses = [ nil ] + (Corvid::AlternateResourceCheck.statuses.keys - %w[enrolled])
+      assert_includes statuses, "not_enrolled", "precondition"
+      assert_includes statuses, "pending_enrollment", "precondition"
+
+      failures = []
+      statuses.each do |status|
+        sources = with_source(unavailable_sources, "medicaid", "status" => status, "finding" => "available")
+        failures.concat(unverified_failures(referral, policy, "medicaid available with status #{status.inspect}", sources))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a source with a status that is not an AlternateResourceCheck status replays to unverified_resources" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+
+      failures = []
+      [ "lottery", "", "ENROLLED", "Not_Enrolled" ].each do |status|
+        %w[unavailable available unknown].each do |finding|
+          sources = with_source(unavailable_sources, "medicaid", "status" => status, "finding" => finding)
+          failures.concat(unverified_failures(referral, policy, "medicaid #{finding} with status #{status.inspect}", sources))
+        end
+        all_twelve = unavailable_sources.map { |s| s.merge("status" => status) }
+        failures.concat(unverified_failures(referral, policy, "all twelve unavailable with status #{status.inspect}", all_twelve))
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # A stored row read back from the database (sources as JSON text), whose
+  # sources were rewritten by raw SQL past the model, replays the same way.
+  test "a reloaded application whose stored sources contradict their status replays to unverified_resources" do
+    at_now do
+      create_policy!
+      referral = create_referral
+      create_twelve!(referral)
+      application = record!(referral)
+      assert_equal "no_alternate_resource", application.outcome, "precondition"
+
+      failures = []
+      {
+        "charity_care unavailable with status enrolled" =>
+          with_source(unavailable_sources, "charity_care", "status" => "enrolled"),
+        "every source unavailable with status nil" => unavailable_sources.map { |s| s.merge("status" => nil) },
+        "medicaid available with status not_enrolled" =>
+          with_source(unavailable_sources, "medicaid", "finding" => "available"),
+        "medicaid unavailable with status lottery" =>
+          with_source(unavailable_sources, "medicaid", "status" => "lottery")
+      }.each do |name, sources|
+        Corvid::AlternateResourcePolicyApplication.transaction(requires_new: true) do
+          Corvid::AlternateResourcePolicyApplication.unscoped.where(id: application.id).update_all(sources: sources)
+          result = replay(Corvid::AlternateResourcePolicyApplication.find(application.id))
+          unless result.outcome == "could_not_determine" && result.reason == "unverified_resources"
+            failures << "#{name}: #{describe(result)}"
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # Guards for the ruling: consistent sources keep replaying as before.
+  test "consistent sources still replay to their determined outcome" do
+    at_now do
+      policy = create_policy!
+      referral = create_referral
+      unavailable = Corvid::AlternateResourceCheck::UNAVAILABLE_STATUSES
+      mixed = unavailable_sources.each_with_index.map { |s, i| s.merge("status" => unavailable[i % unavailable.size]) }
+      available = with_source(unavailable_sources, "medicaid", "status" => "enrolled", "finding" => "available")
+      unknowns = Corvid::AlternateResourceCheck.statuses.keys.map do |status|
+        [ "medicaid unknown with status #{status}", with_source(unavailable_sources, "medicaid", "status" => status, "finding" => "unknown") ]
+      end
+
+      cases = [
+        [ "every unavailable status", mixed, "no_alternate_resource", nil ],
+        [ "medicaid available and enrolled", available, "alternate_resource_available", nil ],
+        [ "medicaid unknown with status nil",
+          with_source(unavailable_sources, "medicaid", "status" => nil, "finding" => "unknown"),
+          "could_not_determine", "unverified_resources" ]
+      ] + unknowns.map { |name, sources| [ name, sources, "could_not_determine", "unverified_resources" ] }
+
+      failures = []
+      cases.each do |name, sources, outcome, reason|
+        result = replay(build_application(referral, policy: policy, sources: sources))
+        failures << "#{name}: #{describe(result)}" unless result.outcome == outcome && result.reason == reason
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
   # -- Tenant isolation ------------------------------------------------------
 
   test "replay of another tenant's application raises CrossTenantAccessError" do
@@ -452,6 +575,24 @@ class Corvid::AlternateResourcePolicyEvaluatorReplayTest < ActiveSupport::TestCa
       evaluated_at: Time.current,
       sources: sources
     }.merge(fields))
+  end
+
+  # sources with the one source of resource_type merged with changes.
+  def with_source(sources, resource_type, changes)
+    sources.map { |s| s["resource_type"] == resource_type ? s.merge(changes) : s }
+  end
+
+  # Replays an unsaved application of policy with sources and returns the
+  # ways it fell short of could_not_determine unverified_resources.
+  def unverified_failures(referral, policy, name, sources)
+    result = replay(build_application(referral, policy: policy, sources: sources))
+    return [] if result.outcome == "could_not_determine" && result.reason == "unverified_resources"
+
+    [ "#{name}: #{describe(result)}" ]
+  rescue StandardError => e
+    raise if e.is_a?(NameError)
+
+    [ "#{name}: raised #{e.class}" ]
   end
 
   def unavailable_sources

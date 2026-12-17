@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "minitest/mock"
 
 # Issue #328, first slice: per-tenant, versioned alternate-resource policy
 # registry with one rule type, payer_of_last_resort. Absence never verifies:
@@ -361,6 +362,131 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
 
       assert_nothing_raised { Corvid::AlternateResourcePolicy.find(policy.id).touch }
       assert_equal before, stored_row(policy).slice(*frozen)
+    end
+  end
+
+  # -- Immutability: touch_later ---------------------------------------------
+  #
+  # Owner ruling (corvid#328): touch_later writes the named columns into the
+  # instance at once and to the row when the enclosing transaction commits,
+  # through a touch that names no column, so the touch guard never sees
+  # them. Reproduced: AlternateResourcePolicy.transaction { policy.touch_later(:effective_on) }
+  # raised nothing and moved effective_on to today. touch_later naming an
+  # IMMUTABLE_ATTRIBUTES column or lock_version, as a symbol, a string or an
+  # alias, must raise ImmutablePolicyError before anything changes; a plain
+  # touch_later (updated_at only) stays allowed.
+  #
+  # Each attempt runs in a transaction of its own, not a savepoint, so a
+  # deferred touch reaches the row at commit if it is not refused; each
+  # attempt therefore gets a policy of its own.
+
+  test "touch_later naming any immutable column raises ImmutablePolicyError and changes nothing" do
+    with_tenant(TENANT) do
+      failures = []
+      [ nil, RETIREMENT ].each do |expires_on|
+        state = expires_on.nil? ? "unretired" : "retired"
+        Corvid::AlternateResourcePolicy::IMMUTABLE_ATTRIBUTES.each do |column|
+          { "symbol" => column.to_sym, "string" => column }.each do |form, name|
+            policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1), expires_on: expires_on)
+            failures.concat(touch_later_failures(policy, "#{state} touch_later(#{name.inspect}) (#{form})") do |fresh|
+              fresh.touch_later(name)
+            end)
+          end
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "touch_later naming lock_version raises ImmutablePolicyError and changes nothing" do
+    with_tenant(TENANT) do
+      failures = []
+      [ nil, RETIREMENT ].each do |expires_on|
+        state = expires_on.nil? ? "unretired" : "retired"
+        { "symbol" => :lock_version, "string" => "lock_version" }.each do |form, name|
+          policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1), expires_on: expires_on)
+          failures.concat(touch_later_failures(policy, "#{state} touch_later(#{name.inspect}) (#{form})") do |fresh|
+            fresh.touch_later(name)
+          end)
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # Outside the retirement path: an unretired policy's expiry columns are
+  # set only by save or update, never by a deferred touch.
+  test "touch_later naming expires_on or expires_on_recorded_at on an unretired policy raises and changes nothing" do
+    with_tenant(TENANT) do
+      failures = []
+      %w[expires_on expires_on_recorded_at].each do |column|
+        [ column.to_sym, column ].each do |name|
+          policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1))
+          assert_nil policy.reload.expires_on, "precondition"
+          failures.concat(touch_later_failures(policy, "touch_later(#{name.inspect})") { |fresh| fresh.touch_later(name) })
+          failures << "touch_later(#{name.inspect}): expires_on was set" unless policy.reload.expires_on.nil?
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "touch_later naming updated_at together with an immutable column raises and changes nothing" do
+    with_tenant(TENANT) do
+      attempts = {
+        "touch_later(:updated_at, :effective_on)" => ->(p) { p.touch_later(:updated_at, :effective_on) },
+        "touch_later(\"updated_at\", \"created_at\")" => ->(p) { p.touch_later("updated_at", "created_at") },
+        "touch_later twice, then an immutable column" => ->(p) { p.touch_later; p.touch_later(:effective_on) }
+      }
+
+      failures = attempts.flat_map do |name, write|
+        policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1))
+        touch_later_failures(policy, name, &write)
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  # An alias resolves to its column, as Rails' own touch_later resolves it,
+  # so an alias of an immutable column is refused like the column. The
+  # model declares no such alias today, so one is stubbed in for the call.
+  test "touch_later naming an alias of an immutable column raises and changes nothing" do
+    with_tenant(TENANT) do
+      aliases = Corvid::AlternateResourcePolicy.attribute_aliases.merge(
+        "starts_on" => "effective_on", "recorded_on" => "created_at", "lock_counter" => "lock_version"
+      )
+
+      failures = []
+      %w[starts_on recorded_on lock_counter].each do |alias_name|
+        [ alias_name.to_sym, alias_name ].each do |name|
+          policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1))
+          failures.concat(touch_later_failures(policy, "touch_later(#{name.inspect}) (alias)") do |fresh|
+            Corvid::AlternateResourcePolicy.stub(:attribute_aliases, aliases) { fresh.touch_later(name) }
+          end)
+        end
+      end
+      assert_empty failures, failures.join("\n")
+    end
+  end
+
+  test "a plain touch_later (updated_at only) on a persisted policy stays allowed and changes no immutable column" do
+    with_tenant(TENANT) do
+      failures = []
+      [ nil, RETIREMENT ].each do |expires_on|
+        state = expires_on.nil? ? "unretired" : "retired"
+        policy = create_policy!(policy_key: touch_later_key, effective_on: Date.new(2025, 1, 1), expires_on: expires_on)
+        before = stored_row(policy).slice(*Corvid::AlternateResourcePolicy::IMMUTABLE_ATTRIBUTES)
+        error = capture_error do
+          Corvid::AlternateResourcePolicy.transaction do
+            Corvid::AlternateResourcePolicy.unscoped.find(policy.id).touch_later
+          end
+        end
+        failures << "#{state} touch_later: raised #{error.class}" unless error.nil?
+        unless stored_row(policy).slice(*Corvid::AlternateResourcePolicy::IMMUTABLE_ATTRIBUTES) == before
+          failures << "#{state} touch_later: an immutable column changed"
+        end
+      end
+      assert_empty failures, failures.join("\n")
     end
   end
 
@@ -1343,6 +1469,39 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       failures << "#{name}: expected ImmutablePolicyError, got #{error&.class || 'no error'}" unless immutable?(error)
       failures << "#{name}: the row changed" unless stored_row(policy) == before
       raise ActiveRecord::Rollback
+    end
+    failures
+  end
+
+  # A policy_key of its own for each touch_later attempt (see the
+  # touch_later section: an attempt that is not refused commits).
+  def touch_later_key
+    @touch_later_keys = (@touch_later_keys || 0) + 1
+    "touch_later_#{@touch_later_keys}"
+  end
+
+  # Runs one touch_later attempt on a fresh instance of policy inside a
+  # transaction of its own (not a savepoint), so a deferred touch that is
+  # not refused reaches the row at commit. Returns the ways it fell short
+  # (empty when it raised ImmutablePolicyError and neither the stored row
+  # nor the instance's immutable attributes and lock_version changed).
+  def touch_later_failures(policy, name)
+    guarded = Corvid::AlternateResourcePolicy::IMMUTABLE_ATTRIBUTES + %w[lock_version]
+    failures = []
+    before = stored_row(policy)
+    fresh = Corvid::AlternateResourcePolicy.unscoped.find(policy.id)
+    in_memory = fresh.attributes.slice(*guarded)
+    error = capture_error do
+      Corvid::AlternateResourcePolicy.transaction { yield fresh }
+    end
+    failures << "#{name}: expected ImmutablePolicyError, got #{error&.class || 'no error'}" unless immutable?(error)
+    after = stored_row(policy)
+    unless after == before
+      changed = before.keys.reject { |key| before[key] == after&.[](key) }
+      failures << "#{name}: the row changed (#{changed.join(', ')})"
+    end
+    unless fresh.attributes.slice(*guarded) == in_memory
+      failures << "#{name}: the instance's immutable attributes changed"
     end
     failures
   end
