@@ -24,13 +24,23 @@ module Corvid
   # level writes (insert_all, update_all, delete_all) are not blocked here.
   #
   # Inputs fail closed. Identifiers must pass ConsentGrant.identifier?: a
-  # String in a valid encoding, with no control characters and no leading
-  # or trailing whitespace of any kind. A number, a symbol or a padded
-  # value is refused rather than coerced, because a near-match identifier
-  # is a different person or tenant. granted_at and expires_at take a Time, a TimeWithZone, a
+  # String in a valid encoding, with no leading or trailing whitespace of
+  # any kind, and no control, format (zero-width, byte-order mark, bidi
+  # override, soft hyphen, word joiner, tag characters), line or paragraph
+  # separator, private-use or unassigned character anywhere in it. Inner
+  # spaces are allowed. A number, a symbol, a padded value or one carrying
+  # an invisible character is refused rather than coerced, because a
+  # near-match identifier is a different person or tenant. granted_at and expires_at take a Time, a TimeWithZone, a
   # DateTime, or an ISO-8601 timestamp with an explicit zone; a Date, a
   # zone-less or locale string, or any other value is a validation error
   # rather than stored as a guess about when consent began or ends.
+  #
+  # created_at and updated_at are the server's. A caller-supplied value is
+  # refused on create, because the check orders grants against revocations
+  # by created_at: a future-dated row would escape a revocation of its
+  # sibling. The create rules hold even for save(validate: false): a
+  # before_save on a new record re-runs them and aborts, so nothing is
+  # inserted (save returns false, save! raises RecordNotSaved).
   class ConsentGrant < ::ActiveRecord::Base
     self.table_name = "corvid_consent_grants"
 
@@ -39,24 +49,37 @@ module Corvid
     # Same set as corvid_consent_grants_purpose_check.
     PURPOSES = %w[coordinated_entry medical_care benefits_assistance].freeze
 
-    # An identifier starts and ends with a visible character and holds no
-    # control character (NUL, tab, newline...). [[:graph:]] excludes Unicode
-    # spaces such as U+00A0 and U+2003, so they cannot pad either end.
-    IDENTIFIER_FORMAT = /\A[[:graph:]](?:[^[:cntrl:]]*[[:graph:]])?\z/
+    # An identifier starts and ends with a visible character. [[:graph:]]
+    # excludes Unicode spaces such as U+00A0 and U+2003, so they cannot pad
+    # either end.
+    IDENTIFIER_FORMAT = /\A[[:graph:]](?:.*[[:graph:]])?\z/m
+
+    # Refused anywhere in an identifier: every "other" character (Cc
+    # control, including U+0085; Cf format, such as U+200B, U+FEFF, U+202E,
+    # U+00AD, U+2060 and tag characters; Cs; Co private use; Cn unassigned)
+    # and the line and paragraph separators (Zl, Zp). [[:graph:]] alone
+    # admits format and private-use characters, so they are named here.
+    IDENTIFIER_FORBIDDEN = /[\p{C}\p{Zl}\p{Zp}]/
 
     # The one identifier rule, shared with Corvid::ConsentCheck. Never
     # raises: a value the pattern cannot be matched against is refused.
     def self.identifier?(value)
-      value.instance_of?(::String) && value.valid_encoding? && IDENTIFIER_FORMAT.match?(value)
+      value.instance_of?(::String) && value.valid_encoding? &&
+        IDENTIFIER_FORMAT.match?(value) && !IDENTIFIER_FORBIDDEN.match?(value)
     rescue EncodingError, ArgumentError
       false
     end
 
-    IDENTIFIER_MESSAGE = "must be a non-blank String with no padding or control characters"
+    IDENTIFIER_MESSAGE = "must be a non-blank String with no padding, control or invisible characters"
 
     # Raised by revoke! on a grant that is already revoked. A second
     # revocation would overwrite who revoked and when, so it is refused.
     class AlreadyRevokedError < StandardError; end
+
+    # Raised by revoke! on a grant that is not a stored row (never saved, or
+    # destroyed). Revoking it would insert a grant born revoked, so it is
+    # refused before any write.
+    class NotPersistedError < StandardError; end
 
     # The only string form accepted for granted_at and expires_at: date, T,
     # time with optional fractional seconds, then Z or an explicit offset.
@@ -79,6 +102,9 @@ module Corvid
     REVOCATION_ATTRIBUTES = %w[revoked_at revoked_by_identifier].freeze
     REVOCATION_CHANGE = (REVOCATION_ATTRIBUTES + %w[updated_at]).freeze
 
+    # Set by the server when the row is inserted, never by the caller.
+    TIMESTAMP_ATTRIBUTES = %w[created_at updated_at].freeze
+
     # TenantScoped's presence check calls blank?, which raises on a String
     # in an invalid encoding. Refuse such a tenant before validation runs, so
     # save answers false instead of raising.
@@ -92,6 +118,18 @@ module Corvid
     validate :granted_at_and_expires_at_are_times
     validate :expires_after_granted
     validate :not_revoked_on_create, on: :create
+    validate :timestamps_not_supplied, on: :create
+
+    # The create rules again, for a save that skipped validation. A before
+    # save runs before Rails fills the timestamps, so a caller's created_at
+    # is still told apart from the server's.
+    before_save :refuse_invalid_create, if: :new_record?
+    before_create :remember_server_timestamps
+
+    # An enclosing transaction that rolls back after revoke! undoes the row;
+    # the instance follows it, so revoked? matches the database again.
+    after_rollback :forget_rolled_back_revocation
+    after_commit { @revocation_uncommitted = false }
 
     # Only the single revocation made by revoke! may change a saved row.
     before_update { throw(:abort) unless revocation_in_progress? }
@@ -109,9 +147,19 @@ module Corvid
     # purpose since removed) can still be revoked. The before_update guard
     # still allows only the nil-to-set revocation pair. If the save or its
     # commit raises, the in-memory revocation is undone, so revoked? does
-    # not report true for a row that is still active.
+    # not report true for a row that is still active. If an enclosing
+    # transaction rolls back after revoke! returned, the instance's
+    # revocation is undone too, and revoke! can be called again.
+    #
+    # The database row, not this instance, is the truth: ConsentCheck always
+    # reads the stored row and never an in-memory grant.
+    #
+    # Raises ArgumentError for an unacceptable `by`, NotPersistedError for a
+    # grant that is not a stored row, and AlreadyRevokedError for a stored
+    # revocation, each before any write.
     def revoke!(by:)
       raise ArgumentError, "by must be a non-blank String" unless self.class.identifier?(by)
+      raise NotPersistedError, "only a stored consent grant can be revoked" unless persisted?
 
       assigned = false
       with_lock do
@@ -120,11 +168,15 @@ module Corvid
         self.revoked_at = Time.current
         self.revoked_by_identifier = by
         assigned = true
+        @revocation_uncommitted = true
         save_revocation!
       end
       self
     rescue StandardError
-      forget_revocation if assigned
+      if assigned
+        @revocation_uncommitted = false
+        forget_revocation
+      end
       raise
     end
 
@@ -183,6 +235,38 @@ module Corvid
     def forget_revocation
       restore_attributes(REVOCATION_CHANGE)
       REVOCATION_ATTRIBUTES.each { |attr| write_attribute(attr, nil) } if revoked?
+    end
+
+    def forget_rolled_back_revocation
+      return unless @revocation_uncommitted
+
+      @revocation_uncommitted = false
+      forget_revocation
+      clear_attribute_changes(REVOCATION_CHANGE)
+    end
+
+    # Aborts the insert when the record breaks a create rule. Reached with
+    # validation already passed on an ordinary save, so it only refuses what
+    # save(validate: false) let through.
+    def refuse_invalid_create
+      throw(:abort) unless valid?(:create)
+    end
+
+    # The values Rails has just written, so a create that an enclosing
+    # transaction rolled back can be saved again: those are the server's
+    # timestamps, not the caller's.
+    def remember_server_timestamps
+      @server_timestamps = TIMESTAMP_ATTRIBUTES.to_h { |attr| [ attr, read_attribute_before_type_cast(attr) ] }
+    end
+
+    def timestamps_not_supplied
+      TIMESTAMP_ATTRIBUTES.each do |attr|
+        raw = read_attribute_before_type_cast(attr)
+        next if raw.nil?
+        next if !@server_timestamps.nil? && @server_timestamps[attr].equal?(raw)
+
+        errors.add(attr, "is set by the server and cannot be supplied")
+      end
     end
 
     # True only inside revoke!, and only when the pending change is exactly

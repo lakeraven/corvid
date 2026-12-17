@@ -293,7 +293,7 @@ Append-only record of a person's consent for the grantor tenant to share with on
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
-| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time, set by the server when the row is inserted; a caller-supplied value is refused. Revocations are ordered against it. |
 | expires_at | timestamp(6) without time zone | no |  | value | Time the consent ends. Required and after granted_at; there is no open-ended consent. |
 | granted_at | timestamp(6) without time zone | no |  | value | Time the consent takes effect. |
 | grantee_tenant_identifier | character varying | no |  | identifier | Tenant the consent allows sharing with. Never the grantor tenant. |
@@ -303,7 +303,7 @@ Append-only record of a person's consent for the grantor tenant to share with on
 | revoked_at | timestamp(6) without time zone | yes |  | value | Time the consent was revoked. Null means not revoked; set once, together with revoked_by_identifier. |
 | revoked_by_identifier | character varying | yes |  | identifier | Staff member who revoked the consent. Null means not revoked. |
 | tenant_identifier | character varying | no |  | identifier | Grantor tenant that holds the consent and owns the row. |
-| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time, set by the server; a caller-supplied value is refused on create. |
 
 ## corvid_determinations
 

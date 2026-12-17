@@ -164,4 +164,29 @@ class Corvid::ConsentCheckHardeningTest < ActiveSupport::TestCase
     assert_equal :could_not_determine, decision.status
     assert_equal :lookup_failed, decision.reason
   end
+  # -- fix round 2, item 1: a caller cannot future-date a double entry ------------------
+
+  test "a future-dated created_at is refused, so revoking the sibling covers the double entry" do
+    first = grant!
+    assert_raises(ActiveRecord::RecordInvalid) { grant!(created_at: NOW + 1.hour) }
+    assert_raises(ActiveRecord::RecordInvalid) { grant!(updated_at: NOW + 1.hour) }
+    second = grant!
+    assert_equal NOW, second.created_at
+    travel_to(NOW + 1.second) do
+      revoke(first)
+      assert_revoked(decide)
+    end
+    travel_to(NOW + 2.hours) { assert_revoked(decide) }
+  end
+
+  test "an invisible character in any argument could not be determined" do
+    grant!
+    %i[person_identifier grantor_tenant_identifier grantee_tenant_identifier].each do |arg|
+      [ "\u200B", "\uFEFF", "\u2028", "\u0085" ].each do |char|
+        decision = decide(arg => "x336#{char}y")
+        assert_equal :could_not_determine, decision.status, "#{arg} #{char.inspect}"
+        assert_equal :invalid_request, decision.reason
+      end
+    end
+  end
 end

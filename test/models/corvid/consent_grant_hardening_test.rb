@@ -218,4 +218,167 @@ class Corvid::ConsentGrantHardeningTest < ActiveSupport::TestCase
       end
     end
   end
+  # -- fix round 2, item 1: timestamps are the server's --------------------------------
+
+  test "a caller-supplied created_at or updated_at is refused on create, future or past" do
+    with_tenant(GRANTOR) do
+      %i[created_at updated_at].each do |attr|
+        [ NOW + 1.hour, NOW - 1.hour, (NOW + 1.year).iso8601 ].each do |value|
+          grant = build_grant(attr => value)
+          refute grant.save, "#{attr} #{value.inspect} should be refused"
+          assert grant.errors[attr].any?, "#{attr} #{value.inspect} should have an error"
+          assert_raises(ActiveRecord::RecordInvalid) { build_grant(attr => value).save! }
+        end
+      end
+    end
+    assert_equal 0, Corvid::ConsentGrant.unscoped.count
+  end
+
+  test "ordinary create sets both timestamps from the server clock" do
+    grant = with_tenant(GRANTOR) { Corvid::ConsentGrant.create!(build_grant.attributes.compact) }
+    assert_equal NOW, grant.created_at
+    assert_equal NOW, grant.updated_at
+    stored = stored_row(grant.id)
+    assert_equal NOW, stored["created_at"]
+    assert_equal NOW, stored["updated_at"]
+  end
+
+  test "a create rolled back by an enclosing transaction can be saved again" do
+    with_tenant(GRANTOR) do
+      grant = build_grant
+      Corvid::ConsentGrant.transaction do
+        grant.save!
+        raise ActiveRecord::Rollback
+      end
+      assert_equal 0, Corvid::ConsentGrant.unscoped.count
+      travel_to(NOW + 1.minute) { assert grant.save, grant.errors.full_messages.inspect }
+      assert_equal 1, Corvid::ConsentGrant.unscoped.count
+    end
+  end
+
+  # -- fix round 2, item 2: create invariants hold with validate: false -----------------
+
+  test "save(validate: false) cannot record a grant that breaks a create invariant" do
+    cases = {
+      foreign_grantor: [ THIRD, -> { build_grant(tenant_identifier: GRANTOR, grantee_tenant_identifier: GRANTEE) } ],
+      padded_person: [ GRANTOR, -> { build_grant(person_identifier: " #{PERSON}") } ],
+      invisible_person: [ GRANTOR, -> { build_grant(person_identifier: "#{PERSON}\u200B") } ],
+      bad_purpose: [ GRANTOR, -> { build_grant(purpose: "marketing") } ],
+      symbol_purpose: [ GRANTOR, -> { build_grant(purpose: :medical_care) } ],
+      pre_revoked: [ GRANTOR, -> { build_grant(revoked_at: NOW, revoked_by_identifier: REVOKER) } ],
+      expires_first: [ GRANTOR, -> { build_grant(expires_at: NOW - 2.days) } ],
+      date_window: [ GRANTOR, -> { build_grant(granted_at: Date.new(2026, 6, 1)) } ],
+      caller_created_at: [ GRANTOR, -> { build_grant(created_at: NOW + 1.hour) } ],
+      caller_updated_at: [ GRANTOR, -> { build_grant(updated_at: NOW - 1.hour) } ]
+    }
+    cases.each do |name, (tenant, build)|
+      with_tenant(tenant) do
+        grant = build.call
+        saved = nil
+        assert_nothing_raised { saved = grant.save(validate: false) }
+        assert_equal false, saved, "#{name} should not save"
+        assert_raises(ActiveRecord::RecordNotSaved, "#{name} save! should raise") do
+          build.call.save!(validate: false)
+        end
+      end
+      assert_equal 0, Corvid::ConsentGrant.unscoped.count, "#{name} should insert nothing"
+    end
+    refute check.permitted?
+  end
+
+  test "save(validate: false) with no tenant context records nothing" do
+    grant = with_tenant(GRANTOR) { build_grant(tenant_identifier: GRANTOR) }
+    assert_equal false, grant.save(validate: false)
+    assert_equal 0, Corvid::ConsentGrant.unscoped.count
+  end
+
+  test "save(validate: false) still records a grant that meets every invariant" do
+    with_tenant(GRANTOR) { assert build_grant.save(validate: false) }
+    assert check.permitted?
+  end
+
+  # -- fix round 2, item 3: revoke! needs a stored row ---------------------------------
+
+  test "revoke! on an unsaved grant raises NotPersistedError and inserts nothing" do
+    with_tenant(GRANTOR) do
+      grant = build_grant
+      assert_raises(Corvid::ConsentGrant::NotPersistedError) { grant.revoke!(by: REVOKER) }
+      refute grant.revoked?
+      assert_equal 0, Corvid::ConsentGrant.unscoped.count
+      build_grant.save!
+      assert_raises(Corvid::ConsentGrant::NotPersistedError) { build_grant.revoke!(by: REVOKER) }
+      assert_equal 1, Corvid::ConsentGrant.unscoped.count
+    end
+    assert check.permitted?
+  end
+
+  # -- fix round 2, item 4: an enclosing rollback undoes the in-memory revocation -------
+
+  test "revoke! rolled back by an enclosing transaction leaves the instance unrevoked and retryable" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      Corvid::ConsentGrant.transaction(requires_new: true) do
+        grant.revoke!(by: REVOKER)
+        raise ActiveRecord::Rollback
+      end
+      refute grant.revoked?
+      assert_nil grant.revoked_at
+      assert_nil grant.revoked_by_identifier
+      refute grant.changed?
+      assert_nil Corvid::ConsentGrant.unscoped.find(grant.id).revoked_at
+      assert check.permitted?
+
+      travel_to(NOW + 1.minute) { grant.revoke!(by: REVOKER) }
+      assert grant.revoked?
+      assert_equal NOW + 1.minute, grant.reload.revoked_at
+    end
+    decision = check
+    refute decision.permitted?
+    assert_equal :revoked, decision.reason
+  end
+
+  test "a committed revoke! inside an enclosing transaction stays revoked" do
+    with_tenant(GRANTOR) do
+      grant = build_grant.tap(&:save!)
+      Corvid::ConsentGrant.transaction(requires_new: true) { grant.revoke!(by: REVOKER) }
+      assert grant.revoked?
+      assert grant.reload.revoked?
+    end
+    refute check.permitted?
+  end
+
+  # -- fix round 2, item 5: invisible and format characters anywhere --------------------
+
+  INVISIBLE_CHARACTERS = {
+    "U+200B" => "\u200B", "U+FEFF" => "\uFEFF", "U+202E" => "\u202E", "U+00AD" => "\u00AD",
+    "U+2060" => "\u2060", "U+E0001" => "\u{E0001}", "U+E0041" => "\u{E0041}", "U+2028" => "\u2028",
+    "U+2029" => "\u2029", "U+E000" => "\uE000", "U+F0000" => "\u{F0000}", "U+0378" => "\u0378",
+    "U+0085" => "\u0085", "U+0007" => "\u0007", "U+007F" => "\u007F", "U+009F" => "\u009F"
+  }.freeze
+
+  test "identifier? refuses format, separator, private-use, unassigned and control characters anywhere" do
+    INVISIBLE_CHARACTERS.each do |name, char|
+      [ "#{char}per336", "per#{char}336", "per336#{char}" ].each do |value|
+        refute Corvid::ConsentGrant.identifier?(value), "#{name} in #{value.inspect} should be refused"
+      end
+    end
+    assert Corvid::ConsentGrant.identifier?("per 336 inner")
+    assert Corvid::ConsentGrant.identifier?("per_336")
+  end
+
+  test "a grant with an invisible character in any identifier is not recorded" do
+    with_tenant(GRANTOR) do
+      %i[person_identifier grantee_tenant_identifier recorded_by_identifier].each do |attr|
+        INVISIBLE_CHARACTERS.each do |name, char|
+          grant = build_grant(attr => "x336#{char}y")
+          refute grant.save, "#{attr} with #{name} should be refused"
+          assert grant.errors[attr].any?
+        end
+      end
+      grant = build_grant.tap(&:save!)
+      assert_raises(ArgumentError) { grant.revoke!(by: "stf\u200B336") }
+      refute grant.reload.revoked?
+    end
+    assert_equal 1, Corvid::ConsentGrant.unscoped.count
+  end
 end

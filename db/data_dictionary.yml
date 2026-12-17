@@ -309,8 +309,8 @@ corvid_consent_grants:
     recorded_by_identifier: Staff member who recorded the grant.
     revoked_at: Time the consent was revoked. Null means not revoked; set once, together with revoked_by_identifier.
     revoked_by_identifier: Staff member who revoked the consent. Null means not revoked.
-    created_at: Row creation time.
-    updated_at: Row last-update time.
+    created_at: Row creation time, set by the server when the row is inserted; a caller-supplied value is refused. Revocations are ordered against it.
+    updated_at: Row last-update time, set by the server; a caller-supplied value is refused on create.
 
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
