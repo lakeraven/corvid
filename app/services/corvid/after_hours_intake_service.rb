@@ -2,15 +2,20 @@
 
 module Corvid
   # Records an after-hours intake (corvid#329): the structured voicemail a
-  # caller leaves outside clinic hours. `tenant:` is required and a nil or
-  # blank value raises MissingTenantContextError; TenantContext is never
-  # read to fill one in (ADR 0002). `facility:` is optional and a blank
-  # value is stored as nil. Each is a single scalar: a tenant that is not a
-  # String, or a facility that is neither nil nor a String, raises
-  # ArgumentError, as does either one in an encoding other than UTF-8 or
-  # US-ASCII or with invalid bytes, so a collection can never widen a query
-  # into several tenants or facilities. The message never includes the
-  # value. The vault is injected (`vault:`, default
+  # caller leaves outside clinic hours. `tenant:` is required: nil, or a
+  # String made only of blank characters (defined below), raises
+  # MissingTenantContextError; TenantContext is never read to fill one in
+  # (ADR 0002). `facility:` is optional and a blank one is stored as nil.
+  # Each is a single scalar: a tenant that is not a String, or a facility
+  # that is neither nil nor a String, raises ArgumentError, as does either
+  # one in an encoding other than UTF-8 or US-ASCII, with invalid bytes, or
+  # containing a control character (\p{Cc}, such as NUL or a newline), so
+  # a collection can never widen a query into several tenants or
+  # facilities. These checks run in that order: type and encoding, control
+  # characters, then blank. The message never includes the value. The
+  # service keeps a frozen plain String copy of each (a String subclass
+  # becomes a String), so changing the caller's object later cannot change
+  # its scope. The vault is injected (`vault:`, default
   # `Corvid.vault_text_gateway`).
   #
   # `#record(fields)` takes exactly these keys, as symbols or strings:
@@ -28,9 +33,9 @@ module Corvid
   # U+FFA0. A value of the wrong type or form is `:invalid`; a key outside
   # the set is `:unrecognized`; a String key that is not readable UTF-8 or
   # US-ASCII is never converted to a Symbol and is reported as
-  # `unrecognized_key: [:unrecognized]`. Any error returns a rejected Result naming
-  # every failing field, with no vault call and no row. Nothing is
-  # defaulted, guessed or coerced from another type.
+  # `unrecognized_key: [:unrecognized]`. Any error returns a rejected
+  # Result naming every failing field, with no vault call and no row.
+  # Nothing is defaulted, guessed or coerced from another type.
   #
   # Leading and trailing blank characters are trimmed from every String
   # before it is stored or parsed.
@@ -38,8 +43,10 @@ module Corvid
   # - patient_name, vendor, nature_of_emergency: Strings, stored trimmed.
   # - date_of_birth: an ISO 8601 calendar date (YYYY-MM-DD) or a Date, not
   #   before 1900-01-01 and not after the UTC date of received_at. A Date
-  #   (in any calendar, such as Date::JULIAN) is read as its Gregorian date
-  #   for the bounds, the vault text and the stored value.
+  #   (in any calendar, such as Date::JULIAN, or a subclass) is rebuilt as
+  #   a plain Gregorian Date from its day number (jd), and that is used for
+  #   the bounds, the vault text and the stored value; its own calendar
+  #   conversion and text methods are never called.
   # - service_date: same forms, not before date_of_birth (or 1900-01-01) and
   #   at most one day after the UTC date of received_at.
   # - received_at: an ISO 8601 timestamp with a zone (Z or +hh:mm) or a
@@ -63,10 +70,11 @@ module Corvid
   # a log.
   #
   # `#find(id)` returns this tenant's intake (and this facility's, when the
-  # service has one) or nil. Only an Integer or a String id is looked up;
-  # any other id, such as an Array or Hash, returns nil without a query, so
-  # one call never selects among several rows. It filters by tenant explicitly rather than
-  # relying on the TenantScoped default scope.
+  # service has one) or nil. Only an Integer, or a readable String of ASCII
+  # digits and nothing else, is looked up; any other id (an Array, a Hash,
+  # a signed, padded or non-ASCII String) returns nil without raising or
+  # querying, so one call never selects among several rows. It filters by
+  # tenant explicitly rather than relying on the TenantScoped default scope.
   class AfterHoursIntakeService
     include ExplicitTenantScope
 
@@ -134,6 +142,12 @@ module Corvid
     # Any blank character.
     BLANK_CHARACTER = Regexp.new(BLANK_CLASS)
 
+    # Any control character; refused anywhere in a tenant or facility.
+    CONTROL_CHARACTER = /\p{Cc}/
+
+    # The only String form of an id that #find looks up.
+    DIGIT_ID = /\A[0-9]+\z/
+
     # Blank characters at either end of a String.
     SURROUNDING_BLANK = Regexp.new("\\A#{BLANK_CLASS}+|#{BLANK_CLASS}+\\z")
 
@@ -167,7 +181,7 @@ module Corvid
         raise ArgumentError, "facility must be nil or a String in UTF-8 or US-ASCII"
       end
 
-      assign_explicit_scope!(tenant: tenant, facility: facility)
+      assign_explicit_scope!(tenant: scope_copy(tenant, "tenant"), facility: scope_copy(facility, "facility"))
       @vault = vault
     end
 
@@ -181,7 +195,7 @@ module Corvid
     end
 
     def find(id)
-      return unless id.is_a?(::Integer) || id.is_a?(::String)
+      return unless id.is_a?(::Integer) || digit_id?(id)
 
       guard_ambient_tenant!
       scope.find_by(id: id)
@@ -193,6 +207,23 @@ module Corvid
 
     def scope_string?(value)
       value.is_a?(::String) && readable_string?(value)
+    end
+
+    # Called with nil or a readable String. Raises ArgumentError (without
+    # the value) on a control character; returns nil for nil or blank,
+    # else a frozen plain String copy that the caller cannot mutate.
+    def scope_copy(value, name)
+      return if value.nil?
+      raise ArgumentError, "#{name} must not contain a control character" if CONTROL_CHARACTER.match?(value)
+      return if missing?(value)
+
+      ::String.new(value).freeze
+    end
+
+    # A readable String of ASCII digits only; the encoding is checked before
+    # the pattern, so a foreign encoding cannot raise.
+    def digit_id?(id)
+      id.is_a?(::String) && readable_string?(id) && DIGIT_ID.match?(id)
     end
 
     def scope
@@ -371,8 +402,10 @@ module Corvid
 
     # A Date, or a String in ISO_DATE form naming a real calendar day. A
     # DateTime is a Date subclass that carries a time, so it is refused. A
-    # Date is returned as its Gregorian date, so a Julian-calendar Date is
-    # bounded, serialised and stored as the Gregorian day it names.
+    # Date is rebuilt as a plain Gregorian Date from its day number (jd),
+    # so a Julian-calendar Date or a subclass is bounded, serialised and
+    # stored as the Gregorian day it names; its own gregorian, iso8601 and
+    # to_s are never called.
     def parse_date(value)
       if value.is_a?(::String)
         match = ISO_DATE.match(trim(value))
@@ -380,7 +413,7 @@ module Corvid
 
         Date.new(match[:year].to_i, match[:month].to_i, match[:day].to_i)
       elsif value.is_a?(::Date) && !value.is_a?(::DateTime)
-        value.gregorian
+        ::Date.jd(value.jd, ::Date::GREGORIAN)
       end
     end
 
