@@ -17,9 +17,11 @@ module Corvid
 
     # Same sets as the corvid_ar_policy_apps_* CHECK constraints.
     OUTCOMES = %w[no_alternate_resource alternate_resource_available could_not_determine].freeze
-    REASONS = %w[no_policy_in_force ambiguous_policy unverified_resources].freeze
+    REASONS = %w[no_policy_in_force ambiguous_policy unverified_resources as_of_not_placeable].freeze
     # Reasons that mean no policy resolved, so no policy is recorded.
-    UNRESOLVED_POLICY_REASONS = %w[no_policy_in_force ambiguous_policy].freeze
+    # as_of_not_placeable: as_of was at or after the database clock, so
+    # policies recorded at or before it could still arrive.
+    UNRESOLVED_POLICY_REASONS = %w[no_policy_in_force ambiguous_policy as_of_not_placeable].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
     belongs_to :alternate_resource_policy, class_name: "Corvid::AlternateResourcePolicy", optional: true
@@ -113,7 +115,8 @@ module Corvid
     end
 
     # A determined outcome or unverified_resources comes from a resolved
-    # policy; no_policy_in_force and ambiguous_policy never name one.
+    # policy; no_policy_in_force, ambiguous_policy and as_of_not_placeable
+    # never name one.
     def policy_matches_outcome
       unresolved = could_not_determine? && UNRESOLVED_POLICY_REASONS.include?(reason)
       if unresolved && !alternate_resource_policy.nil?

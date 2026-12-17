@@ -40,7 +40,7 @@ corvid_alternate_resource_checks:
     eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
 
 corvid_alternate_resource_policies:
-  description: Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on and is never edited except to set expires_on once.
+  description: Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on and is never edited or removed through the model except to set expires_on once.
   columns:
     id: Primary key.
     tenant_identifier: Tenant the policy belongs to.
@@ -51,9 +51,9 @@ corvid_alternate_resource_policies:
       code: true
     effective_on: First date of service the policy applies to.
     expires_on: Last date of service the policy applies to; null while open-ended.
-    expires_on_recorded_at: When expires_on was recorded, set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it.
+    expires_on_recorded_at: When expires_on was recorded, by the database clock and set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it.
     lock_version: Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers.
-    created_at: When the policy was recorded; a policy recorded after an evaluation moment does not apply to it.
+    created_at: When the policy was recorded, by the database clock; a policy recorded after an evaluation moment does not apply to it.
     updated_at: Row last-update time.
 
 corvid_alternate_resource_policy_applications:
@@ -74,9 +74,9 @@ corvid_alternate_resource_policy_applications:
       description: Evaluation outcome (no_alternate_resource, alternate_resource_available, could_not_determine).
       code: true
     reason:
-      description: Why the outcome is could_not_determine (no_policy_in_force, ambiguous_policy, unverified_resources); null for a determined outcome.
+      description: Why the outcome is could_not_determine (no_policy_in_force, ambiguous_policy, unverified_resources, or as_of_not_placeable when the evaluation moment was at or after the database clock, so policies recorded by it could still arrive); null for a determined outcome.
       code: true
-      adr_0003_exception: Fixed code from a three-value set enforced by a CHECK constraint; never free text.
+      adr_0003_exception: Fixed code from a four-value set enforced by a CHECK constraint; never free text.
     date_of_service: Date of service the referral was evaluated for.
     evaluated_at: The evaluation moment (as_of) the policy and checks were read at.
     sources: One entry per alternate-resource type with the check status (null when no row) and the finding (unavailable, available, unknown).

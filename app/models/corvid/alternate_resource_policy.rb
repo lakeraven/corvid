@@ -14,32 +14,55 @@ module Corvid
   # recorded by then: a later, backdated retirement does not change it.
   #
   # A persisted row is immutable except that expires_on may be set once,
-  # from nil to a date; a changed rule is a new version.
-  # expires_on_recorded_at is when expires_on was recorded and only this
-  # model writes it: created_at for a policy created with an expiry, the
-  # moment of the update that sets expires_on from nil otherwise. A caller
-  # value is ignored on create, overwritten on that update, and invalid on
-  # any other update. lock_version gives optimistic
+  # from nil to a date, through save or update (retirement); a changed rule
+  # is a new version. Any other change to an IMMUTABLE_ATTRIBUTES column
+  # raises ImmutablePolicyError before anything is written, whatever the
+  # path: save, save!, update, update!, save(validate: false),
+  # update_attribute, update_column(s) and touch with a column name. A
+  # plain touch (updated_at only) stays allowed. destroy, destroy! and
+  # delete of a persisted policy raise too; class-level delete_all,
+  # update_all and raw SQL bypass the model and are out of scope here
+  # (a database trigger is follow-up work, #1084).
+  #
+  # The recorded moments come from the database clock (clock_timestamp()),
+  # never the app clock or a caller: created_at and updated_at on create,
+  # and expires_on_recorded_at, which is created_at for a policy created
+  # with an expiry and the database clock at the update that sets
+  # expires_on from nil otherwise. A caller value for these is ignored on
+  # create and overwritten on that update. lock_version gives optimistic
   # locking, so two stale writers cannot both set expires_on: the second
   # raises ActiveRecord::StaleObjectError.
   #
   # Absence never verifies. No policy in force, or more than one, does
-  # not resolve, and the caller must treat that as could not determine.
+  # not resolve, and the caller must treat that as could not determine. An
+  # as_of at or after the database clock at resolve is :indeterminate: rows
+  # recorded at or before it may still arrive, so it cannot be placed.
   class AlternateResourcePolicy < ::ActiveRecord::Base
     self.table_name = "corvid_alternate_resource_policies"
 
     include TenantScoped
 
+    # Raised when a write would change or remove a recorded policy. It is
+    # raised before anything is written.
+    class ImmutablePolicyError < ::ActiveRecord::ActiveRecordError; end
+
     # Same set as corvid_ar_policies_rule_type_check.
     RULE_TYPES = %w[payer_of_last_resort].freeze
 
-    # Columns a persisted policy never changes. expires_on is handled apart.
-    # created_at is frozen because resolve reads it as the moment the
-    # policy was recorded.
+    # Columns a persisted policy never changes. created_at is frozen because
+    # resolve reads it as the moment the policy was recorded.
     FROZEN_ATTRIBUTES = %w[tenant_identifier policy_key version rule_type effective_on created_at].freeze
+    # Columns that change only on retirement: expires_on from nil to a
+    # date, with expires_on_recorded_at written by this model.
+    RETIREMENT_ATTRIBUTES = %w[expires_on expires_on_recorded_at].freeze
+    IMMUTABLE_ATTRIBUTES = (FROZEN_ATTRIBUTES + RETIREMENT_ATTRIBUTES).freeze
 
-    # status is :resolved, :none_in_force or :ambiguous. policy is the
-    # record only when status is :resolved.
+    # The database's own clock. Unlike now(), it advances inside a
+    # transaction, so it is the moment of the statement that reads it.
+    DATABASE_CLOCK_SQL = "SELECT clock_timestamp()"
+
+    # status is :resolved, :none_in_force, :ambiguous or :indeterminate.
+    # policy is the record only when status is :resolved.
     Resolution = Data.define(:status, :policy) do
       def resolved?
         status == :resolved
@@ -51,17 +74,18 @@ module Corvid
     validates :rule_type, inclusion: { in: RULE_TYPES }
     validates :effective_on, presence: true
     validate :expires_on_not_before_effective_on
-    validate :frozen_attributes_unchanged, on: :update
-    validate :expires_on_set_at_most_once, on: :update
-    validate :expires_on_recorded_at_unchanged, on: :update
 
-    before_create :record_expires_on_at_creation
+    before_create :record_moments_at_creation
     before_update :record_expires_on_when_set
 
     # The one policy of tenant_identifier in force for date_of_service, as
     # recorded by as_of. The tenant filter is explicit and is applied on
     # top of the TenantScoped default scope, so another tenant's policy
     # never resolves, whatever the current TenantContext.
+    #
+    # An as_of at or after the database clock read here is :indeterminate,
+    # whatever is in force: a policy or expiry recorded at or before that
+    # as_of may still be written, so no answer for it is final.
     def self.resolve(tenant_identifier:, date_of_service:, as_of:)
       unless tenant_identifier.is_a?(::String) && !tenant_identifier.strip.empty?
         raise ArgumentError, "tenant_identifier must be present"
@@ -71,12 +95,29 @@ module Corvid
         raise ArgumentError, "as_of must be a Time"
       end
 
+      database_now = database_clock
+      return Resolution.new(status: :indeterminate, policy: nil) unless as_of < database_now
+
       candidates = in_force(tenant_identifier, date_of_service, as_of).order(:id).limit(2).to_a
       case candidates.size
       when 0 then Resolution.new(status: :none_in_force, policy: nil)
       when 1 then Resolution.new(status: :resolved, policy: candidates.first)
       else Resolution.new(status: :ambiguous, policy: nil)
       end
+    end
+
+    # The database clock (clock_timestamp()) as a Time. It bypasses the
+    # query cache, which would otherwise return an earlier reading within
+    # one request or job. Raises rather than returning nil, so a failed
+    # read never places an as_of or records a moment.
+    def self.database_clock
+      value = with_connection do |connection|
+        connection.uncached { connection.select_value(DATABASE_CLOCK_SQL) }
+      end
+      value = ActiveRecord::Type::DateTime.new(precision: 6).cast(value) if value.is_a?(::String)
+      raise ActiveRecord::ActiveRecordError, "could not read the database clock" unless value.is_a?(::Time)
+
+      value
     end
 
     def self.in_force(tenant_identifier, date_of_service, as_of)
@@ -87,7 +128,74 @@ module Corvid
     end
     private_class_method :in_force
 
+    # save and save! (and so update, update!, update_attribute and
+    # save(validate: false)) refuse a change to a recorded policy before
+    # validation or any write.
+    def save(...)
+      refuse_immutable_changes!
+      super
+    end
+
+    def save!(...)
+      refuse_immutable_changes!
+      super
+    end
+
+    # update_column and update_columns write without callbacks, so they may
+    # not name an immutable column at all, retirement included.
+    def update_columns(attributes)
+      refuse_immutable_columns!(attributes.keys) if persisted?
+      super
+    end
+
+    # A plain touch (updated_at) is allowed; naming an immutable column is
+    # refused.
+    def touch(*names, time: nil)
+      refuse_immutable_columns!(names) if persisted?
+      super
+    end
+
+    def increment!(attribute, by = 1, touch: nil)
+      refuse_immutable_columns!([ attribute, *Array(touch) ]) if persisted?
+      super
+    end
+
+    def destroy
+      refuse_removal!
+      super
+    end
+
+    def delete
+      refuse_removal!
+      super
+    end
+
     private
+
+    def refuse_immutable_changes!
+      return unless persisted?
+
+      changed = IMMUTABLE_ATTRIBUTES.select { |attribute| attribute_changed?(attribute) }
+      changed -= RETIREMENT_ATTRIBUTES if expires_on_being_set?
+      return if changed.empty?
+
+      raise ImmutablePolicyError, "a recorded policy cannot change #{changed.join(', ')}"
+    end
+
+    def refuse_immutable_columns!(names)
+      named = names.map do |name|
+        name = name.to_s
+        self.class.attribute_aliases.fetch(name, name)
+      end
+      refused = named & IMMUTABLE_ATTRIBUTES
+      return if refused.empty?
+
+      raise ImmutablePolicyError, "a recorded policy cannot write #{refused.join(', ')} directly"
+    end
+
+    def refuse_removal!
+      raise ImmutablePolicyError, "a recorded policy cannot be removed" if persisted?
+    end
 
     def expires_on_not_before_effective_on
       return if expires_on.nil? || effective_on.nil?
@@ -96,52 +204,32 @@ module Corvid
       errors.add(:expires_on, "must be on or after effective_on")
     end
 
-    def frozen_attributes_unchanged
-      FROZEN_ATTRIBUTES.each do |attribute|
-        errors.add(attribute, "cannot change on a recorded policy") if attribute_changed?(attribute)
-      end
-    end
-
-    def expires_on_set_at_most_once
-      return unless expires_on_changed?
-      return if expires_on_in_database.nil?
-
-      errors.add(:expires_on, "is already set and cannot change")
-    end
-
-    # The one update that may touch expires_on_recorded_at is the one that
-    # sets expires_on from nil, and record_expires_on_when_set overwrites
-    # whatever the caller gave there.
-    def expires_on_recorded_at_unchanged
-      return unless expires_on_recorded_at_changed?
-      return if expires_on_being_set?
-
-      errors.add(:expires_on_recorded_at, "is recorded by the policy and cannot be set")
-    end
-
+    # Retirement: expires_on set from nil to a date.
     def expires_on_being_set?
       expires_on_changed? && expires_on_in_database.nil? && !expires_on.nil?
     end
 
-    # created_at, updated_at and expires_on_recorded_at come from one clock
-    # reading taken at save, whatever the caller gave, so the row and an
-    # expiry given at creation are recorded at the same moment.
-    def record_expires_on_at_creation
-      now = current_time_from_proper_timezone
+    # created_at, updated_at and expires_on_recorded_at come from one
+    # database clock reading taken at save, whatever the caller or the app
+    # clock says, so the row and an expiry given at creation are recorded
+    # at the same moment.
+    def record_moments_at_creation
+      now = self.class.database_clock
       self.created_at = now
       self.updated_at = now
       self.expires_on_recorded_at = expires_on.nil? ? nil : now
     end
 
-    # Runs even when validation is skipped. Only the update that sets
-    # expires_on from nil records a moment; any other change to
-    # expires_on_recorded_at is discarded.
+    # Runs even when validation is skipped. save has already refused any
+    # other change, so the only update reaching here with expires_on
+    # changed is retirement, which records the database clock over any
+    # caller value.
     def record_expires_on_when_set
-      if expires_on_being_set?
-        self.expires_on_recorded_at = Time.current
-      elsif expires_on_recorded_at_changed?
-        restore_attributes([ :expires_on_recorded_at ])
-      end
+      return unless expires_on_being_set?
+
+      now = self.class.database_clock
+      self.expires_on_recorded_at = now
+      self.updated_at = now
     end
   end
 end

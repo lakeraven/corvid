@@ -8,7 +8,9 @@ module Corvid
   # Absence never verifies (42 CFR 136.61). A missing check row, a row that
   # is not current for the date of service, no policy in force, or more than
   # one policy in force is could_not_determine with its reason, never
-  # no_alternate_resource. Freshness is AlternateResourceCheck#current_for?
+  # no_alternate_resource. So is an as_of at or after the database clock
+  # (as_of_not_placeable): policies recorded at or before it could still
+  # arrive, so no answer for it is final. Freshness is AlternateResourceCheck#current_for?
   # alone, so with a resolved policy no_alternate_resource agrees with
   # AlternateResourceCheck.all_exhausted?.
   #
@@ -65,7 +67,9 @@ module Corvid
       case resolution.status
       when :resolved then resolved_result(resolution.policy, sources)
       when :none_in_force then unresolved_result("no_policy_in_force", sources)
-      else unresolved_result("ambiguous_policy", sources)
+      when :ambiguous then unresolved_result("ambiguous_policy", sources)
+      when :indeterminate then unresolved_result("as_of_not_placeable", sources)
+      else raise ArgumentError, "unknown policy resolution status"
       end
     end
 

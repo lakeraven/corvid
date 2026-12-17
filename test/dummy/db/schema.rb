@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_16_000003) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -84,7 +84,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000003) do
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_ar_policy_apps_tenant_referral"
     t.check_constraint "alternate_resource_policy_id IS NULL AND policy_key IS NULL AND policy_version IS NULL AND rule_type IS NULL OR alternate_resource_policy_id IS NOT NULL AND policy_key IS NOT NULL AND policy_version IS NOT NULL AND rule_type IS NOT NULL", name: "corvid_ar_policy_apps_policy_fields_check"
     t.check_constraint "jsonb_typeof(sources) = 'array'::text", name: "corvid_ar_policy_apps_sources_array_check"
-    t.check_constraint "outcome::text <> 'could_not_determine'::text AND reason IS NULL OR outcome::text = 'could_not_determine'::text AND reason IS NOT NULL AND (reason::text = ANY (ARRAY['no_policy_in_force'::character varying, 'ambiguous_policy'::character varying, 'unverified_resources'::character varying]::text[]))", name: "corvid_ar_policy_apps_reason_check"
+    t.check_constraint "outcome::text <> 'could_not_determine'::text AND reason IS NULL OR outcome::text = 'could_not_determine'::text AND reason IS NOT NULL AND (reason::text = ANY (ARRAY['no_policy_in_force'::character varying, 'ambiguous_policy'::character varying, 'unverified_resources'::character varying]::text[])) OR outcome::text = 'could_not_determine'::text AND reason IS NOT NULL AND reason::text = 'as_of_not_placeable'::text AND alternate_resource_policy_id IS NULL", name: "corvid_ar_policy_apps_reason_check"
     t.check_constraint "outcome::text = 'could_not_determine'::text OR alternate_resource_policy_id IS NOT NULL", name: "corvid_ar_policy_apps_determined_policy_check"
     t.check_constraint "outcome::text = ANY (ARRAY['no_alternate_resource'::character varying, 'alternate_resource_available'::character varying, 'could_not_determine'::character varying]::text[])", name: "corvid_ar_policy_apps_outcome_check"
     t.check_constraint "policy_version IS NULL OR policy_version > 0", name: "corvid_ar_policy_apps_policy_version_check"

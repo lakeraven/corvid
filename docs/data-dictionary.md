@@ -40,15 +40,15 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 
 ## corvid_alternate_resource_policies
 
-Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on and is never edited except to set expires_on once.
+Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on and is never edited or removed through the model except to set expires_on once.
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
-| created_at | timestamp(6) without time zone | no |  | value | When the policy was recorded; a policy recorded after an evaluation moment does not apply to it. |
+| created_at | timestamp(6) without time zone | no |  | value | When the policy was recorded, by the database clock; a policy recorded after an evaluation moment does not apply to it. |
 | effective_on | date | no |  | value | First date of service the policy applies to. |
 | expires_on | date | yes |  | value | Last date of service the policy applies to; null while open-ended. |
-| expires_on_recorded_at | timestamp(6) without time zone | yes |  | value | When expires_on was recorded, set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it. |
+| expires_on_recorded_at | timestamp(6) without time zone | yes |  | value | When expires_on was recorded, by the database clock and set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it. |
 | lock_version | integer | no |  | value | Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers. |
 | policy_key | character varying | no |  | value | Tenant-chosen key naming the policy; unique with version within a tenant. |
 | rule_type | character varying | no |  | code | Alternate-resource rule the policy applies (payer_of_last_resort). |
@@ -73,7 +73,7 @@ Append-only audit row per evaluation of a PRC referral against its tenant's alte
 | policy_key | character varying | yes |  | value | Key of the applied policy; null together with the policy id. |
 | policy_version | integer | yes |  | value | Version of the applied policy; null together with the policy id. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral that was evaluated. |
-| reason | character varying | yes |  | code | Why the outcome is could_not_determine (no_policy_in_force, ambiguous_policy, unverified_resources); null for a determined outcome. |
+| reason | character varying | yes |  | code | Why the outcome is could_not_determine (no_policy_in_force, ambiguous_policy, unverified_resources, or as_of_not_placeable when the evaluation moment was at or after the database clock, so policies recorded by it could still arrive); null for a determined outcome. |
 | rule_type | character varying | yes |  | code | Rule type of the applied policy (payer_of_last_resort); null together with the policy id. |
 | sources | jsonb | no |  | value | One entry per alternate-resource type with the check status (null when no row) and the finding (unavailable, available, unknown). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the evaluation ran under. |
@@ -865,7 +865,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 
 Columns that carry a disclosed ADR 0003 exception, with the reason.
 
-- `corvid_alternate_resource_policy_applications.reason`: Fixed code from a three-value set enforced by a CHECK constraint; never free text.
+- `corvid_alternate_resource_policy_applications.reason`: Fixed code from a four-value set enforced by a CHECK constraint; never free text.
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
