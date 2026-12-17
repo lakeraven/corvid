@@ -51,7 +51,7 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
   class RaisingExtractor < FixedDocumentExtractor
     def extract(document_token:, document_kind:)
       super
-      raise RuntimeError, "extractor exploded"
+      raise RuntimeError, "extractor failed with document fragment #{SECRET_VALUE}"
     end
   end
 
@@ -75,7 +75,8 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
 
   def field(name, value = SECRET_VALUE, **rest)
     Corvid::DocumentExtractor::Field.new(
-      { field: name, value: value, page: 1, span_start: 0, span_end: value.length,
+      { field: name, value: value, page: 1, span_start: 0,
+        span_end: value.is_a?(String) ? value.length : 1,
         confidence: 0.9, extractor_version: EXTRACTOR_VERSION }.merge(rest)
     )
   end
@@ -242,6 +243,7 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
         )
       end
       refute_includes error.message, SECRET_VALUE
+      assert_nil error.cause
       assert_equal 0, Corvid::ExtractionCandidate.count
     end
   end
@@ -297,16 +299,59 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
   test "ingest raises ExtractionRefused when vault store fails and rolls back all candidates" do
     referral = build_referral
     vault = RecordingVaultTextGateway.new(fail_after: 1)
-    fields = [ field("authorization_number", "A"), field("authorized_amount", "B") ]
+    one = "SYNTHETIC_VAULT_FAIL_ONE_398"
+    two = "SYNTHETIC_VAULT_FAIL_TWO_398"
+    fields = [ field("authorization_number", one), field("authorized_amount", two) ]
     with_tenant(TENANT) do
       error = assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
         service(extractor: FixedDocumentExtractor.new(fields), vault: vault).ingest(
           referral: referral, document_kind: "prc_authorization", document_token: DOC
         )
       end
-      refute_includes error.message, "A"
-      refute_includes error.message, "B"
+      refute_includes error.message, one
+      refute_includes error.message, two
       assert_equal 0, Corvid::ExtractionCandidate.count
+    end
+  end
+
+  test "ingest raises ExtractionRefused for invalid extractor field metadata and leaves zero rows" do
+    referral = build_referral
+    invalid_extractors = [
+      FixedDocumentExtractor.new([ field("authorization_number", page: 0) ]),
+      FixedDocumentExtractor.new([ field("authorization_number", span_start: 5, span_end: 5) ]),
+      FixedDocumentExtractor.new([ field("authorization_number", confidence: 1.5) ]),
+      FixedDocumentExtractor.new([ field("authorization_number", extractor_version: "") ]),
+      FixedDocumentExtractor.new([ field("authorization_number", extractor_version: "   ") ])
+    ]
+    with_tenant(TENANT) do
+      invalid_extractors.each do |extractor|
+        assert_raises(Corvid::DocumentExtractionReview::ExtractionRefused) do
+          service(extractor: extractor).ingest(
+            referral: referral, document_kind: "prc_authorization", document_token: DOC
+          )
+        end
+        assert_equal 0, Corvid::ExtractionCandidate.count
+        @vault.calls.clear
+      end
+    end
+  end
+
+  test "ingest raises ArgumentError for disallowed document kind or blank document token before calling extractor" do
+    referral = build_referral
+    [
+      [ "purchase_order", DOC ],
+      [ "invoice", "" ],
+      [ "invoice", "   " ]
+    ].each do |document_kind, document_token|
+      extractor = FixedDocumentExtractor.new([ field("authorization_number") ])
+      svc = service(extractor: extractor)
+      with_tenant(TENANT) do
+        assert_raises(ArgumentError) do
+          svc.ingest(referral: referral, document_kind: document_kind, document_token: document_token)
+        end
+        assert_empty extractor.calls
+        assert_equal 0, Corvid::ExtractionCandidate.count
+      end
     end
   end
 
@@ -387,6 +432,63 @@ class Corvid::DocumentExtractionReviewTest < ActiveSupport::TestCase
     with_tenant(TENANT) { svc.accept(pending, reviewer: STAFF) }
     assert_raises(Corvid::DocumentExtractionReview::AlreadyReviewed) do
       svc.accept(pending, reviewer: STAFF)
+    end
+  end
+
+  test "correct refuses blank or non-string value without vault calls and leaves candidate pending" do
+    referral = build_referral
+    candidate = ingest_one(referral)
+    vault = RecordingVaultTextGateway.new
+    svc = service(vault: vault)
+
+    [ "", "   ", 123 ].each do |bad_value|
+      vault.calls.clear
+      with_tenant(TENANT) do
+        assert_raises(ArgumentError) { svc.correct(candidate, reviewer: STAFF, value: bad_value) }
+        assert_empty vault.calls
+        assert_equal "pending", candidate.reload.status
+      end
+    end
+  end
+
+  test "reject refuses a blank reviewer" do
+    referral = build_referral
+    pending = ingest_one(referral)
+    svc = service
+
+    assert_raises(ArgumentError) { svc.reject(pending, reviewer: "", reason: "wrong_value") }
+    assert_raises(ArgumentError) { svc.reject(pending, reviewer: "   ", reason: "wrong_value") }
+    assert_equal "pending", pending.reload.status
+  end
+
+  test "review refuses a candidate that is not persisted and writes nothing" do
+    referral = build_referral
+    unpersisted = with_tenant(TENANT) do
+      Corvid::ExtractionCandidate.new(
+        prc_referral: referral, facility_identifier: FACILITY, document_kind: "prc_authorization",
+        document_token: DOC, field: "authorization_number", value_token: STORE_TOKEN,
+        extractor_version: EXTRACTOR_VERSION, status: "pending"
+      )
+    end
+    svc = service
+    count_before = Corvid::ExtractionCandidate.count
+
+    assert_raises(Corvid::CrossTenantAccessError, ActiveRecord::RecordNotFound) do
+      svc.accept(unpersisted, reviewer: STAFF)
+    end
+    assert_equal count_before, Corvid::ExtractionCandidate.count
+  end
+
+  test "review raises AlreadyReviewed when an in-memory candidate is stale versus the database row" do
+    referral = build_referral
+    candidate = ingest_one(referral)
+    svc = service
+
+    with_tenant(TENANT) { svc.accept(candidate, reviewer: STAFF) }
+    candidate.status = "pending"
+
+    assert_raises(Corvid::DocumentExtractionReview::AlreadyReviewed) do
+      svc.accept(candidate, reviewer: STAFF)
     end
   end
 

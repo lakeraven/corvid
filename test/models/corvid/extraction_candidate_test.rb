@@ -475,6 +475,22 @@ class Corvid::ExtractionCandidateTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects corrected without corrected_value_token and rejected without rejection_reason" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all(
+          [ raw_row(referral, status: "corrected", reviewed_by_identifier: STAFF, reviewed_at: T_REVIEW) ]
+        )
+      end
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all(
+          [ raw_row(referral, status: "rejected", reviewed_by_identifier: STAFF, reviewed_at: T_REVIEW) ]
+        )
+      end
+    end
+  end
+
   test "the database rejects a missing tenant identifier" do
     with_tenant(TENANT) do
       referral = build_referral
