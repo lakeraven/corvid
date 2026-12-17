@@ -36,6 +36,21 @@ module Corvid
       end
     end
 
+    def add_community_health_representative!(practitioner_identifier:, start_date: nil, end_date: nil)
+      add_member!(
+        role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE,
+        practitioner_identifier: practitioner_identifier,
+        lead: false,
+        start_date: start_date,
+        end_date: end_date
+      )
+    end
+
+    # Bounded by this team (loaded through the tenant default scope).
+    def community_health_representatives
+      care_team_members.active.where(role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE)
+    end
+
     def remove_member!(practitioner_identifier)
       care_team_members.where(practitioner_identifier: practitioner_identifier).destroy_all
     end
