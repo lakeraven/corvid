@@ -599,6 +599,53 @@ class Corvid::CommunityReferralIntegrityTest < ActiveSupport::TestCase
     assert_not_includes ids, clean_chain.id
   end
 
+  test "open_loops keeps a terminal history with an infinite occurred_at" do
+    future_inf = nil
+    past_inf = nil
+
+    with_tenant(TENANT) do
+      future_inf = initiate("inf_loop")
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          future_inf,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 1.hour
+        )
+      ])
+      Corvid::CommunityReferralTransition.connection.execute(
+        "UPDATE corvid_community_referral_transitions SET occurred_at = 'infinity' " \
+        "WHERE community_referral_id = #{future_inf.id} AND sequence = 2"
+      )
+      future_inf.update_columns(status: "declined")
+
+      past_inf = initiate("neg_inf_loop")
+      Corvid::CommunityReferralTransition.connection.execute(
+        "UPDATE corvid_community_referral_transitions SET occurred_at = '-infinity' " \
+        "WHERE community_referral_id = #{past_inf.id} AND sequence = 1"
+      )
+      Corvid::CommunityReferralTransition.unscoped.insert_all!([
+        raw_transition_row(
+          past_inf,
+          sequence: 2,
+          from_status: "initiated",
+          to_status: "declined",
+          reason_code: "other",
+          occurred_at: T0 + 1.hour
+        )
+      ])
+      past_inf.update_columns(status: "declined")
+    end
+
+    ids = Corvid::CommunityReferral.open_loops(tenant_identifier: TENANT).pluck(:id)
+    assert_includes ids, future_inf.id,
+      "a terminal referral whose latest transition occurred_at is 'infinity' must stay in open_loops"
+    assert_includes ids, past_inf.id,
+      "a terminal referral whose opening transition occurred_at is '-infinity' must stay in open_loops"
+  end
+
   # -- immutable identifiers ------------------------------------------------
 
   test "tenant patient referral and receiving organization cannot change and facility can" do
