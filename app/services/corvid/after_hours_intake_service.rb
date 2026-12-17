@@ -2,21 +2,28 @@
 
 module Corvid
   # Records an after-hours intake (corvid#329): the structured voicemail a
-  # caller leaves outside clinic hours. `tenant:` is required: nil, or a
-  # String made only of blank characters (defined below), raises
-  # MissingTenantContextError; TenantContext is never read to fill one in
-  # (ADR 0002). `facility:` is optional and a blank one is stored as nil.
-  # Each is a single scalar: a tenant that is not a String, or a facility
-  # that is neither nil nor a String, raises ArgumentError, as does either
-  # one in an encoding other than UTF-8 or US-ASCII, with invalid bytes, or
-  # containing a control character (\p{Cc}, such as NUL or a newline), so
-  # a collection can never widen a query into several tenants or
-  # facilities. These checks run in that order: type and encoding, control
-  # characters, then blank. The message never includes the value. The
-  # service keeps a frozen plain String copy of each (a String subclass
-  # becomes a String), so changing the caller's object later cannot change
-  # its scope. The vault is injected (`vault:`, default
-  # `Corvid.vault_text_gateway`).
+  # caller leaves outside clinic hours. `tenant:` is required and
+  # `facility:` is optional; each is a single scalar. At construction, an
+  # omitted `tenant:` keyword, a tenant that is not a String, a facility
+  # that is neither nil nor a String, or either one in an encoding other
+  # than UTF-8 or US-ASCII, with invalid bytes, or containing any control
+  # character (\p{Cc}, such as NUL, a tab or a newline) raises
+  # ArgumentError, so a collection can never widen a query into several
+  # tenants or facilities. That includes a tenant or facility made only of
+  # whitespace and control characters (such as "\n", "\t", " \t " or
+  # "\u0005"): the control check runs before the blank check, so such a
+  # value is refused, not treated as missing or nil. These checks run in
+  # that order: type and encoding, control characters, then blank. When
+  # one raises, nothing is recorded (no query, no vault call, no row), and
+  # the message never includes the value. Otherwise a nil tenant, or one
+  # made only of other blank characters (Unicode whitespace, format
+  # characters, invisible fillers; defined below), raises
+  # MissingTenantContextError, and TenantContext is never read to fill one
+  # in (ADR 0002); a nil facility, or one made only of such blank
+  # characters, is stored as nil. The service keeps a frozen plain String
+  # copy of each (a String subclass becomes a String), so changing the
+  # caller's object later cannot change its scope. The vault is injected
+  # (`vault:`, default `Corvid.vault_text_gateway`).
   #
   # `#record(fields)` takes exactly these keys, as symbols or strings:
   # patient_name, date_of_birth, vendor, service_date, callback_number,
@@ -172,7 +179,9 @@ module Corvid
     attr_reader :tenant, :facility
 
     def initialize(tenant:, facility: nil, vault: Corvid.vault_text_gateway)
-      # Type and encoding first; nil and blank then reach
+      # Type and encoding first, then control characters (ArgumentError in
+      # scope_copy, even for a value made only of whitespace and control
+      # characters); only a nil or otherwise blank tenant then reaches
       # MissingTenantContextError in assign_explicit_scope!.
       unless tenant.nil? || scope_string?(tenant)
         raise ArgumentError, "tenant must be a String in UTF-8 or US-ASCII"
@@ -210,8 +219,10 @@ module Corvid
     end
 
     # Called with nil or a readable String. Raises ArgumentError (without
-    # the value) on a control character; returns nil for nil or blank,
-    # else a frozen plain String copy that the caller cannot mutate.
+    # the value) on any control character, checked before blank, so a value
+    # made only of whitespace and control characters raises too; returns
+    # nil for nil or an otherwise blank String, else a frozen plain String
+    # copy that the caller cannot mutate.
     def scope_copy(value, name)
       return if value.nil?
       raise ArgumentError, "#{name} must not contain a control character" if CONTROL_CHARACTER.match?(value)
