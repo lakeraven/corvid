@@ -512,7 +512,9 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       policy = travel_to(RECORDED) do
         build_policy(effective_on: Date.new(2025, 1, 1), expires_on_recorded_at: RECORDED - 1.year)
       end
-      travel_to(RECORDED) { policy.save }
+      saved = travel_to(RECORDED) { policy.save }
+      assert saved, policy.errors.full_messages.inspect
+      assert policy.persisted?
       assert_nil Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
     end
   end
@@ -658,6 +660,116 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Round 2 gate findings -------------------------------------------------
+  #
+  # created_at is the moment a policy was recorded, so on create it is the
+  # clock at save and a caller value is ignored; otherwise a later write
+  # could change a decision for an earlier as_of.
+
+  CREATED_LATER = RECORDED + 5.days
+  BACKDATED_CREATED_AT = RECORDED - 1.day
+
+  test "a caller-supplied created_at on create is ignored and the clock at save is stored" do
+    with_tenant(TENANT) do
+      policy = travel_to(CREATED_LATER) do
+        create_policy!(effective_on: Date.new(2025, 1, 1), created_at: BACKDATED_CREATED_AT,
+          updated_at: BACKDATED_CREATED_AT)
+      end
+      policy.reload
+      assert_equal CREATED_LATER, policy.created_at
+      assert_equal CREATED_LATER, policy.updated_at
+    end
+  end
+
+  test "replay: a policy created later with a backdated created_at does not make an earlier as_of ambiguous" do
+    with_tenant(TENANT) do
+      first = travel_to(RECORDED) { create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1)) }
+
+      before = resolve_at(RECORDED)
+      assert_equal :resolved, before.status
+      assert_equal first, before.policy
+
+      travel_to(CREATED_LATER) do
+        create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1),
+          created_at: BACKDATED_CREATED_AT)
+      end
+
+      after = resolve_at(RECORDED)
+      assert_equal :resolved, after.status, "a decision as of #{RECORDED} must not use a policy recorded later"
+      assert_equal first, after.policy
+
+      later = resolve_at(CREATED_LATER)
+      assert_equal :ambiguous, later.status
+      assert_nil later.policy
+    end
+  end
+
+  test "a lone policy created later with a backdated created_at is not in force for an earlier as_of" do
+    with_tenant(TENANT) do
+      policy = travel_to(CREATED_LATER) do
+        create_policy!(effective_on: Date.new(2025, 1, 1), created_at: BACKDATED_CREATED_AT)
+      end
+
+      earlier = resolve_at(QUERY_AS_OF)
+      assert_equal :none_in_force, earlier.status
+      assert_nil earlier.policy
+
+      at_creation = resolve_at(CREATED_LATER)
+      assert_equal :resolved, at_creation.status
+      assert_equal policy, at_creation.policy
+    end
+  end
+
+  test "a backdated created_at on create with expires_on does not backdate expires_on_recorded_at" do
+    with_tenant(TENANT) do
+      policy = travel_to(CREATED_LATER) do
+        create_policy!(effective_on: Date.new(2025, 1, 1), expires_on: BACKDATED_EXPIRY,
+          created_at: BACKDATED_CREATED_AT)
+      end
+      policy.reload
+      assert_equal CREATED_LATER, policy.created_at
+      assert_equal CREATED_LATER, policy.expires_on_recorded_at
+    end
+  end
+
+  test "save without validation cannot rewrite expires_on_recorded_at on a retired policy" do
+    with_tenant(TENANT) do
+      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+      travel_to(RETIRED_AT) { policy.update!(expires_on: BACKDATED_EXPIRY) }
+      policy.reload
+      assert_equal RETIRED_AT, policy.expires_on_recorded_at
+      assert_equal :resolved, resolve_at(QUERY_AS_OF).status
+
+      policy.expires_on_recorded_at = policy.created_at
+      Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+        travel_to(RETIRED_AT + 1.day) { policy.save(validate: false) }
+      end
+
+      assert_equal RETIRED_AT, Corvid::AlternateResourcePolicy.where(id: policy.id).pick(:expires_on_recorded_at)
+      assert_equal RETIRED_AT, policy.reload.expires_on_recorded_at
+      earlier = resolve_at(QUERY_AS_OF)
+      assert_equal :resolved, earlier.status, "a decision as of #{QUERY_AS_OF} must not change"
+      assert_equal policy, earlier.policy
+    end
+  end
+
+  test "save without validation cannot set expires_on_recorded_at while expires_on stays nil" do
+    with_tenant(TENANT) do
+      policy = travel_to(RECORDED) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+
+      policy.expires_on_recorded_at = RETIRED_AT
+      assert_nothing_raised do
+        Corvid::AlternateResourcePolicy.transaction(requires_new: true) do
+          travel_to(RETIRED_AT) { policy.save(validate: false) }
+        end
+      end
+
+      policy.reload
+      assert_nil policy.expires_on
+      assert_nil policy.expires_on_recorded_at
+    end
+  end
+
   private
 
   def resolve(tenant)
@@ -701,19 +813,11 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     with_expiry_recorded(attrs, at: attrs[:created_at])
   end
 
-  # Adds expires_on_recorded_at to attrs that set expires_on, once the
-  # column exists. Before it exists the attrs are returned unchanged, so the
-  # pre-existing CHECK tests keep meaning what they meant.
+  # Adds expires_on_recorded_at to attrs that set expires_on.
   def with_expiry_recorded(attrs, at: Time.current)
     return attrs if attrs[:expires_on].nil?
-    return attrs unless expiry_recorded_at_column?
 
     attrs.merge(expires_on_recorded_at: at)
-  end
-
-  def expiry_recorded_at_column?
-    Corvid::AlternateResourcePolicy.reset_column_information
-    Corvid::AlternateResourcePolicy.column_names.include?("expires_on_recorded_at")
   end
 
   def resolve_at(as_of)
