@@ -204,6 +204,8 @@ class Corvid::Terminology::ExpanderHardeningTest < ActiveSupport::TestCase
     Corvid::Terminology::CodeSystem.from_fhir(
       "url" => url,
       "version" => version,
+      "content" => "complete",
+      "hierarchyMeaning" => "is-a",
       "concept" => concepts
     )
   end

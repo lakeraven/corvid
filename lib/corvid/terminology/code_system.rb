@@ -16,7 +16,7 @@ module Corvid
         end
       end
 
-      attr_reader :url, :version
+      attr_reader :url, :version, :content, :hierarchy_meaning
 
       def self.from_fhir(hash)
         url = hash["url"]
@@ -24,7 +24,13 @@ module Corvid
         raise ArgumentError, "code system url is blank" if blank?(url)
         raise ExpansionError.new(:code_system_version_missing, url.to_s) if blank?(version)
 
-        new(url.to_s, version.to_s, hash["concept"])
+        new(
+          url.to_s,
+          version.to_s,
+          hash["concept"],
+          content: hash["content"],
+          hierarchy_meaning: hash["hierarchyMeaning"]
+        )
       end
 
       def self.blank?(value)
@@ -32,9 +38,11 @@ module Corvid
       end
       private_class_method :blank?
 
-      def initialize(url, version, raw_concepts)
+      def initialize(url, version, raw_concepts, content: nil, hierarchy_meaning: nil)
         @url = url
         @version = version
+        @content = content
+        @hierarchy_meaning = hierarchy_meaning
         @by_code = {}
         @ordered = []
         @roots = []
@@ -42,6 +50,11 @@ module Corvid
         ingest(raw_concepts, nil)
         assert_references!
         assert_no_cycle!
+      end
+
+      # True only when content is exactly "complete". Absent content is not complete.
+      def complete?
+        content == "complete"
       end
 
       def concept(code)
@@ -88,6 +101,7 @@ module Corvid
         raise ArgumentError, "concept entry is not an object: #{raw.inspect}" unless raw.is_a?(Hash)
 
         code = string_code!(raw["code"])
+        assert_property_list!(raw, code)
         store_concept(code, raw, nesting_parent)
         link_parent(nesting_parent, code)
         referenced_codes(raw, "parent").each { |parent| link_parent(parent, code) }
@@ -110,6 +124,15 @@ module Corvid
           active: active_flag(raw),
           designations: designations_from(raw)
         )
+      end
+
+      def assert_property_list!(raw, code)
+        return unless raw.key?("property")
+
+        properties = raw["property"]
+        return if properties.is_a?(Array) && properties.all? { |prop| prop.is_a?(Hash) }
+
+        raise ArgumentError, "concept property is not an array of objects: #{code}"
       end
 
       def link_parent(parent, child)

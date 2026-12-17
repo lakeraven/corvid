@@ -171,6 +171,7 @@ module Corvid
           return "not-found" if NOT_FOUND.include?(reason)
           return "too-costly" if reason == :too_costly
           return "not-supported" if NOT_SUPPORTED.include?(reason)
+          return "incomplete" if reason == :incomplete_code_system
 
           "invalid"
         end

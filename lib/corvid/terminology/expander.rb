@@ -101,13 +101,21 @@ module Corvid
         text = url.to_s
         isa = ISA_URL.match(text)
         return isa_entries(isa[1], used) if isa
-        return all_entries(resolve_system(SNOMED_SYSTEM, nil, used)) if ALL_URL.match?(text)
+        return implicit_all_entries(used) if ALL_URL.match?(text)
 
         fail!(:unknown_value_set, text)
       end
 
+      def implicit_all_entries(used)
+        cs = resolve_system(SNOMED_SYSTEM, nil, used)
+        assert_complete!(cs)
+        all_entries(cs)
+      end
+
       def isa_entries(code, used)
         cs = resolve_system(SNOMED_SYSTEM, nil, used)
+        assert_complete!(cs)
+        assert_isa_hierarchy!(cs)
         fail!(:unknown_code, "#{cs.url}|#{code}") if cs.concept(code).nil?
 
         ([ code ] + cs.descendants_of(code)).uniq.map { |item| entry_for(cs, item) }
@@ -151,8 +159,10 @@ module Corvid
       def clause_entries(clause, used)
         validate_clause!(clause)
         cs = resolve_system(clause["system"].to_s, clause_version(clause), used)
-        sets = filter_sets(cs, clause)
+        filters = filter_list(clause)
+        assert_complete!(cs) if filters.any? || !clause.key?("concept")
         listed = concept_set(cs, clause)
+        sets = filters.map { |filter| entries_for_filter(cs, filter) }
         sets << listed if listed
         return all_entries(cs) if sets.empty?
 
@@ -178,13 +188,13 @@ module Corvid
         fail!(:unsupported_compose, extra.first) if extra.any?
       end
 
-      def filter_sets(cs, clause)
+      def filter_list(clause)
         return [] unless clause.key?("filter")
 
         filters = clause["filter"]
         fail!(:unsupported_filter, "filter") unless filters.is_a?(Array)
         fail!(:unsupported_compose, "filter") if filters.empty?
-        filters.map { |filter| entries_for_filter(cs, filter) }
+        filters
       end
 
       def entries_for_filter(cs, filter)
@@ -196,6 +206,7 @@ module Corvid
         unless property == "concept" && (op == "is-a" || op == "descendent-of")
           fail!(:unsupported_filter, "#{property} #{op}")
         end
+        assert_isa_hierarchy!(cs)
         fail!(:unknown_code, "#{cs.url}|#{value}") if cs.concept(value).nil?
 
         codes = cs.descendants_of(value)
@@ -253,6 +264,18 @@ module Corvid
 
       def all_entries(cs)
         cs.all_concepts.map { |concept| entry_for(cs, concept.code) }
+      end
+
+      def assert_complete!(cs)
+        return if cs.complete?
+
+        fail!(:incomplete_code_system, "#{cs.url}|#{cs.version}")
+      end
+
+      def assert_isa_hierarchy!(cs)
+        return if cs.hierarchy_meaning == "is-a"
+
+        fail!(:unsupported_filter, "hierarchyMeaning")
       end
 
       def entry_for(cs, code)
@@ -335,14 +358,7 @@ module Corvid
 
       def slice_page(entries, count, offset)
         assert_affordable!(entries.size, count, offset)
-        page_from(entries, count, offset)
-      rescue ExpansionError
-        raise
-      rescue StandardError
-        fail!(:invalid_parameter, "offset")
-      end
-
-      def page_from(entries, count, offset)
+        # Compare first. drop/first convert offset to a long and raise RangeError when it does not fit.
         return [] if offset >= entries.size
 
         window = entries.drop(offset)

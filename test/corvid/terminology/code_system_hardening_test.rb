@@ -112,6 +112,32 @@ class Corvid::Terminology::CodeSystemHardeningTest < ActiveSupport::TestCase
     assert_match(/SELF-1/, error.message)
   end
 
+  test "property must be an array of objects so a parent edge is not dropped" do
+    error = assert_raises(ArgumentError) do
+      system_with([
+        { "code" => "P", "display" => "Parent" },
+        {
+          "code" => "C",
+          "display" => "Child",
+          "property" => { "code" => "parent", "valueCode" => "P" }
+        }
+      ])
+    end
+    assert_match(/property/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      system_with([
+        {
+          "code" => "P",
+          "display" => "Parent",
+          "property" => [ "not-an-object", { "code" => "child", "valueCode" => "C" } ]
+        },
+        { "code" => "C", "display" => "Child" }
+      ])
+    end
+    assert_match(/property/, error.message)
+  end
+
   test "contradictory status properties are unknown" do
     two_status = system_with([
       {
