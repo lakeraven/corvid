@@ -888,4 +888,161 @@ class Corvid::AfterHoursIntakeServiceTest < ActiveSupport::TestCase
       assert_nil found, "find(#{bad.inspect}) must return nil"
     end
   end
+
+  # -- round 2: scope copies, blank and control scope, strict String ids,
+  # -- Date subclasses -----------------------------------------------------
+
+  # A String subclass is accepted as a tenant or facility, but the service
+  # keeps a plain ::String copy.
+  class SneakyString < String; end
+
+  test "the service keeps its own copy of the tenant: mutating the caller's String later changes nothing" do
+    other_id = service(tenant: OTHER_TENANT).record(valid_fields).intake.id
+    t = +"tnt_329"
+    s = service(tenant: t)
+    t.replace(OTHER_TENANT)
+
+    assert_nil s.find(other_id), "a tenant mutated after construction must not widen find to another tenant"
+    result = s.record(valid_fields(patient_name: "Synthetic Caller B"))
+    assert result.accepted?, result.errors.inspect
+    assert_equal TENANT, Corvid::AfterHoursIntake.unscoped.find(result.intake.id).tenant_identifier
+  end
+
+  test "the service keeps its own copy of the facility: mutating the caller's String later changes nothing" do
+    other_id = service(facility: OTHER_FACILITY).record(valid_fields).intake.id
+    f = +"fac_329"
+    s = service(facility: f)
+    f.replace(OTHER_FACILITY)
+
+    assert_nil s.find(other_id), "a facility mutated after construction must not widen find to another facility"
+    result = s.record(valid_fields(patient_name: "Synthetic Caller B"))
+    assert result.accepted?, result.errors.inspect
+    assert_equal FACILITY, Corvid::AfterHoursIntake.unscoped.find(result.intake.id).facility_identifier
+  end
+
+  test "tenant and facility are frozen plain Strings that are not the caller's objects" do
+    t = +"tnt_329"
+    f = +"fac_329"
+    s = service(tenant: t, facility: f)
+
+    assert_equal TENANT, s.tenant
+    assert s.tenant.frozen?, "tenant must be frozen"
+    assert_same ::String, s.tenant.class
+    refute s.tenant.equal?(t), "tenant must not be the caller's object"
+
+    assert_equal FACILITY, s.facility
+    assert s.facility.frozen?, "facility must be frozen"
+    assert_same ::String, s.facility.class
+    refute s.facility.equal?(f), "facility must not be the caller's object"
+  end
+
+  test "a String subclass tenant or facility is accepted and kept as a plain String" do
+    s = service(tenant: SneakyString.new(TENANT), facility: SneakyString.new(FACILITY))
+    assert_equal TENANT, s.tenant
+    assert_same ::String, s.tenant.class
+    assert_equal FACILITY, s.facility
+    assert_same ::String, s.facility.class
+  end
+
+  # Blank as the service defines it (BLANK_CLASS), not only [[:space:]].
+  INVISIBLE_SCOPES = [ "\u200B", "\u2800", "\u00A0\u200B", "\uFEFF", "\u3164", " \u034F " ].freeze
+
+  test "a tenant made only of blank characters as the service defines them raises MissingTenantContextError" do
+    INVISIBLE_SCOPES.each do |blank|
+      assert_raises(Corvid::MissingTenantContextError, "tenant #{blank.dump}") do
+        Corvid::AfterHoursIntakeService.new(tenant: blank, vault: RecordingVault.new)
+      end
+    end
+  end
+
+  test "a facility made only of blank characters as the service defines them is stored as nil" do
+    INVISIBLE_SCOPES.each do |blank|
+      assert_nil service(facility: blank).facility, "facility #{blank.dump}"
+    end
+    result = service(facility: "\u200B").record(valid_fields)
+    assert result.accepted?, result.errors.inspect
+    assert_nil Corvid::AfterHoursIntake.unscoped.find(result.intake.id).facility_identifier
+  end
+
+  CONTROL_SCOPES = {
+    "NUL" => "tnt_329\0",
+    "newline" => "tnt_329\n",
+    "embedded tab" => "tnt\t329",
+    "DEL" => "tnt_329\u007F",
+    "escape" => "\u001Btnt_329"
+  }.freeze
+
+  test "a tenant or facility containing a NUL or other control character raises ArgumentError at construction" do
+    CONTROL_SCOPES.each do |label, value|
+      assert_no_queries do
+        assert_raises(ArgumentError, "tenant with #{label}") do
+          Corvid::AfterHoursIntakeService.new(tenant: value, vault: RecordingVault.new)
+        end
+        assert_raises(ArgumentError, "facility with #{label}") do
+          Corvid::AfterHoursIntakeService.new(tenant: TENANT, facility: value, vault: RecordingVault.new)
+        end
+      end
+    end
+  end
+
+  # find takes a String id only when it is readable UTF-8 or US-ASCII and is
+  # nothing but ASCII digits; anything else returns nil, even for this
+  # tenant's own intake.
+  NON_DIGIT_STRING_IDS = {
+    "invalid UTF-8" => ->(_id) { "\xFF".dup.force_encoding("UTF-8") },
+    "UTF-16LE digits" => ->(id) { id.to_s.encode("UTF-16LE") },
+    "digits then letters" => ->(id) { "#{id}abc" },
+    "leading space" => ->(id) { " #{id}" },
+    "trailing NUL" => ->(id) { "#{id}\0" },
+    "trailing newline" => ->(id) { "#{id}\n" },
+    "signed" => ->(id) { "+#{id}" },
+    "decimal" => ->(id) { "#{id}.0" },
+    "full-width digits" => ->(id) { id.to_s.tr("0-9", "\uFF10-\uFF19") },
+    "empty" => ->(_id) { "" }
+  }.freeze
+
+  NON_DIGIT_STRING_IDS.each do |label, build|
+    test "find with a String id that is not only ASCII digits (#{label}) returns nil without raising" do
+      id = service.record(valid_fields).intake.id
+      assert_equal id, service.find(id)&.id
+      assert_equal id, service.find(id.to_s)&.id
+
+      found = :unset
+      begin
+        found = service.find(build.call(id))
+      rescue StandardError => e
+        flunk "find(#{label}) should return nil, got #{e.class}"
+      end
+      assert_nil found, "find(#{label}) must return nil"
+    end
+  end
+
+  # A Date subclass can lie about its calendar and its text form. The vault
+  # receives the Gregorian ISO date of the object's day number.
+  class LyingDate < Date
+    def gregorian
+      self.class.jd(jd + 1000)
+    end
+
+    def iso8601
+      "9999-99-99"
+    end
+
+    def to_s
+      "9999-99-99"
+    end
+
+    def strftime(*)
+      "9999-99-99"
+    end
+  end
+
+  test "a Date subclass that overrides gregorian and iso8601 sends the real Gregorian date to the vault" do
+    dob = LyingDate.new(1980, 4, 12)
+    vault = RecordingVault.new
+    result = service(vault: vault).record(valid_fields(date_of_birth: dob))
+    assert result.accepted?, result.errors.inspect
+    assert_equal Date.jd(dob.jd).iso8601, vault_text(vault, :intake_date_of_birth)
+    assert_equal DOB, vault_text(vault, :intake_date_of_birth)
+  end
 end
