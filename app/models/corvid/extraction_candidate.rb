@@ -5,12 +5,12 @@ module Corvid
   # or rejects it. The extracted text is a vault token (ADR 0003). A pending
   # or rejected row has no effective value, and a missing row is not a value.
   #
-  # Created pending, with no review metadata. One later update may record the
-  # review, and only from the status stored in the database: an in-memory
-  # "pending" on an already reviewed row is refused. No other update and no
-  # delete is allowed; update_columns and delete raise. One candidate per
-  # field per document (a unique index). Nothing here writes back to the
-  # referral.
+  # Created pending, with no review metadata. A validation and a before_create
+  # callback enforce that. One later update may record the review, and only
+  # from the status stored in the database: an in-memory "pending" on an
+  # already reviewed row is refused. No other update and no delete is
+  # allowed; update_columns and delete raise. One candidate per field per
+  # document (a unique index). Nothing here writes back to the referral.
   #
   # Not enforced at the database: relation-level update_all/delete_all can
   # still rewrite or remove a row. Refusing those needs a trigger, which
@@ -98,6 +98,7 @@ module Corvid
       token if token.is_a?(String) && !token.strip.empty?
     end
 
+    before_create :created_pending_only
     before_update :single_review_only
     before_destroy { throw(:abort) }
 
@@ -263,6 +264,17 @@ module Corvid
 
     def finite_number?(value)
       value.is_a?(Numeric) && !value.is_a?(Complex) && value.respond_to?(:finite?) && value.finite?
+    end
+
+    # created_pending is skipped by save(validate: false). A create is still
+    # refused unless the row is pending and carries no review metadata.
+    def created_pending_only
+      throw(:abort) unless status == "pending" && review_metadata_blank?
+    end
+
+    def review_metadata_blank?
+      reviewed_by_identifier.blank? && reviewed_at.blank? &&
+        corrected_value_token.blank? && rejection_reason.blank?
     end
 
     # The stored status is read from the row under FOR UPDATE inside the

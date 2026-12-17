@@ -8,8 +8,11 @@ module Corvid
   # the vault before any candidate row is written. A failed ingest leaves no
   # rows. Review reads the database row, not the in-memory status.
   #
-  # A referral outside this service's tenant or facility is refused on
-  # ingest. Listing candidates for that referral returns an empty array.
+  # Under the ingest lock the referral row is read again, bypassing the query
+  # cache. A missing row, or a tenant, facility, or case that no longer matches
+  # the values used for this ingest, is refused. A referral outside this
+  # service's tenant or facility is refused on ingest. Listing candidates for
+  # that referral returns an empty array.
   # Nothing here writes a referral, payment, claim, obligation, or determination.
   class DocumentExtractionReview
     include ExplicitTenantScope
@@ -37,11 +40,11 @@ module Corvid
 
       validate_document!(document_kind, document_token)
       guard_referral!(referral)
-      stored_facility = persisted_facility!(referral)
+      stored_facility, stored_case_id = persisted_facility!(referral)
       refuse_repeat_ingest!(referral, document_token)
       fields = extracted_fields(document_token, document_kind)
       validate_fields!(fields, document_kind)
-      persist_candidates(referral, stored_facility, document_kind, document_token, fields)
+      persist_candidates(referral, stored_facility, stored_case_id, document_kind, document_token, fields)
     end
 
     def accept(candidate, reviewer:)
@@ -89,7 +92,10 @@ module Corvid
       failed = false
       result = nil
       begin
-        result = @extractor.extract(document_token: document_token, document_kind: document_kind)
+        # guard_referral! has already called guard_ambient_tenant!.
+        result = with_service_tenant do
+          @extractor.extract(document_token: document_token, document_kind: document_kind)
+        end
       rescue *CONTAINED_ERRORS
         # ScriptError covers NotImplementedError and LoadError.
         failed = true
@@ -110,12 +116,13 @@ module Corvid
       refuse_extraction!("extraction result repeats a field") unless names.uniq.size == names.size
     end
 
-    # The facility the candidate inherits is the stored one. guard_referral!
-    # compares the in-memory facility to the stored one only when the
-    # service has a facility, so an unsaved change is refused here rather
-    # than copied onto the candidate.
-    # The case is checked the same way: values are vaulted under the case
-    # token, so an unsaved case change would file them under another case.
+    # The facility the candidate inherits is the stored one, returned with
+    # the case id read before extraction. guard_referral! compares the
+    # in-memory facility to the stored one only when the service has a
+    # facility, so an unsaved change is refused here rather than copied
+    # onto the candidate. The case is checked the same way: values are
+    # vaulted under the case token, so an unsaved case change would file
+    # them under another case.
     def persisted_facility!(referral)
       stored_facility, stored_case_id = referral.class.unscoped.where(id: referral.id)
         .pick(:facility_identifier, :case_id)
@@ -126,7 +133,7 @@ module Corvid
         raise CrossTenantAccessError, "referral case does not match the stored referral"
       end
 
-      stored_facility
+      [ stored_facility, stored_case_id ]
     end
 
     # Only an already loaded case is compared: loading it here would run a
@@ -165,15 +172,19 @@ module Corvid
       field.is_a?(DocumentExtractor::Field) && allowed.include?(field.field) && non_blank_string?(field.value)
     end
 
-    def persist_candidates(referral, stored_facility, document_kind, document_token, fields)
+    def persist_candidates(referral, stored_facility, stored_case_id, document_kind, document_token, fields)
       invalid = false
       rows = nil
       begin
-        rows = write_candidates(referral, stored_facility, document_kind, document_token, fields)
+        rows = write_candidates(
+          referral, stored_facility, stored_case_id, document_kind, document_token, fields
+        )
       rescue ActiveRecord::ActiveRecordError, ActiveModel::RangeError
         # A validation failure or a database check refusing a row: the
         # transaction has rolled back, and the original error (whose message
-        # may echo row values) is not chained.
+        # may echo row values) is not chained. CrossTenantAccessError is not
+        # an ActiveRecord error, so a locked-referral refusal propagates and
+        # the savepoint leaves no candidate rows.
         invalid = true
       end
       refuse_extraction!("extraction candidates could not be recorded") if invalid
@@ -181,15 +192,13 @@ module Corvid
       rows
     end
 
-    def write_candidates(referral, stored_facility, document_kind, document_token, fields)
+    def write_candidates(referral, stored_facility, stored_case_id, document_kind, document_token, fields)
       with_service_tenant do
-        tokens = store_values(referral, fields)
+        tokens, vaulted_case_id = store_values(referral, fields)
         # requires_new: a savepoint, so a refused ingest rolls back its own
         # rows even inside a caller's transaction that rescues the refusal.
         ExtractionCandidate.transaction(requires_new: true) do
-          # The referral row lock serializes ingests of one referral, so the
-          # repeat-document check cannot race a concurrent ingest.
-          PrcReferral.unscoped.where(id: referral.id).lock.pick(:id)
+          assert_locked_referral!(referral.id, stored_facility, stored_case_id, vaulted_case_id)
           refuse_repeat_ingest!(referral, document_token)
           fields.zip(tokens).map do |field, token|
             create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
@@ -198,9 +207,41 @@ module Corvid
       end
     end
 
+    # The referral row lock serializes ingests of one referral. Under that
+    # lock the stored tenant, facility, and case are read again, bypassing
+    # the query cache. The case id is the one whose token was already used
+    # for the vault writes, and it must still be the case id read before
+    # extraction. A missing row is a refusal.
+    def assert_locked_referral!(referral_id, stored_facility, stored_case_id, vaulted_case_id)
+      locked = locked_referral_row(referral_id)
+      return if locked_referral_matches?(locked, stored_facility, stored_case_id, vaulted_case_id)
+
+      raise CrossTenantAccessError, "stored referral does not match the referral used for extraction"
+    end
+
+    def locked_referral_row(referral_id)
+      PrcReferral.uncached do
+        PrcReferral.unscoped.where(id: referral_id).lock.pick(
+          :tenant_identifier, :facility_identifier, :case_id
+        )
+      end
+    end
+
+    def locked_referral_matches?(locked, stored_facility, stored_case_id, vaulted_case_id)
+      return false if locked.nil?
+
+      locked_tenant, locked_facility, locked_case_id = locked
+      locked_tenant.present? && locked_tenant == tenant &&
+        locked_facility == stored_facility &&
+        (facility.nil? || locked_facility == facility) &&
+        !locked_case_id.nil? && locked_case_id == vaulted_case_id &&
+        vaulted_case_id == stored_case_id
+    end
+
     def store_values(referral, fields)
-      case_token = case_token_for(referral)
-      fields.map { |field| store_value(case_token, field.value) }
+      case_id = case_id_for_vault(referral)
+      tokens = fields.map { |field| store_value(case_id.to_s, field.value) }
+      [ tokens, case_id ]
     end
 
     def store_value(case_token, text)
@@ -217,11 +258,18 @@ module Corvid
     end
 
     def case_token_for(referral)
+      case_id_for_vault(referral).to_s
+    end
+
+    # The id returned here is the one stringified into the vault case token.
+    # Callers that re-check the locked referral carry this id; they do not
+    # read the in-memory referral again.
+    def case_id_for_vault(referral)
       record = referral&.case
       refuse_extraction!("extraction value could not be stored") if record.nil? || record.id.nil?
       refuse_extraction!("extraction value could not be stored") unless record.tenant_identifier == tenant
 
-      record.id.to_s
+      record.id
     end
 
     def create_candidate!(referral, stored_facility, document_kind, document_token, field, token)
@@ -270,13 +318,12 @@ module Corvid
     # fixed message and no cause: an adapter's message may hold the text.
     def store_corrected_value(candidate, value)
       guard_ambient_tenant!
-      case_token = with_service_tenant do
+      with_service_tenant do
         row = visible_candidate!(candidate)
         raise AlreadyReviewed, "candidate has already been reviewed" unless row.status == "pending"
 
-        case_token_for(row.prc_referral)
+        vault_corrected_value(case_token_for(row.prc_referral), value)
       end
-      vault_corrected_value(case_token, value)
     end
 
     def vault_corrected_value(case_token, value)
