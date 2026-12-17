@@ -15,6 +15,7 @@ module Corvid
   # A completed task with a nil completed_at is not a touchpoint, and tasks
   # in any other status never count. With no touchpoint, last_touchpoint_at
   # is nil and last_touchpoint is "none recorded"; no other date stands in.
+  # Otherwise last_touchpoint names the same instant as last_touchpoint_at.
   #
   # Read-only. Returned arrays are frozen. Inspection and pretty-print of a
   # Row omit the patient identifier, case ids and dates; the service shows
@@ -127,8 +128,14 @@ module Corvid
         case_ids: ids,
         lifecycle_status: @lifecycle_status,
         last_touchpoint_at: latest,
-        last_touchpoint: latest.nil? ? NONE_RECORDED : latest.iso8601
+        last_touchpoint: latest.nil? ? NONE_RECORDED : render_touchpoint(latest)
       )
+    end
+
+    # Microsecond digits only when the instant has a fractional part, so
+    # Time.iso8601 of the string is exactly last_touchpoint_at.
+    def render_touchpoint(at)
+      at.iso8601(at.subsec.zero? ? 0 : 6)
     end
 
     # No touchpoint first, then ascending touchpoint, ties by identifier.
