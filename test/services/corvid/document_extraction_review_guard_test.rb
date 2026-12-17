@@ -300,4 +300,13 @@ class Corvid::DocumentExtractionReviewGuardTest < ActiveSupport::TestCase
     end
     assert_equal "pending", with_tenant(TENANT) { candidate.reload.status }
   end
+  # -- gate round 4 ----------------------------------------------------------
+
+  test "ingest works with no ambient tenant on a referral whose case is not loaded" do
+    id = referral.id
+    ref = Corvid::PrcReferral.unscoped.find(id)
+    refute ref.association(:case).loaded?
+    rows = ingest(service, ref)
+    assert_equal 1, rows.size
+  end
 end

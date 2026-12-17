@@ -122,7 +122,7 @@ module Corvid
       unless stored_facility == referral.facility_identifier
         raise CrossTenantAccessError, "referral facility does not match the stored referral"
       end
-      unless !stored_case_id.nil? && referral.case_id == stored_case_id && referral.case&.id == stored_case_id
+      unless !stored_case_id.nil? && referral.case_id == stored_case_id && loaded_case_matches?(referral, stored_case_id)
         raise CrossTenantAccessError, "referral case does not match the stored referral"
       end
 
@@ -131,6 +131,13 @@ module Corvid
 
     # A document already ingested for this referral is refused before the
     # extractor runs, so nothing is vaulted. The unique index backs this up.
+    # Only an already loaded case is compared: loading it here would run a
+    # tenant-scoped read outside with_service_tenant.
+    def loaded_case_matches?(referral, stored_case_id)
+      association = referral.association(:case)
+      !association.loaded? || association.target&.id == stored_case_id
+    end
+
     def validate_referral!(referral)
       raise ArgumentError, "referral must be a Corvid::PrcReferral" unless referral.instance_of?(PrcReferral)
       # An unsaved referral would be inserted by the candidate's belongs_to
