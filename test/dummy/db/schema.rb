@@ -544,9 +544,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
     t.datetime "updated_at", null: false
     t.index ["calendar_year", "hcpcs_code", "facility_class"], name: "idx_corvid_opps_tribal_drug_addons_cy_hcpcs_class", unique: true
     t.check_constraint "addon_payment > 0::numeric", name: "corvid_opps_tribal_drug_addons_addon_payment_check"
-    t.check_constraint "btrim(hcpcs_code::text) <> ''::text", name: "corvid_opps_tribal_drug_addons_hcpcs_code_present_check"
     t.check_constraint "btrim(release_label::text) <> ''::text", name: "corvid_opps_tribal_drug_addons_release_label_present_check"
+    t.check_constraint "calendar_year >= 2000 AND calendar_year <= 2100", name: "corvid_opps_tribal_drug_addons_calendar_year_check"
     t.check_constraint "facility_class::text = ANY (ARRAY['ihs'::character varying, 'tribal'::character varying]::text[])", name: "corvid_opps_tribal_drug_addons_facility_class_check"
+    t.check_constraint "hcpcs_code::text ~ '^[A-Z0-9]{5}$'::text", name: "corvid_opps_tribal_drug_addons_hcpcs_code_format_check"
     t.check_constraint "source_checksum_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "corvid_opps_tribal_drug_addons_checksum_check"
     t.check_constraint "source_url::text ~~ 'https://%'::text", name: "corvid_opps_tribal_drug_addons_source_url_check"
   end

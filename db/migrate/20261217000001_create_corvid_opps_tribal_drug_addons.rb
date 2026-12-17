@@ -41,8 +41,11 @@ class CreateCorvidOppsTribalDrugAddons < ActiveRecord::Migration[8.1]
       "source_url LIKE 'https://%'",
       name: "corvid_opps_tribal_drug_addons_source_url_check"
     add_check_constraint :corvid_opps_tribal_drug_addons,
-      "btrim(hcpcs_code) <> ''",
-      name: "corvid_opps_tribal_drug_addons_hcpcs_code_present_check"
+      "hcpcs_code ~ '^[A-Z0-9]{5}$'",
+      name: "corvid_opps_tribal_drug_addons_hcpcs_code_format_check"
+    add_check_constraint :corvid_opps_tribal_drug_addons,
+      "calendar_year BETWEEN 2000 AND 2100",
+      name: "corvid_opps_tribal_drug_addons_calendar_year_check"
     add_check_constraint :corvid_opps_tribal_drug_addons,
       "btrim(release_label) <> ''",
       name: "corvid_opps_tribal_drug_addons_release_label_present_check"

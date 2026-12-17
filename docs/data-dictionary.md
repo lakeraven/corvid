@@ -572,10 +572,10 @@ CMS OPPS Addendum Q add-on payment for drugs furnished by IHS and tribal hospita
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | addon_payment | numeric(12,2) | no |  | value | Add-on payment in dollars; always greater than zero. |
-| calendar_year | integer | no |  | value | Calendar year the add-on applies to; every row of the source file must carry this year. |
+| calendar_year | integer | no |  | value | Calendar year the add-on applies to (2000 to 2100); every row of the source file must carry this year. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_class | character varying | no |  | code | Facility class the add-on applies to (ihs or tribal). |
-| hcpcs_code | character varying | no |  | code | HCPCS code of the drug (five letters or digits). |
+| hcpcs_code | character varying | no |  | code | HCPCS code of the drug (five uppercase letters or digits). |
 | release_label | character varying | no |  | value | Label of the CMS release the row was loaded from. |
 | source_checksum_sha256 | character varying | no |  | value | Lowercase hex SHA-256 of the source file bytes. |
 | source_url | character varying | no |  | value | HTTPS URL of the published file the row was loaded from. |

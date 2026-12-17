@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "uri"
 
 module Corvid
   # Loads one calendar year of OPPS Addendum Q tribal drug add-ons (#341)
@@ -26,6 +27,7 @@ module Corvid
     class << self
       def load!(path:, calendar_year:, source_url:, expected_sha256:, release_label:)
         source_url = source_url.to_s.strip
+        release_label = release_label.strip if release_label.is_a?(String)
         expected = validate_args!(calendar_year, source_url, expected_sha256, release_label)
 
         bytes = File.binread(path)
@@ -64,15 +66,24 @@ module Corvid
         unless calendar_year.is_a?(Integer) && YEAR_RANGE.cover?(calendar_year)
           raise ArgumentError, "calendar_year must be an Integer in #{YEAR_RANGE}, got #{calendar_year.inspect}"
         end
-        unless source_url.start_with?("https://")
-          raise ArgumentError, "source_url must be an https URL, got #{source_url.inspect}"
+        unless https_url?(source_url)
+          raise ArgumentError, "source_url must be an https URL with a host, got #{source_url.inspect}"
         end
-        raise ArgumentError, "release_label must be present" if release_label.to_s.strip.empty?
+        unless release_label.is_a?(String) && !release_label.empty?
+          raise ArgumentError, "release_label must be a non-blank String, got #{release_label.inspect}"
+        end
 
         expected = expected_sha256.to_s.strip.downcase
         raise ArgumentError, "expected_sha256 must be 64 hex characters" unless expected.match?(SHA256_FORMAT)
 
         expected
+      end
+
+      def https_url?(url)
+        uri = URI.parse(url)
+        uri.is_a?(URI::HTTPS) && !uri.host.to_s.empty?
+      rescue URI::InvalidURIError
+        false
       end
     end
   end

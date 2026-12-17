@@ -4,6 +4,8 @@ module Corvid
   # Lookup for the OPPS Addendum Q tribal drug add-on (#341). Prices only
   # from a loaded OppsTribalDrugAddon row for the HCPCS, calendar year
   # (date.year, Jan 1 boundary; date must be a Date) and facility class.
+  # A year with no rows at all is :year_not_loaded, distinct from a loaded
+  # year with no row for the HCPCS and class (:no_addendum_q_row).
   # Anything else is :could_not_price with a reason and a nil
   # addon_payment: never zero, never a standard OPPS rate
   # (OppsRateProvider is not consulted).
@@ -28,7 +30,10 @@ module Corvid
 
         year = date.year
         row = OppsTribalDrugAddon.find_by(calendar_year: year, hcpcs_code: hcpcs, facility_class: klass)
-        return could_not_price(:no_addendum_q_row, calendar_year: year) unless row
+        unless row
+          reason = OppsTribalDrugAddon.exists?(calendar_year: year) ? :no_addendum_q_row : :year_not_loaded
+          return could_not_price(reason, calendar_year: year)
+        end
 
         Result.new(status: :priced, addon_payment: row.addon_payment, reason: nil,
                    release_label: row.release_label, source_url: row.source_url,

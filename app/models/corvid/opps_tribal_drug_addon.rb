@@ -11,9 +11,11 @@ module Corvid
     FACILITY_CLASSES = %w[ihs tribal].freeze
     SHA256_FORMAT = /\A[0-9a-f]{64}\z/
     HTTPS_FORMAT = %r{\Ahttps://}
+    HCPCS_FORMAT = /\A[A-Z0-9]{5}\z/
+    YEAR_RANGE = (2000..2100)
 
-    validates :calendar_year, presence: true
-    validates :hcpcs_code, presence: true
+    validates :calendar_year, presence: true, inclusion: { in: YEAR_RANGE }
+    validates :hcpcs_code, presence: true, format: { with: HCPCS_FORMAT }
     validates :facility_class, presence: true, inclusion: { in: FACILITY_CLASSES }
     validates :addon_payment, presence: true, numericality: { greater_than: 0 }
     validates :release_label, presence: true
