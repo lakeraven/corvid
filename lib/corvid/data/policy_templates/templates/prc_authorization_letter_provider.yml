@@ -1,0 +1,29 @@
+# Citation text is a decision for a person and must be quoted from the eCFR, never paraphrased.
+# Provider copy. Field values are PHI at render time; the body carries none.
+key: prc_authorization_letter_provider
+current_version: 1
+versions:
+  1:
+    citation_block: prc_authorization_letter
+    required_fields:
+      - letter_date
+      - recipient_name
+      - patient_name
+      - authorization_number
+      - approved_service
+      - conditions
+    body: |
+      PURCHASED/REFERRED CARE AUTHORIZATION
+
+      Date: {{letter_date}}
+      To: {{recipient_name}}
+      Patient: {{patient_name}}
+      Authorization number: {{authorization_number}}
+
+      The Purchased/Referred Care program has authorized the following service for the patient named above: {{approved_service}}
+
+      Conditions of this authorization: {{conditions}}
+
+      Please include the authorization number on every claim for this service. Services outside the scope of this authorization are not covered by it.
+
+      {{citation_block}}
