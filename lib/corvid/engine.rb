@@ -43,5 +43,29 @@ module Corvid
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
       end
     end
+
+    # ConceptMap/$translate accepts and returns application/fhir+json.
+    # Register the type and parse a Parameters body as JSON. A blank
+    # body (a GET that still sends the content type) stays an empty
+    # hash so query parameters are not discarded. If the MIME string
+    # is already registered under any symbol, keep that symbol and
+    # attach the parser to it.
+    initializer "corvid.fhir_json_mime_type" do
+      symbol = fhir_json_symbol
+      ActionDispatch::Request.parameter_parsers[symbol] = lambda { |raw_post|
+        decoded = raw_post.blank? ? {} : ActiveSupport::JSON.decode(raw_post)
+        decoded.is_a?(Hash) ? decoded : { _json: decoded }
+      }
+    end
+
+    private
+
+    def fhir_json_symbol
+      registered = Mime::Type.lookup("application/fhir+json")
+      return registered.symbol if registered.symbol
+
+      Mime::Type.register("application/fhir+json", :fhir_json)
+      :fhir_json
+    end
   end
 end

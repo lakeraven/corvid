@@ -294,6 +294,45 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_concept_map_elements:
+  description: One source code on a concept map and the target it records. No row for a code means no mapping was recorded, never that the code is equivalent to another.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the element belongs to. It must match the parent concept map; the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier) enforces it.
+    concept_map_id: The concept map this element belongs to, through the composite foreign key (concept_map_id, tenant_identifier) to corvid_concept_maps (id, tenant_identifier).
+    source_code:
+      description: Code in the map's source system. Stored exactly; blank and padded values are refused.
+      code: true
+    source_display: Display text for the source code. Null when none was recorded.
+    target_code:
+      description: Code in the map's target system. Null if and only if equivalence is unmatched, which is an explicit non-match, not an equivalent code.
+      code: true
+    target_display: Display text for the target code. Null when none was recorded.
+    equivalence:
+      description: FHIR R4 ConceptMapEquivalence (relatedto, equivalent, equal, wider, subsumes, narrower, specializes, inexact, unmatched, disjoint).
+      code: true
+    comment: Optional note on the element. Null when nothing was recorded. It does not change the equivalence.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_concept_maps:
+  description: A tenant-scoped FHIR ConceptMap from one code system to a different code system. Only status active is used by ConceptMap/$translate. This slice loads no real code systems or mappings.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the map belongs to.
+    url: Canonical URL of the concept map. Stored exactly; blank and padded values are refused.
+    version: Map version. Null means unversioned, and two unversioned maps with the same tenant and url are refused. A recorded version is stored exactly; blank and padded values are refused.
+    name:
+      description: Optional display name of the concept map. Null when none was recorded.
+      adr_0003_exception: Optional label for the map. The row has no patient key and this slice loads no real maps, but the column is unconstrained text, so the schema does not show it is free of patient-identifying text.
+    status:
+      description: FHIR publication status (draft, active, retired, unknown). Only active maps are used for translation.
+      code: true
+    source_system: Canonical URI of the source code system. Stored exactly, and it must differ from the target system.
+    target_system: Canonical URI of the target code system. Stored exactly, and it must differ from the source system.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:
