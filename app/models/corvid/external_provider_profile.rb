@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "uri"
+
 module Corvid
   # An external provider (an outside specialist) known to a tenant through a
   # federated OIDC identity (corvid#921). It is a principal of its own,
@@ -18,7 +20,13 @@ module Corvid
   # Tenant, issuer and subject are validated on the value as given, before
   # type casting, so an Integer, Symbol or Array is refused rather than
   # turned into a String. An issuer is an https URL of at most 255 characters
-  # with no whitespace, query or fragment. A subject is 1 to 255 characters.
+  # with no whitespace, query or fragment. It must also parse (stdlib URI) as
+  # an https URL with a non-empty host and no userinfo; an explicit port, if
+  # present, must be 1 to 65535 in digits, and an empty port (a trailing
+  # colon) is refused. A value that fails to parse is invalid, never an
+  # exception. The issuer is stored and compared exactly as given, so an
+  # explicit default port (:443) is a different issuer from none. A subject
+  # is 1 to 255 characters.
   # All three must consist only of printable ASCII (0x20..0x7E), so control
   # characters, invalid UTF-8, binary strings with high bytes, non-ASCII
   # letters and Unicode spaces (U+00A0, U+200B) are refused, and none may be
@@ -41,6 +49,11 @@ module Corvid
     ISSUER_FORMAT = %r{\Ahttps://[^\s?#]+\z}
     CONTROL_CHARACTER = /[[:cntrl:]]/
     PRINTABLE_ASCII = /\A[\x20-\x7E]*\z/
+    ISSUER_AUTHORITY = %r{\Ahttps://([^/]*)}
+    # A bracketed (IPv6) or plain host, then an optional colon and port text.
+    AUTHORITY_PARTS = /\A(?:\[[^\]]*\]|[^:\[\]]*)(?::(?<port>.*))?\z/m
+    PORT_DIGITS = /\A\d+\z/
+    PORT_RANGE = (1..65_535)
 
     # The outcome of resolve. profile is set only when outcome is :found;
     # reason is set only when it is not.
@@ -62,7 +75,8 @@ module Corvid
     class << self
       def well_formed_issuer?(value)
         printable_ascii?(value) && value.length <= MAX_LENGTH && value == value.strip &&
-          !CONTROL_CHARACTER.match?(value) && ISSUER_FORMAT.match?(value)
+          !CONTROL_CHARACTER.match?(value) && ISSUER_FORMAT.match?(value) &&
+          explicit_port_valid?(value) && parses_as_https_issuer?(value)
       end
 
       def well_formed_subject?(value)
@@ -95,6 +109,27 @@ module Corvid
       # only on a string that is safe to match.
       def printable_ascii?(value)
         value.is_a?(String) && value.ascii_only? && PRINTABLE_ASCII.match?(value)
+      end
+
+      # URI.parse maps an empty port to the default, so the port is checked on
+      # the authority text as given. Called only on printable ASCII.
+      def explicit_port_valid?(value)
+        authority = ISSUER_AUTHORITY.match(value)&.captures&.first
+        return false if authority.nil? || authority.include?("@")
+
+        parts = AUTHORITY_PARTS.match(authority)
+        return false if parts.nil?
+        return true if parts[:port].nil?
+
+        PORT_DIGITS.match?(parts[:port]) && PORT_RANGE.cover?(parts[:port].to_i)
+      end
+
+      def parses_as_https_issuer?(value)
+        uri = URI.parse(value)
+        uri.is_a?(URI::HTTPS) && uri.scheme == "https" && !uri.host.nil? && !uri.host.empty? &&
+          uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil?
+      rescue URI::Error, ArgumentError, TypeError
+        false
       end
 
       def could_not_determine(reason)
