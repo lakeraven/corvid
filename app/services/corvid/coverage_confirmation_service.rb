@@ -44,6 +44,16 @@ module Corvid
     IDENTIFIER_FORMAT = CoverageConfirmation::IDENTIFIER_FORMAT
     # Longest authorization number looked up. Anything longer is not one.
     MAX_AUTHORIZATION_NUMBER_LENGTH = 64
+    # Bounds on a patient name, after squish. The adapter is searched once
+    # per word, so an unbounded name is an unbounded number of searches; a
+    # longer name, or one with more words (split on whitespace and commas),
+    # is not a usable request and answers incomplete_request unsearched.
+    MAX_PATIENT_NAME_WORDS = 8
+    MAX_PATIENT_NAME_LENGTH = 200
+    # What separates the words searched for: whitespace, and commas, which
+    # FHIR name search reads as OR and a display name like "Quill, Testy"
+    # carries. A word sent to the adapter never contains either.
+    NAME_WORD_SEPARATOR = /[\s,]+/
 
     # The normalized request. Values here never reach a log or the audit row
     # except service_code, service_date and lookup_method.
@@ -112,7 +122,7 @@ module Corvid
 
     def build_request(authorization_number:, patient_name:, date_of_birth:, service_code:, service_date:)
       auth = given_text(authorization_number) { |text| authorization_text(text) }
-      name = given_text(patient_name) { |text| text.squish }
+      name = given_text(patient_name) { |text| patient_name_text(text) }
       dob_given = !date_of_birth.nil?
       lookup_method = lookup_method_for(auth, name, dob_given)
       code = service_code_text(service_code)
@@ -136,6 +146,26 @@ module Corvid
       return :invalid if text.nil?
 
       yield(text).presence
+    end
+
+    # Squished, or :invalid when longer than MAX_PATIENT_NAME_LENGTH, with
+    # more than MAX_PATIENT_NAME_WORDS words, or with no word at all (only
+    # commas). Blank stays blank (not given).
+    def patient_name_text(text)
+      squished = text.squish
+      return squished if squished.empty?
+      return :invalid if squished.length > MAX_PATIENT_NAME_LENGTH
+
+      word_count = name_words(squished).size
+      return :invalid if word_count.zero? || word_count > MAX_PATIENT_NAME_WORDS
+
+      squished
+    end
+
+    # The words of a name: split on whitespace and commas, empty pieces
+    # dropped. Never contains a comma or whitespace.
+    def name_words(name)
+      name.split(NAME_WORD_SEPARATOR).reject(&:empty?)
     end
 
     def authorization_text(text)
@@ -221,10 +251,13 @@ module Corvid
     # unsupported operation), or a matched patient without an identifier,
     # is a failed lookup.
     #
-    # The adapter is searched once per word of the name and the results are
-    # combined, so a patient stored with other spacing or case ("Testy
-    # Quill" stored with two spaces, a tab, or in upper case) is still a
-    # candidate and makes the match ambiguous rather than unseen.
+    # The adapter is searched once per word of the name (at most
+    # MAX_PATIENT_NAME_WORDS, split on whitespace and commas, distinct
+    # ignoring case) and the results are combined, so a patient stored with
+    # other spacing or case ("Testy Quill" stored with two spaces, a tab, or
+    # in upper case) is still a candidate and makes the match ambiguous
+    # rather than unseen. The match itself compares the whole name, commas
+    # included, after squish and downcase.
     def matching_patient_identifiers(request)
       patients = patient_candidates(request.patient_name)
       return could_not_determine(:lookup_failed) if patients.nil?
@@ -247,9 +280,9 @@ module Corvid
 
     # Every patient any word of the name finds, or nil when any search does
     # not answer with an Array. Exceptions propagate to the caller, which
-    # treats them as a failed lookup.
+    # treats them as a failed lookup. No word searched contains a comma.
     def patient_candidates(name)
-      name.split(" ").uniq(&:downcase).each_with_object([]) do |word, candidates|
+      name_words(name).uniq(&:downcase).each_with_object([]) do |word, candidates|
         found = @adapter.search_patients(word)
         return nil unless found.is_a?(Array)
 

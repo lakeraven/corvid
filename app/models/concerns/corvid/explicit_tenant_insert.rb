@@ -22,12 +22,13 @@ module Corvid
   # The same rules hold on every relation of the model, not only on the
   # class: `all`, `unscoped`, `where(...)` and an association
   # (`referral.service_lines`) reach the writers through ActiveRecord's
-  # per-model relation classes, so RelationWriters is prepended to those.
+  # per-model relation classes, so RelationWriters is prepended to every
+  # one of those, including a disable_joins association's relation.
   # A relation's scope attributes (a `where` on tenant_identifier, an
   # association's foreign key, `create_with`) are never merged into the
   # rows: a relation that carries any writes through `unscoped` instead,
   # so each row keeps the values it was given and nothing missing is
-  # filled in. Without an ambient tenant, `all`, `where` and associations
+  # filled in. The ambient tenant check runs before either path. Without an ambient tenant, `all`, `where` and associations
   # still raise MissingTenantContextError from the default scope before a
   # writer is reached.
   module ExplicitTenantInsert
@@ -40,13 +41,15 @@ module Corvid
     BULK_WRITERS = %i[insert insert! insert_all insert_all!].freeze
     # Writers that can overwrite an existing row, possibly another tenant's.
     REFUSED_WRITERS = %i[upsert upsert_all].freeze
-    # The relation classes a model's writers are reached through; each
-    # model has its own subclass of every one (relation_delegate_class).
-    RELATION_CLASSES = [
-      ActiveRecord::Relation,
-      ActiveRecord::AssociationRelation,
-      ActiveRecord::Associations::CollectionProxy
-    ].freeze
+    # The relation classes a model's writers are reached through: every
+    # class ActiveRecord::Delegation.delegated_classes names (Relation,
+    # CollectionProxy, AssociationRelation and DisableJoinsAssociationRelation,
+    # what a has_many :through with disable_joins: true returns). Each model
+    # has its own subclass of every one (relation_delegate_class). Read from
+    # Rails rather than listed here, so a class Rails adds is guarded too.
+    def self.relation_classes
+      ActiveRecord::Delegation.delegated_classes
+    end
 
     # Raises CrossTenantAccessError when an ambient tenant is set and any
     # row names a different tenant. A row without a tenant passes here and
@@ -113,7 +116,7 @@ module Corvid
       private
 
       def guard_relation_writers!
-        RELATION_CLASSES.each do |klass|
+        ExplicitTenantInsert.relation_classes.each do |klass|
           delegate = relation_delegate_class(klass)
           delegate.prepend(RelationWriters) unless delegate <= RelationWriters
         end
