@@ -414,7 +414,8 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     invalid_diagnosis_code: { diagnosis_codes: [ "c50.911" ] },
     invalid_service_code: { service_codes: [ "office visit" ] },
     invalid_urgency: { urgency: "emergency" },
-    invalid_record_token: { record_tokens: [ "Pathology shows carcinoma" ] }
+    invalid_record_token: { record_tokens: [ "Pathology shows carcinoma" ] },
+    invalid_submitted_at: { submitted_at: "2026-03-02T15:00:00" }
   }.freeze
 
   test "an unknown referral with a malformed diagnosis code is determined no on the code" do
@@ -512,6 +513,68 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     result = nil
     assert_nothing_raised { result = submit }
     assert_outcome result, :determined_no, :provider_not_on_referral
+  end
+
+  # -- spec amendment 2: submitted_at is an input check ----------------------------
+
+  INVALID_SUBMITTED_AT = [
+    nil, "", "   ", "yesterday", "2026-03-02", "2026-03-02T15:00:00", "2026-03-02 15:00:00",
+    "03/02/2026 15:00 UTC", 1_772_463_600, 0, Date.new(2026, 3, 2)
+  ].freeze
+
+  test "a submitted_at that is not a time is determined no, nothing is saved and no exception escapes" do
+    build_referral
+    INVALID_SUBMITTED_AT.each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(submitted_at: value) }
+      assert_outcome result, :determined_no, :invalid_submitted_at
+    end
+  end
+
+  test "an invalid submitted_at precedes the referral lookup and the vault" do
+    build_referral(tenant: OTHER_TENANT, team: build_team(tenant: OTHER_TENANT))
+    calls = count_vault_calls
+
+    INVALID_SUBMITTED_AT.each do |value|
+      [ "ref_960_missing", REFERRAL_ID ].each do |identifier|
+        assert_outcome submit(referral_identifier: identifier, submitted_at: value), :determined_no,
+                       :invalid_submitted_at
+      end
+    end
+    assert_empty calls
+  end
+
+  test "an invalid submitted_at precedes an ambiguous referral, the care team and the provider check" do
+    build_referral(facility: FACILITY, team: nil)
+    build_referral(facility: FACILITY_B, patient: "pt_960_b", team: nil)
+    assert_outcome submit(submitted_at: nil), :determined_no, :invalid_submitted_at
+
+    build_referral(identifier: "ref_960_noteam", patient: "pt_960_c", team: nil)
+    assert_outcome submit(referral_identifier: "ref_960_noteam", submitted_at: Date.new(2026, 3, 2)),
+                   :determined_no, :invalid_submitted_at
+
+    build_referral(identifier: "ref_960_notmember", patient: "pt_960_d", team: build_team(members: [ OTHER_PROVIDER ]))
+    assert_outcome submit(referral_identifier: "ref_960_notmember", submitted_at: 1_772_463_600),
+                   :determined_no, :invalid_submitted_at
+  end
+
+  test "an invalid submitted_at is determined no even when the vault is down" do
+    build_referral
+    Corvid.adapter.define_singleton_method(:dereference) { |_token| raise IOError, "synthetic vault outage" }
+    Corvid.adapter.define_singleton_method(:dereference_many) { |_tokens| raise IOError, "synthetic vault outage" }
+
+    result = nil
+    assert_nothing_raised { result = submit(submitted_at: "2026-03-02") }
+    assert_outcome result, :determined_no, :invalid_submitted_at
+  end
+
+  test "a Time or TimeWithZone submitted_at is accepted and stored as that instant" do
+    build_referral
+    [ T0, Time.new(2026, 3, 2, 10, 0, 0, "-05:00"), T0.in_time_zone("Pacific/Honolulu"),
+      ActiveSupport::TimeZone["UTC"].local(2026, 3, 2, 15, 0, 0) ].each do |value|
+      request = assert_submitted(submit(submitted_at: value))
+      assert_equal T0, request.reload.submitted_at, "submitted_at #{value.inspect}"
+    end
   end
 
   # -- vault resolution -----------------------------------------------------------

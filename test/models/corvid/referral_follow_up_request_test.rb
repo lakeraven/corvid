@@ -94,7 +94,9 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
       assert col.array, "#{name} should be an array column"
       assert_equal :string, col.type, "#{name} should be a string array"
       assert_equal false, col.null, "#{name} should be NOT NULL"
-      assert_equal [], Corvid::ReferralFollowUpRequest.new.public_send(name), "#{name} should default to []"
+      with_tenant(TENANT) do
+        assert_equal [], Corvid::ReferralFollowUpRequest.new.public_send(name), "#{name} should default to []"
+      end
     end
   end
 
