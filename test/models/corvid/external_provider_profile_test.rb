@@ -75,7 +75,10 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     "query" => "#{ISSUER}?tenant=a",
     "fragment" => "#{ISSUER}#frag",
     "inner whitespace" => "https://idp.example.test/realm a",
-    "over 255 characters" => "https://#{"a" * 248}"
+    "over 255 characters" => "https://#{"a" * 248}",
+    "NUL inside" => "https://idp.example.test/\u0000x",
+    "ESC inside" => "https://idp.example.test/\ex",
+    "DEL inside" => "https://idp.example.test/\u007Fx"
   }.freeze
 
   MALFORMED_SUBJECTS = {
@@ -155,6 +158,21 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
       [ "", "   ", " #{TENANT} " ].each do |value|
         profile = build_profile(tenant_identifier: value)
         refute profile.valid?, "tenant_identifier #{value.inspect} should be invalid"
+        assert profile.errors.key?(:tenant_identifier), "no tenant_identifier error for #{value.inspect}"
+      end
+    end
+  end
+
+  test "a profile with a control-character or non-String tenant is invalid and does not raise" do
+    with_tenant(TENANT) do
+      [ "tnt\u0000x", "tnt\nx", 921, :tnt_921 ].each do |value|
+        profile = build_profile(tenant_identifier: value)
+        valid = begin
+          profile.valid?
+        rescue StandardError => e
+          flunk "validating tenant_identifier #{value.inspect} raised #{e.class}: #{e.message}"
+        end
+        refute valid, "tenant_identifier #{value.inspect} should be invalid"
         assert profile.errors.key?(:tenant_identifier), "no tenant_identifier error for #{value.inspect}"
       end
     end
@@ -329,7 +347,8 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
   # -- resolve: could not determine -------------------------------------------
 
   { "nil" => nil, "empty" => "", "whitespace only" => "  ", "padded" => " #{TENANT} ",
-    "Symbol" => :tnt_921, "Integer" => 921 }.each do |label, value|
+    "Symbol" => :tnt_921, "Integer" => 921,
+    "NUL inside" => "tnt\u0000x", "newline inside" => "tnt\nx", "ESC inside" => "tnt\ex" }.each do |label, value|
     test "tenant that is #{label} could not be determined and does not raise" do
       create_profile
       assert_could_not_determine(resolve(tenant_identifier: value), :missing_tenant)
@@ -366,6 +385,7 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     assert_equal 0, count_queries { resolve(issuer: "") }
     assert_equal 0, count_queries { resolve(subject: "") }
     assert_equal 0, count_queries { resolve(tenant_identifier: "") }
+    assert_equal 0, count_queries { resolve(tenant_identifier: "tnt\u0000x") }
   end
 
   # -- no access and no staff/patient exposure --------------------------------
