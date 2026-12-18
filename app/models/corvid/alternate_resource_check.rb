@@ -256,8 +256,13 @@ module Corvid
     # ELIGIBILITY_EVIDENCE_SOURCES, as a String or Symbol. as_of is the
     # exact Date the source says eligibility held, not after today.
     # Replaces earlier evidence. status and checked_at are not touched.
-    # A bad argument raises ArgumentError and saves nothing.
+    # A bad argument, an unsaved (new) record, or a record with any unsaved
+    # change raises ArgumentError before any write and saves nothing, so
+    # the recorder never persists unrelated changes.
     def record_eligibility_evidence!(source:, as_of:)
+      raise ArgumentError, "record must be saved before evidence is recorded" if new_record?
+      raise ArgumentError, "record has unsaved changes" if changed?
+
       token = evidence_source_token(source)
       raise ArgumentError, "source is not an accepted evidence source" unless ELIGIBILITY_EVIDENCE_SOURCES.include?(token)
       raise ArgumentError, "as_of must be a Date" unless as_of.instance_of?(Date)
@@ -320,6 +325,8 @@ module Corvid
     # columns, or a source outside the set, is incomplete. Evidence recorded,
     # or dated, after as_of was not known then. Evidence older than the
     # type's max age before the as_of date is stale; the boundary is fresh.
+    # Evidence recorded before checked_at predates the current payer answer,
+    # which supersedes it; recorded exactly at checked_at does not predate.
     def evidence_problem(as_of)
       return if evidence_values.all?(&:nil?)
       return :evidence_incomplete unless evidence_present?
@@ -328,7 +335,9 @@ module Corvid
       return :evidence_recorded_after_as_of if eligibility_evidence_recorded_at > as_of
       return :evidence_recorded_after_as_of if eligibility_evidence_as_of > as_of_date
 
-      :evidence_stale if eligibility_evidence_as_of < as_of_date - configured_max_age
+      return :evidence_stale if eligibility_evidence_as_of < as_of_date - configured_max_age
+
+      :evidence_predates_check if checked_at && eligibility_evidence_recorded_at < checked_at
     end
 
     # All three columns present and the source accepted.
