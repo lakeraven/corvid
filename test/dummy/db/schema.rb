@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -480,6 +480,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "period_end >= period_start", name: "corvid_isdeaa_cost_entries_period_order_check"
   end
 
+  create_table "corvid_medicaid_exemption_records", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "person_identifier", null: false
+    t.string "status", null: false
+    t.string "basis", null: false
+    t.string "evidence_token", null: false
+    t.string "recorded_by_identifier", null: false
+    t.datetime "recorded_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "person_identifier", "recorded_at", "id"], name: "idx_corvid_medicaid_exemption_records_current"
+    t.check_constraint "basis::text = ANY (ARRAY['tribal_enrollment_document'::character varying, 'ihs_eligibility_record'::character varying, 'state_medicaid_record'::character varying, 'other_documentary_evidence'::character varying]::text[])", name: "corvid_medicaid_exemption_records_basis_check"
+    t.check_constraint "evidence_token::text ~ '[A-Za-z0-9]'::text", name: "corvid_medicaid_exemption_records_evidence_token_check"
+    t.check_constraint "isfinite(recorded_at) AND recorded_at >= '2000-01-01 00:00:00'::timestamp without time zone", name: "corvid_medicaid_exemption_records_recorded_at_check"
+    t.check_constraint "person_identifier::text ~ '\\A[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]'::text AND person_identifier::text ~ '[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]\\Z'::text", name: "corvid_medicaid_exemption_records_person_identifier_check"
+    t.check_constraint "status::text = ANY (ARRAY['exempt'::character varying, 'not_exempt'::character varying, 'unknown'::character varying]::text[])", name: "corvid_medicaid_exemption_records_status_check"
+  end
+
   create_table "corvid_medicaid_renewals", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -496,6 +515,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_facility_identifier_present_check"
     t.check_constraint "renewal_due_on IS NULL OR renewal_due_on >= '2000-01-01'::date AND renewal_due_on <= (as_of_on + 'P2Y'::interval)::date", name: "corvid_medicaid_renewals_renewal_due_on_check"
     t.check_constraint "source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_medicaid_renewals_source_check"
+  end
+
+  create_table "corvid_medicaid_state_flags", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "person_identifier", null: false
+    t.string "flag_type", null: false
+    t.date "flagged_on", null: false
+    t.string "source_token"
+    t.string "recorded_by_identifier", null: false
+    t.datetime "cleared_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "person_identifier", "flagged_on"], name: "idx_corvid_medicaid_state_flags_open", where: "(cleared_at IS NULL)"
+    t.index ["tenant_identifier", "person_identifier"], name: "idx_corvid_medicaid_state_flags_tenant_person"
+    t.check_constraint "flag_type::text = ANY (ARRAY['work_reporting'::character varying, 'six_month_renewal'::character varying]::text[])", name: "corvid_medicaid_state_flags_flag_type_check"
+    t.check_constraint "person_identifier::text ~ '\\A[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]'::text AND person_identifier::text ~ '[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]\\Z'::text", name: "corvid_medicaid_state_flags_person_identifier_check"
   end
 
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
