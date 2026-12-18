@@ -16,7 +16,7 @@ def follow_up_submit(tenant: @follow_up_tenant, **overrides)
   args = {
     referral_identifier: FOLLOW_UP_REFERRAL_ID, provider_identifier: "pr_960_treating",
     entered_by_identifier: "staff_960", service_codes: [ "99214" ], diagnosis_codes: [ "C50.911" ],
-    urgency: "urgent", record_tokens: [ @follow_up_token ], submitted_at: Time.utc(2026, 3, 2, 15)
+    urgency: "urgent", submitted_at: Time.utc(2026, 3, 2, 15)
   }.merge(overrides)
   @follow_up_result = Corvid::ReferralFollowUpRequestService.new(tenant: tenant).submit(**args)
 end
@@ -41,19 +41,10 @@ Given("an authorized referral in tenant {string} whose care team includes provid
   @follow_up_referral_before = follow_up_referral_snapshot
 end
 
-Given("a consult note stored in the vault") do
-  @follow_up_token = Corvid.adapter.store_text(case_token: "cs_960", kind: :documents, text: "synthetic consult note 960")
-end
-
 Given("the referral's case has no care team") do
   Corvid::TenantContext.with_tenant(@follow_up_tenant) do
     @follow_up_case.update!(care_team: nil)
   end
-end
-
-Given("the vault resolves patient reference {string}") do |token|
-  Corvid.adapter.add_patient(token, { name: "Synthetic Patient 960" })
-  refute_nil Corvid.adapter.dereference(token), "fixture: the vault must resolve #{token}"
 end
 
 Given("provider {string} joins the referral's care team only from tomorrow") do |provider|
@@ -76,8 +67,9 @@ When("staff in tenant {string} enter a follow-up request for provider {string} o
   follow_up_submit(tenant: tenant, provider_identifier: provider)
 end
 
-When("staff {string} enter a follow-up request with the record {string} instead of a token") do |staff, text|
-  follow_up_submit(entered_by_identifier: staff, record_tokens: [ text ])
+When("staff {string} enter a follow-up request for provider {string} with diagnoses {string} and services {string}") do |staff, provider, diagnoses, services|
+  follow_up_submit(entered_by_identifier: staff, provider_identifier: provider,
+                   diagnosis_codes: diagnoses.split(","), service_codes: services.split(","))
 end
 
 Then("the follow-up request is submitted") do
@@ -94,9 +86,26 @@ Then("the follow-up request is saved against the referral") do
   assert_equal "staff_entry", request.source
   assert_equal "pr_960_treating", request.requesting_provider_identifier
   assert_equal "staff_960", request.entered_by_identifier
-  assert_equal [ "C50.911" ], request.diagnosis_codes
-  assert_equal [ "99214" ], request.service_codes
-  assert_equal [ @follow_up_token ], request.record_tokens
+  assert_equal "C50.911", Corvid.vault_text_gateway.fetch(request.diagnosis_codes_token)
+  assert_equal "99214", Corvid.vault_text_gateway.fetch(request.service_codes_token)
+end
+
+Then("no column of the saved follow-up request holds {string}, {string}, {string} or {string}") do |*codes|
+  saved = Corvid::ReferralFollowUpRequest.unscoped.find(@follow_up_result.request.id)
+  values = saved.attributes.values.map(&:to_s)
+  codes.each do |code|
+    assert values.none? { |v| v.include?(code) }, "#{code} must not appear in any stored column"
+  end
+end
+
+Then("the saved diagnosis codes read back from the vault as {string}") do |text|
+  saved = Corvid::ReferralFollowUpRequest.unscoped.find(@follow_up_result.request.id)
+  assert_equal text, Corvid.vault_text_gateway.fetch(saved.diagnosis_codes_token)
+end
+
+Then("the saved service codes read back from the vault as {string}") do |text|
+  saved = Corvid::ReferralFollowUpRequest.unscoped.find(@follow_up_result.request.id)
+  assert_equal text, Corvid.vault_text_gateway.fetch(saved.service_codes_token)
 end
 
 Then("the referral status is unchanged by the follow-up request") do

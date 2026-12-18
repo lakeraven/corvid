@@ -2,15 +2,16 @@
 Feature: Referral follow-up requests
   When a treating provider finds a PRC patient needs more care than the
   current authorization covers, staff enter the provider's follow-up request
-  against the existing referral: recommended services, diagnosis codes,
-  urgency and vault tokens for supporting records. A provider may only
+  against the existing referral: recommended services, diagnosis codes and
+  urgency. The code lists are kept only as vault tokens, so no Corvid row
+  holds a diagnosis. Identifiers are bounded tokens, never free text. A
+  provider may only
   request follow-up on referrals whose care team they are on. Missing or
   unknown data fails closed and says whether the result could not be
   determined or was determined no. Submitting never changes the referral.
 
   Background:
     Given an authorized referral in tenant "tnt_960" whose care team includes provider "pr_960_treating"
-    And a consult note stored in the vault
 
   Scenario: Staff enter a follow-up request for a treating provider on the care team
     When staff "staff_960" enter a follow-up request for provider "pr_960_treating" with diagnosis "C50.911" and service "99214"
@@ -39,15 +40,16 @@ Feature: Referral follow-up requests
     Then the follow-up request could not be determined because "care_team_unknown"
     And no follow-up request is saved
 
-  Scenario: Raw clinical text in place of a record token is refused
-    When staff "staff_960" enter a follow-up request with the record "Pathology shows carcinoma" instead of a token
-    Then the follow-up request is determined no because "invalid_record_token"
-    And no follow-up request is saved
+  Scenario: A request stores its codes only as vault tokens
+    When staff "staff_960" enter a follow-up request for provider "pr_960_treating" with diagnoses "C50.911,R92.8" and services "99214,J9355"
+    Then the follow-up request is submitted
+    And no column of the saved follow-up request holds "C50.911", "R92.8", "99214" or "J9355"
+    And the saved diagnosis codes read back from the vault as "C50.911,R92.8"
+    And the saved service codes read back from the vault as "99214,J9355"
 
-  Scenario: A patient reference token in place of a record token is refused
-    Given the vault resolves patient reference "pt_960REFA"
-    When staff "staff_960" enter a follow-up request with the record "pt_960REFA" instead of a token
-    Then the follow-up request is determined no because "invalid_record_token"
+  Scenario: Free text as the entering staff identifier is refused
+    When staff "Front desk staff member" enter a follow-up request for provider "pr_960_treating" with diagnosis "C50.911" and service "99214"
+    Then the follow-up request is determined no because "invalid_entered_by"
     And no follow-up request is saved
 
   Scenario: A provider whose care-team membership has not started is refused

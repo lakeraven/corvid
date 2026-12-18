@@ -5,10 +5,13 @@ require "test_helper"
 # corvid#960: staff enter a follow-up request from a treating provider against
 # an existing referral. The service looks the referral up by an explicit tenant
 # (never the ambient one), requires the provider to be an active member of the
-# referral case's active care team, checks every code and vault token, and
-# fails closed. Outcomes distinguish "could not determine" (missing or
-# unresolvable data) from "determined no" (data present and refused). Nothing
-# is written unless the request is submitted, and the referral never changes.
+# referral case's active care team, checks every code and identifier, vaults
+# the code lists (no corvid_* row holds a diagnosis, ADR 0003 §1) and fails
+# closed. :determined_no means the request as given is refused (incomplete or
+# malformed input, a provider not on the referral, an inactive team);
+# :could_not_determine means something the service must look up is missing or
+# unavailable (the referral, the care team, the vault). Nothing is written
+# unless the request is submitted, and the referral never changes.
 class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
@@ -21,9 +24,15 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
   OTHER_PROVIDER = "pr_960_other"
   STAFF = "staff_960"
   T0 = Time.utc(2026, 3, 2, 15, 0, 0)
+  VAULT_TOKEN = /\A[a-z]{2}_[A-Za-z0-9]{1,61}\z/
 
-  setup do
-    @token = Corvid.adapter.store_text(case_token: "cs_960", kind: :documents, text: "synthetic consult note 960")
+  teardown do
+    Corvid.configuration.vault_text_gateway = nil
+  end
+
+  # Not valid UTF-8; built at runtime.
+  def invalid_utf8(text = "pr")
+    "#{text}\xFF".dup.force_encoding("UTF-8")
   end
 
   # -- fixtures ---------------------------------------------------------------
@@ -59,7 +68,7 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
   def valid_args(**overrides)
     { referral_identifier: REFERRAL_ID, provider_identifier: PROVIDER, entered_by_identifier: STAFF,
       service_codes: [ "99214" ], diagnosis_codes: [ "C50.911" ], urgency: "urgent",
-      record_tokens: [ @token ], submitted_at: T0 }.merge(overrides)
+      submitted_at: T0 }.merge(overrides)
   end
 
   def submit(svc = service, **overrides)
@@ -78,8 +87,9 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_equal 0, stored_count, "no row is written for #{outcome}/#{reason}"
   end
 
-  # Counts every vault lookup (single and batched) on the adapter that both
-  # Corvid.adapter and Corvid.vault_text_gateway resolve through.
+  # Records every vault lookup (single and batched) on the adapter that both
+  # Corvid.adapter and Corvid.vault_text_gateway resolve through. Submit
+  # must never look a token up.
   def count_vault_calls
     calls = []
     adapter = Corvid.adapter
@@ -96,16 +106,28 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     calls
   end
 
-  # Well-formed Corvid reference tokens (patient, practitioner, referral) that
-  # the mock vault DOES resolve, so a refusal cannot be blamed on resolution.
-  def resolvable_reference_tokens
+  # Records every vault store as its keyword arguments, then stores. An
+  # optional block runs before each store with the call number (a side effect
+  # between the first checks and the insert) and may raise to simulate an
+  # outage.
+  def count_store_calls(&before)
+    calls = []
     adapter = Corvid.adapter
-    adapter.add_patient("pt_960REFA", { name: "Synthetic Patient 960" })
-    adapter.add_practitioner("pr_960REFB", { name: "Synthetic Practitioner 960" })
-    adapter.add_referral("rf_960REFC", { status: "authorized" })
-    tokens = %w[pt_960REFA pr_960REFB rf_960REFC]
-    tokens.each { |t| refute_nil adapter.dereference(t), "fixture: the vault must resolve #{t}" }
-    tokens
+    original = adapter.method(:store_text)
+    adapter.define_singleton_method(:store_text) do |case_token:, kind:, text:|
+      calls << { case_token: case_token, kind: kind, text: text }
+      before&.call(calls.size)
+      original.call(case_token: case_token, kind: kind, text: text)
+    end
+    calls
+  end
+
+  def break_vault_store(error = IOError.new("synthetic vault outage"))
+    Corvid.adapter.define_singleton_method(:store_text) { |**| raise error }
+  end
+
+  def fetch_text(token)
+    Corvid.vault_text_gateway.fetch(token)
   end
 
   def assert_submitted(result)
@@ -147,32 +169,82 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_equal "staff_entry", request.source
     assert_equal PROVIDER, request.requesting_provider_identifier
     assert_equal STAFF, request.entered_by_identifier
-    assert_equal [ "99214" ], request.service_codes
-    assert_equal [ "C50.911" ], request.diagnosis_codes
+    assert_match VAULT_TOKEN, request.service_codes_token
+    assert_match VAULT_TOKEN, request.diagnosis_codes_token
+    assert_equal "99214", fetch_text(request.service_codes_token)
+    assert_equal "C50.911", fetch_text(request.diagnosis_codes_token)
     assert_equal "urgent", request.urgency
-    assert_equal [ @token ], request.record_tokens
     assert_equal T0, request.submitted_at
     assert_equal 1, stored_count
     with_tenant(TENANT) { assert_equal [ request.id ], referral.reload.follow_up_requests.pluck(:id) }
   end
 
-  test "several codes and tokens are kept in order" do
+  test "several codes are vaulted in order and round-trip through the vault" do
     build_referral
-    second = Corvid.adapter.store_text(case_token: "cs_960", kind: :documents, text: "synthetic pathology 960")
-    request = assert_submitted(
-      submit(service_codes: %w[99214 J9355], diagnosis_codes: %w[C50.911 R92.8], record_tokens: [ @token, second ])
-    )
-    assert_equal %w[99214 J9355], request.reload.service_codes
-    assert_equal %w[C50.911 R92.8], request.diagnosis_codes
-    assert_equal [ @token, second ], request.record_tokens
+    request = assert_submitted(submit(service_codes: %w[99214 J9355], diagnosis_codes: %w[C50.911 R92.8]))
+    request.reload
+    assert_equal "C50.911,R92.8", fetch_text(request.diagnosis_codes_token)
+    assert_equal "99214,J9355", fetch_text(request.service_codes_token)
+    refute_equal request.diagnosis_codes_token, request.service_codes_token
   end
 
-  test "record tokens default to none" do
+  test "no column of the stored row holds a submitted code" do
     build_referral
-    args = valid_args
-    args.delete(:record_tokens)
-    request = assert_submitted(service.submit(**args))
-    assert_equal [], request.reload.record_tokens
+    request = assert_submitted(submit(service_codes: %w[99214 J9355], diagnosis_codes: %w[C50.911 R92.8]))
+    values = Corvid::ReferralFollowUpRequest.unscoped.find(request.id).attributes.values.map(&:to_s)
+    %w[C50.911 R92.8 99214 J9355].each do |code|
+      assert values.none? { |v| v.include?(code) }, "#{code} must not appear in any stored column"
+    end
+  end
+
+  test "each code list is stored through the vault under the referral's case, diagnosis then service" do
+    referral = build_referral
+    stores = count_store_calls
+    assert_submitted(submit(service_codes: %w[99214 J9355], diagnosis_codes: %w[C50.911 R92.8]))
+    assert_equal [
+      { case_token: referral.case_id.to_s, kind: :diagnosis_codes, text: "C50.911,R92.8" },
+      { case_token: referral.case_id.to_s, kind: :service_codes, text: "99214,J9355" }
+    ], stores
+  end
+
+  test "submit never looks a token up in the vault" do
+    build_referral
+    calls = count_vault_calls
+    assert_submitted(submit)
+    assert_empty calls
+  end
+
+  test "record tokens are not accepted by submit in this slice" do
+    build_referral
+    stores = count_store_calls
+    [ [], [ "dc_01J8ZB4Q6K7M2N3P4R5S6T7V8W" ] ].each do |tokens|
+      assert_raises(ArgumentError) { service.submit(**valid_args, record_tokens: tokens) }
+    end
+    assert_equal 0, stored_count
+    assert_empty stores
+  end
+
+  test "CPT and HCPCS shaped service codes are accepted" do
+    build_referral
+    %w[99214 0001F 0042T 0001U J9355 A0428 V5010].each do |code|
+      assert_submitted(submit(service_codes: [ code ]))
+    end
+  end
+
+  test "ICD-10-CM shaped diagnosis codes are accepted" do
+    build_referral
+    %w[C50.911 R92.8 C50 Z85.3].each do |code|
+      assert_submitted(submit(diagnosis_codes: [ code ]))
+    end
+  end
+
+  test "up to 25 service codes and 12 diagnosis codes are accepted" do
+    build_referral
+    services = Array.new(25) { |i| format("9%04d", i) }
+    diagnoses = Array.new(12) { |i| format("R%02d.0", i) }
+    request = assert_submitted(submit(service_codes: services, diagnosis_codes: diagnoses))
+    assert_equal services.join(","), fetch_text(request.service_codes_token)
+    assert_equal diagnoses.join(","), fetch_text(request.diagnosis_codes_token)
   end
 
   test "submitted_at defaults to the current time" do
@@ -279,9 +351,9 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_outcome submit, :determined_no, :provider_not_on_referral
   end
 
-  test "a provider on an inactive care team is determined no" do
+  test "an inactive care team is determined no as inactive" do
     build_referral(team: build_team(status: "inactive"))
-    assert_outcome submit, :determined_no, :provider_not_on_referral
+    assert_outcome submit, :determined_no, :care_team_inactive
   end
 
   # -- input refusals -------------------------------------------------------------
@@ -339,47 +411,83 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test "raw clinical text or a malformed token in place of a record token is refused" do
+  test "a code entry that is not valid UTF-8 or holds a NUL is refused without raising" do
     build_referral
-    [ [ "Pathology shows carcinoma" ], [ " #{@token}" ], [ "DC_ABC123" ], [ @token, "see attached" ],
-      "Pathology shows carcinoma", nil, [ nil ], [ 12_345 ], [ [ @token ] ],
-      Array.new(51) { @token } ].each do |value|
-      assert_outcome submit(record_tokens: value), :determined_no, :invalid_record_token
+    [ [ invalid_utf8("C50.911") ], [ "C50.911\u0000" ], [ "C50.911", invalid_utf8("R92.8") ] ].each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(diagnosis_codes: value) }
+      assert_outcome result, :determined_no, :invalid_diagnosis_code
+    end
+    [ [ invalid_utf8("99214") ], [ "99214\u0000" ], [ "99214", invalid_utf8("J9355") ] ].each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(service_codes: value) }
+      assert_outcome result, :determined_no, :invalid_service_code
     end
   end
 
   test "input refusals never reach the vault" do
     build_referral
-    calls = 0
-    adapter = Corvid.adapter
-    original = adapter.method(:dereference)
-    adapter.define_singleton_method(:dereference) do |token|
-      calls += 1
-      original.call(token)
-    end
-
-    submit(record_tokens: [ "Pathology shows carcinoma" ])
-    assert_equal 0, calls, "a malformed token must not be sent to the vault"
-  end
-
-  # -- amendment 1: reference tokens are not records ------------------------------
-
-  test "the reference token prefixes are pinned to the Corvid reference token types" do
-    assert_equal %w[pt pr rf], Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES
-    assert_equal Corvid::FhirReference::CORVID_TOKEN_TYPES.keys.sort,
-                 Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES.sort
-  end
-
-  test "a patient, practitioner or referral reference token is refused as a record, even when the vault resolves it" do
-    build_referral
-    tokens = resolvable_reference_tokens
+    stores = count_store_calls
     calls = count_vault_calls
 
-    tokens.each do |token|
-      assert_outcome submit(record_tokens: [ token ]), :determined_no, :invalid_record_token
-      assert_outcome submit(record_tokens: [ @token, token ]), :determined_no, :invalid_record_token
+    submit(diagnosis_codes: [ "C50.911", "breast cancer" ])
+    submit(service_codes: [ "office visit" ])
+    assert_empty stores, "a refused request must not store anything in the vault"
+    assert_empty calls
+  end
+
+  # -- identifiers are bounded tokens, not free text ------------------------------
+
+  NOT_IDENTIFIERS = [
+    "Dr Synthetic Treating", "front desk", " pr_960_treating", "pr_960_treating ", "pr/960", "pr@960",
+    "p" * 65, "pr_960\u0000", "pr_960\u00e9", 960, :pr_960_treating, [ "pr_960_treating" ], { id: "pr_960" }
+  ].freeze
+
+  test "a blank provider or entering staff identifier is missing, including whitespace only" do
+    build_referral
+    [ nil, "", "   ", "\t\n" ].each do |value|
+      assert_outcome submit(provider_identifier: value), :determined_no, :missing_provider
+      assert_outcome submit(entered_by_identifier: value), :determined_no, :missing_entered_by
     end
-    assert_empty calls, "a reference token must be refused before any vault call"
+  end
+
+  test "a free-text, oversized or non-String provider identifier is determined no as invalid" do
+    build_referral
+    (NOT_IDENTIFIERS + [ invalid_utf8 ]).each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(provider_identifier: value) }
+      assert_outcome result, :determined_no, :invalid_provider
+    end
+  end
+
+  test "a free-text, oversized or non-String entering staff identifier is determined no as invalid" do
+    build_referral
+    (NOT_IDENTIFIERS + [ invalid_utf8("staff") ]).each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(entered_by_identifier: value) }
+      assert_outcome result, :determined_no, :invalid_entered_by
+    end
+  end
+
+  test "identifiers with dot, hyphen and underscore up to 64 characters are accepted" do
+    provider = "pr.960-treating_B"
+    staff = "s#{'t' * 63}"
+    build_referral(team: build_team(members: [ provider ]))
+    request = assert_submitted(submit(provider_identifier: provider, entered_by_identifier: staff))
+    assert_equal provider, request.reload.requesting_provider_identifier
+    assert_equal staff, request.entered_by_identifier
+  end
+
+  test "a referral identifier that is not an identifier cannot be determined and raises nothing" do
+    build_referral
+    stores = count_store_calls
+    [ "ref 960 a", "ref_960_a\u0000", invalid_utf8("ref_960_a"), "r" * 65, " ref_960_a", 960, :ref_960_a,
+      [ REFERRAL_ID ] ].each do |value|
+      result = nil
+      assert_nothing_raised { result = submit(referral_identifier: value) }
+      assert_outcome result, :could_not_determine, :referral_not_found
+    end
+    assert_empty stores
   end
 
   # -- amendment 2: a membership that has not started does not count -------------
@@ -413,8 +521,9 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     missing_service_codes: { service_codes: [] },
     invalid_diagnosis_code: { diagnosis_codes: [ "c50.911" ] },
     invalid_service_code: { service_codes: [ "office visit" ] },
+    invalid_provider: { provider_identifier: "Dr Synthetic Treating" },
+    invalid_entered_by: { entered_by_identifier: "front desk" },
     invalid_urgency: { urgency: "emergency" },
-    invalid_record_token: { record_tokens: [ "Pathology shows carcinoma" ] },
     invalid_submitted_at: { submitted_at: "2026-03-02T15:00:00" }
   }.freeze
 
@@ -436,21 +545,13 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
   test "every input refusal precedes the referral lookup and the vault" do
     build_referral(tenant: OTHER_TENANT, team: build_team(tenant: OTHER_TENANT))
-    calls = count_vault_calls
+    calls = count_store_calls
 
     INPUT_REFUSALS.each do |reason, overrides|
       [ "ref_960_missing", REFERRAL_ID ].each do |identifier|
         assert_outcome submit(referral_identifier: identifier, **overrides), :determined_no, reason
       end
     end
-    assert_empty calls
-  end
-
-  test "a reference token precedes the referral lookup" do
-    tokens = resolvable_reference_tokens
-    calls = count_vault_calls
-    assert_outcome submit(referral_identifier: "ref_960_missing", record_tokens: [ tokens.first ]),
-                   :determined_no, :invalid_record_token
     assert_empty calls
   end
 
@@ -472,7 +573,7 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
   test "every input refusal precedes a provider-not-on-referral answer" do
     build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
-    INPUT_REFUSALS.except(:missing_provider).each do |reason, overrides|
+    INPUT_REFUSALS.except(:missing_provider, :invalid_provider).each do |reason, overrides|
       assert_outcome submit(**overrides), :determined_no, reason
     end
   end
@@ -483,32 +584,32 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_outcome submit, :could_not_determine, :referral_ambiguous
   end
 
-  test "an unknown referral never reaches the vault" do
-    build_referral
-    calls = count_vault_calls
-    assert_outcome submit(referral_identifier: "ref_960_missing", record_tokens: [ "dc_UNRESOLVED960" ]),
-                   :could_not_determine, :referral_not_found
-    assert_empty calls
+  test "an unknown or ambiguous referral never reaches the vault" do
+    build_referral(facility: FACILITY)
+    build_referral(facility: FACILITY_B, patient: "pt_960_b")
+    stores = count_store_calls
+    assert_outcome submit(referral_identifier: "ref_960_missing"), :could_not_determine, :referral_not_found
+    assert_outcome submit, :could_not_determine, :referral_ambiguous
+    assert_empty stores
   end
 
-  test "the care-team check precedes the vault: a provider not on the referral with an unresolvable token" do
-    build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
-    calls = count_vault_calls
-    assert_outcome submit(record_tokens: [ "dc_UNRESOLVED960" ]), :determined_no, :provider_not_on_referral
-    assert_empty calls, "the vault must not be called for a provider not on the referral"
-  end
+  test "the care-team checks precede the vault store" do
+    build_referral(identifier: "ref_960_notmember", patient: "pt_960_n", team: build_team(members: [ OTHER_PROVIDER ]))
+    build_referral(identifier: "ref_960_noteam", patient: "pt_960_t", team: nil)
+    build_referral(identifier: "ref_960_inactive", patient: "pt_960_i", team: build_team(status: "inactive"))
+    build_referral(identifier: "ref_960_ended", patient: "pt_960_e", team: build_team(end_date: Date.current - 1))
+    stores = count_store_calls
 
-  test "an unknown care team with an unresolvable token cannot be determined on the care team, not the token" do
-    build_referral(team: nil)
-    calls = count_vault_calls
-    assert_outcome submit(record_tokens: [ "dc_UNRESOLVED960" ]), :could_not_determine, :care_team_unknown
-    assert_empty calls
+    assert_outcome submit(referral_identifier: "ref_960_notmember"), :determined_no, :provider_not_on_referral
+    assert_outcome submit(referral_identifier: "ref_960_noteam"), :could_not_determine, :care_team_unknown
+    assert_outcome submit(referral_identifier: "ref_960_inactive"), :determined_no, :care_team_inactive
+    assert_outcome submit(referral_identifier: "ref_960_ended"), :determined_no, :provider_not_on_referral
+    assert_empty stores, "the vault must not store anything for a request refused before the insert"
   end
 
   test "a provider not on the referral is answered even when the vault is down" do
     build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
-    Corvid.adapter.define_singleton_method(:dereference) { |_token| raise IOError, "synthetic vault outage" }
-    Corvid.adapter.define_singleton_method(:dereference_many) { |_tokens| raise IOError, "synthetic vault outage" }
+    break_vault_store
 
     result = nil
     assert_nothing_raised { result = submit }
@@ -533,7 +634,7 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
   test "an invalid submitted_at precedes the referral lookup and the vault" do
     build_referral(tenant: OTHER_TENANT, team: build_team(tenant: OTHER_TENANT))
-    calls = count_vault_calls
+    calls = count_store_calls
 
     INVALID_SUBMITTED_AT.each do |value|
       [ "ref_960_missing", REFERRAL_ID ].each do |identifier|
@@ -560,8 +661,7 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
   test "an invalid submitted_at is determined no even when the vault is down" do
     build_referral
-    Corvid.adapter.define_singleton_method(:dereference) { |_token| raise IOError, "synthetic vault outage" }
-    Corvid.adapter.define_singleton_method(:dereference_many) { |_tokens| raise IOError, "synthetic vault outage" }
+    break_vault_store
 
     result = nil
     assert_nothing_raised { result = submit(submitted_at: "2026-03-02") }
@@ -577,27 +677,120 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     end
   end
 
-  # -- vault resolution -----------------------------------------------------------
+  # -- amendment 3: submitted_at bounds ---------------------------------------------
 
-  test "a well-formed token the vault does not resolve cannot be determined" do
+  NOW = Time.utc(2026, 6, 1, 12, 0, 0)
+
+  test "a submitted_at more than five minutes ahead, before 2000 or absurdly far out is determined no" do
     build_referral
-    assert_outcome submit(record_tokens: [ "dc_01J8ZB4Q6K7M2N3P4R5S6T7V8W" ]), :could_not_determine,
-                   :record_token_unresolved
+    travel_to(NOW) do
+      [ NOW + 5.minutes + 1.second, NOW + 1.day, NOW.in_time_zone("Pacific/Honolulu") + 6.minutes,
+        Time.utc(1999, 12, 31, 23, 59, 59), Time.utc(1970, 1, 1), Time.utc(300_000, 1, 1),
+        ActiveSupport::TimeZone["UTC"].local(300_000, 1, 1) ].each do |value|
+        result = nil
+        assert_nothing_raised { result = submit(submitted_at: value) }
+        assert_outcome result, :determined_no, :invalid_submitted_at
+      end
+    end
   end
 
-  test "one unresolved token among resolved ones cannot be determined" do
+  test "a submitted_at at the bounds is accepted" do
     build_referral
-    assert_outcome submit(record_tokens: [ @token, "dc_UNRESOLVED960" ]), :could_not_determine,
-                   :record_token_unresolved
+    travel_to(NOW) do
+      [ NOW + 5.minutes, NOW, Time.utc(2000, 1, 1, 0, 0, 0) ].each do |value|
+        request = assert_submitted(submit(submitted_at: value))
+        assert_equal value, request.reload.submitted_at
+      end
+    end
   end
 
-  test "a vault that raises cannot be determined and no exception escapes" do
+  test "an out-of-bounds submitted_at is an input check before the referral lookup and the vault" do
+    stores = count_store_calls
+    travel_to(NOW) do
+      assert_outcome submit(referral_identifier: "ref_960_missing", submitted_at: NOW + 1.hour),
+                     :determined_no, :invalid_submitted_at
+    end
+    assert_empty stores
+  end
+
+  # -- vault store ----------------------------------------------------------------
+
+  test "a vault store that raises cannot be determined and no exception escapes" do
     build_referral
-    Corvid.adapter.define_singleton_method(:dereference) { |_token| raise IOError, "synthetic vault outage" }
+    [ IOError.new("synthetic vault outage"), RuntimeError.new("synthetic"),
+      Corvid::VaultTextGateway::StoreError.new("synthetic") ].each do |error|
+      break_vault_store(error)
+      result = nil
+      assert_nothing_raised { result = submit }
+      assert_outcome result, :could_not_determine, :vault_unavailable
+    end
+  end
+
+  test "a vault that returns no usable token cannot be determined" do
+    build_referral
+    Corvid.adapter.define_singleton_method(:store_text) { |**| nil }
+    result = nil
+    assert_nothing_raised { result = submit }
+    assert_outcome result, :could_not_determine, :vault_unavailable
+  end
+
+  test "a configured gateway whose store raises StoreError cannot be determined" do
+    build_referral
+    gateway = Corvid::VaultTextGateway.new
+    gateway.define_singleton_method(:store) { |**| raise Corvid::VaultTextGateway::StoreError, "synthetic" }
+    Corvid.configuration.vault_text_gateway = gateway
 
     result = nil
     assert_nothing_raised { result = submit }
     assert_outcome result, :could_not_determine, :vault_unavailable
+  end
+
+  test "a vault failure on the second list cannot be determined and writes no row" do
+    build_referral
+    stores = count_store_calls { |n| raise IOError, "synthetic vault outage" if n == 2 }
+    result = nil
+    assert_nothing_raised { result = submit }
+    assert_outcome result, :could_not_determine, :vault_unavailable
+    assert_equal 2, stores.size
+  end
+
+  # -- amendment 3: re-checked under the insert transaction ------------------------
+
+  test "a membership ended between the first check and the insert is determined no" do
+    build_referral
+    count_store_calls do |n|
+      next unless n == 1
+
+      Corvid::CareTeamMember.unscoped.where(practitioner_identifier: PROVIDER)
+        .update_all(end_date: Date.current - 1)
+    end
+    assert_outcome submit, :determined_no, :provider_not_on_referral
+  end
+
+  test "a case repointed to a team the provider is not on before the insert is determined no" do
+    referral = build_referral
+    other = build_team(members: [ OTHER_PROVIDER ])
+    count_store_calls do |n|
+      next unless n == 1
+
+      Corvid::Case.unscoped.where(id: referral.case_id).update_all(care_team_id: other.id)
+    end
+    assert_outcome submit, :determined_no, :provider_not_on_referral
+  end
+
+  test "a referral deleted between the lookup and the insert cannot be determined and raises nothing" do
+    referral = build_referral
+    count_store_calls do |n|
+      next unless n == 1
+
+      Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: referral.id).delete_all
+      Corvid::Task.unscoped.where(taskable_type: "Corvid::PrcReferral", taskable_id: referral.id).delete_all
+      Corvid::PrcReferral.unscoped.where(id: referral.id).delete_all
+    end
+    result = nil
+    assert_nothing_raised { result = submit }
+    refute Corvid::PrcReferral.unscoped.exists?(referral.id), "fixture: the referral must be gone"
+    assert_outcome result, :could_not_determine, :referral_not_found
   end
 
   # -- referral untouched ---------------------------------------------------------
