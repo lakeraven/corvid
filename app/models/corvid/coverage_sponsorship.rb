@@ -47,6 +47,11 @@ module Corvid
   # written in, and premium_amount is nil while a saved row's currency
   # has been changed in memory.
   #
+  # Rails writes the cast copy of a String attribute, a separate mutable
+  # String from the raw value assigned. Every String attribute is checked
+  # on both, and the two must be equal, so a cast copy changed in place
+  # after validation is refused rather than written unchecked.
+  #
   # This model is a record only. Nothing in eligibility, PRC, payment, or
   # alternate-resource code reads it in this slice.
   class CoverageSponsorship < ::ActiveRecord::Base
@@ -90,6 +95,20 @@ module Corvid
     # engine with this same name.
     FILTERED_ATTRIBUTES = %w[patient_identifier coverage_identifier].freeze
     self.filter_attributes |= FILTERED_ATTRIBUTES
+
+    # The column's own Date type, except that a String with a bad byte or
+    # an ASCII-incompatible encoding casts to nil instead of raising from
+    # the adapter's match. The raw value stays assigned, so
+    # premium_paid_through_parseable still refuses it, and save returns
+    # false rather than raising when it restores the record's state.
+    class EncodingSafeDate < ::SimpleDelegator
+      def cast(value)
+        return if value.is_a?(::String) && !(value.valid_encoding? && value.ascii_only?)
+
+        super
+      end
+    end
+    decorate_attributes([ :premium_paid_through ]) { |_name, cast_type| EncodingSafeDate.new(cast_type) }
 
     validate :tenant_identifier_is_the_context_tenant
     validate :tenant_identifier_unchanged_after_persisted
@@ -170,16 +189,23 @@ module Corvid
     # Encoding is checked first so a bad byte or an ASCII-incompatible
     # encoding is false, never an exception from the match.
     def self.identifier?(value)
-      return false unless value.instance_of?(::String)
-      return false unless value.valid_encoding? && value.ascii_only?
+      return false unless ascii_string?(value)
 
       IDENTIFIER.match?(value)
+    end
+
+    # A String with valid encoding and only ASCII characters, so a regex
+    # match on it never raises. False for anything else.
+    def self.ascii_string?(value)
+      value.instance_of?(::String) && value.valid_encoding? && value.ascii_only?
     end
 
     class << self
       private
 
       def iso_calendar_date(value)
+        return unless ascii_string?(value)
+
         match = ISO_DATE.match(value)
         return if match.nil?
 
@@ -192,20 +218,30 @@ module Corvid
       end
     end
 
+    # The value the validators inherited from TenantScoped and
+    # CurrencyImmutable read. Their presence check calls blank?, which
+    # raises on a String with a bad byte, so such a String is handed to
+    # them scrubbed. This model's own validators read the raw and cast
+    # values and refuse it.
+    def read_attribute_for_validation(name)
+      value = super
+      value.is_a?(::String) && !value.valid_encoding? ? value.scrub : value
+    end
+
     private
 
     # A row belongs to the tenant whose context wrote it. The default
     # scope already refuses to build without a context; a row naming any
     # other tenant is refused rather than written across tenants.
     def tenant_identifier_is_the_context_tenant
-      raw = tenant_identifier_before_type_cast
-      unless self.class.identifier?(raw)
+      tenant = accepted_identifier(:tenant_identifier)
+      if tenant.nil?
         errors.add(:tenant_identifier, IDENTIFIER_MESSAGE)
         return
       end
 
       context = Corvid::TenantContext.current_tenant_identifier
-      return if context.nil? || raw == context
+      return if context.nil? || tenant == context
 
       errors.add(:tenant_identifier, "must be the current tenant")
     end
@@ -217,28 +253,49 @@ module Corvid
     end
 
     def uniqueness_keys_are_identifiers?
-      self.class.identifier?(tenant_identifier_before_type_cast) &&
-        self.class.identifier?(coverage_identifier_before_type_cast)
+      !accepted_identifier(:tenant_identifier).nil? && !accepted_identifier(:coverage_identifier).nil?
     end
 
-    # Identifiers are read before the string column casts a number, a
-    # symbol, or an array into text.
+    # The cast String Rails will write, when the raw value assigned is a
+    # String and the cast copy still equals it; else nil. Reading the raw
+    # value refuses a number, a symbol, or an array the column would cast
+    # into text; reading the cast copy refuses one changed in place.
+    def written_string(name)
+      raw = read_attribute_before_type_cast(name)
+      return unless raw.instance_of?(::String)
+
+      cast = _read_attribute(name.to_s)
+      cast if cast.instance_of?(::String) && cast == raw
+    end
+
+    # The written value when it is an identifier (see identifier?), else nil.
+    def accepted_identifier(name)
+      value = written_string(name)
+      value if self.class.identifier?(value)
+    end
+
+    # The written sponsor type when it is one of SPONSOR_TYPES, else nil.
+    def accepted_sponsor_type
+      value = written_string(:sponsor_type)
+      value if SPONSOR_TYPES.include?(value)
+    end
+
     def patient_identifier_is_an_identifier
-      return if self.class.identifier?(patient_identifier_before_type_cast)
+      return if accepted_identifier(:patient_identifier)
 
       errors.add(:patient_identifier, IDENTIFIER_MESSAGE)
     end
 
     def coverage_identifier_is_an_identifier
-      return if self.class.identifier?(coverage_identifier_before_type_cast)
+      return if accepted_identifier(:coverage_identifier)
 
       errors.add(:coverage_identifier, IDENTIFIER_MESSAGE)
     end
 
     # Nil means unassigned. Anything else must be an identifier.
     def facility_identifier_is_an_identifier
-      raw = facility_identifier_before_type_cast
-      return if raw.nil? || self.class.identifier?(raw)
+      return if facility_identifier_before_type_cast.nil? && facility_identifier.nil?
+      return if accepted_identifier(:facility_identifier)
 
       errors.add(:facility_identifier, IDENTIFIER_MESSAGE)
     end
@@ -246,21 +303,20 @@ module Corvid
     # Exactly one of SPONSOR_TYPES, as a String. A Symbol is refused
     # rather than cast.
     def sponsor_type_is_a_known_code
-      raw = sponsor_type_before_type_cast
-      return if raw.instance_of?(::String) && SPONSOR_TYPES.include?(raw)
+      return if accepted_sponsor_type
 
       errors.add(:sponsor_type, "is not included in the list")
     end
 
     def sponsoring_organization_identifier_matches_sponsor_type
-      raw = sponsoring_organization_identifier_before_type_cast
-      type = sponsor_type_before_type_cast
+      absent = sponsoring_organization_identifier_before_type_cast.nil? && sponsoring_organization_identifier.nil?
+      type = accepted_sponsor_type
 
       if type == "self"
-        errors.add(:sponsoring_organization_identifier, "must be blank for a self sponsorship") unless raw.nil?
-      elsif raw.nil?
+        errors.add(:sponsoring_organization_identifier, "must be blank for a self sponsorship") unless absent
+      elsif absent
         errors.add(:sponsoring_organization_identifier, "is required for a tribal sponsorship") if type == "tribal"
-      elsif !self.class.identifier?(raw)
+      elsif accepted_identifier(:sponsoring_organization_identifier).nil?
         errors.add(:sponsoring_organization_identifier, IDENTIFIER_MESSAGE)
       end
     end
@@ -276,6 +332,13 @@ module Corvid
       return if accepted_currency_iso
 
       errors.add(:currency_iso, "is not a known ISO 4217 code")
+    end
+
+    # CurrencyImmutable's lookup, run only on a currency accepted above, so
+    # a bad byte or an ASCII-incompatible encoding is the error above and
+    # never an exception from Money.
+    def currency_iso_known_to_money
+      super if accepted_currency_iso
     end
 
     def premium_paid_through_parseable
@@ -308,13 +371,15 @@ module Corvid
       raw if premium_amount_cents == raw
     end
 
-    # The raw value when it is an upper-case code Money knows, else nil.
+    # The written currency when it is an upper-case code Money knows and
+    # equals the raw value assigned, else nil. Encoding is checked before
+    # the match.
     def accepted_currency_iso
-      raw = currency_iso_before_type_cast
-      return unless raw.instance_of?(::String) && CURRENCY_ISO.match?(raw)
-      return if ::Money::Currency.find(raw).nil?
+      currency = written_string(:currency_iso)
+      return unless self.class.ascii_string?(currency) && CURRENCY_ISO.match?(currency)
+      return if ::Money::Currency.find(currency).nil?
 
-      raw
+      currency
     end
 
     # The stored day when the value was loaded from the database and is

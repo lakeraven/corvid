@@ -459,4 +459,133 @@ class Corvid::CoverageSponsorshipBehaviourTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # -- gate round 3 regressions ------------------------------------------------------
+
+  # Rails writes the cast copy of a String attribute, a separate mutable
+  # String from the raw value the validators read. Each lambda mutates that
+  # copy in place after validation.
+  CAST_MUTATIONS = {
+    tenant_identifier: ->(row) { row.tenant_identifier.replace("tnt_925_other") },
+    coverage_identifier: ->(row) { row.coverage_identifier << "\u00a0" },
+    sponsoring_organization_identifier: ->(row) { row.sponsoring_organization_identifier.replace("org_925_other") },
+    patient_identifier: ->(row) { row.patient_identifier << ("z" * 400) },
+    facility_identifier: ->(row) { row.facility_identifier.replace("fac_925_other") },
+    sponsor_type: ->(row) { row.sponsor_type.replace("employer") },
+    currency_iso: ->(row) { row.currency_iso.replace("EUR") }
+  }.freeze
+
+  def stored_rows
+    Corvid::CoverageSponsorship.unscoped.order(:id).map { |row| row.attributes.except("updated_at") }
+  end
+
+  test "a cast String attribute mutated in place after validation is refused on a new row" do
+    CAST_MUTATIONS.each do |attr, mutate|
+      with_tenant(TENANT) do
+        row = Corvid::CoverageSponsorship.new(attrs)
+        assert row.valid?, row.errors.full_messages.inspect
+        mutate.call(row)
+        refute row.save, "#{attr} mutated in place must not save"
+        assert row.errors[attr].any?, "#{attr} mutated in place must be an error on #{attr}"
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.unscoped.count, attr.to_s
+    end
+  end
+
+  test "a currency mutated in place on a new row gives no Money" do
+    with_tenant(TENANT) do
+      row = Corvid::CoverageSponsorship.new(attrs)
+      assert_equal Money.new(17_490, "USD"), row.premium_amount
+      row.currency_iso.replace("EUR")
+      assert_nil row.premium_amount, "the cents must not be reported in USD while EUR would be stored"
+      refute row.premium_amount_known?
+    end
+  end
+
+  test "a cast String attribute mutated in place is refused on a persisted row" do
+    CAST_MUTATIONS.each do |attr, mutate|
+      with_tenant(TENANT) do
+        travel_to(TODAY) do
+          Corvid::CoverageSponsorship.unscoped.delete_all
+          id = Corvid::CoverageSponsorship.create!(attrs).id
+          before = stored_rows
+          row = Corvid::CoverageSponsorship.find(id)
+          assert row.valid?, row.errors.full_messages.inspect
+          mutate.call(row)
+          refute row.save, "#{attr} mutated in place must not save"
+          assert row.errors[attr].any?, "#{attr} mutated in place must be an error on #{attr}"
+          assert_equal before, stored_rows, attr.to_s
+          assert_nil row.premium_amount if attr == :currency_iso
+        end
+      end
+    end
+  end
+
+  test "the self and tribal organization rules read the sponsor type that will be written" do
+    with_tenant(TENANT) do
+      row = Corvid::CoverageSponsorship.new(attrs(sponsor_type: "self", sponsoring_organization_identifier: nil))
+      assert row.valid?, row.errors.full_messages.inspect
+      row.sponsor_type.replace("tribal")
+      refute row.save, "a tribal sponsorship with no organization must not save"
+      assert row.errors[:sponsor_type].any?
+    end
+    assert_equal 0, Corvid::CoverageSponsorship.unscoped.count
+  end
+
+  test "a sponsoring organization mutated into a non-identifier is refused" do
+    with_tenant(TENANT) do
+      row = Corvid::CoverageSponsorship.new(attrs)
+      assert row.valid?, row.errors.full_messages.inspect
+      row.sponsoring_organization_identifier.replace("org 925")
+      refute row.save
+      assert row.errors[:sponsoring_organization_identifier].any?
+    end
+    assert_equal 0, Corvid::CoverageSponsorship.unscoped.count
+  end
+
+  BAD_ENCODING_DATES = [
+    "2026-12-3\xFF".dup.force_encoding(Encoding::UTF_8),
+    "2026-12-31".encode(Encoding::UTF_16LE),
+    "2026-12-31".encode(Encoding::UTF_32BE)
+  ].freeze
+  BAD_ENCODING_CURRENCIES = [
+    "US\xFF".dup.force_encoding(Encoding::UTF_8),
+    "USD".encode(Encoding::UTF_16LE),
+    "US\xFF".dup.force_encoding(Encoding::ASCII_8BIT)
+  ].freeze
+
+  test "a paid-through String with a bad byte or a non-ASCII-compatible encoding is a validation error" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        BAD_ENCODING_DATES.each do |bad|
+          row = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: bad))
+          refute row.valid?, "#{bad.encoding} #{bad.bytes.inspect} must be refused"
+          assert row.errors[:premium_paid_through].any?
+          assert_equal :could_not_determine, row.premium_status(as_of: TODAY)
+          refute row.save
+        end
+        assert_equal 0, Corvid::CoverageSponsorship.count
+        loaded = saved_row
+        BAD_ENCODING_DATES.each do |bad|
+          row = Corvid::CoverageSponsorship.find(loaded.id)
+          refute row.update(premium_paid_through: bad), "#{bad.encoding} #{bad.bytes.inspect} must be refused"
+          assert_equal :could_not_determine, row.premium_status(as_of: TODAY)
+          assert_equal PAID_THROUGH, Corvid::CoverageSponsorship.find(loaded.id).premium_paid_through
+        end
+      end
+    end
+  end
+
+  test "a currency String with a bad byte or a non-ASCII-compatible encoding is a validation error" do
+    with_tenant(TENANT) do
+      BAD_ENCODING_CURRENCIES.each do |bad|
+        row = Corvid::CoverageSponsorship.new(attrs(currency_iso: bad))
+        refute row.valid?, "#{bad.encoding} #{bad.bytes.inspect} must be refused"
+        assert row.errors[:currency_iso].any?
+        assert_nil row.premium_amount
+        refute row.save
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.count
+    end
+  end
 end
