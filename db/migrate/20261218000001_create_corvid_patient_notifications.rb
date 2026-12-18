@@ -1,0 +1,52 @@
+# frozen_string_literal: true
+
+# corvid#916 (slice 1 of #154): channel-agnostic patient notification
+# records emitted when a referral is submitted, approved, denied, or needs
+# documents. One row per referral and kind (per documentation request for
+# documentation_needed). No clinical text, patient name, or patient
+# identifier is stored; the patient is reached through the referral.
+class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
+  KINDS = %w[referral_submitted referral_approved referral_denied documentation_needed].freeze
+
+  def change
+    create_patient_notifications_table
+    add_patient_notification_indexes
+    add_check_constraint :corvid_patient_notifications,
+      in_list("kind", KINDS),
+      name: "corvid_patient_notifications_kind_check"
+  end
+
+  private
+
+  def create_patient_notifications_table
+    create_table :corvid_patient_notifications do |t|
+      t.string :tenant_identifier, null: false
+      t.string :facility_identifier
+      t.references :prc_referral, null: false,
+                    foreign_key: { to_table: :corvid_prc_referrals }
+      t.string :kind, null: false
+      t.string :referral_status, null: false
+      t.text :next_steps, null: false
+      t.string :explanation_token
+      t.text :appeal_info
+      t.string :documentation_request_identifier
+      t.string :document_types, array: true, default: []
+      t.string :idempotency_key, null: false
+
+      t.timestamps
+    end
+  end
+
+  def add_patient_notification_indexes
+    add_index :corvid_patient_notifications, :idempotency_key,
+              unique: true,
+              name: "idx_corvid_patient_notifications_idempotency_key"
+    add_index :corvid_patient_notifications, [ :tenant_identifier, :prc_referral_id ],
+              name: "idx_corvid_patient_notifications_tenant_referral"
+  end
+
+  def in_list(column, values)
+    quoted = values.map { |value| connection.quote(value) }.join(",")
+    "#{column} IN (#{quoted})"
+  end
+end

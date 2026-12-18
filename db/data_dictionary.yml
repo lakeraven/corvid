@@ -582,6 +582,30 @@ corvid_opps_conversion_factors:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_patient_notifications:
+  description: Channel-agnostic patient notification emitted when a PRC referral is submitted, approved, denied, or needs documents; fixed template text and tokens only, no clinical or patient-identifying text. Delivery is a later slice.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the notification belongs to, copied from the referral.
+    facility_identifier: Facility copied from the referral, when set.
+    prc_referral_id: The PRC referral this notification is about; the patient is reached through it.
+    kind:
+      description: Notification trigger (referral_submitted, referral_approved, referral_denied, documentation_needed).
+      code: true
+    referral_status:
+      description: Referral status that triggered the notification, as persisted when it was emitted.
+      code: true
+    next_steps: Fixed template text telling the patient what happens next; no referral or patient data is interpolated.
+    explanation_token: Vault token of the latest denied determination's reasons on a referral_denied row; null otherwise. Never free text.
+    appeal_info: Fixed template text on how to ask for a denial to be reviewed; null on other kinds. States no deadline or citation.
+    documentation_request_identifier: Opaque identifier of the documentation request on a documentation_needed row; null otherwise.
+    document_types:
+      description: Codes of the documents requested on a documentation_needed row (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification).
+      code: true
+    idempotency_key: Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_payments:
   description: A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
   columns:
