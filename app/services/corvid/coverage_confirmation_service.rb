@@ -20,7 +20,11 @@ module Corvid
   # resolves: ambiguity (two referrals in the tenant sharing an
   # authorization number, two patients sharing a name and date of birth) is
   # judged tenant-wide before the facility applies, and stays
-  # :ambiguous_match even when the facility would leave one candidate.
+  # :ambiguous_match even when the facility would leave one candidate. On
+  # the patient path the matched patient's referrals are also judged
+  # tenant-wide first: when that answers :ambiguous_match or
+  # :contradictory, the facility-scoped confirmation answers the same and
+  # never :covered, :pending or :not_covered.
   #
   # Every call that passes the caller check writes exactly one
   # CoverageConfirmation audit row with `create!`; if it cannot be written,
@@ -68,6 +72,9 @@ module Corvid
 
     # What the determination found, before it becomes a result and an audit.
     Outcome = Struct.new(:answer, :reason, :authorization_number, :prc_referral_id, keyword_init: true)
+
+    # Tenant-wide reasons a facility never resolves (see determine_by_patient).
+    UNRESOLVABLE_REASONS = %i[ambiguous_match contradictory].freeze
 
     attr_reader :tenant, :facility
 
@@ -216,12 +223,13 @@ module Corvid
 
     def determine(request)
       return could_not_determine(:incomplete_request) unless request.complete
+      return determine_by_patient(request) unless request.lookup_method == "authorization_number"
 
-      candidates = request.lookup_method == "authorization_number" ? referrals_by_authorization(request) : referrals_by_patient(request)
+      candidates = referrals_by_authorization(request)
       return candidates if candidates.is_a?(Outcome)
 
-      matched = matching_referrals(candidates, request)
-      combine(matched, current_case_ids(matched))
+      matched = matching_referrals(candidates, request, facility)
+      combine(matched, current_case_ids(matched, case_scope))
     end
 
     # Candidates are found tenant-wide (no facility predicate) and the
@@ -244,18 +252,44 @@ module Corvid
       candidates
     end
 
-    def referrals_by_patient(request)
+    # The patient is matched once (an ambiguous patient match is judged
+    # before any facility applies). With a facility, the one patient's
+    # referrals are first judged tenant-wide (referrals, service lines and
+    # Cases in the tenant, no facility predicate): when that answers
+    # :ambiguous_match or :contradictory, so does the facility-scoped
+    # confirmation. The facility narrows, never resolves. Any other
+    # tenant-wide answer is set aside and the facility-scoped determination
+    # decides, so a facility with no matching referral still answers
+    # :no_record or :no_matching_service, never :covered.
+    def determine_by_patient(request)
       identifiers = matching_patient_identifiers(request)
       return identifiers if identifiers.is_a?(Outcome)
       return could_not_determine(:no_record) if identifiers.empty?
       return could_not_determine(:ambiguous_match) if identifiers.size > 1
 
-      candidates = referral_scope
-        .where(case_id: case_scope.where(patient_identifier: identifiers.first).select(:id))
+      identifier = identifiers.first
+      if facility
+        tenant_wide = patient_outcome(identifier, request, tenant_referral_scope, tenant_case_scope, nil)
+        return tenant_wide if unresolvable?(tenant_wide)
+      end
+
+      patient_outcome(identifier, request, referral_scope, case_scope, facility)
+    end
+
+    # The outcome for one patient's referrals within the given referral and
+    # Case scopes, with service lines filtered by `line_facility` when set.
+    def patient_outcome(identifier, request, referrals, cases, line_facility)
+      candidates = referrals
+        .where(case_id: cases.where(patient_identifier: identifier).select(:id))
         .to_a
       return could_not_determine(:no_record) if candidates.empty?
 
-      candidates
+      matched = matching_referrals(candidates, request, line_facility)
+      combine(matched, current_case_ids(matched, cases))
+    end
+
+    def unresolvable?(outcome)
+      outcome.answer == :could_not_determine && UNRESOLVABLE_REASONS.include?(outcome.reason)
     end
 
     # Distinct identifiers of patients whose display name equals the input
@@ -320,26 +354,28 @@ module Corvid
       nil
     end
 
-    # Candidates with a service line in this tenant (and facility) whose code
-    # equals the input and whose inclusive span covers the service date.
-    def matching_referrals(candidates, request)
+    # Candidates with a service line in this tenant (and `line_facility`,
+    # when given) whose code equals the input and whose inclusive span
+    # covers the service date.
+    def matching_referrals(candidates, request, line_facility)
       lines = PrcReferralServiceLine.unscoped
         .where(tenant_identifier: tenant, prc_referral_id: candidates.map(&:id))
         .where("upper(btrim(service_code)) = ?", request.service_code)
         .where(service_from: ..request.service_date, service_through: request.service_date..)
-      lines = lines.where(facility_identifier: facility) if facility
+      lines = lines.where(facility_identifier: line_facility) if line_facility
       matched_ids = lines.distinct.pluck(:prc_referral_id)
 
       candidates.select { |referral| matched_ids.include?(referral.id) }
     end
 
     # Ids of the matched referrals' Cases that are open (status "active")
-    # in this tenant. A referral on a closed or inactive Case is not a
-    # current authorization, review or refusal.
-    def current_case_ids(matched)
+    # within `cases` (a tenant scope, narrowed to the facility or not). A
+    # referral on a closed or inactive Case is not a current authorization,
+    # review or refusal.
+    def current_case_ids(matched, cases)
       return [] if matched.empty?
 
-      case_scope.where(id: matched.map(&:case_id), status: CURRENT_CASE_STATUS).pluck(:id)
+      cases.where(id: matched.map(&:case_id), status: CURRENT_CASE_STATUS).pluck(:id)
     end
 
     # -- combination -------------------------------------------------------------
