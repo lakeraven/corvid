@@ -1,0 +1,45 @@
+# frozen_string_literal: true
+
+module Corvid
+  # Audit row for one PRC coverage confirmation answered to an outside
+  # facility (corvid#963). Written by CoverageConfirmationService for every
+  # request it answers.
+  #
+  # Minimum necessary: who asked, which lookup path they used, the service
+  # and date asked about, and the answer with its reason code. There is no
+  # column for a patient name, date of birth, patient identifier or
+  # authorization number, and none may be added. prc_referral_id is set only
+  # when exactly one referral determined the answer.
+  #
+  # Append-only. Once persisted, a row is read-only: update, save and
+  # destroy raise ActiveRecord::ReadOnlyRecord.
+  class CoverageConfirmation < ::ActiveRecord::Base
+    self.table_name = "corvid_coverage_confirmations"
+
+    include TenantScoped
+    include ExplicitTenantInsert
+
+    # Same sets as the corvid_coverage_confirmations check constraints.
+    ANSWERS = %w[covered pending not_covered could_not_determine].freeze
+    LOOKUP_METHODS = %w[authorization_number patient_and_date_of_birth unspecified].freeze
+    # The reason codes CoverageConfirmationService answers with. A closed
+    # set, so the column never holds free text.
+    REASONS = %w[
+      authorized in_review denied deferred
+      incomplete_request no_record ambiguous_match lookup_failed
+      no_matching_service contradictory incomplete_authorization not_in_review
+    ].freeze
+
+    belongs_to :prc_referral, class_name: "Corvid::PrcReferral", optional: true
+
+    validates :requested_by_identifier, presence: true
+    validates :requesting_organization_identifier, presence: true
+    validates :reason, inclusion: { in: REASONS }
+    validates :answer, inclusion: { in: ANSWERS }
+    validates :lookup_method, inclusion: { in: LOOKUP_METHODS }
+
+    def readonly?
+      persisted? || super
+    end
+  end
+end

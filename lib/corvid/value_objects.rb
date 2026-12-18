@@ -137,4 +137,25 @@ module Corvid
       super(reasons: reasons.map { |reason| reason.dup.freeze }.freeze, **rest)
     end
   end
+
+  # Answer to one PRC coverage confirmation (corvid#963). Computed in
+  # memory, never persisted; CoverageConfirmation is the audit row. answer
+  # is :covered, :pending, :not_covered or :could_not_determine and reason
+  # is a code. authorization_number is present only for :covered, and
+  # :covered always carries one, so the number never leaves the program
+  # with any other answer.
+  CoverageConfirmationResult = Data.define(:answer, :reason, :authorization_number) do
+    def initialize(answer:, reason:, authorization_number: nil)
+      unless %i[covered pending not_covered could_not_determine].include?(answer)
+        raise ArgumentError, "unknown coverage confirmation answer"
+      end
+      raise ArgumentError, "reason must be a Symbol" unless reason.is_a?(Symbol)
+      number_present = authorization_number.is_a?(String) && !authorization_number.strip.empty?
+      if (answer == :covered) != number_present || (answer != :covered && !authorization_number.nil?)
+        raise ArgumentError, "authorization_number is present only when covered"
+      end
+
+      super
+    end
+  end
 end
