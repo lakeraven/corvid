@@ -21,6 +21,10 @@ module Corvid
   # no whitespace, query or fragment. A subject is 1 to 255 characters with
   # no control characters. Neither may be padded with whitespace.
   #
+  # Like every TenantScoped model (ADR 0002), building a profile outside a
+  # tenant context raises. A tenant_identifier that is blank, whitespace-only
+  # or padded with whitespace is invalid.
+  #
   # resolve fails closed. It says :found with the profile, :no_profile when a
   # well-formed identity has no profile in that tenant, or
   # :could_not_determine when the tenant, issuer or subject is malformed.
@@ -41,6 +45,7 @@ module Corvid
       end
     end
 
+    validate :tenant_identifier_well_formed
     validate :identity_issuer_well_formed
     validate :identity_subject_well_formed
     # Checked only once tenant, issuer and subject are well formed, so a
@@ -50,15 +55,6 @@ module Corvid
               if: :identity_well_formed?
 
     class << self
-      # Building a profile outside a tenant context leaves its tenant unset, so
-      # it fails validation, instead of raising from the default scope. Queries
-      # without a tenant context still raise.
-      def scope_attributes
-        return {} if current_scope.nil? && Corvid::TenantContext.current_tenant_identifier.nil?
-
-        super
-      end
-
       def well_formed_issuer?(value)
         value.is_a?(String) && value.length <= MAX_LENGTH && value == value.strip && ISSUER_FORMAT.match?(value)
       end
@@ -100,6 +96,12 @@ module Corvid
       self.class.well_formed_tenant?(tenant_identifier) &&
         self.class.well_formed_issuer?(identity_issuer_before_type_cast) &&
         self.class.well_formed_subject?(identity_subject_before_type_cast)
+    end
+
+    def tenant_identifier_well_formed
+      return if self.class.well_formed_tenant?(tenant_identifier)
+
+      errors.add(:tenant_identifier, :invalid)
     end
 
     def identity_issuer_well_formed
