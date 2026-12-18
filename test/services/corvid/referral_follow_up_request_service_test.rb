@@ -28,12 +28,13 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
   # -- fixtures ---------------------------------------------------------------
 
-  def build_team(tenant: TENANT, members: [ PROVIDER ], status: "active", end_date: nil)
+  def build_team(tenant: TENANT, members: [ PROVIDER ], status: "active", end_date: nil, start_date: nil)
     with_tenant(tenant) do
       team = Corvid::CareTeam.create!(name: "Team 960 #{SecureRandom.hex(3)}", facility_identifier: FACILITY,
                                       status: status)
       members.each do |id|
-        team.add_member!(role: "treating_provider", practitioner_identifier: id, end_date: end_date)
+        team.add_member!(role: "treating_provider", practitioner_identifier: id, start_date: start_date,
+                         end_date: end_date)
       end
       team
     end
@@ -75,6 +76,36 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_equal reason, result.reason
     assert_nil result.request, "no request is returned unless submitted"
     assert_equal 0, stored_count, "no row is written for #{outcome}/#{reason}"
+  end
+
+  # Counts every vault lookup (single and batched) on the adapter that both
+  # Corvid.adapter and Corvid.vault_text_gateway resolve through.
+  def count_vault_calls
+    calls = []
+    adapter = Corvid.adapter
+    single = adapter.method(:dereference)
+    many = adapter.method(:dereference_many)
+    adapter.define_singleton_method(:dereference) do |token|
+      calls << token
+      single.call(token)
+    end
+    adapter.define_singleton_method(:dereference_many) do |tokens|
+      calls.concat(Array(tokens))
+      many.call(tokens)
+    end
+    calls
+  end
+
+  # Well-formed Corvid reference tokens (patient, practitioner, referral) that
+  # the mock vault DOES resolve, so a refusal cannot be blamed on resolution.
+  def resolvable_reference_tokens
+    adapter = Corvid.adapter
+    adapter.add_patient("pt_960REFA", { name: "Synthetic Patient 960" })
+    adapter.add_practitioner("pr_960REFB", { name: "Synthetic Practitioner 960" })
+    adapter.add_referral("rf_960REFC", { status: "authorized" })
+    tokens = %w[pt_960REFA pr_960REFB rf_960REFC]
+    tokens.each { |t| refute_nil adapter.dereference(t), "fixture: the vault must resolve #{t}" }
+    tokens
   end
 
   def assert_submitted(result)
@@ -329,6 +360,158 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
 
     submit(record_tokens: [ "Pathology shows carcinoma" ])
     assert_equal 0, calls, "a malformed token must not be sent to the vault"
+  end
+
+  # -- amendment 1: reference tokens are not records ------------------------------
+
+  test "the reference token prefixes are pinned to the Corvid reference token types" do
+    assert_equal %w[pt pr rf], Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES
+    assert_equal Corvid::FhirReference::CORVID_TOKEN_TYPES.keys.sort,
+                 Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES.sort
+  end
+
+  test "a patient, practitioner or referral reference token is refused as a record, even when the vault resolves it" do
+    build_referral
+    tokens = resolvable_reference_tokens
+    calls = count_vault_calls
+
+    tokens.each do |token|
+      assert_outcome submit(record_tokens: [ token ]), :determined_no, :invalid_record_token
+      assert_outcome submit(record_tokens: [ @token, token ]), :determined_no, :invalid_record_token
+    end
+    assert_empty calls, "a reference token must be refused before any vault call"
+  end
+
+  # -- amendment 2: a membership that has not started does not count -------------
+
+  test "a provider whose membership starts tomorrow is determined no" do
+    build_referral(team: build_team(start_date: Date.current + 1))
+    assert_outcome submit, :determined_no, :provider_not_on_referral
+  end
+
+  test "a provider whose membership starts today is on the referral" do
+    build_referral(team: build_team(start_date: Date.current))
+    assert_submitted(submit)
+  end
+
+  test "a provider whose membership has no start date is on the referral" do
+    build_referral(team: build_team(start_date: nil))
+    assert_submitted(submit)
+  end
+
+  test "a future membership does not count even when it has not ended" do
+    build_referral(team: build_team(start_date: Date.current + 30, end_date: Date.current + 365))
+    assert_outcome submit, :determined_no, :provider_not_on_referral
+  end
+
+  # -- amendment 3: precedence ----------------------------------------------------
+
+  INPUT_REFUSALS = {
+    missing_provider: { provider_identifier: "" },
+    missing_entered_by: { entered_by_identifier: "" },
+    missing_diagnosis_codes: { diagnosis_codes: [] },
+    missing_service_codes: { service_codes: [] },
+    invalid_diagnosis_code: { diagnosis_codes: [ "c50.911" ] },
+    invalid_service_code: { service_codes: [ "office visit" ] },
+    invalid_urgency: { urgency: "emergency" },
+    invalid_record_token: { record_tokens: [ "Pathology shows carcinoma" ] }
+  }.freeze
+
+  test "an unknown referral with a malformed diagnosis code is determined no on the code" do
+    build_referral
+    assert_outcome submit(referral_identifier: "ref_960_missing", diagnosis_codes: [ "c50.911" ]),
+                   :determined_no, :invalid_diagnosis_code
+  end
+
+  test "a referral only in another tenant with a malformed code gives the identical result as an unknown one" do
+    build_referral(tenant: OTHER_TENANT, team: build_team(tenant: OTHER_TENANT))
+
+    cross = submit(referral_identifier: REFERRAL_ID, diagnosis_codes: [ "c50.911" ])
+    missing = submit(referral_identifier: "ref_960_missing", diagnosis_codes: [ "c50.911" ])
+
+    assert_outcome cross, :determined_no, :invalid_diagnosis_code
+    assert_equal [ missing.outcome, missing.reason, missing.request ], [ cross.outcome, cross.reason, cross.request ]
+  end
+
+  test "every input refusal precedes the referral lookup and the vault" do
+    build_referral(tenant: OTHER_TENANT, team: build_team(tenant: OTHER_TENANT))
+    calls = count_vault_calls
+
+    INPUT_REFUSALS.each do |reason, overrides|
+      [ "ref_960_missing", REFERRAL_ID ].each do |identifier|
+        assert_outcome submit(referral_identifier: identifier, **overrides), :determined_no, reason
+      end
+    end
+    assert_empty calls
+  end
+
+  test "a reference token precedes the referral lookup" do
+    tokens = resolvable_reference_tokens
+    calls = count_vault_calls
+    assert_outcome submit(referral_identifier: "ref_960_missing", record_tokens: [ tokens.first ]),
+                   :determined_no, :invalid_record_token
+    assert_empty calls
+  end
+
+  test "every input refusal precedes an ambiguous referral" do
+    build_referral(facility: FACILITY)
+    build_referral(facility: FACILITY_B, patient: "pt_960_b")
+
+    INPUT_REFUSALS.each do |reason, overrides|
+      assert_outcome submit(**overrides), :determined_no, reason
+    end
+  end
+
+  test "every input refusal precedes the care-team check" do
+    build_referral(team: nil)
+    INPUT_REFUSALS.each do |reason, overrides|
+      assert_outcome submit(**overrides), :determined_no, reason
+    end
+  end
+
+  test "every input refusal precedes a provider-not-on-referral answer" do
+    build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
+    INPUT_REFUSALS.except(:missing_provider).each do |reason, overrides|
+      assert_outcome submit(**overrides), :determined_no, reason
+    end
+  end
+
+  test "the referral lookup precedes the care-team check" do
+    build_referral(facility: FACILITY, team: nil)
+    build_referral(facility: FACILITY_B, patient: "pt_960_b", team: nil)
+    assert_outcome submit, :could_not_determine, :referral_ambiguous
+  end
+
+  test "an unknown referral never reaches the vault" do
+    build_referral
+    calls = count_vault_calls
+    assert_outcome submit(referral_identifier: "ref_960_missing", record_tokens: [ "dc_UNRESOLVED960" ]),
+                   :could_not_determine, :referral_not_found
+    assert_empty calls
+  end
+
+  test "the care-team check precedes the vault: a provider not on the referral with an unresolvable token" do
+    build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
+    calls = count_vault_calls
+    assert_outcome submit(record_tokens: [ "dc_UNRESOLVED960" ]), :determined_no, :provider_not_on_referral
+    assert_empty calls, "the vault must not be called for a provider not on the referral"
+  end
+
+  test "an unknown care team with an unresolvable token cannot be determined on the care team, not the token" do
+    build_referral(team: nil)
+    calls = count_vault_calls
+    assert_outcome submit(record_tokens: [ "dc_UNRESOLVED960" ]), :could_not_determine, :care_team_unknown
+    assert_empty calls
+  end
+
+  test "a provider not on the referral is answered even when the vault is down" do
+    build_referral(team: build_team(members: [ OTHER_PROVIDER ]))
+    Corvid.adapter.define_singleton_method(:dereference) { |_token| raise IOError, "synthetic vault outage" }
+    Corvid.adapter.define_singleton_method(:dereference_many) { |_tokens| raise IOError, "synthetic vault outage" }
+
+    result = nil
+    assert_nothing_raised { result = submit }
+    assert_outcome result, :determined_no, :provider_not_on_referral
   end
 
   # -- vault resolution -----------------------------------------------------------

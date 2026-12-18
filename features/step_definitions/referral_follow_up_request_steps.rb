@@ -51,6 +51,22 @@ Given("the referral's case has no care team") do
   end
 end
 
+Given("the vault resolves patient reference {string}") do |token|
+  Corvid.adapter.add_patient(token, { name: "Synthetic Patient 960" })
+  refute_nil Corvid.adapter.dereference(token), "fixture: the vault must resolve #{token}"
+end
+
+Given("provider {string} joins the referral's care team only from tomorrow") do |provider|
+  Corvid::TenantContext.with_tenant(@follow_up_tenant) do
+    @follow_up_case.care_team.add_member!(role: "treating_provider", practitioner_identifier: provider,
+                                          start_date: Date.current + 1)
+  end
+end
+
+When("staff in tenant {string} enter a follow-up request for provider {string} with diagnosis {string} on the same referral identifier") do |tenant, provider, diagnosis|
+  follow_up_submit(tenant: tenant, provider_identifier: provider, diagnosis_codes: [ diagnosis ])
+end
+
 When("staff {string} enter a follow-up request for provider {string} with diagnosis {string} and service {string}") do |staff, provider, diagnosis, service|
   follow_up_submit(entered_by_identifier: staff, provider_identifier: provider,
                    diagnosis_codes: [ diagnosis ], service_codes: [ service ])

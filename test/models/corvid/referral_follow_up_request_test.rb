@@ -283,6 +283,24 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     end
   end
 
+  test "reference token prefixes are pinned to the Corvid reference token types" do
+    assert_equal %w[pt pr rf], Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES
+    assert_equal Corvid::FhirReference::CORVID_TOKEN_TYPES.keys.sort,
+                 Corvid::ReferralFollowUpRequest::REFERENCE_TOKEN_PREFIXES.sort
+  end
+
+  test "a patient, practitioner or referral reference token is not a record and is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %w[pt_960REFA pr_960REFB rf_960REFC].each do |token|
+        assert_match Corvid::ReferralFollowUpRequest::RECORD_TOKEN, token, "fixture: #{token} is well-formed"
+        assert_refused_on(referral, :record_tokens, record_tokens: [ token ])
+        assert_refused_on(referral, :record_tokens, record_tokens: [ TOKEN, token ])
+        refute build_request(referral, record_tokens: [ token ]).valid?
+      end
+    end
+  end
+
   test "a token of the maximum length is accepted" do
     with_tenant(TENANT) do
       token = "dc_#{'A' * 61}"
