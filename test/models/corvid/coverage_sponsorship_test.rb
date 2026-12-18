@@ -103,6 +103,16 @@ class Corvid::CoverageSponsorshipTest < ActiveSupport::TestCase
     end
   end
 
+  test "building a sponsorship without a tenant context raises MissingTenantContextError" do
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::CoverageSponsorship.new(
+        patient_identifier: "pt_925_no_ctx",
+        coverage_identifier: "cov_925_no_ctx",
+        sponsor_type: "self"
+      )
+    end
+  end
+
   # -- 1. a valid tribal sponsorship ------------------------------------------
 
   test "a valid tribal sponsorship saves and reads back the same cents and Money" do
@@ -310,8 +320,10 @@ class Corvid::CoverageSponsorshipTest < ActiveSupport::TestCase
   end
 
   test "there is no dollar or float setter for the premium" do
-    refute Corvid::CoverageSponsorship.new.respond_to?(:premium_amount=)
-    refute Corvid::CoverageSponsorship.method_defined?(:premium_amount=)
+    with_tenant(TENANT) do
+      refute Corvid::CoverageSponsorship.new.respond_to?(:premium_amount=)
+      refute Corvid::CoverageSponsorship.method_defined?(:premium_amount=)
+    end
   end
 
   # -- 5. currency ------------------------------------------------------------
@@ -418,47 +430,57 @@ class Corvid::CoverageSponsorshipTest < ActiveSupport::TestCase
   end
 
   test "premium_status is could_not_determine when premium_paid_through is unknown" do
-    sponsorship = build_sponsorship(premium_paid_through: nil)
-    status = sponsorship.premium_status(as_of: TODAY)
-    assert_equal :could_not_determine, status
-    refute_equal :paid_through, status
-    refute_equal :lapsed, status
+    with_tenant(TENANT) do
+      sponsorship = build_sponsorship(premium_paid_through: nil)
+      status = sponsorship.premium_status(as_of: TODAY)
+      assert_equal :could_not_determine, status
+      refute_equal :paid_through, status
+      refute_equal :lapsed, status
+    end
   end
 
   test "premium_status is paid_through on and before the paid-through day" do
-    sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
-    assert_equal :paid_through, sponsorship.premium_status(as_of: PAID_THROUGH)
-    assert_equal :paid_through, sponsorship.premium_status(as_of: PAID_THROUGH - 1)
+    with_tenant(TENANT) do
+      sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
+      assert_equal :paid_through, sponsorship.premium_status(as_of: PAID_THROUGH)
+      assert_equal :paid_through, sponsorship.premium_status(as_of: PAID_THROUGH - 1)
+    end
   end
 
   test "premium_status is lapsed (determined no) after the paid-through day" do
-    sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
-    assert_equal :lapsed, sponsorship.premium_status(as_of: PAID_THROUGH + 1)
+    with_tenant(TENANT) do
+      sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
+      assert_equal :lapsed, sponsorship.premium_status(as_of: PAID_THROUGH + 1)
+    end
   end
 
   test "premium_status always returns one of PREMIUM_STATUSES" do
-    [ nil, PAID_THROUGH ].each do |paid|
-      sponsorship = build_sponsorship(premium_paid_through: paid)
-      [ PAID_THROUGH - 1, PAID_THROUGH, PAID_THROUGH + 1 ].each do |as_of|
-        assert_includes Corvid::CoverageSponsorship::PREMIUM_STATUSES, sponsorship.premium_status(as_of: as_of)
+    with_tenant(TENANT) do
+      [ nil, PAID_THROUGH ].each do |paid|
+        sponsorship = build_sponsorship(premium_paid_through: paid)
+        [ PAID_THROUGH - 1, PAID_THROUGH, PAID_THROUGH + 1 ].each do |as_of|
+          assert_includes Corvid::CoverageSponsorship::PREMIUM_STATUSES, sponsorship.premium_status(as_of: as_of)
+        end
       end
     end
   end
 
   test "premium_status requires a Date as_of and the error omits the value" do
-    sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
-    [
-      DateTime.new(2026, 6, 15, 10, 0, 0),
-      Time.utc(2026, 6, 15, 10, 0, 0),
-      "2026-06-15",
-      nil,
-      20_260_615
-    ].each do |bad|
-      error = assert_raises(ArgumentError, "as_of #{bad.class} should raise") do
-        sponsorship.premium_status(as_of: bad)
+    with_tenant(TENANT) do
+      sponsorship = build_sponsorship(premium_paid_through: PAID_THROUGH)
+      [
+        DateTime.new(2026, 6, 15, 10, 0, 0),
+        Time.utc(2026, 6, 15, 10, 0, 0),
+        "2026-06-15",
+        nil,
+        20_260_615
+      ].each do |bad|
+        error = assert_raises(ArgumentError, "as_of #{bad.class} should raise") do
+          sponsorship.premium_status(as_of: bad)
+        end
+        refute_includes error.message, bad.to_s unless bad.nil?
+        refute_includes error.message, "2026-06-15"
       end
-      refute_includes error.message, bad.to_s unless bad.nil?
-      refute_includes error.message, "2026-06-15"
     end
   end
 
