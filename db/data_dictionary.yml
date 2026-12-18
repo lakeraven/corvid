@@ -596,11 +596,11 @@ corvid_patient_notifications:
       description: Referral status that triggered the notification, as persisted when it was emitted.
       code: true
     next_steps: Fixed template text telling the patient what happens next; no referral or patient data is interpolated.
-    explanation_token: Vault token of the latest denied determination's reasons on a referral_denied row; null otherwise. Never free text.
-    appeal_info: Fixed template text on how to ask for a denial to be reviewed; null on other kinds. States no deadline or citation.
-    documentation_request_identifier: Opaque identifier of the documentation request on a documentation_needed row; null otherwise.
+    explanation_token: Vault token of the latest denied determination's reasons; required on a referral_denied row and blank on other kinds (database check). Never free text.
+    appeal_info: Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation.
+    documentation_request_identifier: Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check).
     document_types:
-      description: Codes of the documents requested on a documentation_needed row (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification).
+      description: Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check).
       code: true
     idempotency_key: Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard.
     created_at: Row creation time.

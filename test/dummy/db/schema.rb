@@ -549,6 +549,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
     t.index ["idempotency_key"], name: "idx_corvid_patient_notifications_idempotency_key", unique: true
     t.index ["prc_referral_id"], name: "index_corvid_patient_notifications_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_patient_notifications_tenant_referral"
+    t.check_constraint "kind::text = 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) <> ''::text AND COALESCE(cardinality(document_types), 0) > 0 OR kind::text <> 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) = ''::text AND COALESCE(cardinality(document_types), 0) = 0", name: "corvid_patient_notifications_documentation_fields_check"
+    t.check_constraint "kind::text = 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) <> ''::text AND COALESCE(btrim(appeal_info), ''::text) <> ''::text OR kind::text <> 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) = ''::text AND COALESCE(btrim(appeal_info), ''::text) = ''::text", name: "corvid_patient_notifications_denial_fields_check"
     t.check_constraint "kind::text = ANY (ARRAY['referral_submitted'::character varying, 'referral_approved'::character varying, 'referral_denied'::character varying, 'documentation_needed'::character varying]::text[])", name: "corvid_patient_notifications_kind_check"
   end
 

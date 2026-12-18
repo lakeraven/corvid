@@ -122,7 +122,10 @@ module Corvid
     end
 
     def valid_request_identifier?(request_identifier)
-      request_identifier.is_a?(String) && request_identifier.strip.present?
+      # Surrounding whitespace would yield a different idempotency key from
+      # the trimmed identifier, so it is refused rather than normalised.
+      request_identifier.is_a?(String) && request_identifier.present? &&
+        request_identifier == request_identifier.strip
     end
 
     def valid_document_types?(document_types)

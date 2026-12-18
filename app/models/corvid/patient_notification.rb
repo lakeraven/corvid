@@ -32,5 +32,18 @@ module Corvid
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     validates :kind, inclusion: { in: KINDS }
+
+    # Denial-only and documentation-only fields stay off other kinds. That
+    # they are present on their own kind is enforced by the database check
+    # constraints (corvid_patient_notifications_*_fields_check), not here.
+    with_options unless: -> { kind == "referral_denied" } do
+      validates :explanation_token, absence: true
+      validates :appeal_info, absence: true
+    end
+
+    with_options unless: -> { kind == "documentation_needed" } do
+      validates :documentation_request_identifier, absence: true
+      validates :document_types, absence: true
+    end
   end
 end

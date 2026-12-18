@@ -14,6 +14,12 @@ class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_patient_notifications,
       in_list("kind", KINDS),
       name: "corvid_patient_notifications_kind_check"
+    add_check_constraint :corvid_patient_notifications,
+      denial_fields_check,
+      name: "corvid_patient_notifications_denial_fields_check"
+    add_check_constraint :corvid_patient_notifications,
+      documentation_fields_check,
+      name: "corvid_patient_notifications_documentation_fields_check"
   end
 
   private
@@ -43,6 +49,33 @@ class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
               name: "idx_corvid_patient_notifications_idempotency_key"
     add_index :corvid_patient_notifications, [ :tenant_identifier, :prc_referral_id ],
               name: "idx_corvid_patient_notifications_tenant_referral"
+  end
+
+  # A referral_denied row carries a non-blank explanation token and appeal
+  # text; every other kind carries neither. NULL never satisfies the
+  # "present" branch, so a missing token is refused.
+  def denial_fields_check
+    <<~SQL.squish
+      (kind = 'referral_denied'
+        AND COALESCE(btrim(explanation_token), '') <> ''
+        AND COALESCE(btrim(appeal_info), '') <> '')
+      OR (kind <> 'referral_denied'
+        AND COALESCE(btrim(explanation_token), '') = ''
+        AND COALESCE(btrim(appeal_info), '') = '')
+    SQL
+  end
+
+  # A documentation_needed row carries a request identifier and at least
+  # one document type; every other kind carries neither.
+  def documentation_fields_check
+    <<~SQL.squish
+      (kind = 'documentation_needed'
+        AND COALESCE(btrim(documentation_request_identifier), '') <> ''
+        AND COALESCE(cardinality(document_types), 0) > 0)
+      OR (kind <> 'documentation_needed'
+        AND COALESCE(btrim(documentation_request_identifier), '') = ''
+        AND COALESCE(cardinality(document_types), 0) = 0)
+    SQL
   end
 
   def in_list(column, values)

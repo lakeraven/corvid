@@ -38,13 +38,26 @@ module Corvid
     # logged by error class only (never the message, which may carry
     # referral data) and swallowed: the status change stands. If an
     # enclosing transaction later rolls back, the record goes with it.
+    #
+    # A :could_not_determine outcome (for example a committee denial that
+    # recorded no denied determination) emits nothing; it is logged with
+    # the status name only, so the gap is visible without leaking data.
     def notify_patient
-      Corvid::PatientNotification.transaction(requires_new: true) do
+      result = Corvid::PatientNotification.transaction(requires_new: true) do
         Corvid::ReferralNotificationService.new.notify_status_change(@referral)
       end
+      log_not_emitted(result) if result.respond_to?(:outcome) && result.outcome == :could_not_determine
+      result
     rescue StandardError => error
       Rails.logger.warn(
         "ReferralWorkflow: patient notification failed error_class=#{error.class.name}"
+      )
+    end
+
+    def log_not_emitted(result)
+      Rails.logger.warn(
+        "ReferralWorkflow: patient notification not emitted " \
+        "outcome=#{result.outcome} status=#{@referral.status}"
       )
     end
 
