@@ -13,7 +13,7 @@ module Corvid
   #
   # Append-only. Once persisted, a row is read-only: update, save and
   # destroy raise ActiveRecord::ReadOnlyRecord, and so do upsert and
-  # upsert_all on the class.
+  # upsert_all on the class (ExplicitTenantInsert refuses them).
   class CoverageConfirmation < ::ActiveRecord::Base
     self.table_name = "corvid_coverage_confirmations"
 
@@ -51,17 +51,6 @@ module Corvid
     validates :reason, inclusion: { in: REASONS }
     validates :answer, inclusion: { in: ANSWERS }
     validates :lookup_method, inclusion: { in: LOOKUP_METHODS }
-
-    # An upsert can overwrite an existing row through an id conflict, even
-    # one in another tenant, so append-only evidence refuses it outright.
-    # Insert-only bulk writes stay available.
-    def self.upsert(*, **)
-      raise ActiveRecord::ReadOnlyRecord, "#{name} is append-only; upsert is refused"
-    end
-
-    def self.upsert_all(*, **)
-      raise ActiveRecord::ReadOnlyRecord, "#{name} is append-only; upsert_all is refused"
-    end
 
     def readonly?
       persisted? || super

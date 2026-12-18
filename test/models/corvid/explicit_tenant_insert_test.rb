@@ -55,12 +55,12 @@ class Corvid::ExplicitTenantInsertTest < ActiveSupport::TestCase
     end
   end
 
-  # insert_all is not the only bulk path: the class-level insert, insert!,
-  # insert_all!, upsert and upsert_all reach the default-scoped relation
-  # directly. Each refuses a row for another tenant and writes its own.
-  # The append-only audit table refuses upsert outright (see
-  # coverage_confirmation_round2_test.rb), so upsert is checked on service
-  # lines below.
+  # insert_all is not the only bulk path: the class-level insert, insert!
+  # and insert_all! reach the default-scoped relation directly. Each
+  # refuses a row for another tenant and writes its own. upsert and
+  # upsert_all are refused on both tables (an id conflict could overwrite
+  # another tenant's row; see explicit_tenant_insert_round3_test.rb and
+  # coverage_confirmation_round2_test.rb).
   BULK_WRITERS = {
     insert_all!: ->(model, row) { model.insert_all!([ row ]) },
     insert: ->(model, row) { model.insert(row) },
@@ -91,35 +91,15 @@ class Corvid::ExplicitTenantInsertTest < ActiveSupport::TestCase
   def line_tenants = Corvid::PrcReferralServiceLine.unscoped.pluck(:tenant_identifier)
 
   UPSERT_WRITERS.each do |name, writer|
-    test "#{name} on service lines writes a row with its own tenant when no ambient tenant is set" do
-      writer.call(Corvid::PrcReferralServiceLine, line_row)
-      assert_equal [ TENANT ], line_tenants
-    end
-
-    test "#{name} on service lines writes a row for the ambient tenant" do
+    test "#{name} on service lines is refused and writes nothing" do
       row = line_row
-      with_tenant(TENANT) { writer.call(Corvid::PrcReferralServiceLine, row) }
-      assert_equal [ TENANT ], line_tenants
-    end
-
-    test "#{name} on service lines refuses a row for a different tenant than the ambient one" do
-      row = line_row
-      with_tenant(OTHER_TENANT) do
-        assert_raises(Corvid::CrossTenantAccessError) { writer.call(Corvid::PrcReferralServiceLine, row) }
-        assert_raises(Corvid::CrossTenantAccessError) do
-          writer.call(Corvid::PrcReferralServiceLine, row.stringify_keys)
-        end
-      end
-      assert_empty line_tenants
-    end
-
-    test "#{name} on service lines never fills a missing tenant from the ambient one" do
-      row = line_row.except(:tenant_identifier)
+      assert_raises(ActiveRecord::ReadOnlyRecord) { writer.call(Corvid::PrcReferralServiceLine, row) }
       with_tenant(TENANT) do
-        assert_raises(ActiveRecord::NotNullViolation) do
-          ActiveRecord::Base.transaction(requires_new: true) do
-            writer.call(Corvid::PrcReferralServiceLine, row)
-          end
+        assert_raises(ActiveRecord::ReadOnlyRecord) { writer.call(Corvid::PrcReferralServiceLine, row) }
+      end
+      with_tenant(OTHER_TENANT) do
+        assert_raises(ActiveRecord::ReadOnlyRecord) do
+          writer.call(Corvid::PrcReferralServiceLine, row.stringify_keys)
         end
       end
       assert_empty line_tenants

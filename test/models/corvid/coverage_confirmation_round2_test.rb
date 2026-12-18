@@ -170,10 +170,12 @@ class Corvid::CoverageConfirmationRound2Test < ActiveSupport::TestCase
     assert_equal 0, Corvid::CoverageConfirmation.unscoped.count
   end
 
-  test "upsert stays available on service lines" do
+  test "upsert is refused on service lines too (round 3)" do
     referral = make_referral
-    Corvid::PrcReferralServiceLine.upsert(line_row(referral))
-    Corvid::PrcReferralServiceLine.upsert_all([ line_row(referral, service_code: "SVC964") ])
-    assert_equal 2, Corvid::PrcReferralServiceLine.unscoped.count
+    assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::PrcReferralServiceLine.upsert(line_row(referral)) }
+    assert_raises(ActiveRecord::ReadOnlyRecord) do
+      Corvid::PrcReferralServiceLine.upsert_all([ line_row(referral, service_code: "SVC964") ])
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
   end
 end

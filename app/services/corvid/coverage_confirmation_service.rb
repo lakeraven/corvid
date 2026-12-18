@@ -215,8 +215,9 @@ module Corvid
 
     # Distinct identifiers of patients whose display name equals the input
     # (after squish and downcase) and whose date of birth equals the input.
-    # A substring hit is not a match. Any adapter failure, or a matched
-    # patient without an identifier, is a failed lookup.
+    # A substring hit is not a match. Any adapter failure (including an
+    # unsupported operation), or a matched patient without an identifier,
+    # is a failed lookup.
     def matching_patient_identifiers(request)
       patients = @adapter.search_patients(request.patient_name)
       return could_not_determine(:lookup_failed) unless patients.is_a?(Array)
@@ -230,7 +231,10 @@ module Corvid
       return could_not_determine(:lookup_failed) if identifiers.any?(&:empty?)
 
       identifiers.uniq
-    rescue StandardError
+    # NotImplementedError is a ScriptError, not a StandardError: an adapter
+    # without patient search (Ports::Ehr's default raises
+    # UnsupportedOperation) is a failed lookup too.
+    rescue NotImplementedError, StandardError
       could_not_determine(:lookup_failed)
     end
 
