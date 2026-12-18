@@ -134,7 +134,8 @@ class Corvid::CoverageConfirmationServiceRound2Test < ActiveSupport::TestCase
     result = confirm(patient_name: "Quilla Testa", date_of_birth: first)
 
     assert_equal [ :could_not_determine, :no_record ], answer_of(result)
-    assert_equal 1, @adapter.calls
+    # The date is usable, so the adapter is searched: once per word of the name.
+    assert_equal 2, @adapter.calls
   end
 
   # -- 3. a refused audit insert is attributable to the insert ------------------

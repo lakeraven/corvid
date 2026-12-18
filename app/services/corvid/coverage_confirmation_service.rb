@@ -14,7 +14,9 @@ module Corvid
   #
   # `tenant:` is required and never filled from TenantContext; an ambient
   # tenant that differs raises CrossTenantAccessError. Every query names the
-  # tenant explicitly, and the facility when the service has one.
+  # tenant explicitly, and the facility when the service has one: the
+  # referral, service line and Case lookups all name it, so another
+  # facility's Case never establishes coverage.
   #
   # Every call that passes the caller check writes exactly one
   # CoverageConfirmation audit row with `create!`; if it cannot be written,
@@ -218,9 +220,14 @@ module Corvid
     # A substring hit is not a match. Any adapter failure (including an
     # unsupported operation), or a matched patient without an identifier,
     # is a failed lookup.
+    #
+    # The adapter is searched once per word of the name and the results are
+    # combined, so a patient stored with other spacing or case ("Testy
+    # Quill" stored with two spaces, a tab, or in upper case) is still a
+    # candidate and makes the match ambiguous rather than unseen.
     def matching_patient_identifiers(request)
-      patients = @adapter.search_patients(request.patient_name)
-      return could_not_determine(:lookup_failed) unless patients.is_a?(Array)
+      patients = patient_candidates(request.patient_name)
+      return could_not_determine(:lookup_failed) if patients.nil?
 
       wanted_name = request.patient_name.downcase
       matched = patients.select do |patient|
@@ -236,6 +243,18 @@ module Corvid
     # UnsupportedOperation) is a failed lookup too.
     rescue NotImplementedError, StandardError
       could_not_determine(:lookup_failed)
+    end
+
+    # Every patient any word of the name finds, or nil when any search does
+    # not answer with an Array. Exceptions propagate to the caller, which
+    # treats them as a failed lookup.
+    def patient_candidates(name)
+      name.split(" ").uniq(&:downcase).each_with_object([]) do |word, candidates|
+        found = @adapter.search_patients(word)
+        return nil unless found.is_a?(Array)
+
+        candidates.concat(found)
+      end
     end
 
     def patient_attribute(patient, name)
@@ -337,7 +356,8 @@ module Corvid
     end
 
     def case_scope
-      Case.unscoped.where(tenant_identifier: tenant)
+      scope = Case.unscoped.where(tenant_identifier: tenant)
+      facility ? scope.where(facility_identifier: facility) : scope
     end
 
     # -- audit -------------------------------------------------------------------
