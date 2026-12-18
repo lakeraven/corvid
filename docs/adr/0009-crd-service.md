@@ -234,23 +234,29 @@ organisation.
    (b) a benefit determination positively says the ordered service is covered under that coverage.**
    The positive values are `covered`, `no-auth`, `satisfied` and an omitted `doc-needed`. So when
    membership is not confirmed (source not built, unreachable, member not identifiable, no match,
-   inactive, ambiguous), `pa-needed` is `indeterminate` (not "not set", and not
-   taken from the rule), `doc-needed` is `indeterminate`, and `covered` follows the membership row.
+   inactive, ambiguous), `pa-needed` is never taken from the rule. It is `indeterminate` where
+   `covered` is `indeterminate` (source not built, unreachable, member not identifiable). It is omitted
+   under crd-ci-q2 (open question 18) where `covered` is `not-covered` (no match, inactive, ambiguous),
+   with stored class `could_not_determine`. An omitted `pa-needed` is never a positive value, and it is
+   allowed only when `covered` is `not-covered`. `doc-needed` is `indeterminate`, and `covered` follows
+   the membership row.
    When membership is confirmed but no benefit determination exists, `covered` is `indeterminate`.
    `pa-needed` is emitted explicitly in every answer whose `covered` is not `not-covered`, because an
    absent element may be read as no requirement. When `covered` is `not-covered` (the `no-member-found`,
    `no-active-coverage` and `coverage-not-found` rows, and row 4 where C is `not-covered`), `pa-needed`
    is omitted on the wire, because the profile forbids it there (crd-ci-q2, as quoted in review; to be
-   verified against the published 2.2.1 profile before code is written). That omission is required by
-   the profile and is not a determination that prior authorization is unnecessary. The stored
-   `pa_needed_class` stays `could_not_determine` for the three membership rows, and the stored value
+   verified against the published 2.2.1 profile before code is written; open question 18). That
+   omission is required by the profile and is not a determination that prior authorization is
+   unnecessary. The stored `pa_needed_class` stays `could_not_determine` for the three membership rows, and the stored value
    records that the element was omitted for crd-ci-q2, never `no-auth`. In row 4 with C `not-covered`,
    the rule's decided value (if any) is kept on the assertion for audit but not sent. `doc-needed` is
    unaffected: it is still emitted as `indeterminate` whenever it cannot be determined. No row of the
    table produces `conditional` for any element.
 3. **Fail closed.** Whenever Corvid cannot decide, the answer is never `covered`, never `no-auth`
    and never "no documentation needed". Where Corvid can say a value, it says it. Where it cannot,
-   it says so on the wire.
+   it says so on the wire. There is one exception: `pa-needed` is omitted when `covered` is
+   `not-covered` (crd-ci-q2, open question 18). That is not a positive answer, because `not-covered`
+   is on the wire.
 4. **Two questions, not one.** Each answer carries Corvid's own record of whether the system
    *could not determine* or *determined no*. The wire codes follow CRD STU 2.2.1 (decision A below).
    The internal class is stored on the assertion (decision 5), once per element
@@ -360,9 +366,9 @@ Notes on the table:
   reference is available (decision 3, item 6). Where none is, no system action is returned, the
   assertion is still recorded, and open question 16 applies.
 - `pa-needed` is absent, not `indeterminate`, whenever `covered` is `not-covered` (crd-ci-q2, as quoted
-  in review; to be verified). This is the profile's rule and not a finding that authorization is
-  unnecessary. The invariant must be checked against the published 2.2.1 profile before code is
-  written.
+  in review; to be verified; see open question 18). This is the profile's rule and not a finding that
+  authorization is unnecessary. The invariant must be checked against the published 2.2.1 profile
+  before code is written.
 - `no-auth` is only ever written by a rule that matched. "No documentation needed" (omitting
   `doc-needed`) is never emitted until a rule source that decides documentation exists. Neither is a
   default. A test must show that no code path writes `covered` or `no-auth` when the rule lookup
@@ -522,13 +528,18 @@ whose current key is the new version could otherwise each find no live row, lock
 and insert different digests. The partial unique index would accept both.
 
 - Corvid requires the ADR 0008 add-and-switch rollout. A new key version is configured on every worker
-  as a previous (non-current) version before any worker makes it current. An old version is removed
-  only after no worker uses it as current. Corvid does not support a rollout that switches before
-  every worker holds the new key.
+  as a previous (non-current) version before any worker makes it current. Corvid does not support a
+  rollout that switches before every worker holds the new key.
+- Key retirement follows ADR 0008 decision 6. A key version is retired only after no live (not
+  superseded) assertion row carries it. Until then it stays configured as a previous version. It is
+  used to read and verify: computing lookup digests under it, and comparing `coverage_reference_digest`
+  under a live row's version. It is never used for new writes. Every new digest and every new assertion
+  is written under the current version.
 - The lookup computes the digest under EVERY configured key version. It takes the transaction-scoped
-  advisory lock on each of those digests in ascending key-version order (a fixed order, so no
-  deadlock), and only then looks up live rows under all those digests and inserts. Workers in an
-  add-and-switch rollout therefore share at least one lock.
+  advisory lock on each of those digests in ascending key-version order, and only then looks up live
+  rows under all those digests and inserts. Workers in an add-and-switch rollout therefore share at
+  least one lock. The ascending key-version order rules out deadlock among the locks of one request
+  resource. Lock ordering across several request resources in one request is open question 17.
 - Fail-closed backstop: if the lookup ever finds more than one live row for the same request resource
   (for example after a rollout that did not follow add-and-switch), Corvid suppresses nothing, writes a
   new assertion and marks every live row it found superseded by it.
@@ -714,6 +725,18 @@ These need an owner answer. Each is recorded on #880 with the answer when it is 
     Information are otherwise out of scope). (c) Another path the published specification defines for
     this case. Recommendation: (a) until the published profile is checked. Whatever is chosen, Corvid
     never fabricates a Coverage reference and never answers positively.
+17. **Lock ordering across request resources.** The ascending key-version order in decision 5 rules
+    out deadlock among the locks of one request resource only. If one transaction locks several
+    request resources, two calls can take them in opposite orders and deadlock. An abort then has no
+    defined retry. Default until answered: take every advisory lock for a request in one fixed, sorted
+    order (sorted by lock key) before any lookup. A transaction that still aborts cannot write its
+    assertion row, which is row 2c (HTTP 500), as the table already says. Recommendation: the default.
+18. **crd-ci-q2: `pa-needed` when `covered` is `not-covered`.** The constraint was quoted in review and
+    could not be checked against the published CRD STU 2.2.1 Coverage Information profile (to be
+    verified). Default: omit `pa-needed` whenever `covered` is `not-covered`, as decision 3 item 2 and
+    the table say. The stored class is `could_not_determine` in the three membership rows. In row 4 the
+    rule's decided value and its class are stored for audit only. If the published profile does not carry the constraint, the alternative is to emit
+    `pa-needed` `indeterminate` explicitly in those rows. Either way absence is never `no-auth`.
 
 ## References
 
