@@ -153,16 +153,22 @@ module Corvid
     end
 
     # Seed checks for a new referral from a previous referral's results.
-    # Copies status and policy_token only. checked_at stays nil and coverage
-    # dates are not copied, so a seeded row is not a current determination
-    # (#640) and must be re-verified. Coordination of benefits is per service,
-    # so a previous coordinated determination is copied as enrolled.
+    # Copies status, policy_token and the three eligibility evidence columns
+    # unchanged. checked_at stays nil and coverage dates are not copied, so a
+    # seeded row is not a current determination (#640) and must be
+    # re-verified. Copied evidence predates any later check on the new row, so
+    # it can only make that row could-not-determine, never eligible.
+    # Coordination of benefits is per service, so a previous coordinated
+    # determination is copied as enrolled.
     def self.seed_from_previous!(new_referral, previous_referral)
       previous_referral.alternate_resource_checks.each do |prev_check|
         new_referral.alternate_resource_checks.find_or_create_by!(resource_type: prev_check.resource_type) do |check|
           check.status = prev_check.coordinated? ? "enrolled" : prev_check.status
           check.checked_at = nil
           check.policy_token = prev_check.policy_token
+          check.eligibility_evidence_source = prev_check.eligibility_evidence_source
+          check.eligibility_evidence_as_of = prev_check.eligibility_evidence_as_of
+          check.eligibility_evidence_recorded_at = prev_check.eligibility_evidence_recorded_at
         end
       end
     end
@@ -313,7 +319,7 @@ module Corvid
         EnrollmentDetermination.new(
           outcome: :eligible_but_unenrolled,
           reason: :eligibility_evidence,
-          evidence_source: eligibility_evidence_source,
+          evidence_source: eligibility_evidence_source.dup.freeze,
           evidence_as_of: eligibility_evidence_as_of
         )
       else
