@@ -24,18 +24,26 @@ module Corvid
         attr_reader :system, :code, :display, :reason
 
         def initialize(system:, code:, display: nil, reason: nil)
-          @system = system
-          @code = code
+          @system = frozen_copy(system)
+          @code = frozen_copy(code)
           @display = display
           @reason = reason
+          freeze
         end
 
+        # Found only with no reason and a real display; anything else could not be determined.
         def found?
-          reason.nil?
+          reason.nil? && display.is_a?(String) && !display.strip.empty?
         end
 
         def determination
           found? ? :found : :could_not_determine
+        end
+
+        private
+
+        def frozen_copy(value)
+          value.is_a?(String) ? value.dup.freeze : value
         end
       end
 
@@ -58,7 +66,9 @@ module Corvid
 
         # Registers both code systems in +registry+ and returns it.
         def register(registry)
-          code_systems.each { |code_system| registry.register(code_system) }
+          systems = code_systems
+          systems.each { |code_system| assert_unregistered!(registry, code_system) }
+          systems.each { |code_system| registry.register(code_system) }
           registry
         end
 
@@ -73,6 +83,14 @@ module Corvid
         end
 
         private
+
+        def assert_unregistered!(registry, code_system)
+          registry.resolve(code_system.url, code_system.version)
+        rescue ExpansionError
+          nil
+        else
+          raise ArgumentError, "code system already registered: #{code_system.url}|#{code_system.version}"
+        end
 
         def known_system?(system)
           system.is_a?(String) && FILES.key?(system)

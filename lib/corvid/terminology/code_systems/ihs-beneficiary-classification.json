@@ -7,7 +7,7 @@
   "status": "active",
   "experimental": false,
   "publisher": "Lakeraven",
-  "description": "IHS Classification (Beneficiary) codes, the values of the RPMS BENEFICIARY file (#9999999.25) that PATIENT/IHS (#9000001) field 1111 points to. Source: IHS Standard Code Book table \"Classification (Beneficiary)\" (31 codes), https://www.ihs.gov/scb/standard-code-book-tables/classification-beneficiary/ . Displays for codes 11-21, 32 and 33 are the table text as transcribed in upper case in the openrpms SEEDBEN routine. Publishing this vocabulary decides nothing about eligibility.",
+  "description": "IHS Classification (Beneficiary) codes, the values of the RPMS BENEFICIARY file (#9999999.25) that PATIENT/IHS (#9000001) field 1111 points to. Source: IHS Standard Code Book table \"Classification (Beneficiary)\" (31 codes), https://www.ihs.gov/scb/standard-code-book-tables/classification-beneficiary/ . Displays for codes 11-21, 32 and 33 are the table text as transcribed in upper case in the openrpms routine reconciliation/shared/SEEDBEN.m (lakeraven/openrpms commit 66923c8d1e0a499aa93fc249f864ca58877f8b83), which also quotes the table text of codes 22-24 and 27-31. Publishing this vocabulary decides nothing about eligibility.",
   "caseSensitive": true,
   "content": "complete",
   "count": 31,
