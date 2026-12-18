@@ -420,6 +420,107 @@ class Corvid::AlternateResourceCheckEnrollmentDeterminationTest < ActiveSupport:
   end
 
   # ---------------------------------------------------------------------------
+  # Step 6d': evidence older than the current answer (amendment round 1)
+  # A payer answer checked after the evidence was recorded supersedes it.
+  # ---------------------------------------------------------------------------
+
+  test "verify! history: evidence recorded before the latest not_enrolled answer is evidence_predates_check" do
+    with_tenant(TENANT) do
+      check = nil
+      travel_to Time.zone.parse("2025-06-01 12:00:00 UTC") do
+        check = create_check(status: "not_enrolled")
+        check.record_eligibility_evidence!(source: :registration, as_of: Date.new(2025, 6, 1))
+      end
+
+      with_verify_eligibility_responses(
+        { eligible: true, coverage_start: Date.new(2025, 6, 5) },
+        { eligible: false }
+      ) do
+        travel_to Time.zone.parse("2025-06-05 12:00:00 UTC") do
+          assert check.verify!
+          assert_equal "enrolled", check.reload.status
+        end
+
+        travel_to Time.zone.parse("2025-06-14 12:00:00 UTC") do
+          assert check.verify!
+          check.reload
+          assert_equal "not_enrolled", check.status
+          assert_equal Time.current, check.checked_at
+        end
+      end
+
+      travel_to Time.zone.parse(NOW) do
+        assert_determination determine(check.reload), :could_not_determine, :evidence_predates_check
+
+        check.record_eligibility_evidence!(source: :registration, as_of: Date.new(2025, 6, 15))
+        assert_determination determine(check.reload), :eligible_but_unenrolled, :eligibility_evidence,
+          source: "registration", evidence_as_of: Date.new(2025, 6, 15)
+      end
+    end
+  end
+
+  test "evidence recorded on an enrolled row, then verify! eligible false, is evidence_predates_check" do
+    with_tenant(TENANT) do
+      check = nil
+      travel_to Time.zone.parse("2025-06-10 12:00:00 UTC") do
+        check = create_check(status: "enrolled", coverage_start: Date.new(2025, 6, 1))
+        check.record_eligibility_evidence!(source: "staff_entry", as_of: Date.new(2025, 6, 10))
+      end
+
+      with_verify_eligibility_responses({ eligible: false }) do
+        travel_to Time.zone.parse("2025-06-12 12:00:00 UTC") do
+          assert check.verify!
+          assert_equal "not_enrolled", check.reload.status
+        end
+      end
+
+      travel_to Time.zone.parse(NOW) do
+        assert_determination determine(check.reload), :could_not_determine, :evidence_predates_check
+      end
+    end
+  end
+
+  test "not_enrolled checked after the evidence was recorded is evidence_predates_check" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled", checked_at: 1.day.ago), recorded_at: 2.days.ago)
+      assert_determination determine(check), :could_not_determine, :evidence_predates_check
+    end
+  end
+
+  test "evidence recorded exactly at checked_at does not predate the check" do
+    at_now do
+      checked_at = 1.day.ago
+      check = put_evidence(create_check(status: "not_enrolled", checked_at: checked_at), recorded_at: checked_at)
+      assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: EVIDENCE_DATE
+    end
+  end
+
+  test "denied with evidence recorded before the check is could_not_determine" do
+    at_now do
+      check = put_evidence(create_check(status: "denied", checked_at: 1.day.ago), recorded_at: 2.days.ago)
+      result = determine(check)
+
+      assert_equal :could_not_determine, result.outcome
+      assert_includes %i[evidence_predates_check evidence_contradicted], result.reason
+      refute result.determined?
+      assert_nil result.evidence_source
+      assert_nil result.evidence_as_of
+    end
+  end
+
+  test "evidence that is both stale and predating the check is evidence_stale" do
+    at_now do
+      check = put_evidence(
+        create_check(status: "not_enrolled", checked_at: 1.day.ago),
+        as_of: Date.current - 91,
+        recorded_at: 2.days.ago
+      )
+      assert_determination determine(check), :could_not_determine, :evidence_stale
+    end
+  end
+
+  # ---------------------------------------------------------------------------
   # Step 6e / 6f: denied
   # ---------------------------------------------------------------------------
 
@@ -689,6 +790,58 @@ class Corvid::AlternateResourceCheckEnrollmentDeterminationTest < ActiveSupport:
     end
   end
 
+  test "record_eligibility_evidence! with unsaved changes raises and saves nothing" do
+    at_now do
+      check = create_check(status: "not_checked", checked_at: nil)
+      check.status = "enrolled"
+
+      assert_raises(ArgumentError) do
+        check.record_eligibility_evidence!(source: "registration", as_of: Date.current)
+      end
+
+      stored = Corvid::AlternateResourceCheck.find(check.id)
+      assert_equal "not_checked", stored.status
+      assert_nil stored.checked_at
+      assert_no_evidence_stored stored
+    end
+  end
+
+  test "record_eligibility_evidence! with unsaved changes leaves earlier evidence in place" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+      recorded_at = check.reload.eligibility_evidence_recorded_at
+
+      travel 1.hour
+      check.status = "denied"
+      assert_raises(ArgumentError) do
+        check.record_eligibility_evidence!(source: "state_case_data", as_of: Date.current)
+      end
+
+      stored = Corvid::AlternateResourceCheck.find(check.id)
+      assert_equal "not_enrolled", stored.status
+      assert_equal "registration", stored.eligibility_evidence_source
+      assert_equal EVIDENCE_DATE, stored.eligibility_evidence_as_of
+      assert_equal recorded_at, stored.eligibility_evidence_recorded_at
+    end
+  end
+
+  test "record_eligibility_evidence! on a new record raises and saves nothing" do
+    at_now do
+      referral = create_referral
+      check = Corvid::AlternateResourceCheck.new(
+        prc_referral: referral, resource_type: "private_insurance", status: "not_enrolled", checked_at: 1.day.ago
+      )
+
+      assert_no_difference -> { Corvid::AlternateResourceCheck.count } do
+        assert_raises(ArgumentError) do
+          check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+        end
+      end
+      refute check.persisted?
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # Model validation: all-or-none and source set
   # ---------------------------------------------------------------------------
@@ -866,6 +1019,18 @@ class Corvid::AlternateResourceCheckEnrollmentDeterminationTest < ActiveSupport:
       eligibility_evidence_recorded_at: recorded_at
     )
     check
+  end
+
+  # Stubs Corvid.adapter.verify_eligibility to answer each response in turn,
+  # as alternate_resource_check_verify_test.rb does, and removes the stub after.
+  def with_verify_eligibility_responses(*responses)
+    adapter = Corvid.adapter
+    queue = responses.dup
+    adapter.define_singleton_method(:verify_eligibility) { |_patient_identifier, _resource_type| queue.shift }
+    yield
+    assert_empty queue, "every stubbed verify_eligibility response must be used"
+  ensure
+    adapter.singleton_class.send(:remove_method, :verify_eligibility) if adapter&.singleton_methods&.include?(:verify_eligibility)
   end
 
   def determine(check, as_of: Time.current, date_of_service: DOS)
