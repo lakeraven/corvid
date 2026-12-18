@@ -15,14 +15,11 @@ module Corvid
     self.table_name = "corvid_isdeaa_cost_entries"
 
     include TenantScoped
+    include CalendarDate
 
     COST_TYPES = %w[csc lease_105l].freeze
     MAX_AMOUNT_CENTS = 9_223_372_036_854_775_807
     SOURCE_NOTE_MAX = 500
-    # The only string form accepted for a period. Other forms, such as
-    # 03/04/2026, are ambiguous, and an impossible day such as 30 February
-    # must not roll forward into a real date.
-    ISO_DATE = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\z/
 
     belongs_to :corrects_entry, class_name: "Corvid::IsdeaaCostEntry", optional: true
 
@@ -50,31 +47,6 @@ module Corvid
     before_validation :strip_identifiers
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
-
-    class << self
-      # A Date, or a real ISO calendar date. Anything else, including
-      # DateTime, is nil so callers can refuse it instead of guessing.
-      def calendar_date(value)
-        return value if value.instance_of?(::Date)
-        return iso_calendar_date(value) if value.is_a?(::String)
-
-        nil
-      end
-
-      private
-
-      def iso_calendar_date(value)
-        match = ISO_DATE.match(value)
-        return if match.nil?
-
-        year = match[:year].to_i
-        month = match[:month].to_i
-        day = match[:day].to_i
-        return unless ::Date.valid_date?(year, month, day)
-
-        ::Date.new(year, month, day)
-      end
-    end
 
     private
 
