@@ -270,4 +270,56 @@ class Corvid::CareTeamChrLockTest < ActiveSupport::TestCase
     assert_equal [ "pr_chr_lock_h1" ],
       Corvid::CareTeamMember.unscoped.where(care_team_id: team.id, role: CHR).pluck(:practitioner_identifier)
   end
+
+  # --- d. the outer transaction rolls the membership row back ---------------
+
+  class SyntheticFailureAfterChrInsert < StandardError; end
+
+  # add_member! has a transaction of its own, so a failure raised inside it
+  # rolls back with or without add_community_health_representative!'s outer
+  # wrapper. A failure raised after add_member! has inserted and returned the
+  # member, but before the outer block returns, rolls the row back only
+  # because of that outer wrapper.
+  test "a failure raised after the CHR add's lock and insert rolls back the membership row" do
+    team = create_committed_team!("Team CHR Lock Rollback")
+    before = Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier, :name, :updated_at)
+    probe = nil
+
+    with_tenant(TENANT) do
+      team.define_singleton_method(:add_member!) do |**kwargs|
+        member = super(**kwargs)
+        # While the guard lock is still held, a second connection cannot take
+        # the same row lock.
+        probe = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do |conn|
+            conn.transaction do
+              conn.exec_query(
+                "SELECT id FROM corvid_care_teams WHERE id = $1 FOR NO KEY UPDATE NOWAIT",
+                "chr lock nowait probe", [ team.id ]
+              )
+            end
+            nil
+          rescue ActiveRecord::LockWaitTimeout, ActiveRecord::StatementInvalid => e
+            e
+          end
+        end
+        probe.join(THREAD_JOIN_SECONDS)
+        raise SyntheticFailureAfterChrInsert, "synthetic failure after insert of member #{member.id}"
+      end
+
+      assert_raises(SyntheticFailureAfterChrInsert) do
+        team.add_community_health_representative!(practitioner_identifier: "pr_chr_lock_rb_001")
+      end
+    end
+
+    assert_equal 0, Corvid::CareTeamMember.unscoped.where(care_team_id: team.id).count
+    assert_equal 0, Corvid::CareTeamMember.unscoped.where(practitioner_identifier: "pr_chr_lock_rb_001").count
+
+    refute probe.alive?, "the lock probe thread did not finish within #{THREAD_JOIN_SECONDS}s"
+    probe_error = probe.value
+    assert_kind_of ActiveRecord::LockWaitTimeout, probe_error,
+      "expected the NOWAIT probe to find the team row locked, got #{probe_error.inspect}"
+    assert_equal before, Corvid::CareTeam.unscoped.where(id: team.id).pick(:tenant_identifier, :name, :updated_at)
+    assert_equal TENANT, persisted_tenant(team.id)
+  end
 end
