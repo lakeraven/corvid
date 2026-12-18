@@ -145,10 +145,19 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     end
   end
 
-  test "a profile without tenant is invalid" do
-    profile = build_profile
-    refute profile.valid?
-    assert profile.errors.key?(:tenant_identifier)
+  # ADR 0002: every TenantScoped model fails loudly when no tenant context is set.
+  test "building a profile without tenant context raises" do
+    assert_raises(Corvid::MissingTenantContextError) { build_profile }
+  end
+
+  test "a profile with a blank tenant is invalid" do
+    with_tenant(TENANT) do
+      [ "", "   ", " #{TENANT} " ].each do |value|
+        profile = build_profile(tenant_identifier: value)
+        refute profile.valid?, "tenant_identifier #{value.inspect} should be invalid"
+        assert profile.errors.key?(:tenant_identifier), "no tenant_identifier error for #{value.inspect}"
+      end
+    end
   end
 
   test "well-formed issuer and subject at the length limits are valid" do
