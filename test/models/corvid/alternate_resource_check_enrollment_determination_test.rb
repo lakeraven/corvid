@@ -982,7 +982,225 @@ class Corvid::AlternateResourceCheckEnrollmentDeterminationTest < ActiveSupport:
     end
   end
 
+  # ---------------------------------------------------------------------------
+  # Amendment round 2, item 1: seed_from_previous! carries evidence
+  # Seeding copies the three evidence columns unchanged with status and
+  # policy_token, so a new referral never turns held evidence into a
+  # determined no. checked_at and coverage dates are still not copied.
+  # ---------------------------------------------------------------------------
+
+  SEED_EVIDENCE_AT = "2025-06-01 12:00:00 UTC"
+  SEED_AT = "2025-06-03 12:00:00 UTC"
+
+  test "seed_from_previous! copies the three evidence columns unchanged" do
+    with_tenant(TENANT) do
+      previous, = seeded_previous_with_medicaid_evidence
+      new_referral = create_referral
+      travel_to(Time.zone.parse(SEED_AT)) do
+        Corvid::AlternateResourceCheck.seed_from_previous!(new_referral, previous)
+      end
+
+      prev_row = previous.alternate_resource_checks.find_by!(resource_type: "medicaid")
+      seeded = new_referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+      assert_equal "state_case_data", seeded.eligibility_evidence_source
+      EVIDENCE_COLUMNS.each do |column|
+        refute_nil prev_row.public_send(column), "#{column} on the previous row"
+        assert_equal prev_row.public_send(column), seeded.public_send(column), column.to_s
+      end
+      assert_equal Date.new(2025, 6, 1), seeded.eligibility_evidence_as_of
+      assert_equal Time.zone.parse(SEED_EVIDENCE_AT), seeded.eligibility_evidence_recorded_at
+    end
+  end
+
+  test "a seeded row carrying evidence is could_not_determine / not_current before verify" do
+    with_tenant(TENANT) do
+      previous, = seeded_previous_with_medicaid_evidence
+      new_referral = create_referral
+      travel_to(Time.zone.parse(SEED_AT)) do
+        Corvid::AlternateResourceCheck.seed_from_previous!(new_referral, previous)
+        seeded = new_referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+
+        assert_nil seeded.checked_at
+        assert_equal "state_case_data", seeded.eligibility_evidence_source
+        assert_determination determine(seeded), :could_not_determine, :not_current
+      end
+    end
+  end
+
+  test "reproduced: seeded evidence then verify! eligible false is evidence_predates_check, never not_enrolled" do
+    with_tenant(TENANT) do
+      previous, = seeded_previous_with_medicaid_evidence
+      new_referral = create_referral
+
+      travel_to(Time.zone.parse(SEED_AT)) do
+        Corvid::AlternateResourceCheck.seed_from_previous!(new_referral, previous)
+        seeded = new_referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+
+        with_verify_eligibility_responses({ eligible: false }) do
+          assert seeded.verify!
+        end
+        seeded.reload
+        assert_equal "not_enrolled", seeded.status
+        assert_equal Time.current, seeded.checked_at
+
+        result = determine(seeded)
+        refute_equal :not_enrolled, result.outcome, "held evidence must not become a determined no"
+        assert_determination result, :could_not_determine, :evidence_predates_check
+      end
+
+      travel_to(Time.zone.parse(NOW)) do
+        seeded = new_referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+        assert_determination determine(seeded), :could_not_determine, :evidence_predates_check
+      end
+    end
+  end
+
+  test "a previous row without evidence seeds none, and verify! eligible false is not_enrolled" do
+    with_tenant(TENANT) do
+      previous = create_referral
+      travel_to(Time.zone.parse(SEED_EVIDENCE_AT)) do
+        create_check(status: "not_enrolled", resource_type: "medicaid", referral: previous)
+      end
+      new_referral = create_referral
+
+      travel_to(Time.zone.parse(SEED_AT)) do
+        Corvid::AlternateResourceCheck.seed_from_previous!(new_referral, previous)
+        seeded = new_referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+        assert_no_evidence_stored(seeded, "seeded from a row without evidence")
+
+        with_verify_eligibility_responses({ eligible: false }) do
+          assert seeded.verify!
+        end
+        assert_determination determine(seeded.reload), :not_enrolled, :no_eligibility_evidence
+      end
+    end
+  end
+
+  test "seed_from_previous! otherwise behaves as before when evidence is present" do
+    with_tenant(TENANT) do
+      previous, = seeded_previous_with_medicaid_evidence
+      travel_to(Time.zone.parse(SEED_EVIDENCE_AT)) do
+        create_check(
+          status: "coordinated", resource_type: "private_insurance", referral: previous,
+          policy_token: "tok-test-926", coverage_start: Date.new(2025, 1, 1),
+          coverage_end: Date.new(2025, 12, 31), renewal_date: Date.new(2025, 12, 31)
+        )
+        create_check(status: "denied", resource_type: "va_benefits", referral: previous)
+      end
+      new_referral = create_referral
+
+      travel_to(Time.zone.parse(SEED_AT)) do
+        Corvid::AlternateResourceCheck.seed_from_previous!(new_referral, previous)
+      end
+      seeded = new_referral.alternate_resource_checks.reload.index_by(&:resource_type)
+
+      assert_equal %w[medicaid private_insurance va_benefits], seeded.keys.sort
+      assert_equal "not_enrolled", seeded["medicaid"].status
+      assert_equal "enrolled", seeded["private_insurance"].status, "coordinated seeds as enrolled"
+      assert_equal "denied", seeded["va_benefits"].status
+      assert_equal "tok-test-926", seeded["private_insurance"].policy_token
+      seeded.each_value do |row|
+        assert_nil row.checked_at, "#{row.resource_type}: checked_at"
+        assert_nil row.coverage_start, "#{row.resource_type}: coverage_start"
+        assert_nil row.coverage_end, "#{row.resource_type}: coverage_end"
+        assert_nil row.renewal_date, "#{row.resource_type}: renewal_date"
+      end
+      assert_no_evidence_stored(seeded["private_insurance"], "no evidence on the previous row")
+      assert_no_evidence_stored(seeded["va_benefits"], "no evidence on the previous row")
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Amendment round 2, item 2: the determination does not share the record's
+  # mutable evidence_source String.
+  # ---------------------------------------------------------------------------
+
+  test "eligible_but_unenrolled evidence_source is frozen and not the record's String" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+      check.reload
+
+      det = determine(check)
+      assert_determination det, :eligible_but_unenrolled, :eligibility_evidence,
+        source: "registration", evidence_as_of: EVIDENCE_DATE
+      assert det.evidence_source.frozen?, "evidence_source must be frozen"
+      refute_same check.eligibility_evidence_source, det.evidence_source
+
+      assert_raises(FrozenError) { det.evidence_source << "-x" }
+      assert_raises(FrozenError) { det.evidence_source.replace("staff_entry") }
+      assert_raises(FrozenError) { det.evidence_source.upcase! }
+      assert_equal "registration", check.eligibility_evidence_source
+      refute check.changed?, "the record must not be dirtied through the determination"
+      assert_equal "registration", check.reload.eligibility_evidence_source
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Amendment round 2, item 3: as_of converts to a date in Time.zone, not UTC.
+  # ---------------------------------------------------------------------------
+
+  # 2025-06-14 23:30 UTC is 2025-06-15 11:30 in Pacific/Auckland (UTC+12).
+  ZONE_AS_OF = Time.utc(2025, 6, 14, 23, 30)
+  ZONE_DOS = Date.new(2025, 6, 15)
+
+  test "step 6c uses the as_of date in Time.zone: Auckland date allows evidence dated that day" do
+    at_now do
+      check = zoned_current_check("private_insurance", evidence_as_of: Date.new(2025, 6, 15))
+
+      Time.use_zone("Pacific/Auckland") do
+        assert_equal Date.new(2025, 6, 15), ZONE_AS_OF.in_time_zone.to_date
+        assert_determination determine(check, as_of: ZONE_AS_OF, date_of_service: ZONE_DOS),
+          :eligible_but_unenrolled, :eligibility_evidence,
+          source: "eligibility_response", evidence_as_of: Date.new(2025, 6, 15), msg: "Auckland"
+      end
+
+      Time.use_zone("UTC") do
+        assert_determination determine(check, as_of: ZONE_AS_OF, date_of_service: ZONE_DOS),
+          :could_not_determine, :evidence_recorded_after_as_of, msg: "UTC"
+      end
+    end
+  end
+
+  test "step 6d boundary uses the as_of date in Time.zone: 30 days before the Auckland date is fresh" do
+    at_now do
+      Time.use_zone("Pacific/Auckland") do
+        boundary = Date.new(2025, 6, 15) - 30
+        fresh = zoned_current_check("medicaid", evidence_as_of: boundary)
+        assert_determination determine(fresh, as_of: ZONE_AS_OF, date_of_service: ZONE_DOS),
+          :eligible_but_unenrolled, :eligibility_evidence,
+          source: "eligibility_response", evidence_as_of: boundary, msg: "at the Auckland boundary"
+
+        older = zoned_current_check("medicaid", evidence_as_of: boundary - 1)
+        assert_determination determine(older, as_of: ZONE_AS_OF, date_of_service: ZONE_DOS),
+          :could_not_determine, :evidence_stale, msg: "one day past the Auckland boundary"
+      end
+    end
+  end
+
   private
+
+  # A previous referral whose medicaid row was not_enrolled with evidence
+  # recorded on 2025-06-01 from state case data.
+  def seeded_previous_with_medicaid_evidence
+    previous = create_referral
+    row = nil
+    travel_to(Time.zone.parse(SEED_EVIDENCE_AT)) do
+      row = create_check(status: "not_enrolled", resource_type: "medicaid", referral: previous)
+      row.record_eligibility_evidence!(source: :state_case_data, as_of: Date.new(2025, 6, 1))
+    end
+    [ previous, row ]
+  end
+
+  # Current at ZONE_AS_OF: checked before it, evidence recorded after the
+  # check and before ZONE_AS_OF.
+  def zoned_current_check(resource_type, evidence_as_of:)
+    check = create_check(
+      status: "not_enrolled", resource_type: resource_type,
+      checked_at: Time.utc(2025, 6, 14, 22, 0)
+    )
+    put_evidence(check, as_of: evidence_as_of, recorded_at: Time.utc(2025, 6, 14, 23, 0))
+  end
 
   def at_now(&block)
     with_tenant(TENANT) { travel_to(Time.zone.parse(NOW), &block) }
