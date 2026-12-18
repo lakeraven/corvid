@@ -15,6 +15,11 @@ module Corvid
   # that disagrees with the database, a tenant mismatch, a denial with no
   # recorded denied determination, or bad documentation input never emits.
   #
+  # The status check, the denial-token read, and the insert run as one unit
+  # in a (nested) transaction holding a FOR SHARE lock on the referral row,
+  # read by id and explicit tenant. A concurrent status change either
+  # commits first, and the check sees it, or waits until the insert commits.
+  #
   # Notification text is fixed template text. No referral or patient data
   # is interpolated, and a denial explanation is only the vault token of
   # the latest denied determination, never copied or invented text.
@@ -53,60 +58,80 @@ module Corvid
       "documents as soon as you can. Your referral may be delayed until they are received."
 
     def notify_status_change(referral)
-      status = verified_status(referral)
-      return could_not_determine unless status
+      with_locked_status(referral) do |status|
+        kind = STATUS_KINDS[status]
+        next not_applicable unless kind
 
-      kind = STATUS_KINDS[status]
-      return not_applicable unless kind
+        attributes = { next_steps: next_steps_for(kind) }
+        if kind == "referral_denied"
+          token = latest_denial_token(referral)
+          next could_not_determine if token.blank?
 
-      attributes = { next_steps: next_steps_for(kind) }
-      if kind == "referral_denied"
-        token = latest_denial_token(referral)
-        return could_not_determine if token.blank?
+          attributes[:explanation_token] = token
+          attributes[:appeal_info] = DENIED_APPEAL_INFO
+        end
 
-        attributes[:explanation_token] = token
-        attributes[:appeal_info] = DENIED_APPEAL_INFO
+        emit(referral, kind, status, status_change_key(referral, kind), attributes)
       end
-
-      emit(referral, kind, status, status_change_key(referral, kind), attributes)
     end
 
     def notify_documentation_needed(referral, request_identifier:, document_types:)
-      status = verified_status(referral)
-      return could_not_determine unless status
       return could_not_determine unless valid_request_identifier?(request_identifier)
       return could_not_determine unless valid_document_types?(document_types)
-      return not_applicable unless DOCUMENTATION_STATUSES.include?(status)
 
-      emit(
-        referral, "documentation_needed", status,
-        documentation_key(referral, request_identifier),
-        next_steps: DOCUMENTATION_NEXT_STEPS,
-        documentation_request_identifier: request_identifier,
-        document_types: document_types.dup
-      )
+      with_locked_status(referral) do |status|
+        next not_applicable unless DOCUMENTATION_STATUSES.include?(status)
+
+        emit(
+          referral, "documentation_needed", status,
+          documentation_key(referral, request_identifier),
+          next_steps: DOCUMENTATION_NEXT_STEPS,
+          documentation_request_identifier: request_identifier,
+          document_types: document_types.dup
+        )
+      end
     end
 
     private
 
-    # Returns the status both the in-memory referral and the database agree
-    # on, or nil when it cannot be trusted.
-    def verified_status(referral)
+    # Yields the status both the in-memory referral and the database agree
+    # on, holding a lock on the referral row until the block's work (the
+    # denial-token read and the insert) is done, and returns the block's
+    # Result. Returns could_not_determine when the status cannot be trusted.
+    #
+    # FOR SHARE is enough: it blocks a concurrent status UPDATE (which needs
+    # FOR UPDATE / FOR NO KEY UPDATE) until this transaction ends, waits for
+    # a writer already holding the row, and still lets concurrent notifiers
+    # for the same referral proceed. Blocks must use `next`, not `return`.
+    def with_locked_status(referral)
+      tenant = trusted_tenant(referral)
+      return could_not_determine unless tenant
+
+      status = referral.status
+      return could_not_determine unless status.is_a?(String) && KNOWN_STATUSES.include?(status)
+
+      Corvid::PrcReferral.transaction(requires_new: true) do
+        persisted = Corvid::PrcReferral.uncached do
+          Corvid::PrcReferral.unscoped
+            .where(id: referral.id, tenant_identifier: tenant)
+            .lock("FOR SHARE")
+            .pick(:status)
+        end
+        next could_not_determine unless persisted == status
+
+        yield status
+      end
+    end
+
+    # The current tenant, when it is set and owns this persisted referral.
+    def trusted_tenant(referral)
       return nil unless referral.is_a?(Corvid::PrcReferral) && referral.persisted?
 
       tenant = Corvid::TenantContext.current_tenant_identifier
       return nil if tenant.blank? || referral.tenant_identifier.blank?
       return nil unless tenant == referral.tenant_identifier
 
-      status = referral.status
-      return nil unless status.is_a?(String) && KNOWN_STATUSES.include?(status)
-
-      persisted = Corvid::PrcReferral.unscoped
-        .where(id: referral.id, tenant_identifier: tenant)
-        .pick(:status)
-      return nil unless persisted == status
-
-      status
+      tenant
     end
 
     def latest_denial_token(referral)
