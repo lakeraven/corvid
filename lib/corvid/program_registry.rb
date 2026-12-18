@@ -56,8 +56,47 @@ module Corvid
       { code: "sti", display_name: "STI", milestones: [] },
       { code: "neonatal", display_name: "Neonatal", milestones: [] },
       { code: "lead", display_name: "Lead Exposure", milestones: [] },
-      { code: "communicable_disease", display_name: "Communicable Disease", milestones: [] }
+      { code: "communicable_disease", display_name: "Communicable Disease", milestones: [] },
+      # Community Health Representative (CHR) program templates (#105).
+      # Generic outreach steps only; no clinical dosing.
+      {
+        code: "chr_diabetes_prevention",
+        display_name: "CHR Diabetes Prevention",
+        milestones: [
+          { key: "enrollment_home_visit", description: "Enrollment home visit", days_after_anchor: 0, required: true },
+          { key: "lifestyle_education_session", description: "Healthy lifestyle education session", days_after_anchor: 14, required: true },
+          { key: "followup_home_visit_30d", description: "30-day follow-up home visit", days_after_anchor: 30, required: true },
+          { key: "followup_home_visit_90d", description: "90-day follow-up home visit", days_after_anchor: 90, required: false },
+          { key: "program_review_180d", description: "6-month program review", days_after_anchor: 180, required: true }
+        ]
+      },
+      {
+        code: "chr_elder_care",
+        display_name: "CHR Elder Care",
+        milestones: [
+          { key: "enrollment_home_visit", description: "Enrollment home visit", days_after_anchor: 0, required: true },
+          { key: "home_safety_check", description: "Home safety check", days_after_anchor: 7, required: true },
+          { key: "followup_home_visit_30d", description: "30-day follow-up home visit", days_after_anchor: 30, required: true },
+          { key: "caregiver_education_session", description: "Caregiver education session", days_after_anchor: 45, required: false },
+          { key: "program_review_90d", description: "90-day program review", days_after_anchor: 90, required: true }
+        ]
+      },
+      {
+        code: "chr_maternal_health",
+        display_name: "CHR Maternal Health",
+        milestones: [
+          { key: "enrollment_home_visit", description: "Enrollment home visit", days_after_anchor: 0, required: true },
+          { key: "prenatal_education_session", description: "Prenatal education session", days_after_anchor: 14, required: true },
+          { key: "followup_home_visit_30d", description: "30-day follow-up home visit", days_after_anchor: 30, required: true },
+          { key: "appointment_reminder_check", description: "Check upcoming appointments are scheduled", days_after_anchor: 60, required: false },
+          { key: "program_review_120d", description: "120-day program review", days_after_anchor: 120, required: true }
+        ]
+      }
     ].freeze
+
+    # Codes of the built-in CHR program templates. Membership here does not
+    # imply registration: callers must still confirm the code is registered.
+    CHR_TEMPLATE_CODES = %w[chr_diabetes_prevention chr_elder_care chr_maternal_health].freeze
 
     REQUIRED_MILESTONE_FIELDS = %i[key description days_after_anchor].freeze
 
