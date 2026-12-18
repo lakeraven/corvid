@@ -81,7 +81,15 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     "DEL inside" => "https://idp.example.test/\u007Fx",
     "invalid UTF-8" => "https://idp.example.test/\xFF".dup.force_encoding(Encoding::UTF_8),
     "non-ASCII host" => "https://idp.ex\u00E4mple.test/realm-a",
-    "no-break space inside" => "https://idp.example.test/realm\u00A0a"
+    "no-break space inside" => "https://idp.example.test/realm\u00A0a",
+    "no host" => "https:///realm-a",
+    "empty host with port" => "https://:8443/realm-a",
+    "non-numeric port" => "https://idp.example.test:abc/realm-a",
+    "port zero" => "https://idp.example.test:0/realm-a",
+    "port above 65535" => "https://idp.example.test:65536/realm-a",
+    "empty port" => "https://idp.example.test:/realm-a",
+    "unparseable host" => "https://idp[example.test/realm-a",
+    "userinfo" => "https://user@idp.example.test/realm-a"
   }.freeze
 
   MALFORMED_SUBJECTS = {
@@ -185,6 +193,16 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
         assert profile.errors.key?(:tenant_identifier), "no tenant_identifier error for #{value.inspect}"
       end
     end
+  end
+
+  test "well-formed issuer with an explicit valid port is valid and resolves to exactly that issuer" do
+    issuer = "https://idp.example.test:8443/realm-a"
+    assert valid_with?(identity_issuer: issuer)
+    profile = create_profile(identity_issuer: issuer)
+    resolution = resolve(issuer: issuer)
+    assert resolution.found?
+    assert_equal profile.id, resolution.profile.id
+    assert_equal issuer, resolution.profile.identity_issuer
   end
 
   test "well-formed issuer and subject at the length limits are valid" do
@@ -362,6 +380,11 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     assert_no_profile(resolve(issuer: "#{ISSUER}/"))
   end
 
+  test "issuer with an explicit default port does not match the issuer without one" do
+    create_profile
+    assert_no_profile(resolve(issuer: "https://idp.example.test:443/realm-a"))
+  end
+
   # -- resolve: could not determine -------------------------------------------
 
   { "nil" => nil, "empty" => "", "whitespace only" => "  ", "padded" => " #{TENANT} ",
@@ -406,6 +429,18 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     assert_equal 0, count_queries { resolve(subject: "") }
     assert_equal 0, count_queries { resolve(tenant_identifier: "") }
     assert_equal 0, count_queries { resolve(tenant_identifier: "tnt\u0000x") }
+  end
+
+  test "a row with a malformed issuer written without validation is never found" do
+    issuer = "https:///realm-a"
+    now = Time.current
+    Corvid::ExternalProviderProfile.unscoped.insert_all!([
+      { tenant_identifier: TENANT, identity_issuer: issuer, identity_subject: SUBJECT,
+        created_at: now, updated_at: now }
+    ])
+    resolution = nil
+    assert_equal 0, count_queries { resolution = resolve(issuer: issuer) }
+    assert_could_not_determine(resolution, :invalid_issuer)
   end
 
   # -- no access and no staff/patient exposure --------------------------------
