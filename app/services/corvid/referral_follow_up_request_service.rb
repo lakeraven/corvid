@@ -27,10 +27,11 @@ module Corvid
   # 4. Each code list is stored in the vault under the referral's case; only
   #    the tokens are kept (ADR 0003 §1). No exception escapes.
   # 5. Inside this tenant, in a transaction, the referral, the case's care
-  #    team and the membership are read again before the insert, so a change
-  #    made while the codes were being stored is refused rather than
-  #    recorded. That re-read narrows the window; it does not lock out a
-  #    concurrent change.
+  #    team and the membership are read again before the insert, bypassing
+  #    the query cache, so a change made while the codes were being stored,
+  #    including one committed by another connection, is refused rather
+  #    than recorded. That re-read narrows the window; it does not lock out
+  #    a concurrent change.
   #
   # Reasons, by outcome:
   #
@@ -207,18 +208,18 @@ module Corvid
     end
 
     # Re-reads the referral, the case's care team and the membership inside
-    # the insert transaction. A referral now under a different case than the
-    # one the codes were stored under cannot be determined. A referral
-    # deleted before the insert commits fails the foreign key, which cannot
-    # be determined either.
+    # the insert transaction, bypassing the query cache: the first check ran
+    # the same SQL with the same binds, so a cached answer would hide a
+    # change committed by another connection while the codes were stored.
+    # The re-read narrows the window; it does not lock out a concurrent
+    # change. A referral now under a different case than the one the codes
+    # were stored under cannot be determined. A referral deleted before the
+    # insert commits fails the foreign key, which cannot be determined
+    # either.
     def create_request(referral, **attrs)
       with_service_tenant do
         ReferralFollowUpRequest.transaction(requires_new: true) do
-          case_id = PrcReferral.unscoped.where(id: referral.id, tenant_identifier: tenant).pick(:case_id)
-          next could_not_determine(:referral_not_found) if case_id.nil?
-          next could_not_determine(:referral_changed) unless case_id == referral.case_id
-
-          refusal = care_team_refusal(case_id, attrs[:requesting_provider_identifier])
+          refusal = ActiveRecord::Base.uncached { recheck_refusal(referral, attrs[:requesting_provider_identifier]) }
           next refusal if refusal
 
           submitted(ReferralFollowUpRequest.create!(
@@ -229,6 +230,17 @@ module Corvid
       end
     rescue ActiveRecord::InvalidForeignKey
       could_not_determine(:referral_not_found)
+    end
+
+    # The final re-check, run uncached by create_request: the referral's
+    # case, then the case's care team and membership. nil when the request
+    # may be inserted.
+    def recheck_refusal(referral, provider_identifier)
+      case_id = PrcReferral.unscoped.where(id: referral.id, tenant_identifier: tenant).pick(:case_id)
+      return could_not_determine(:referral_not_found) if case_id.nil?
+      return could_not_determine(:referral_changed) unless case_id == referral.case_id
+
+      care_team_refusal(case_id, provider_identifier)
     end
   end
 end
