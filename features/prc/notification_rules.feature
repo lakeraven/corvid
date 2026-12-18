@@ -50,6 +50,49 @@ Feature: 72-hour emergency notification
     And the late notification hours should be "120"
 
   # =============================================================================
+  # LATENESS IS MEASURED AGAINST THE CARE, NOT THE CLOCK (42 CFR 136.24)
+  # =============================================================================
+
+  Scenario: Notified 10 hours after care and worked 5 days later is timely
+    Given the referral is flagged as emergency
+    And the care began "130" hours ago and the notification came "10" hours after it
+    When notification status is checked
+    Then the notification should be "timely"
+    And the notification should be 120 hours old
+    And the late notification hours should be "10"
+    And the referral should not require exception review
+
+  Scenario: Timely notification worked 5 days later creates no exception review task
+    Given the referral is flagged as emergency
+    And the care began "130" hours ago and the notification came "10" hours after it
+    When the referral is submitted for exception review
+    Then no task should be created for exception review
+
+  Scenario: Notified 80 hours after care requires exception review
+    Given the referral is flagged as emergency
+    And the care began "81" hours ago and the notification came "80" hours after it
+    When notification status is checked
+    Then the notification should be "late"
+    And the notification should be 1 hours old
+    And the late notification hours should be "80"
+    And the referral should require exception review
+
+  Scenario: Emergency referral without a service start requires exception review
+    Given the referral is flagged as emergency
+    And the notification was received "10" hours ago and the referral has no service start
+    When notification status is checked
+    Then the notification should be "missing"
+    And the notification delay should be unknown
+    And the referral should require exception review
+
+  Scenario: Missing service start creates exception review task
+    Given the referral is flagged as emergency
+    And the notification was received "10" hours ago and the referral has no service start
+    When the referral is submitted for exception review
+    Then a task should be created for exception review
+    And the task description should include "missing"
+
+  # =============================================================================
   # NON-EMERGENCY REFERRALS
   # =============================================================================
 

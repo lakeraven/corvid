@@ -183,7 +183,13 @@ module Corvid
     test "emergent referral with medical priority 1 is blocked the same way" do
       with_tenant(TENANT) do
         referral = referral_in_alternate_resource_review
-        referral.update!(medical_priority: 1, emergency_flag: true)
+        # Notified 10 hours after the care began, so no exception review is
+        # pending and only the alternate-resource guard decides (#503).
+        referral.update!(
+          medical_priority: 1, emergency_flag: true,
+          service_start: 20.hours.ago, notification_date: 10.hours.ago
+        )
+        refute referral.requires_exception_review?, "setup: timely emergency notification"
         seed_adapter(referral, emergent: true)
 
         refute referral.verify_alternate_resources!

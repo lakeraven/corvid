@@ -736,6 +736,7 @@ corvid_prc_referrals:
     management_rejected_at: When management rejected the referral.
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
+    service_start: When the emergency care began; notification lateness is measured from it. Null means it was not recorded and timeliness cannot be determined.
 
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.

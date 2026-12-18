@@ -704,6 +704,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | notification_date | timestamp(6) without time zone | yes |  | value | When the emergency notification was received. |
 | priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
 | referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
+| service_start | timestamp(6) without time zone | yes |  | value | When the emergency care began; notification lateness is measured from it. Null means it was not recorded and timeliness cannot be determined. |
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |

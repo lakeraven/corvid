@@ -124,12 +124,56 @@ not just recommended:
    the PRC committee before they can be authorized.
 7. **Nothing falls through the cracks.** Denials and deferrals are explicit,
    recorded decisions — a referral is never silently dropped.
+8. **Emergency notice is judged against the care, not the calendar.** An
+   emergency referral is on time when the facility was notified within the
+   grace period (72 hours unless the site configures another) after the care
+   began (42 CFR 136.24). Working the referral days later does not make it
+   late. If the start of care or the notification time is not recorded, or the
+   times are impossible, the system cannot tell — and treats that as needing an
+   exception review, never as on time.
 
 ---
 
 *For engineers: this workflow is enforced in `Corvid::PrcReferral` and specified
 end-to-end in
 [`features/prc/prc_referral_workflow.feature`](../features/prc/prc_referral_workflow.feature),
-which runs as an automated test. One declared state, `exception_review` (for
-emergency/late-notification cases), is not yet wired into this path and is
-tracked separately.*
+which runs as an automated test. The `exception_review` state is entered
+explicitly from eligibility review when a late or missing emergency
+notification needs review, and leaves on approval back to eligibility review or
+on denial to denied. While an exception that needs review has no recorded
+approval (`exception_review_cleared?` is false), every later approval and
+authorization event is refused as a transition guard, so `may_<event>?` is
+false: `request_management_approval`, `approve_management`,
+`verify_alternate_resources`, both `complete_priority_assignment` transitions,
+and `authorize`. Cancel, deny, defer, return to eligibility review and
+management rejection are not gated.*
+
+*Lateness (#503) is `notification_date - service_start`, compared in seconds with
+`notification_grace_period` hours × 3600; a delay equal to the grace period is
+timely, one second more is late. It does not depend on `Time.current` or
+`Time.zone`, except that a timestamp later than now is impossible.
+`notification_status` is `not_required` (non-emergency), `missing` (either
+timestamp absent), `indeterminate` (notification before the care, either
+timestamp in the future, or the delay could not be computed), `timely` or
+`late`; only `timely` clears the referral, and every other emergency status
+requires exception review. `notification_delay_hours` reports the delay as a
+Float (nil when either timestamp is missing); `hours_since_notification` is
+still the age of the notification and no longer decides lateness. The
+exception-review task states the delay after service start (a fractional second
+rounded up, so a late delay never reads as the grace period itself), or that
+the timing is missing or could not be determined. A grace period that is not a
+plain Integer or Float (for example an `ActiveSupport::Duration` such as
+`72.hours`) is `indeterminate`. `service_start` is a nullable column: existing
+emergency referrals have none, so they read as `missing` and now need an
+approved exception review before any later approval — the intended fail-closed
+outcome. A value assigned to `service_start` or `notification_date` is checked
+against a whitelist: nil, a `Time` or `ActiveSupport::TimeWithZone`, an
+ISO 8601 date-time string with an explicit time of day (`YYYY-MM-DD`, then `T`
+or one space, then `HH:MM` with optional `:SS` and fraction, then optional `Z`,
+`±HH:MM` or `±HHMM`) that names a real date and time, or a date/time select
+that includes hour and minute. Anything else — a `Date`, any `DateTime`, an
+Integer or Float, a symbol, an array, a boolean, a date-only or free-form
+string such as `November 5, 2026`, or another hash — makes the referral invalid
+instead of being read as midnight, and reads as `indeterminate` (never timely)
+until it is replaced. A value is checked only when it was assigned since the
+record was loaded or saved, so a persisted timestamp is not re-validated.*
