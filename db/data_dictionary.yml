@@ -758,7 +758,7 @@ corvid_referral_contact_attempts:
     updated_at: Row last-update time.
 
 corvid_referral_follow_up_requests:
-  description: Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; codes and vault tokens only.
+  description: Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; the code lists are vaulted and only their tokens are kept.
   columns:
     id: Primary key.
     tenant_identifier: Tenant the request belongs to.
@@ -772,13 +772,8 @@ corvid_referral_follow_up_requests:
     urgency:
       description: Requested urgency (routine, urgent, asap, stat).
       code: true
-    service_codes:
-      description: Recommended services as CPT or HCPCS codes, 1 to 25.
-      code: true
-    diagnosis_codes:
-      description: ICD-10-CM diagnosis codes supporting the request, 1 to 12.
-      code: true
-    record_tokens: Vault tokens for supporting records (consult note, pathology, imaging, treatment plan), at most 50; never raw text or a patient, practitioner or referral reference.
+    service_codes_token: Vault token for the recommended CPT or HCPCS service codes.
+    diagnosis_codes_token: Vault token for the ICD-10-CM diagnosis codes supporting the request.
     submitted_at: When the provider submitted the request.
     created_at: Row creation time.
     updated_at: Row last-update time.

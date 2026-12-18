@@ -700,19 +700,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
     t.string "entered_by_identifier", null: false
     t.string "source", null: false
     t.string "urgency", null: false
-    t.string "service_codes", default: [], null: false, array: true
-    t.string "diagnosis_codes", default: [], null: false, array: true
-    t.string "record_tokens", default: [], null: false, array: true
+    t.string "service_codes_token", null: false
+    t.string "diagnosis_codes_token", null: false
     t.datetime "submitted_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["prc_referral_id"], name: "index_corvid_referral_follow_up_requests_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_follow_up_requests_tenant_referral"
+    t.check_constraint "btrim(diagnosis_codes_token::text) <> ''::text", name: "corvid_follow_up_requests_diagnosis_codes_token_present_check"
     t.check_constraint "btrim(entered_by_identifier::text) <> ''::text", name: "corvid_follow_up_requests_entered_by_present_check"
     t.check_constraint "btrim(requesting_provider_identifier::text) <> ''::text", name: "corvid_follow_up_requests_provider_present_check"
-    t.check_constraint "cardinality(diagnosis_codes) >= 1 AND cardinality(diagnosis_codes) <= 12", name: "corvid_follow_up_requests_diagnosis_codes_count_check"
-    t.check_constraint "cardinality(record_tokens) <= 50", name: "corvid_follow_up_requests_record_tokens_count_check"
-    t.check_constraint "cardinality(service_codes) >= 1 AND cardinality(service_codes) <= 25", name: "corvid_follow_up_requests_service_codes_count_check"
+    t.check_constraint "btrim(service_codes_token::text) <> ''::text", name: "corvid_follow_up_requests_service_codes_token_present_check"
     t.check_constraint "source::text = 'staff_entry'::text", name: "corvid_follow_up_requests_source_check"
     t.check_constraint "urgency::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_follow_up_requests_urgency_check"
   end

@@ -1,13 +1,21 @@
 # frozen_string_literal: true
 
 # corvid#960: a treating provider's follow-up request against an existing PRC
-# referral, entered by staff. Codes and vault tokens only (no free-text
-# column), append-only, tenant-scoped. Submitting a request never changes the
-# referral. The checks mirror the model lists so a row written around the
-# model still fails closed (ADR 0002).
+# referral, entered by staff. The diagnosis and service code lists are vaulted
+# and only their tokens are kept, so no column holds a code or free text
+# (ADR 0003 §1, like corvid_claim_submissions.diagnosis_codes_token).
+# Append-only, tenant-scoped. Submitting a request never changes the referral.
+# The checks mirror the model lists so a row written around the model still
+# fails closed (ADR 0002).
 class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   SOURCES = %w[staff_entry].freeze
   URGENCIES = %w[routine urgent asap stat].freeze
+  PRESENT_COLUMNS = {
+    requesting_provider_identifier: "provider",
+    entered_by_identifier: "entered_by",
+    service_codes_token: "service_codes_token",
+    diagnosis_codes_token: "diagnosis_codes_token"
+  }.freeze
 
   def change
     create_table :corvid_referral_follow_up_requests do |t|
@@ -19,9 +27,8 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
       t.string :entered_by_identifier, null: false
       t.string :source, null: false
       t.string :urgency, null: false
-      t.string :service_codes, array: true, null: false, default: []
-      t.string :diagnosis_codes, array: true, null: false, default: []
-      t.string :record_tokens, array: true, null: false, default: []
+      t.string :service_codes_token, null: false
+      t.string :diagnosis_codes_token, null: false
       t.datetime :submitted_at, null: false
 
       t.timestamps
@@ -37,20 +44,10 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_referral_follow_up_requests,
       "urgency IN (#{URGENCIES.map { |s| "'#{s}'" }.join(',')})",
       name: "corvid_follow_up_requests_urgency_check"
-    add_check_constraint :corvid_referral_follow_up_requests,
-      "btrim(requesting_provider_identifier) <> ''",
-      name: "corvid_follow_up_requests_provider_present_check"
-    add_check_constraint :corvid_referral_follow_up_requests,
-      "btrim(entered_by_identifier) <> ''",
-      name: "corvid_follow_up_requests_entered_by_present_check"
-    add_check_constraint :corvid_referral_follow_up_requests,
-      "cardinality(service_codes) BETWEEN 1 AND 25",
-      name: "corvid_follow_up_requests_service_codes_count_check"
-    add_check_constraint :corvid_referral_follow_up_requests,
-      "cardinality(diagnosis_codes) BETWEEN 1 AND 12",
-      name: "corvid_follow_up_requests_diagnosis_codes_count_check"
-    add_check_constraint :corvid_referral_follow_up_requests,
-      "cardinality(record_tokens) <= 50",
-      name: "corvid_follow_up_requests_record_tokens_count_check"
+    PRESENT_COLUMNS.each do |column, label|
+      add_check_constraint :corvid_referral_follow_up_requests,
+        "btrim(#{column}) <> ''",
+        name: "corvid_follow_up_requests_#{label}_present_check"
+    end
   end
 end

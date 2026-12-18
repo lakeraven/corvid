@@ -2,18 +2,18 @@
 
 module Corvid
   # A treating provider's request for more care against an existing PRC
-  # referral (corvid#960): recommended services, diagnosis codes, urgency and
-  # vault tokens for supporting records, entered by staff. Codes and tokens
-  # only, so the table adds no free-text PHI surface (ADR 0003).
+  # referral (corvid#960): recommended services, diagnosis codes and urgency,
+  # entered by staff. The code lists are vaulted and only their tokens are
+  # kept, so no column holds a diagnosis, a service code or free text
+  # (ADR 0003 §1, like corvid_claim_submissions.diagnosis_codes_token).
   #
   # Append-only: a recorded request is never edited or deleted. Recording a
   # request never changes the referral.
   #
-  # Every field fails closed. The code and token lists must be Arrays of
-  # Strings as given: a String, nil, a Symbol or an Integer is refused rather
-  # than cast, and surrounding whitespace is not stripped into validity.
-  # A Corvid reference token (patient, practitioner or referral) is not a
-  # record and is refused as a record token.
+  # Every field fails closed. Identifiers are bounded tokens, not free text,
+  # and code tokens must be well-formed vault tokens; a value is checked as
+  # given (a non-String, surrounding whitespace, a NUL byte or invalid UTF-8
+  # is refused, never cast or stripped into validity).
   class ReferralFollowUpRequest < ::ActiveRecord::Base
     self.table_name = "corvid_referral_follow_up_requests"
 
@@ -28,45 +28,42 @@ module Corvid
     # (a letter A-V then four digits). Shape only; no free text.
     SERVICE_CODE = /\A(\d{4}[0-9FTU]|[A-V]\d{4})\z/
     DIAGNOSIS_CODE = Corvid::Rcm::ScrubChecks::ICD10_CM_CODE
+    # A provider, staff or referral identifier: letters, digits, dot,
+    # underscore and hyphen, 1 to 64 characters.
+    IDENTIFIER = /\A[A-Za-z0-9._-]{1,64}\z/
     # A vault token: a two-letter lowercase prefix, an underscore, then 1-61
     # alphanumerics.
-    RECORD_TOKEN = /\A[a-z]{2}_[A-Za-z0-9]{1,61}\z/
-    # Corvid reference tokens (Corvid::FhirReference::CORVID_TOKEN_TYPES)
-    # point at a patient, practitioner or referral, not a record.
-    REFERENCE_TOKEN_PREFIXES = %w[pt pr rf].freeze
+    VAULT_TOKEN = /\A[a-z]{2}_[A-Za-z0-9]{1,61}\z/
 
     SERVICE_CODES_RANGE = (1..25)
     DIAGNOSIS_CODES_RANGE = (1..12)
-    RECORD_TOKENS_RANGE = (0..50)
+
+    IDENTIFIER_ATTRIBUTES = %i[requesting_provider_identifier entered_by_identifier].freeze
+    TOKEN_ATTRIBUTES = %i[service_codes_token diagnosis_codes_token].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     validates :source, inclusion: { in: SOURCES }
     validates :urgency, inclusion: { in: URGENCIES }
     validates :submitted_at, presence: true
-    validate :identifiers_present
+    validate :identifiers_well_formed
+    validate :tokens_well_formed
     validate :prc_referral_in_same_tenant
-    validate :service_codes_well_formed
-    validate :diagnosis_codes_well_formed
-    validate :record_tokens_well_formed
 
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
 
     class << self
-      def service_code?(value)
-        value.is_a?(::String) && SERVICE_CODE.match?(value)
+      # A String in valid encoding that the pattern matches whole. The
+      # encoding is checked first: matching invalid UTF-8 raises.
+      def matches?(pattern, value)
+        value.is_a?(::String) && value.valid_encoding? && pattern.match?(value)
       end
 
-      def diagnosis_code?(value)
-        value.is_a?(::String) && DIAGNOSIS_CODE.match?(value)
-      end
-
-      # Well-formed and not a patient, practitioner or referral reference.
-      def record_token?(value)
-        value.is_a?(::String) && RECORD_TOKEN.match?(value) &&
-          !REFERENCE_TOKEN_PREFIXES.include?(value[0, 2])
-      end
+      def identifier?(value) = matches?(IDENTIFIER, value)
+      def vault_token?(value) = matches?(VAULT_TOKEN, value)
+      def service_code?(value) = matches?(SERVICE_CODE, value)
+      def diagnosis_code?(value) = matches?(DIAGNOSIS_CODE, value)
 
       # An Array of the given size whose every entry passes the predicate.
       def valid_list?(value, range, &predicate)
@@ -76,10 +73,20 @@ module Corvid
 
     private
 
-    def identifiers_present
-      %i[requesting_provider_identifier entered_by_identifier].each do |attr|
+    def identifiers_well_formed
+      IDENTIFIER_ATTRIBUTES.each do |attr|
         value = public_send(attr)
-        errors.add(attr, :blank) unless value.is_a?(::String) && value.strip.present?
+        if !value.is_a?(::String) || (value.valid_encoding? && value.strip.empty?)
+          errors.add(attr, :blank)
+        elsif !self.class.identifier?(value)
+          errors.add(attr, :invalid)
+        end
+      end
+    end
+
+    def tokens_well_formed
+      TOKEN_ATTRIBUTES.each do |attr|
+        errors.add(attr, "must be a vault token") unless self.class.vault_token?(public_send(attr))
       end
     end
 
@@ -88,28 +95,6 @@ module Corvid
       return if prc_referral.tenant_identifier == tenant_identifier
 
       errors.add(:prc_referral, "must belong to the same tenant")
-    end
-
-    def service_codes_well_formed
-      validate_list(:service_codes, SERVICE_CODES_RANGE) { |code| self.class.service_code?(code) }
-    end
-
-    def diagnosis_codes_well_formed
-      validate_list(:diagnosis_codes, DIAGNOSIS_CODES_RANGE) { |code| self.class.diagnosis_code?(code) }
-    end
-
-    def record_tokens_well_formed
-      validate_list(:record_tokens, RECORD_TOKENS_RANGE) { |token| self.class.record_token?(token) }
-    end
-
-    # A value assigned by the caller is checked as given, before the array
-    # cast turns an Integer or Symbol into a String.
-    def validate_list(attr, range, &predicate)
-      name = attr.to_s
-      raw = attribute_came_from_user?(name) ? read_attribute_before_type_cast(name) : read_attribute(name)
-      return if self.class.valid_list?(raw, range, &predicate)
-
-      errors.add(attr, "must be #{range.min} to #{range.max} well-formed entries")
     end
   end
 end
