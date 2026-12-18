@@ -31,8 +31,17 @@ module Corvid
     ].freeze
     REFUSED_STATUSES = %w[denied deferred].freeze
     IGNORED_STATUSES = %w[draft cancelled].freeze
+    # Only a referral on an open Case counts; a closed or inactive Case's
+    # referrals are ignored like draft or cancelled ones.
+    CURRENT_CASE_STATUS = "active"
 
     ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
+    # Caller identifiers are opaque tokens, never free text: they are stored
+    # in the append-only audit row, so a name typed in their place must be
+    # refused, not recorded. Same shape as the audit table's constraint.
+    IDENTIFIER_FORMAT = CoverageConfirmation::IDENTIFIER_FORMAT
+    # Longest authorization number looked up. Anything longer is not one.
+    MAX_AUTHORIZATION_NUMBER_LENGTH = 64
 
     # The normalized request. Values here never reach a log or the audit row
     # except service_code, service_date and lookup_method.
@@ -76,20 +85,35 @@ module Corvid
 
     # -- request ---------------------------------------------------------------
 
-    # The message names the argument only, never its value.
+    # The message names the argument only, never its value. Blank, text
+    # that is not valid UTF-8, and anything not identifier-shaped (a name,
+    # say) raise before the adapter is called or an audit row is written.
     def required_identifier!(value, name)
-      stripped = value.is_a?(String) ? value.strip : nil
+      text = utf8_text(value)
+      stripped = text&.strip
       raise ArgumentError, "#{name} is required" if stripped.nil? || stripped.empty?
+      raise ArgumentError, "#{name} must be an identifier" unless IDENTIFIER_FORMAT.match?(stripped)
 
       stripped
     end
 
+    # The value as valid UTF-8 text without NUL, or nil when it is not a
+    # String or cannot be. Converts from another encoding when it can.
+    def utf8_text(value)
+      return nil unless value.is_a?(String)
+
+      text = value.encode(Encoding::UTF_8)
+      text.valid_encoding? && !text.include?("\0") ? text : nil
+    rescue EncodingError
+      nil
+    end
+
     def build_request(authorization_number:, patient_name:, date_of_birth:, service_code:, service_date:)
-      auth = given_text(authorization_number) { |text| text.strip }
+      auth = given_text(authorization_number) { |text| authorization_text(text) }
       name = given_text(patient_name) { |text| text.squish }
       dob_given = !date_of_birth.nil?
       lookup_method = lookup_method_for(auth, name, dob_given)
-      code = service_code.is_a?(String) ? service_code.strip.upcase.presence : nil
+      code = service_code_text(service_code)
       date = date_only(service_date)
       dob = date_only(date_of_birth)
 
@@ -100,12 +124,28 @@ module Corvid
       )
     end
 
-    # nil when not given; :invalid when given but not usable text.
+    # nil when not given; :invalid when given but not usable text (not a
+    # String, not valid UTF-8, or containing NUL). Blank after the block is
+    # nil; the block returns :invalid for text it refuses.
     def given_text(value)
       return nil if value.nil?
-      return :invalid unless value.is_a?(String)
 
-      yield(value).presence
+      text = utf8_text(value)
+      return :invalid if text.nil?
+
+      yield(text).presence
+    end
+
+    def authorization_text(text)
+      stripped = text.strip
+      stripped.length > MAX_AUTHORIZATION_NUMBER_LENGTH ? :invalid : stripped
+    end
+
+    # Stripped and upper-cased, or nil when blank or not code-shaped. Only a
+    # code-shaped value is ever looked up or written to the audit row.
+    def service_code_text(value)
+      code = utf8_text(value)&.strip&.upcase
+      PrcReferralServiceLine.service_code?(code) ? code : nil
     end
 
     # Exactly one path. Neither, both, or a partial patient path is unspecified.
@@ -142,7 +182,8 @@ module Corvid
       candidates = request.lookup_method == "authorization_number" ? referrals_by_authorization(request) : referrals_by_patient(request)
       return candidates if candidates.is_a?(Outcome)
 
-      combine(matching_referrals(candidates, request))
+      matched = matching_referrals(candidates, request)
+      combine(matched, current_case_ids(matched))
     end
 
     def referrals_by_authorization(request)
@@ -221,14 +262,26 @@ module Corvid
       candidates.select { |referral| matched_ids.include?(referral.id) }
     end
 
+    # Ids of the matched referrals' Cases that are open (status "active")
+    # in this tenant. A referral on a closed or inactive Case is not a
+    # current authorization, review or refusal.
+    def current_case_ids(matched)
+      return [] if matched.empty?
+
+      case_scope.where(id: matched.map(&:case_id), status: CURRENT_CASE_STATUS).pluck(:id)
+    end
+
     # -- combination -------------------------------------------------------------
 
-    def combine(matched)
+    # A referral whose Case is not current counts as ignored, like draft or
+    # cancelled; if nothing else matched, the answer is :not_in_review.
+    def combine(matched, current_case_ids)
       return could_not_determine(:no_matching_service) if matched.empty?
 
-      approved = matched.select { |r| APPROVED_STATUSES.include?(r.status) }
-      in_review = matched.select { |r| IN_REVIEW_STATUSES.include?(r.status) }
-      refused = matched.select { |r| REFUSED_STATUSES.include?(r.status) }
+      current = matched.select { |r| current_case_ids.include?(r.case_id) }
+      approved = current.select { |r| APPROVED_STATUSES.include?(r.status) }
+      in_review = current.select { |r| IN_REVIEW_STATUSES.include?(r.status) }
+      refused = current.select { |r| REFUSED_STATUSES.include?(r.status) }
       known = APPROVED_STATUSES + IN_REVIEW_STATUSES + REFUSED_STATUSES + IGNORED_STATUSES
       # Unreachable while the status check constraint holds; fail closed if not.
       return could_not_determine(:not_in_review) if matched.any? { |r| !known.include?(r.status) }

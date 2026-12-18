@@ -54,4 +54,56 @@ class Corvid::ExplicitTenantInsertTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # insert_all is not the only bulk path: the class-level insert, insert!,
+  # insert_all!, upsert and upsert_all reach the default-scoped relation
+  # directly. Each refuses a row for another tenant and writes its own.
+  BULK_WRITERS = {
+    insert_all!: ->(model, row) { model.insert_all!([ row ]) },
+    upsert_all: ->(model, row) { model.upsert_all([ row ]) },
+    insert: ->(model, row) { model.insert(row) },
+    insert!: ->(model, row) { model.insert!(row) },
+    upsert: ->(model, row) { model.upsert(row) }
+  }.freeze
+
+  BULK_WRITERS.each do |name, writer|
+    test "#{name} writes a row with its own tenant when no ambient tenant is set" do
+      writer.call(Corvid::CoverageConfirmation, row)
+      assert_equal [ TENANT ], Corvid::CoverageConfirmation.unscoped.pluck(:tenant_identifier)
+    end
+
+    test "#{name} writes a row for the ambient tenant" do
+      with_tenant(TENANT) { writer.call(Corvid::CoverageConfirmation, row) }
+      assert_equal [ TENANT ], Corvid::CoverageConfirmation.unscoped.pluck(:tenant_identifier)
+    end
+
+    test "#{name} refuses a row for a different tenant than the ambient one" do
+      with_tenant(OTHER_TENANT) do
+        assert_raises(Corvid::CrossTenantAccessError) { writer.call(Corvid::CoverageConfirmation, row) }
+      end
+      assert_equal 0, Corvid::CoverageConfirmation.unscoped.count
+    end
+
+    test "#{name} never fills a missing tenant from the ambient one" do
+      with_tenant(TENANT) do
+        assert_raises(ActiveRecord::NotNullViolation) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            writer.call(Corvid::CoverageConfirmation, row.except(:tenant_identifier))
+          end
+        end
+      end
+      assert_equal 0, Corvid::CoverageConfirmation.unscoped.count
+    end
+  end
+
+  test "a string-keyed row for a different tenant is refused by every bulk writer" do
+    BULK_WRITERS.each_value do |writer|
+      with_tenant(OTHER_TENANT) do
+        assert_raises(Corvid::CrossTenantAccessError) do
+          writer.call(Corvid::CoverageConfirmation, row.stringify_keys)
+        end
+      end
+    end
+    assert_equal 0, Corvid::CoverageConfirmation.unscoped.count
+  end
 end

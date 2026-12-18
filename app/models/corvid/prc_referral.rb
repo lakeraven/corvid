@@ -44,6 +44,12 @@ module Corvid
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"
+    # destroy: a service line is part of the referral (corvid#963).
+    has_many :service_lines, dependent: :destroy, class_name: "Corvid::PrcReferralServiceLine"
+    # restrict, not destroy: coverage confirmations are the append-only audit
+    # of what an outside facility was told (corvid#963); they are evidence.
+    has_many :coverage_confirmations, dependent: :restrict_with_error,
+      class_name: "Corvid::CoverageConfirmation"
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"

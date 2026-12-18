@@ -3,9 +3,10 @@
 module Corvid
   # Bulk insert for a TenantScoped model whose rows each name their own
   # tenant (corvid#963). TenantScoped's default scope is a read guard and
-  # raises without an ambient tenant; through it, insert_all would also
+  # raises without an ambient tenant; through it, a bulk write would also
   # overwrite each row's tenant_identifier with the ambient one. Here
-  # insert_all writes the rows as given, without the default scope:
+  # insert, insert!, insert_all, insert_all!, upsert and upsert_all write
+  # the rows as given, without the default scope:
   #
   # - every row must carry its tenant_identifier; the column is NOT NULL,
   #   so a row without one is refused by the database, never filled in;
@@ -15,10 +16,19 @@ module Corvid
   module ExplicitTenantInsert
     extend ActiveSupport::Concern
 
+    # Every class-level bulk writer Rails delegates to the default-scoped
+    # relation (ActiveRecord::Querying): the single-row forms too, since
+    # each reaches the same relation and would otherwise raise without an
+    # ambient tenant or overwrite the row's tenant with it.
+    BULK_WRITERS = %i[insert insert! insert_all insert_all! upsert upsert_all].freeze
+
     class_methods do
-      def insert_all(attributes, **options)
-        refuse_ambient_tenant_conflict!(attributes)
-        unscoped.insert_all(attributes, **options)
+      BULK_WRITERS.each do |writer|
+        define_method(writer) do |attributes, **options|
+          rows = attributes.is_a?(Hash) ? [ attributes ] : Array(attributes)
+          refuse_ambient_tenant_conflict!(rows)
+          unscoped.public_send(writer, attributes, **options)
+        end
       end
 
       private
@@ -27,7 +37,7 @@ module Corvid
         ambient = Corvid::TenantContext.current_tenant_identifier
         return if ambient.blank?
 
-        conflict = Array(attributes).any? do |row|
+        conflict = attributes.any? do |row|
           row = row.stringify_keys
           row.key?("tenant_identifier") && row["tenant_identifier"] != ambient
         end

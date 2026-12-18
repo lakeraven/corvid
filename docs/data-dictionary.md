@@ -299,9 +299,9 @@ Append-only audit row for each PRC coverage confirmation answered to an outside 
 | lookup_method | character varying | no |  | code | How the referral was looked up (authorization_number, patient_and_date_of_birth, unspecified). |
 | prc_referral_id | bigint | yes | corvid_prc_referrals.id | identifier | The PRC referral that determined the answer, only when exactly one did. |
 | reason | character varying | no |  | code | Reason code for the answer, from the closed set in CoverageConfirmation::REASONS. |
-| requested_by_identifier | character varying | no |  | identifier | Opaque identifier of the person at the outside facility who asked. |
-| requesting_organization_identifier | character varying | no |  | identifier | Opaque identifier of the outside organization that asked. |
-| service_code | character varying | yes |  | code | Service code asked about, stripped and upper-cased; null when none was given. |
+| requested_by_identifier | character varying | no |  | identifier | Opaque identifier of the person at the outside facility who asked; a check constraint limits it to identifier characters (letters, digits, underscore, dot, colon, hyphen), at most 64. |
+| requesting_organization_identifier | character varying | no |  | identifier | Opaque identifier of the outside organization that asked; same identifier-shape check constraint as requested_by_identifier. |
+| service_code | character varying | yes |  | code | Service code asked about, stripped and upper-cased; null when none was given or it was not code-shaped (a check constraint allows upper-case letters, digits, dots and hyphens, at most 16). |
 | service_date | date | yes |  | value | Planned service date asked about; null when none was given as a date. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the confirmation was answered in. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
@@ -701,7 +701,7 @@ Service and inclusive date span that a PRC referral asks for or authorizes; cove
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility the line belongs to, when set. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the line belongs to. |
-| service_code | character varying | no |  | code | Code of the service asked for or authorized; never blank. |
+| service_code | character varying | no |  | code | Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank. |
 | service_from | date | no |  | value | First day of the span, inclusive. |
 | service_through | date | no |  | value | Last day of the span, inclusive; never before service_from. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the line belongs to; must match its referral's tenant. |
@@ -861,7 +861,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 Columns that carry a disclosed ADR 0003 exception, with the reason.
 
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
-- `corvid_coverage_confirmations.reason`: Written only by CoverageConfirmationService from a fixed set of reason codes that the model enforces; the database requires a non-blank value but does not constrain the set, so the column alone does not show it is PHI-free.
+- `corvid_coverage_confirmations.reason`: A reason code, not free text; written only by CoverageConfirmationService, and both the model and a database check constraint restrict it to the fixed set in CoverageConfirmation::REASONS.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
 - `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.

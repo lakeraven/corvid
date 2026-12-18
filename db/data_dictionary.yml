@@ -300,13 +300,13 @@ corvid_coverage_confirmations:
     id: Primary key.
     tenant_identifier: Tenant the confirmation was answered in.
     facility_identifier: Facility the confirming service was scoped to, when set.
-    requested_by_identifier: Opaque identifier of the person at the outside facility who asked.
-    requesting_organization_identifier: Opaque identifier of the outside organization that asked.
+    requested_by_identifier: Opaque identifier of the person at the outside facility who asked; a check constraint limits it to identifier characters (letters, digits, underscore, dot, colon, hyphen), at most 64.
+    requesting_organization_identifier: Opaque identifier of the outside organization that asked; same identifier-shape check constraint as requested_by_identifier.
     lookup_method:
       description: How the referral was looked up (authorization_number, patient_and_date_of_birth, unspecified).
       code: true
     service_code:
-      description: Service code asked about, stripped and upper-cased; null when none was given.
+      description: Service code asked about, stripped and upper-cased; null when none was given or it was not code-shaped (a check constraint allows upper-case letters, digits, dots and hyphens, at most 16).
       code: true
     service_date: Planned service date asked about; null when none was given as a date.
     answer:
@@ -315,7 +315,7 @@ corvid_coverage_confirmations:
     reason:
       description: Reason code for the answer, from the closed set in CoverageConfirmation::REASONS.
       code: true
-      adr_0003_exception: Written only by CoverageConfirmationService from a fixed set of reason codes that the model enforces; the database requires a non-blank value but does not constrain the set, so the column alone does not show it is PHI-free.
+      adr_0003_exception: A reason code, not free text; written only by CoverageConfirmationService, and both the model and a database check constraint restrict it to the fixed set in CoverageConfirmation::REASONS.
     prc_referral_id: The PRC referral that determined the answer, only when exactly one did.
     created_at: Row creation time.
     updated_at: Row last-update time.
@@ -730,7 +730,7 @@ corvid_prc_referral_service_lines:
     facility_identifier: Facility the line belongs to, when set.
     prc_referral_id: The PRC referral the line belongs to.
     service_code:
-      description: Code of the service asked for or authorized; never blank.
+      description: Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank.
       code: true
     service_from: First day of the span, inclusive.
     service_through: Last day of the span, inclusive; never before service_from.

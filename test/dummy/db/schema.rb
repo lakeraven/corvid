@@ -284,11 +284,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000002) do
     t.index ["prc_referral_id"], name: "index_corvid_coverage_confirmations_on_prc_referral_id"
     t.index ["tenant_identifier", "created_at"], name: "idx_corvid_coverage_confirmations_tenant_created"
     t.check_constraint "answer::text = ANY (ARRAY['covered'::character varying, 'pending'::character varying, 'not_covered'::character varying, 'could_not_determine'::character varying]::text[])", name: "corvid_coverage_confirmations_answer_check"
-    t.check_constraint "btrim(reason::text) <> ''::text", name: "corvid_coverage_confirmations_reason_present_check"
-    t.check_constraint "btrim(requested_by_identifier::text) <> ''::text", name: "corvid_coverage_confirmations_requested_by_present_check"
-    t.check_constraint "btrim(requesting_organization_identifier::text) <> ''::text", name: "corvid_coverage_confirmations_requesting_org_present_check"
     t.check_constraint "lookup_method::text = ANY (ARRAY['authorization_number'::character varying, 'patient_and_date_of_birth'::character varying, 'unspecified'::character varying]::text[])", name: "corvid_coverage_confirmations_lookup_method_check"
-    t.check_constraint "service_code IS NULL OR btrim(service_code::text) <> ''::text", name: "corvid_coverage_confirmations_service_code_present_check"
+    t.check_constraint "reason::text = ANY (ARRAY['authorized'::character varying, 'in_review'::character varying, 'denied'::character varying, 'deferred'::character varying, 'incomplete_request'::character varying, 'no_record'::character varying, 'ambiguous_match'::character varying, 'lookup_failed'::character varying, 'no_matching_service'::character varying, 'contradictory'::character varying, 'incomplete_authorization'::character varying, 'not_in_review'::character varying]::text[])", name: "corvid_coverage_confirmations_reason_check"
+    t.check_constraint "requested_by_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requested_by_shape_check"
+    t.check_constraint "requesting_organization_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requesting_org_shape_check"
+    t.check_constraint "service_code IS NULL OR service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_coverage_confirmations_service_code_shape_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -668,7 +668,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000002) do
     t.index ["prc_referral_id"], name: "index_corvid_prc_referral_service_lines_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_prc_service_lines_tenant_referral"
     t.index ["tenant_identifier", "service_code"], name: "idx_corvid_prc_service_lines_tenant_service_code"
-    t.check_constraint "btrim(service_code::text) <> ''::text", name: "corvid_prc_service_lines_service_code_present_check"
+    t.check_constraint "service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_prc_service_lines_service_code_shape_check"
     t.check_constraint "service_through >= service_from", name: "corvid_prc_service_lines_span_check"
   end
 

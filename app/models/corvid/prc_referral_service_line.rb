@@ -3,8 +3,8 @@
 module Corvid
   # One service and date span that a PRC referral asks for or authorizes
   # (corvid#963). Coverage confirmation matches a planned service against
-  # these rows, so a line must name a service code and an inclusive span
-  # whose end is not before its start. The database refuses the same
+  # these rows, so a line must name a code-shaped service code and an
+  # inclusive span whose end is not before its start. The database refuses the same
   # malformed rows through check constraints, so a bulk write cannot widen
   # what a referral is taken to cover.
   #
@@ -16,15 +16,41 @@ module Corvid
     include TenantScoped
     include ExplicitTenantInsert
 
+    # A code, not text: an upper-case letter or digit, then up to 15 more
+    # of those, dots or hyphens. Same shape as the
+    # corvid_prc_service_lines_service_code_shape_check constraint.
+    SERVICE_CODE_FORMAT = /\A[A-Z0-9][A-Z0-9.\-]{0,15}\z/
+
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
-    validates :service_code, presence: true
+    # Stored stripped and upper-cased, so lookups compare like with like.
+    # Text that is not valid UTF-8 is left as given and refused below.
+    normalizes :service_code, with: ->(code) { code.valid_encoding? ? code.strip.upcase : code }
+
+    validate :service_code_present_and_shaped
     validates :service_from, presence: true
     validates :service_through, presence: true
     validate :span_not_reversed
     validate :tenant_matches_referral
 
+    # True when the value is a String in the SERVICE_CODE_FORMAT shape.
+    # Invalid UTF-8 is not a code and never raises here.
+    def self.service_code?(value)
+      value.is_a?(String) && value.valid_encoding? && SERVICE_CODE_FORMAT.match?(value)
+    end
+
     private
+
+    # Presence and shape in one place: `presence:` would raise on text that
+    # is not valid UTF-8 instead of refusing it.
+    def service_code_present_and_shaped
+      code = service_code
+      if code.nil? || (code.valid_encoding? && code.strip.empty?)
+        errors.add(:service_code, :blank)
+      elsif !self.class.service_code?(code)
+        errors.add(:service_code, "must be a service code")
+      end
+    end
 
     def span_not_reversed
       return if service_from.nil? || service_through.nil?

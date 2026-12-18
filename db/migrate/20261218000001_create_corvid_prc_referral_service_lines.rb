@@ -3,10 +3,12 @@
 # corvid#963: the service and date span a PRC referral asks for or
 # authorizes. Coverage confirmation matches a planned service against
 # these rows, so a malformed span is refused here as well as in the model:
-# a blank service code or a span that ends before it starts must never
+# a blank or non-code service code or a span that ends before it starts must never
 # widen what a referral is taken to cover. Both ends of the span are
 # inclusive.
 class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
+  SERVICE_CODE_PATTERN = "^[A-Z0-9][A-Z0-9.-]{0,15}$"
+
   def change
     create_table :corvid_prc_referral_service_lines do |t|
       t.string :tenant_identifier, null: false
@@ -27,9 +29,13 @@ class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
               [ :tenant_identifier, :service_code ],
               name: "idx_corvid_prc_service_lines_tenant_service_code"
 
+    # A code, not text: an upper-case letter or digit, then up to 15 more
+    # of those, dots or hyphens. Same shape as
+    # PrcReferralServiceLine::SERVICE_CODE_FORMAT, which normalizes case
+    # and surrounding spaces before saving; this also refuses blank.
     add_check_constraint :corvid_prc_referral_service_lines,
-      "btrim(service_code) <> ''",
-      name: "corvid_prc_service_lines_service_code_present_check"
+      "service_code ~ '#{SERVICE_CODE_PATTERN}'",
+      name: "corvid_prc_service_lines_service_code_shape_check"
     add_check_constraint :corvid_prc_referral_service_lines,
       "service_through >= service_from",
       name: "corvid_prc_service_lines_span_check"

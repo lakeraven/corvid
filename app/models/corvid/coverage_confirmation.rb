@@ -23,17 +23,26 @@ module Corvid
     ANSWERS = %w[covered pending not_covered could_not_determine].freeze
     LOOKUP_METHODS = %w[authorization_number patient_and_date_of_birth unspecified].freeze
     # The reason codes CoverageConfirmationService answers with. A closed
-    # set, so the column never holds free text.
+    # set, so the column never holds free text; the
+    # corvid_coverage_confirmations_reason_check constraint holds the same
+    # set.
     REASONS = %w[
       authorized in_review denied deferred
       incomplete_request no_record ambiguous_match lookup_failed
       no_matching_service contradictory incomplete_authorization not_in_review
     ].freeze
 
+    # Opaque caller identifiers and service codes only, never free text, so
+    # a patient name cannot reach this append-only row. Same shapes as the
+    # corvid_coverage_confirmations check constraints.
+    IDENTIFIER_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}\z/
+    SERVICE_CODE_FORMAT = PrcReferralServiceLine::SERVICE_CODE_FORMAT
+
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral", optional: true
 
-    validates :requested_by_identifier, presence: true
-    validates :requesting_organization_identifier, presence: true
+    validates :requested_by_identifier, presence: true, format: { with: IDENTIFIER_FORMAT }
+    validates :requesting_organization_identifier, presence: true, format: { with: IDENTIFIER_FORMAT }
+    validates :service_code, format: { with: SERVICE_CODE_FORMAT }, allow_nil: true
     validates :reason, inclusion: { in: REASONS }
     validates :answer, inclusion: { in: ANSWERS }
     validates :lookup_method, inclusion: { in: LOOKUP_METHODS }

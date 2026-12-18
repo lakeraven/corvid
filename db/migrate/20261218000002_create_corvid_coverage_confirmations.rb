@@ -10,6 +10,14 @@
 class CreateCorvidCoverageConfirmations < ActiveRecord::Migration[8.1]
   ANSWERS = %w[covered pending not_covered could_not_determine].freeze
   LOOKUP_METHODS = %w[authorization_number patient_and_date_of_birth unspecified].freeze
+  # Same set as CoverageConfirmation::REASONS.
+  REASONS = %w[
+    authorized in_review denied deferred
+    incomplete_request no_record ambiguous_match lookup_failed
+    no_matching_service contradictory incomplete_authorization not_in_review
+  ].freeze
+  IDENTIFIER_PATTERN = "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
+  SERVICE_CODE_PATTERN = "^[A-Z0-9][A-Z0-9.-]{0,15}$"
 
   def change
     create_table :corvid_coverage_confirmations do |t|
@@ -38,17 +46,21 @@ class CreateCorvidCoverageConfirmations < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_coverage_confirmations,
       "lookup_method IN (#{LOOKUP_METHODS.map { |code| "'#{code}'" }.join(",")})",
       name: "corvid_coverage_confirmations_lookup_method_check"
+    # Identifiers and codes only, so no free text (a patient name, say)
+    # can reach this append-only row through a bulk write either. Same
+    # shapes as CoverageConfirmation::IDENTIFIER_FORMAT and
+    # SERVICE_CODE_FORMAT; each also refuses blank.
     add_check_constraint :corvid_coverage_confirmations,
-      "btrim(requested_by_identifier) <> ''",
-      name: "corvid_coverage_confirmations_requested_by_present_check"
+      "requested_by_identifier ~ '#{IDENTIFIER_PATTERN}'",
+      name: "corvid_coverage_confirmations_requested_by_shape_check"
     add_check_constraint :corvid_coverage_confirmations,
-      "btrim(requesting_organization_identifier) <> ''",
-      name: "corvid_coverage_confirmations_requesting_org_present_check"
+      "requesting_organization_identifier ~ '#{IDENTIFIER_PATTERN}'",
+      name: "corvid_coverage_confirmations_requesting_org_shape_check"
     add_check_constraint :corvid_coverage_confirmations,
-      "btrim(reason) <> ''",
-      name: "corvid_coverage_confirmations_reason_present_check"
+      "reason IN (#{REASONS.map { |code| "'#{code}'" }.join(",")})",
+      name: "corvid_coverage_confirmations_reason_check"
     add_check_constraint :corvid_coverage_confirmations,
-      "service_code IS NULL OR btrim(service_code) <> ''",
-      name: "corvid_coverage_confirmations_service_code_present_check"
+      "service_code IS NULL OR service_code ~ '#{SERVICE_CODE_PATTERN}'",
+      name: "corvid_coverage_confirmations_service_code_shape_check"
   end
 end
