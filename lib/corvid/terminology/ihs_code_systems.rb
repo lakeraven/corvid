@@ -26,7 +26,7 @@ module Corvid
         def initialize(system:, code:, display: nil, reason: nil)
           @system = frozen_copy(system)
           @code = frozen_copy(code)
-          @display = display
+          @display = frozen_copy(display)
           @reason = reason
           freeze
         end

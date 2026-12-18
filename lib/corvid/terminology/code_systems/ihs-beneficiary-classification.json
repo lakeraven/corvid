@@ -11,323 +11,130 @@
   "caseSensitive": true,
   "content": "complete",
   "count": 31,
-  "property": [
-    {
-      "code": "status",
-      "uri": "http://hl7.org/fhir/concept-properties#status",
-      "type": "code"
-    }
-  ],
   "concept": [
     {
       "code": "01",
-      "display": "Indian or Alaskan Native",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Indian or Alaskan Native"
     },
     {
       "code": "02",
-      "display": "PHS Field Employees",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "PHS Field Employees"
     },
     {
       "code": "03",
-      "display": "PHS Commissioned Officer",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "PHS Commissioned Officer"
     },
     {
       "code": "04",
-      "display": "PHS Commissioned Officer Dependent",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "PHS Commissioned Officer Dependent"
     },
     {
       "code": "05",
-      "display": "BEC Beneficiary",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "BEC Beneficiary"
     },
     {
       "code": "06",
-      "display": "Non-Indian (Emergency Case)",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Non-Indian (Emergency Case)"
     },
     {
       "code": "07",
-      "display": "VISTA",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "VISTA"
     },
     {
       "code": "08",
-      "display": "Other",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Other"
     },
     {
       "code": "09",
-      "display": "Military",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Military"
     },
     {
       "code": "10",
-      "display": "Retired",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Retired"
     },
     {
       "code": "11",
-      "display": "FEDERAL EMPLOYEE (NON-PHS)",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "FEDERAL EMPLOYEE (NON-PHS)"
     },
     {
       "code": "12",
-      "display": "COAST GUARD",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "COAST GUARD"
     },
     {
       "code": "13",
-      "display": "COAST GUARD DEPENDENTS",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "COAST GUARD DEPENDENTS"
     },
     {
       "code": "14",
-      "display": "AMERICAN SEAMEN",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "AMERICAN SEAMEN"
     },
     {
       "code": "15",
-      "display": "FOREIGN SEAMEN",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "FOREIGN SEAMEN"
     },
     {
       "code": "16",
-      "display": "IMMIGRATION DETAINEE",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "IMMIGRATION DETAINEE"
     },
     {
       "code": "17",
-      "display": "NATIONAL GUARD",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NATIONAL GUARD"
     },
     {
       "code": "18",
-      "display": "NON-INDIAN ELECTIVE",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NON-INDIAN ELECTIVE"
     },
     {
       "code": "19",
-      "display": "NOAA PERSONNEL",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NOAA PERSONNEL"
     },
     {
       "code": "20",
-      "display": "NOAA PERSONNEL DEPENDENT",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NOAA PERSONNEL DEPENDENT"
     },
     {
       "code": "21",
-      "display": "SPECIAL DUTY",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "SPECIAL DUTY"
     },
     {
       "code": "22",
-      "display": "Alaska Handicapped Children's Program Applicants",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Alaska Handicapped Children's Program Applicants"
     },
     {
       "code": "23",
-      "display": "Military Active Duty Personnel Dependents",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Military Active Duty Personnel Dependents"
     },
     {
       "code": "24",
-      "display": "Military Retired Personnel Dependents",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Military Retired Personnel Dependents"
     },
     {
       "code": "27",
-      "display": "U. S. Coast Guard Retired Personnel",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "U. S. Coast Guard Retired Personnel"
     },
     {
       "code": "28",
-      "display": "U. S. Coast Guard Retired Personnel Dependents",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "U. S. Coast Guard Retired Personnel Dependents"
     },
     {
       "code": "29",
-      "display": "U. S. Military Academy Candidates",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "U. S. Military Academy Candidates"
     },
     {
       "code": "30",
-      "display": "U. S. PHS Retired Commissioned Officers",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "U. S. PHS Retired Commissioned Officers"
     },
     {
       "code": "31",
-      "display": "U. S. PHS Retired Commissioned Officers Dependents",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "U. S. PHS Retired Commissioned Officers Dependents"
     },
     {
       "code": "32",
-      "display": "NON-INDIAN DEPENDENT",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NON-INDIAN DEPENDENT"
     },
     {
       "code": "33",
-      "display": "NON-INDIAN (FEE CHARGED)",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "NON-INDIAN (FEE CHARGED)"
     }
   ]
 }

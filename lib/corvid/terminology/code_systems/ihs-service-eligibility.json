@@ -11,53 +11,22 @@
   "caseSensitive": true,
   "content": "complete",
   "count": 4,
-  "property": [
-    {
-      "code": "status",
-      "uri": "http://hl7.org/fhir/concept-properties#status",
-      "type": "code"
-    }
-  ],
   "concept": [
     {
       "code": "C",
-      "display": "CHS & Direct",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "CHS & Direct"
     },
     {
       "code": "D",
-      "display": "Direct Only",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Direct Only"
     },
     {
       "code": "I",
-      "display": "Ineligible",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Ineligible"
     },
     {
       "code": "P",
-      "display": "Pending Verification",
-      "property": [
-        {
-          "code": "status",
-          "valueCode": "active"
-        }
-      ]
+      "display": "Pending Verification"
     }
   ]
 }
