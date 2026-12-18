@@ -13,6 +13,7 @@ module Corvid
 
     include TenantScoped
     include Determinable
+    include DataGoverned
 
     belongs_to :care_team, optional: true, class_name: "Corvid::CareTeam"
     has_many :prc_referrals, dependent: :destroy, class_name: "Corvid::PrcReferral"
