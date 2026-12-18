@@ -728,6 +728,27 @@ Append-only attempts to reach a client about a PRC referral, codes only; a corre
 | tenant_identifier | character varying | no |  | identifier | Tenant the attempt belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_referral_follow_up_requests
+
+Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; codes and vault tokens only.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| diagnosis_codes | character varying[] | no |  | code | ICD-10-CM diagnosis codes supporting the request, 1 to 12. |
+| entered_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who entered the request. |
+| facility_identifier | character varying | yes |  | identifier | Facility the request belongs to, copied from the referral. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the request is made against. |
+| record_tokens | character varying[] | no |  | value | Vault tokens for supporting records (consult note, pathology, imaging, treatment plan), at most 50; never raw text or a patient, practitioner or referral reference. |
+| requesting_provider_identifier | character varying | no |  | identifier | Opaque identifier of the treating provider making the request. |
+| service_codes | character varying[] | no |  | code | Recommended services as CPT or HCPCS codes, 1 to 25. |
+| source | character varying | no |  | code | How the request arrived (staff_entry). |
+| submitted_at | timestamp(6) without time zone | no |  | value | When the provider submitted the request. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the request belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| urgency | character varying | no |  | code | Requested urgency (routine, urgent, asap, stat). |
+
 ## corvid_referral_fulfilment_reports
 
 Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.

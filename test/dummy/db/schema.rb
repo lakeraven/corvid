@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -692,6 +692,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "outcome::text = ANY (ARRAY['reached'::character varying, 'reached_declined'::character varying, 'not_reached'::character varying, 'wrong_number'::character varying]::text[])", name: "corvid_contact_attempts_outcome_check"
   end
 
+  create_table "corvid_referral_follow_up_requests", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "requesting_provider_identifier", null: false
+    t.string "entered_by_identifier", null: false
+    t.string "source", null: false
+    t.string "urgency", null: false
+    t.string "service_codes", default: [], null: false, array: true
+    t.string "diagnosis_codes", default: [], null: false, array: true
+    t.string "record_tokens", default: [], null: false, array: true
+    t.datetime "submitted_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_referral_follow_up_requests_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_follow_up_requests_tenant_referral"
+    t.check_constraint "btrim(entered_by_identifier::text) <> ''::text", name: "corvid_follow_up_requests_entered_by_present_check"
+    t.check_constraint "btrim(requesting_provider_identifier::text) <> ''::text", name: "corvid_follow_up_requests_provider_present_check"
+    t.check_constraint "cardinality(diagnosis_codes) >= 1 AND cardinality(diagnosis_codes) <= 12", name: "corvid_follow_up_requests_diagnosis_codes_count_check"
+    t.check_constraint "cardinality(record_tokens) <= 50", name: "corvid_follow_up_requests_record_tokens_count_check"
+    t.check_constraint "cardinality(service_codes) >= 1 AND cardinality(service_codes) <= 25", name: "corvid_follow_up_requests_service_codes_count_check"
+    t.check_constraint "source::text = 'staff_entry'::text", name: "corvid_follow_up_requests_source_check"
+    t.check_constraint "urgency::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_follow_up_requests_urgency_check"
+  end
+
   create_table "corvid_referral_fulfilment_reports", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -800,6 +825,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
+  add_foreign_key "corvid_referral_follow_up_requests", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_status_syncs", "corvid_prc_referrals", column: "prc_referral_id"
 end
