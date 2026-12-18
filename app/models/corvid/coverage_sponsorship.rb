@@ -28,9 +28,18 @@ module Corvid
   # sponsor_type is one of SPONSOR_TYPES, exactly as written. A self
   # sponsorship names no sponsoring organization. A tribal sponsorship
   # must name one. Employer and federal sponsorships may leave it unknown
-  # (nil). Every identifier that is present must be a non-blank String
-  # equal to its own strip; a number, a symbol, an array, or a padded
-  # value is refused, not cast into an identifier.
+  # (nil). Every identifier that is present, the tenant included, must be
+  # a valid UTF-8 String that is not blank under Unicode whitespace, has
+  # no leading or trailing Unicode whitespace (U+00A0, U+2003, U+FEFF and
+  # the like), and contains no control or format character (NUL
+  # included); a number, a symbol, an array, or a padded value is
+  # refused, not cast into an identifier.
+  #
+  # tenant_identifier must equal the current tenant context, so a row
+  # cannot be written into another tenant, and it never changes once the
+  # row is saved. currency_iso never changes once the row is saved
+  # either (ADR 0004): the stored cents keep the currency they were
+  # written in.
   #
   # This model is a record only. Nothing in eligibility, PRC, payment, or
   # alternate-resource code reads it in this slice.
@@ -38,6 +47,7 @@ module Corvid
     self.table_name = "corvid_coverage_sponsorships"
 
     include TenantScoped
+    include CurrencyImmutable
 
     # Same set as corvid_coverage_sponsorships_sponsor_type_check.
     SPONSOR_TYPES = %w[tribal self employer federal].freeze
@@ -61,12 +71,22 @@ module Corvid
     # the shape is checked first.
     CURRENCY_ISO = /\A[A-Z]{3}\z/
 
+    # Characters that pad or hide an identifier: Unicode whitespace plus
+    # the zero-width and byte-order marks Ruby does not count as space.
+    EDGE_PADDING = /[[:space:]\u180E\u200B-\u200D\u2060\uFEFF]/
+
+    # Control (Cc) and format (Cf) characters, NUL included. None belongs
+    # anywhere in an opaque identifier.
+    HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}]/
+
     # inspect reads this model's filter. SQL bind logging reads
     # ActiveRecord::Base.filter_attributes, registered at boot by the
     # engine with this same name.
-    FILTERED_ATTRIBUTES = %w[patient_identifier].freeze
+    FILTERED_ATTRIBUTES = %w[patient_identifier coverage_identifier].freeze
     self.filter_attributes |= FILTERED_ATTRIBUTES
 
+    validate :tenant_identifier_is_the_context_tenant
+    validate :tenant_identifier_unchanged_after_persisted
     validate :patient_identifier_is_a_trimmed_string
     validate :coverage_identifier_is_a_trimmed_string
     validate :facility_identifier_not_blank
@@ -76,13 +96,16 @@ module Corvid
     validate :currency_iso_is_a_known_code
     validate :premium_paid_through_parseable
     validate :premium_paid_through_in_range
-    validates :coverage_identifier, uniqueness: { scope: :tenant_identifier }
+    # The uniqueness query runs only once both keys are identifiers, so a
+    # NUL or a bad byte is a validation error above, never an exception
+    # from the database driver.
+    validates :coverage_identifier, uniqueness: { scope: :tenant_identifier }, if: :uniqueness_keys_are_identifiers?
 
     # The tenant's row for one coverage, or nil when none is recorded. Nil
     # is "nothing recorded", not "unsponsored". The query goes through the
     # default scope, so a missing tenant context raises and a tenant other
     # than the current context finds nothing. Both arguments must be
-    # non-blank Strings equal to their own strip; anything else raises
+    # trimmed identifiers (see trimmed_identifier?); anything else raises
     # ArgumentError with a fixed message that omits the caller's value.
     def self.for_coverage(tenant_identifier:, coverage_identifier:)
       raise ArgumentError, "tenant_identifier must be a non-blank String" unless trimmed_identifier?(tenant_identifier)
@@ -130,10 +153,19 @@ module Corvid
       paid_through >= as_of ? :paid_through : :lapsed
     end
 
-    # A non-blank String equal to its own strip. A number, a symbol, an
-    # array, or a padded value is not an identifier.
+    # A valid UTF-8 (or ASCII-only) String that is not empty, starts and
+    # ends with no Unicode whitespace or zero-width mark, and contains no
+    # control or format character. A number, a symbol, an array, a padded
+    # value, or a String in another encoding is not an identifier.
     def self.trimmed_identifier?(value)
-      value.instance_of?(::String) && !value.strip.empty? && value == value.strip
+      return false unless value.instance_of?(::String) && !value.empty?
+      return false unless value.valid_encoding?
+      return false unless value.encoding == ::Encoding::UTF_8 || value.ascii_only?
+
+      text = value.encode(::Encoding::UTF_8)
+      return false if HIDDEN_CHARACTER.match?(text)
+
+      !EDGE_PADDING.match?(text[0]) && !EDGE_PADDING.match?(text[-1])
     end
 
     class << self
@@ -153,6 +185,33 @@ module Corvid
     end
 
     private
+
+    # A row belongs to the tenant whose context wrote it. The default
+    # scope already refuses to build without a context; a row naming any
+    # other tenant is refused rather than written across tenants.
+    def tenant_identifier_is_the_context_tenant
+      raw = tenant_identifier_before_type_cast
+      unless self.class.trimmed_identifier?(raw)
+        errors.add(:tenant_identifier, "must be a non-blank String with no surrounding spaces")
+        return
+      end
+
+      context = Corvid::TenantContext.current_tenant_identifier
+      return if context.nil? || raw == context
+
+      errors.add(:tenant_identifier, "must be the current tenant")
+    end
+
+    def tenant_identifier_unchanged_after_persisted
+      return unless persisted? && tenant_identifier_changed?
+
+      errors.add(:tenant_identifier, "is immutable once a row is persisted")
+    end
+
+    def uniqueness_keys_are_identifiers?
+      self.class.trimmed_identifier?(tenant_identifier_before_type_cast) &&
+        self.class.trimmed_identifier?(coverage_identifier_before_type_cast)
+    end
 
     # Identifiers are read before the string column casts a number, a
     # symbol, or an array into text.

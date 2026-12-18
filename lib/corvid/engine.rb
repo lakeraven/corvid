@@ -45,12 +45,13 @@ module Corvid
     end
 
     # Same reason for coverage sponsorships (corvid#925): the member token
-    # only, the same list as CoverageSponsorship::FILTERED_ATTRIBUTES. The
-    # union keeps it a no-op when the renewal hook already added the name,
-    # and keeps it in place if that hook is ever narrowed.
+    # and the coverage token, the same list as
+    # CoverageSponsorship::FILTERED_ATTRIBUTES. The union is a no-op for a
+    # name the renewal hook already added, and keeps it in place if that
+    # hook is ever narrowed.
     initializer "corvid.coverage_sponsorship_filter_attributes", after: "active_record.set_filter_attributes" do
       ActiveSupport.on_load(:active_record) do
-        self.filter_attributes |= %w[patient_identifier]
+        self.filter_attributes |= %w[patient_identifier coverage_identifier]
       end
     end
   end

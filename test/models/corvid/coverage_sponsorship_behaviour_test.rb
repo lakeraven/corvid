@@ -140,4 +140,135 @@ class Corvid::CoverageSponsorshipBehaviourTest < ActiveSupport::TestCase
       assert_equal 0, Corvid::CoverageSponsorship.count
     end
   end
+
+  # -- gate round 1 regressions ------------------------------------------------------
+
+  UNICODE_BLANKS = [ "\u00A0", "\u2003", "\uFEFF", "\u00A0\u2003", "\u3000" ].freeze
+  CONTROL_CHARACTERS = [ "\0", "\u0001", "\t", "\n", "\u007F", "\u0085", "\u200B" ].freeze
+
+  test "currency_iso cannot change on a saved row" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        saved = Corvid::CoverageSponsorship.create!(attrs)
+        loaded = Corvid::CoverageSponsorship.find(saved.id)
+        refute loaded.update(currency_iso: "JPY"), "a saved row must not be re-denominated"
+        assert loaded.errors[:currency_iso].any?
+        assert_equal "USD", Corvid::CoverageSponsorship.find(saved.id).currency_iso
+        assert_equal Money.new(17_490, "USD"), Corvid::CoverageSponsorship.find(saved.id).premium_amount
+      end
+    end
+  end
+
+  test "identifiers made only of or padded with Unicode whitespace are refused" do
+    with_tenant(TENANT) do
+      %i[patient_identifier coverage_identifier facility_identifier sponsoring_organization_identifier].each do |attr|
+        UNICODE_BLANKS.each do |blank|
+          [ blank, "id_925#{blank}", "#{blank}id_925" ].each do |bad|
+            sponsorship = Corvid::CoverageSponsorship.new(attrs(attr => bad))
+            refute sponsorship.valid?, "#{attr} #{bad.inspect} should be refused"
+            assert sponsorship.errors[attr].any?, "#{attr} #{bad.inspect} should be an error on #{attr}"
+          end
+        end
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.count
+    end
+  end
+
+  test "a coverage identifier padded with a no-break space does not save beside the plain one" do
+    with_tenant(TENANT) do
+      Corvid::CoverageSponsorship.create!(attrs(coverage_identifier: "cov_925"))
+      refute Corvid::CoverageSponsorship.new(attrs(coverage_identifier: "cov_925\u00A0")).save
+      assert_equal 1, Corvid::CoverageSponsorship.count
+    end
+  end
+
+  test "identifiers containing a NUL or other control character are a validation error not an exception" do
+    with_tenant(TENANT) do
+      %i[patient_identifier coverage_identifier facility_identifier sponsoring_organization_identifier].each do |attr|
+        CONTROL_CHARACTERS.each do |control|
+          bad = "id#{control}925"
+          sponsorship = Corvid::CoverageSponsorship.new(attrs(attr => bad))
+          refute sponsorship.valid?, "#{attr} #{bad.inspect} should be refused"
+          assert sponsorship.errors[attr].any?, "#{attr} #{bad.inspect} should be an error on #{attr}"
+        end
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.count
+    end
+  end
+
+  test "an identifier with invalid encoding is a validation error not an exception" do
+    with_tenant(TENANT) do
+      bad = "cov_925\xFF".dup.force_encoding(Encoding::UTF_8)
+      sponsorship = Corvid::CoverageSponsorship.new(attrs(coverage_identifier: bad))
+      refute sponsorship.valid?
+      assert sponsorship.errors[:coverage_identifier].any?
+    end
+  end
+
+  test "for_coverage refuses Unicode blank padded or control-character arguments with ArgumentError" do
+    with_tenant(TENANT) do
+      bads = UNICODE_BLANKS + UNICODE_BLANKS.map { |b| "cov_925#{b}" } + CONTROL_CHARACTERS.map { |c| "cov#{c}d" }
+      bads.each do |bad|
+        error = assert_raises(ArgumentError, "coverage #{bad.inspect}") do
+          Corvid::CoverageSponsorship.for_coverage(tenant_identifier: TENANT, coverage_identifier: bad)
+        end
+        assert_equal "coverage_identifier must be a non-blank String", error.message
+        error = assert_raises(ArgumentError, "tenant #{bad.inspect}") do
+          Corvid::CoverageSponsorship.for_coverage(tenant_identifier: bad, coverage_identifier: "cov_925")
+        end
+        assert_equal "tenant_identifier must be a non-blank String", error.message
+      end
+    end
+  end
+
+  test "tenant_identifier must be a trimmed identifier String" do
+    with_tenant(TENANT) do
+      [ "", "  ", "\u00A0", " #{TENANT}", "#{TENANT}\u2003", "tnt\0925", 925, :tnt_925_beh ].each do |bad|
+        sponsorship = Corvid::CoverageSponsorship.new(attrs.merge(tenant_identifier: bad))
+        refute sponsorship.valid?, "tenant #{bad.inspect} should be refused"
+        assert sponsorship.errors[:tenant_identifier].any?, "tenant #{bad.inspect} should be an error on tenant_identifier"
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.unscoped.count
+    end
+  end
+
+  test "a row cannot be written into another tenant from the current tenant context" do
+    with_tenant(TENANT) do
+      sponsorship = Corvid::CoverageSponsorship.new(attrs.merge(tenant_identifier: "tnt_925_other"))
+      refute sponsorship.valid?
+      assert sponsorship.errors[:tenant_identifier].any?
+      refute sponsorship.save
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::CoverageSponsorship.create!(attrs.merge(tenant_identifier: "tnt_925_other"))
+      end
+    end
+    assert_equal 0, Corvid::CoverageSponsorship.unscoped.count
+  end
+
+  test "tenant_identifier is immutable once persisted" do
+    with_tenant(TENANT) do
+      saved = Corvid::CoverageSponsorship.create!(attrs)
+      loaded = Corvid::CoverageSponsorship.find(saved.id)
+      refute loaded.update(tenant_identifier: "tnt_925_other")
+      assert loaded.errors[:tenant_identifier].any?
+    end
+    with_tenant("tnt_925_other") do
+      saved = with_tenant(TENANT) { Corvid::CoverageSponsorship.find_by!(coverage_identifier: "cov_925_beh") }
+      saved.tenant_identifier = "tnt_925_other"
+      refute saved.valid?, "moving a row between tenants must be refused even from the target tenant's context"
+      assert saved.errors[:tenant_identifier].any?
+    end
+    assert_equal [ TENANT ], Corvid::CoverageSponsorship.unscoped.pluck(:tenant_identifier)
+  end
+
+  test "inspect omits the coverage_identifier value" do
+    assert_includes Corvid::CoverageSponsorship::FILTERED_ATTRIBUTES, "coverage_identifier"
+    assert_includes ActiveRecord::Base.filter_attributes.map(&:to_s), "coverage_identifier"
+    with_tenant(TENANT) do
+      coverage = "cov_925_insp_beh"
+      sponsorship = Corvid::CoverageSponsorship.create!(attrs(coverage_identifier: coverage))
+      refute_includes sponsorship.inspect, coverage
+      refute_includes sponsorship.reload.inspect, coverage
+    end
+  end
 end
