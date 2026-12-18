@@ -795,11 +795,12 @@ class Corvid::CoverageConfirmationServiceTest < ActiveSupport::TestCase
     assert_equal FACILITY, last_audit.facility_identifier
   end
 
-  test "with a facility, another facility's denied referral does not make the answer contradictory" do
+  # Owner ruling on corvid#963: a facility filter never turns a tenant-wide contradictory lookup into covered.
+  test "with a facility, another facility's denied referral for the same patient keeps the answer contradictory" do
     add_patient
     make_referral(facility: FACILITY, status: "authorized")
     make_referral(facility: FACILITY_B, status: "denied", auth: nil)
-    assert_answer(confirm_by_patient(service(facility: FACILITY)), :covered, :authorized)
+    assert_could_not_determine(confirm_by_patient(service(facility: FACILITY)), :contradictory)
   end
 
   test "with a facility, a referral in that facility answers covered" do
