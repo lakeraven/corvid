@@ -61,3 +61,24 @@ Then("the IHS expansion contains beneficiary code {string} with display {string}
   refute_nil entry, "expected #{code} in the IHS expansion"
   assert_equal display, entry["display"]
 end
+
+When("I expand the whole IHS eligibility system with activeOnly") do
+  value_set = {
+    "resourceType" => "ValueSet",
+    "compose" => { "include" => [ { "system" => IHS_ELIGIBILITY_SYSTEM_URL } ] }
+  }
+  expander = Corvid::Terminology::Expander.new(registry: @ihs_registry)
+  @ihs_expansion = nil
+  @ihs_expansion_error = nil
+  begin
+    @ihs_expansion = expander.expand(value_set, active_only: true)
+  rescue Corvid::Terminology::ExpansionError => e
+    @ihs_expansion_error = e
+  end
+end
+
+Then("the IHS expansion fails because concept status is unknown") do
+  assert_nil @ihs_expansion, "expected no IHS expansion when concept status is unknown"
+  refute_nil @ihs_expansion_error, "expected an ExpansionError"
+  assert_equal :concept_status_unknown, @ihs_expansion_error.reason
+end

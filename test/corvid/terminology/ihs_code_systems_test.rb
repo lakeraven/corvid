@@ -7,7 +7,7 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
   BENEFICIARY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-beneficiary-classification"
   ELIGIBILITY_SOURCE = "https://www.ihs.gov/scb/oit-standard-code-set-tables/service-eligibility-codes/"
   BENEFICIARY_SOURCE = "https://www.ihs.gov/scb/standard-code-book-tables/classification-beneficiary/"
-  STATUS_URI = "http://hl7.org/fhir/concept-properties#status"
+  STATUS_PROPERTY_CODES = %w[status inactive].freeze
 
   ELIGIBILITY_CONCEPTS = [
     [ "C", "CHS & Direct" ],
@@ -107,13 +107,12 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
     end
   end
 
-  test "each resource declares the status property once at the top level" do
+  # Neither public IHS source table has a status column, so status is not asserted.
+  test "neither resource declares a status or inactive property" do
     EXPECTED.each_key do |url|
-      properties = ihs.resource(url)["property"]
-      statuses = properties.select { |p| p["code"] == "status" }
-      assert_equal 1, statuses.size, url
-      assert_equal STATUS_URI, statuses.first["uri"]
-      assert_equal "code", statuses.first["type"]
+      properties = Array(ihs.resource(url)["property"])
+      declared = properties.select { |p| STATUS_PROPERTY_CODES.include?(p["code"]) }
+      assert_empty declared, url
     end
   end
 
@@ -143,16 +142,15 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
     end
   end
 
-  test "every concept has a non-blank code and display and an active status" do
+  test "every concept has a non-blank code and display and no asserted status" do
     EXPECTED.each_key do |url|
       ihs.resource(url)["concept"].each do |concept|
         assert_kind_of String, concept["code"]
         refute_empty concept["code"].strip
         assert_kind_of String, concept["display"]
         refute_empty concept["display"].strip
-        statuses = Array(concept["property"]).select { |p| p["code"] == "status" }
-        assert_equal 1, statuses.size, "#{url} #{concept['code']}"
-        assert_equal "active", statuses.first["valueCode"]
+        statuses = Array(concept["property"]).select { |p| STATUS_PROPERTY_CODES.include?(p["code"]) }
+        assert_empty statuses, "#{url} #{concept['code']}"
       end
     end
   end
@@ -203,7 +201,7 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
 
   # --- CodeSystem round trip ---------------------------------------------
 
-  test "code_systems builds complete CodeSystems with active concepts" do
+  test "code_systems builds complete CodeSystems whose concept status is unknown" do
     systems = ihs.code_systems
     assert_equal [ ELIGIBILITY_URL, BENEFICIARY_URL ], systems.map(&:url)
     systems.each do |system|
@@ -217,7 +215,7 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
         refute_nil concept, "#{system.url} #{code}"
         assert_equal code, concept.code
         assert_equal display, concept.display
-        assert_equal true, concept.active
+        assert_nil concept.active, "#{system.url} #{code} status must be unknown, not active"
       end
     end
   end
@@ -236,6 +234,20 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
     assert_equal BENEFICIARY_URL, beneficiary.url
     assert_equal "1.0.0", beneficiary.version
     assert_equal "Indian or Alaskan Native", beneficiary.concept("01").display
+  end
+
+  test "activeOnly expansion fails closed because concept status is unknown" do
+    registry = ihs.register(Corvid::Terminology::Registry.new)
+    expander = Corvid::Terminology::Expander.new(registry: registry)
+    [ ELIGIBILITY_URL, BENEFICIARY_URL ].each do |url|
+      error = assert_raises(Corvid::Terminology::ExpansionError, url) do
+        expander.expand(whole_system_value_set(url), active_only: true)
+      end
+      assert_equal :concept_status_unknown, error.reason, url
+    end
+
+    result = expander.expand(whole_system_value_set(ELIGIBILITY_URL))
+    assert_equal 4, result.fetch("expansion").fetch("total")
   end
 
   test "register does not touch the default configuration registry" do
@@ -333,6 +345,10 @@ class Corvid::Terminology::IhsCodeSystemsTest < ActiveSupport::TestCase
   end
 
   private
+
+  def whole_system_value_set(url)
+    { "resourceType" => "ValueSet", "compose" => { "include" => [ { "system" => url } ] } }
+  end
 
   def concept_pairs(resource)
     resource.fetch("concept").map { |c| [ c["code"], c["display"] ] }

@@ -51,6 +51,28 @@ class Corvid::Terminology::IhsCodeSystemsHardeningTest < ActiveSupport::TestCase
     end
   end
 
+  test "a result does not share the caller's display string" do
+    display = +"CHS & Direct"
+    result = Corvid::Terminology::IhsCodeSystems::LookupResult.new(
+      system: ELIGIBILITY_URL, code: "C", display: display
+    )
+    display.replace("x")
+
+    assert_equal "CHS & Direct", result.display
+    assert result.display.frozen?
+  end
+
+  test "a result built with a blank display stays not found when the caller appends to it" do
+    display = +""
+    result = Corvid::Terminology::IhsCodeSystems::LookupResult.new(
+      system: ELIGIBILITY_URL, code: "C", display: display
+    )
+    display << "x"
+
+    refute result.found?
+    assert_equal :could_not_determine, result.determination
+  end
+
   test "register is atomic when a system is already registered" do
     registry = Corvid::Terminology::Registry.new
     registry.register(ihs.code_systems.last)

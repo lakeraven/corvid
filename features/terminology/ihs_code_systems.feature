@@ -29,3 +29,8 @@ Feature: IHS code systems published as FHIR CodeSystems
     When I expand a ValueSet that includes the whole IHS beneficiary system
     Then the IHS expansion total is 31
     And the IHS expansion contains beneficiary code "01" with display "Indian or Alaskan Native"
+
+  Scenario: Concept status is not asserted
+    Given a terminology registry with the IHS code systems registered
+    When I expand the whole IHS eligibility system with activeOnly
+    Then the IHS expansion fails because concept status is unknown
