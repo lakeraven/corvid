@@ -1,0 +1,921 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Issue #926 (slice 2 of #188): an alternate resource check tells
+# "not enrolled" (determined no) apart from "eligible but unenrolled"
+# (positive, sourced, dated evidence of eligibility). Missing, stale,
+# incomplete, or contradictory data is "could not determine".
+class Corvid::AlternateResourceCheckEnrollmentDeterminationTest < ActiveSupport::TestCase
+  TENANT = "tnt_test"
+  NOW = "2025-06-15 12:00:00 UTC"
+  DOS = Date.new(2025, 6, 15)
+  EVIDENCE_DATE = Date.new(2025, 6, 10)
+  EVIDENCE_COLUMNS = %i[
+    eligibility_evidence_source eligibility_evidence_as_of eligibility_evidence_recorded_at
+  ].freeze
+
+  # ---------------------------------------------------------------------------
+  # Constant and value object
+  # ---------------------------------------------------------------------------
+
+  test "ELIGIBILITY_EVIDENCE_SOURCES is the stated set and excludes inferred" do
+    assert_equal %w[eligibility_response state_case_data registration staff_entry],
+      Corvid::AlternateResourceCheck::ELIGIBILITY_EVIDENCE_SOURCES
+    assert Corvid::AlternateResourceCheck::ELIGIBILITY_EVIDENCE_SOURCES.frozen?
+    refute_includes Corvid::AlternateResourceCheck::ELIGIBILITY_EVIDENCE_SOURCES, "inferred"
+  end
+
+  test "determination is a frozen EnrollmentDetermination with the documented readers" do
+    at_now do
+      result = determine(create_check(status: "not_enrolled"))
+
+      assert_instance_of Corvid::AlternateResourceCheck::EnrollmentDetermination, result
+      assert result.frozen?
+      %i[outcome reason evidence_source evidence_as_of determined?].each do |reader|
+        assert_respond_to result, reader
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 1: not_checked / checking
+  # ---------------------------------------------------------------------------
+
+  test "not_checked is could_not_determine with reason not_checked" do
+    at_now do
+      check = create_check(status: "not_checked", checked_at: nil)
+      assert_determination determine(check), :could_not_determine, :not_checked
+    end
+  end
+
+  test "checking is could_not_determine with reason not_checked" do
+    at_now do
+      check = create_check(status: "checking", checked_at: nil)
+      assert_determination determine(check), :could_not_determine, :not_checked
+    end
+  end
+
+  test "not_checked with valid evidence is still could_not_determine not_checked" do
+    at_now do
+      check = put_evidence(create_check(status: "not_checked", checked_at: nil))
+      assert_determination determine(check), :could_not_determine, :not_checked
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 2: pending_enrollment
+  # ---------------------------------------------------------------------------
+
+  test "pending_enrollment is could_not_determine with reason pending_enrollment" do
+    at_now do
+      check = create_check(status: "pending_enrollment")
+      assert_determination determine(check), :could_not_determine, :pending_enrollment
+    end
+  end
+
+  test "pending_enrollment wins over not_current and over valid evidence" do
+    at_now do
+      stale = create_check(status: "pending_enrollment", checked_at: 200.days.ago)
+      assert_determination determine(stale), :could_not_determine, :pending_enrollment
+
+      with_evidence = put_evidence(create_check(status: "pending_enrollment", resource_type: "medicaid"))
+      assert_determination determine(with_evidence), :could_not_determine, :pending_enrollment
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 3: not current_for?
+  # ---------------------------------------------------------------------------
+
+  test "a stale not_enrolled row is could_not_determine not_current" do
+    at_now do
+      check = create_check(status: "not_enrolled", checked_at: 91.days.ago)
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "a medicaid not_enrolled row older than 30 days is not_current" do
+    at_now do
+      check = create_check(status: "not_enrolled", resource_type: "medicaid", checked_at: 31.days.ago)
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "a stale not_enrolled row with valid evidence is not_current and exposes no evidence" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled", checked_at: 91.days.ago))
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "a row checked after as_of is not_current" do
+    at_now do
+      check = create_check(status: "not_enrolled", checked_at: 1.hour.ago)
+      assert_determination determine(check, as_of: 2.hours.ago), :could_not_determine, :not_current
+    end
+  end
+
+  test "a not_enrolled row with nil checked_at is not_current" do
+    at_now do
+      check = create_check(status: "not_enrolled", checked_at: nil)
+      assert_nil check.reload.checked_at
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "a not_enrolled row inside its own stored period is not_current" do
+    at_now do
+      check = create_check(
+        status: "not_enrolled",
+        coverage_start: Date.new(2025, 1, 1),
+        coverage_end: Date.new(2025, 12, 31)
+      )
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "an exhausted or denied row whose benefit period ended before the date of service is not_current" do
+    at_now do
+      %w[exhausted denied].each do |status|
+        check = create_check(
+          status: status,
+          coverage_start: Date.new(2025, 1, 1),
+          coverage_end: Date.new(2025, 6, 10)
+        )
+        assert_determination determine(check), :could_not_determine, :not_current, msg: status
+      end
+    end
+  end
+
+  test "an enrolled row whose coverage does not cover the date of service is not_current" do
+    at_now do
+      check = create_check(
+        status: "enrolled",
+        coverage_start: Date.new(2025, 1, 1),
+        coverage_end: Date.new(2025, 6, 1)
+      )
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  test "a stale enrolled row is not_current, not enrolled" do
+    at_now do
+      check = create_check(status: "enrolled", checked_at: 91.days.ago, coverage_start: Date.new(2025, 1, 1))
+      assert_determination determine(check), :could_not_determine, :not_current
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 4: enrolled / coordinated
+  # ---------------------------------------------------------------------------
+
+  test "enrolled current for the date of service is enrolled" do
+    at_now do
+      check = create_check(status: "enrolled", coverage_start: Date.new(2025, 1, 1))
+      assert_determination determine(check), :enrolled, :enrolled
+    end
+  end
+
+  test "coordinated current for the date of service is enrolled" do
+    at_now do
+      check = create_check(status: "coordinated", coverage_start: Date.new(2025, 1, 1))
+      assert_determination determine(check), :enrolled, :enrolled
+    end
+  end
+
+  test "enrolled ignores complete evidence and exposes none" do
+    at_now do
+      check = put_evidence(create_check(status: "enrolled", coverage_start: Date.new(2025, 1, 1)))
+      assert_determination determine(check), :enrolled, :enrolled
+    end
+  end
+
+  test "enrolled and coordinated ignore incomplete evidence" do
+    at_now do
+      %w[enrolled coordinated].each do |status|
+        check = Corvid::AlternateResourceCheck.new(
+          resource_type: "private_insurance",
+          status: status,
+          checked_at: 1.day.ago,
+          coverage_start: Date.new(2025, 1, 1),
+          eligibility_evidence_source: "registration"
+        )
+        assert_determination determine(check), :enrolled, :enrolled, msg: status
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 5: exhausted
+  # ---------------------------------------------------------------------------
+
+  test "exhausted current for the date of service is exhausted" do
+    at_now do
+      check = create_check(status: "exhausted")
+      assert_determination determine(check), :exhausted, :exhausted
+    end
+  end
+
+  test "exhausted ignores complete and incomplete evidence" do
+    at_now do
+      complete = put_evidence(create_check(status: "exhausted"))
+      assert_determination determine(complete), :exhausted, :exhausted
+
+      incomplete = Corvid::AlternateResourceCheck.new(
+        resource_type: "private_insurance",
+        status: "exhausted",
+        checked_at: 1.day.ago,
+        eligibility_evidence_as_of: EVIDENCE_DATE
+      )
+      assert_determination determine(incomplete), :exhausted, :exhausted
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6a: incomplete evidence (in-memory; no queries)
+  # ---------------------------------------------------------------------------
+
+  test "denied or not_enrolled with any but not all evidence columns is evidence_incomplete" do
+    at_now do
+      full = {
+        eligibility_evidence_source: "eligibility_response",
+        eligibility_evidence_as_of: EVIDENCE_DATE,
+        eligibility_evidence_recorded_at: 1.hour.ago
+      }
+      partial_sets = [
+        %i[eligibility_evidence_source],
+        %i[eligibility_evidence_as_of],
+        %i[eligibility_evidence_recorded_at],
+        %i[eligibility_evidence_source eligibility_evidence_as_of],
+        %i[eligibility_evidence_source eligibility_evidence_recorded_at],
+        %i[eligibility_evidence_as_of eligibility_evidence_recorded_at]
+      ]
+
+      %w[denied not_enrolled].each do |status|
+        partial_sets.each do |keys|
+          check = Corvid::AlternateResourceCheck.new(
+            resource_type: "private_insurance",
+            status: status,
+            checked_at: 1.day.ago,
+            **full.slice(*keys)
+          )
+          result = nil
+          statements = capture_sql { result = determine(check) }
+
+          assert_empty statements, "#{status} #{keys.inspect} must not query"
+          assert_determination result, :could_not_determine, :evidence_incomplete,
+            msg: "#{status} #{keys.inspect}"
+        end
+      end
+    end
+  end
+
+  test "incomplete evidence assigned to a persisted not_enrolled row is evidence_incomplete without saving" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.assign_attributes(eligibility_evidence_source: "staff_entry")
+
+      result = nil
+      statements = capture_sql { result = determine(check) }
+
+      assert_empty statements
+      assert_determination result, :could_not_determine, :evidence_incomplete
+      assert_nil check.reload.eligibility_evidence_source
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6b: evidence recorded after as_of
+  # ---------------------------------------------------------------------------
+
+  test "evidence recorded after as_of is could_not_determine evidence_recorded_after_as_of" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"), recorded_at: 1.hour.ago)
+      assert_determination determine(check, as_of: 2.hours.ago),
+        :could_not_determine, :evidence_recorded_after_as_of
+    end
+  end
+
+  test "evidence recorded exactly at as_of counts" do
+    at_now do
+      as_of = 2.hours.ago
+      check = put_evidence(create_check(status: "not_enrolled"), recorded_at: as_of)
+      assert_determination determine(check, as_of: as_of),
+        :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: EVIDENCE_DATE
+    end
+  end
+
+  test "denied with evidence recorded after as_of is evidence_recorded_after_as_of, not denied" do
+    at_now do
+      check = put_evidence(create_check(status: "denied"), recorded_at: 1.hour.ago)
+      assert_determination determine(check, as_of: 2.hours.ago),
+        :could_not_determine, :evidence_recorded_after_as_of
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6c: evidence as_of date after the as_of date
+  # ---------------------------------------------------------------------------
+
+  test "evidence dated after the as_of date is evidence_recorded_after_as_of" do
+    with_tenant(TENANT) do
+      travel_to Time.zone.parse(NOW) do
+        as_of = Time.zone.parse("2025-06-12 12:00:00 UTC")
+        dos = Date.new(2025, 6, 12)
+        check = create_check(status: "not_enrolled", checked_at: Time.zone.parse("2025-06-11 12:00:00 UTC"))
+        put_evidence(
+          check,
+          as_of: Date.new(2025, 6, 13),
+          recorded_at: Time.zone.parse("2025-06-11 13:00:00 UTC")
+        )
+
+        assert_determination determine(check, as_of: as_of, date_of_service: dos),
+          :could_not_determine, :evidence_recorded_after_as_of
+      end
+    end
+  end
+
+  test "evidence dated on the as_of date counts" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"), as_of: Date.current)
+      assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: Date.current
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6d: stale evidence
+  # ---------------------------------------------------------------------------
+
+  test "private_insurance evidence older than 90 days is evidence_stale" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"), as_of: Date.current - 91)
+      assert_determination determine(check), :could_not_determine, :evidence_stale
+    end
+  end
+
+  test "private_insurance evidence exactly 90 days old is still fresh" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"), as_of: Date.current - 90)
+      assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: Date.current - 90
+    end
+  end
+
+  test "medicaid evidence older than 30 days is evidence_stale and exactly 30 days is fresh" do
+    at_now do
+      stale = put_evidence(
+        create_check(status: "not_enrolled", resource_type: "medicaid"),
+        as_of: Date.current - 31
+      )
+      assert_determination determine(stale), :could_not_determine, :evidence_stale
+
+      stale.update_columns(eligibility_evidence_as_of: Date.current - 30)
+      assert_determination determine(stale.reload), :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: Date.current - 30
+    end
+  end
+
+  test "evidence age is measured from as_of, not from today" do
+    at_now do
+      as_of = 10.days.ago
+      as_of_date = as_of.in_time_zone.to_date
+      check = create_check(status: "not_enrolled", checked_at: 11.days.ago)
+      put_evidence(check, as_of: as_of_date - 90, recorded_at: 11.days.ago)
+
+      assert_determination determine(check, as_of: as_of, date_of_service: as_of_date),
+        :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: as_of_date - 90
+
+      check.update_columns(eligibility_evidence_as_of: as_of_date - 91)
+      assert_determination determine(check.reload, as_of: as_of, date_of_service: as_of_date),
+        :could_not_determine, :evidence_stale
+    end
+  end
+
+  test "evidence staleness follows the configured max age for the resource type" do
+    with_tenant(TENANT) do
+      Corvid.configure { |c| c.alternate_resource_check_max_age = { "private_insurance" => 10.days } }
+
+      travel_to Time.zone.parse(NOW) do
+        check = put_evidence(create_check(status: "not_enrolled"), as_of: Date.current - 11)
+        assert_determination determine(check), :could_not_determine, :evidence_stale
+
+        check.update_columns(eligibility_evidence_as_of: Date.current - 10)
+        assert_determination determine(check.reload), :eligible_but_unenrolled, :eligibility_evidence,
+          source: "eligibility_response", evidence_as_of: Date.current - 10
+      end
+    ensure
+      Corvid.reset_configuration!
+    end
+  end
+
+  test "denied with stale evidence is evidence_stale" do
+    at_now do
+      check = put_evidence(create_check(status: "denied"), as_of: Date.current - 91)
+      assert_determination determine(check), :could_not_determine, :evidence_stale
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6e / 6f: denied
+  # ---------------------------------------------------------------------------
+
+  test "denied with valid evidence is could_not_determine evidence_contradicted" do
+    at_now do
+      check = put_evidence(create_check(status: "denied"))
+      assert_determination determine(check), :could_not_determine, :evidence_contradicted
+    end
+  end
+
+  test "denied without evidence is denied (determined no)" do
+    at_now do
+      check = create_check(status: "denied")
+      assert_determination determine(check), :denied, :denied
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Step 6g / 6h: not_enrolled
+  # ---------------------------------------------------------------------------
+
+  test "not_enrolled with valid evidence from each accepted source is eligible_but_unenrolled" do
+    at_now do
+      Corvid::AlternateResourceCheck::ELIGIBILITY_EVIDENCE_SOURCES.each do |source|
+        check = put_evidence(create_check(status: "not_enrolled"), source: source)
+        assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+          source: source, evidence_as_of: EVIDENCE_DATE, msg: source
+      end
+    end
+  end
+
+  test "not_enrolled without evidence is not_enrolled with reason no_eligibility_evidence" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      assert_determination determine(check), :not_enrolled, :no_eligibility_evidence
+    end
+  end
+
+  test "an in-memory not_enrolled row with an unaccepted source is never eligible_but_unenrolled" do
+    at_now do
+      check = Corvid::AlternateResourceCheck.new(
+        resource_type: "private_insurance",
+        status: "not_enrolled",
+        checked_at: 1.day.ago,
+        eligibility_evidence_source: "inferred",
+        eligibility_evidence_as_of: EVIDENCE_DATE,
+        eligibility_evidence_recorded_at: 1.hour.ago
+      )
+      refute_equal :eligible_but_unenrolled, determine(check).outcome
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Past as_of
+  # ---------------------------------------------------------------------------
+
+  test "past as_of: evidence recorded later is could_not_determine" do
+    with_tenant(TENANT) do
+      check = nil
+      travel_to Time.zone.parse("2025-06-10 12:00:00 UTC") do
+        check = create_check(status: "not_enrolled")
+      end
+      travel_to Time.zone.parse(NOW) do
+        check.record_eligibility_evidence!(source: "state_case_data", as_of: Date.new(2025, 6, 9))
+
+        past = Time.zone.parse("2025-06-12 12:00:00 UTC")
+        assert_determination determine(check, as_of: past, date_of_service: Date.new(2025, 6, 12)),
+          :could_not_determine, :evidence_recorded_after_as_of
+
+        assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+          source: "state_case_data", evidence_as_of: Date.new(2025, 6, 9)
+      end
+    end
+  end
+
+  test "past as_of: a not_enrolled row checked later is not_current" do
+    at_now do
+      check = create_check(status: "not_enrolled", checked_at: 1.day.ago)
+      past = 3.days.ago
+      assert_determination determine(check, as_of: past, date_of_service: past.to_date),
+        :could_not_determine, :not_current
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Arguments
+  # ---------------------------------------------------------------------------
+
+  test "enrollment_determination rejects a non-Date date_of_service" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      [ DateTime.new(2025, 6, 15), Time.current, "2025-06-15", nil ].each do |bad|
+        assert_raises(ArgumentError, bad.inspect) do
+          check.enrollment_determination(date_of_service: bad, as_of: Time.current)
+        end
+      end
+    end
+  end
+
+  test "enrollment_determination rejects a non-Time as_of" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      [ Date.current, "2025-06-15 12:00:00", nil ].each do |bad|
+        assert_raises(ArgumentError, bad.inspect) do
+          check.enrollment_determination(date_of_service: DOS, as_of: bad)
+        end
+      end
+    end
+  end
+
+  test "enrollment_determination rejects bad arguments whatever the status" do
+    at_now do
+      check = create_check(status: "not_checked", checked_at: nil)
+      assert_raises(ArgumentError) { check.enrollment_determination(date_of_service: "2025-06-15") }
+      assert_raises(ArgumentError) { check.enrollment_determination(date_of_service: DOS, as_of: Date.current) }
+    end
+  end
+
+  test "as_of defaults to Time.current" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"))
+      result = check.enrollment_determination(date_of_service: DOS)
+      assert_determination result, :eligible_but_unenrolled, :eligibility_evidence,
+        source: "eligibility_response", evidence_as_of: EVIDENCE_DATE
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # No database writes
+  # ---------------------------------------------------------------------------
+
+  test "enrollment_determination performs no database writes" do
+    at_now do
+      rows = [
+        put_evidence(create_check(status: "not_enrolled")),
+        create_check(status: "not_enrolled", resource_type: "medicaid"),
+        put_evidence(create_check(status: "denied", resource_type: "va_benefits")),
+        create_check(status: "not_enrolled", resource_type: "state_program", checked_at: 91.days.ago),
+        create_check(status: "not_checked", resource_type: "charity_care", checked_at: nil)
+      ]
+      before = rows.map { |row| row.reload.attributes }
+
+      travel 1.hour
+      statements = capture_sql do
+        rows.each { |row| determine(row, as_of: Time.current) }
+      end
+
+      writes = statements.grep(/\A\s*(INSERT|UPDATE|DELETE)\b/i)
+      assert_empty writes
+      assert_equal before, rows.map { |row| row.reload.attributes }
+      rows.each { |row| refute row.changed?, "#{row.resource_type} must not be dirtied" }
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # record_eligibility_evidence!
+  # ---------------------------------------------------------------------------
+
+  test "record_eligibility_evidence! stores source, as_of, and recorded_at" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+      check.reload
+
+      assert_equal "registration", check.eligibility_evidence_source
+      assert_equal EVIDENCE_DATE, check.eligibility_evidence_as_of
+      assert_equal Time.current, check.eligibility_evidence_recorded_at
+      assert_determination determine(check), :eligible_but_unenrolled, :eligibility_evidence,
+        source: "registration", evidence_as_of: EVIDENCE_DATE
+    end
+  end
+
+  test "record_eligibility_evidence! accepts a Symbol and stores the string" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: :staff_entry, as_of: EVIDENCE_DATE)
+
+      assert_equal "staff_entry", check.reload.eligibility_evidence_source
+    end
+  end
+
+  test "record_eligibility_evidence! accepts as_of equal to Date.current" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "eligibility_response", as_of: Date.current)
+
+      assert_equal Date.current, check.reload.eligibility_evidence_as_of
+    end
+  end
+
+  test "record_eligibility_evidence! does not change status or checked_at" do
+    at_now do
+      checked_at = 2.days.ago
+      check = create_check(status: "not_enrolled", checked_at: checked_at)
+      travel 1.hour
+      check.record_eligibility_evidence!(source: "eligibility_response", as_of: EVIDENCE_DATE)
+      check.reload
+
+      assert_equal "not_enrolled", check.status
+      assert_equal checked_at, check.checked_at
+      assert_equal Time.current, check.eligibility_evidence_recorded_at
+    end
+  end
+
+  test "record_eligibility_evidence! replaces earlier evidence" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "registration", as_of: Date.new(2025, 6, 1))
+      travel 1.hour
+      check.record_eligibility_evidence!(source: "state_case_data", as_of: EVIDENCE_DATE)
+      check.reload
+
+      assert_equal "state_case_data", check.eligibility_evidence_source
+      assert_equal EVIDENCE_DATE, check.eligibility_evidence_as_of
+      assert_equal Time.current, check.eligibility_evidence_recorded_at
+    end
+  end
+
+  test "record_eligibility_evidence! rejects a source outside the set and saves nothing" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      [ "inferred", "unknown", "", nil, 1, :inferred, [ "registration" ] ].each do |bad|
+        assert_raises(ArgumentError, bad.inspect) do
+          check.record_eligibility_evidence!(source: bad, as_of: EVIDENCE_DATE)
+        end
+        assert_no_evidence_stored check, bad.inspect
+      end
+    end
+  end
+
+  test "record_eligibility_evidence! rejects an as_of that is not exactly a Date and saves nothing" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      [ DateTime.new(2025, 6, 10), Time.current, 1.day.ago, "2025-06-10", nil ].each do |bad|
+        assert_raises(ArgumentError, bad.inspect) do
+          check.record_eligibility_evidence!(source: "registration", as_of: bad)
+        end
+        assert_no_evidence_stored check, bad.inspect
+      end
+    end
+  end
+
+  test "record_eligibility_evidence! rejects a future as_of and saves nothing" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      assert_raises(ArgumentError) do
+        check.record_eligibility_evidence!(source: "registration", as_of: Date.current + 1)
+      end
+      assert_no_evidence_stored check
+    end
+  end
+
+  test "a rejected recording leaves earlier evidence in place" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+      recorded_at = check.reload.eligibility_evidence_recorded_at
+
+      travel 1.hour
+      assert_raises(ArgumentError) { check.record_eligibility_evidence!(source: "inferred", as_of: EVIDENCE_DATE) }
+      assert_raises(ArgumentError) { check.record_eligibility_evidence!(source: "registration", as_of: Date.current + 1) }
+      check.reload
+
+      assert_equal "registration", check.eligibility_evidence_source
+      assert_equal EVIDENCE_DATE, check.eligibility_evidence_as_of
+      assert_equal recorded_at, check.eligibility_evidence_recorded_at
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Model validation: all-or-none and source set
+  # ---------------------------------------------------------------------------
+
+  test "model is valid with all three evidence columns or none" do
+    at_now do
+      referral = create_referral
+      none = Corvid::AlternateResourceCheck.new(prc_referral: referral, resource_type: "medicaid", status: "not_enrolled")
+      assert none.valid?, none.errors.full_messages.inspect
+
+      all = Corvid::AlternateResourceCheck.new(
+        prc_referral: referral,
+        resource_type: "va_benefits",
+        status: "not_enrolled",
+        eligibility_evidence_source: "eligibility_response",
+        eligibility_evidence_as_of: EVIDENCE_DATE,
+        eligibility_evidence_recorded_at: Time.current
+      )
+      assert all.valid?, all.errors.full_messages.inspect
+    end
+  end
+
+  test "model is invalid with some but not all evidence columns" do
+    at_now do
+      referral = create_referral
+      full = {
+        eligibility_evidence_source: "eligibility_response",
+        eligibility_evidence_as_of: EVIDENCE_DATE,
+        eligibility_evidence_recorded_at: Time.current
+      }
+      [
+        %i[eligibility_evidence_source],
+        %i[eligibility_evidence_as_of],
+        %i[eligibility_evidence_recorded_at],
+        %i[eligibility_evidence_source eligibility_evidence_as_of],
+        %i[eligibility_evidence_as_of eligibility_evidence_recorded_at]
+      ].each do |keys|
+        check = Corvid::AlternateResourceCheck.new(
+          prc_referral: referral, resource_type: "medicaid", status: "not_enrolled", **full.slice(*keys)
+        )
+        refute check.valid?, keys.inspect
+      end
+    end
+  end
+
+  test "model is invalid with a source outside the set" do
+    at_now do
+      %w[inferred unknown].each do |source|
+        check = Corvid::AlternateResourceCheck.new(
+          prc_referral: create_referral,
+          resource_type: "medicaid",
+          status: "not_enrolled",
+          eligibility_evidence_source: source,
+          eligibility_evidence_as_of: EVIDENCE_DATE,
+          eligibility_evidence_recorded_at: Time.current
+        )
+        refute check.valid?, source
+        assert check.errors[:eligibility_evidence_source].any?, source
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Postgres check constraints
+  # ---------------------------------------------------------------------------
+
+  test "database rejects any single evidence column alone" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      assert_db_rejects check, eligibility_evidence_source: "registration"
+      assert_db_rejects check, eligibility_evidence_as_of: EVIDENCE_DATE
+      assert_db_rejects check, eligibility_evidence_recorded_at: Time.current
+      assert_no_evidence_stored check
+    end
+  end
+
+  test "database rejects two of three evidence columns" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      assert_db_rejects check, eligibility_evidence_source: "registration", eligibility_evidence_as_of: EVIDENCE_DATE
+      assert_db_rejects check, eligibility_evidence_as_of: EVIDENCE_DATE, eligibility_evidence_recorded_at: Time.current
+      assert_no_evidence_stored check
+    end
+  end
+
+  test "database rejects a source outside the set" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      %w[inferred unknown].each do |source|
+        assert_db_rejects check,
+          eligibility_evidence_source: source,
+          eligibility_evidence_as_of: EVIDENCE_DATE,
+          eligibility_evidence_recorded_at: Time.current
+      end
+      assert_no_evidence_stored check
+    end
+  end
+
+  test "database accepts all three evidence columns together and clearing all three" do
+    at_now do
+      check = put_evidence(create_check(status: "not_enrolled"))
+      assert_equal "eligibility_response", check.reload.eligibility_evidence_source
+
+      check.update_columns(
+        eligibility_evidence_source: nil,
+        eligibility_evidence_as_of: nil,
+        eligibility_evidence_recorded_at: nil
+      )
+      assert_no_evidence_stored check
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Existing behaviour unchanged
+  # ---------------------------------------------------------------------------
+
+  test "all_exhausted? on twelve current not_enrolled rows without evidence is still true" do
+    at_now do
+      referral = create_referral
+      Corvid::AlternateResourceCheck::RESOURCE_TYPES.each do |type|
+        create_check(status: "not_enrolled", resource_type: type, referral: referral)
+      end
+
+      assert Corvid::AlternateResourceCheck.all_exhausted?(referral, date_of_service: DOS)
+      refute Corvid::AlternateResourceCheck.any_pending?(referral, date_of_service: DOS)
+      refute Corvid::AlternateResourceCheck.any_pending?(referral)
+    end
+  end
+
+  test "current_for? on a not_enrolled row is unchanged by recorded evidence" do
+    at_now do
+      check = create_check(status: "not_enrolled")
+      assert check.current_for?(DOS)
+
+      check.record_eligibility_evidence!(source: "registration", as_of: EVIDENCE_DATE)
+      assert check.reload.current_for?(DOS)
+      assert check.exhausted_or_unavailable?
+    end
+  end
+
+  private
+
+  def at_now(&block)
+    with_tenant(TENANT) { travel_to(Time.zone.parse(NOW), &block) }
+  end
+
+  def create_referral
+    kase = Corvid::Case.create!(
+      patient_identifier: "pt-test-926",
+      lifecycle_status: "intake",
+      facility_identifier: "fac_test"
+    )
+    Corvid::PrcReferral.create!(
+      case: kase,
+      referral_identifier: "rf_#{SecureRandom.hex(4)}",
+      facility_identifier: "fac_test"
+    )
+  end
+
+  def create_check(status:, resource_type: "private_insurance", checked_at: 1.day.ago, referral: nil, **attrs)
+    Corvid::AlternateResourceCheck.create!(
+      prc_referral: referral || create_referral,
+      resource_type: resource_type,
+      status: status,
+      checked_at: checked_at,
+      **attrs
+    )
+  end
+
+  # Writes all three evidence columns directly, bypassing the recorder.
+  def put_evidence(check, source: "eligibility_response", as_of: EVIDENCE_DATE, recorded_at: 1.hour.ago)
+    check.update_columns(
+      eligibility_evidence_source: source,
+      eligibility_evidence_as_of: as_of,
+      eligibility_evidence_recorded_at: recorded_at
+    )
+    check
+  end
+
+  def determine(check, as_of: Time.current, date_of_service: DOS)
+    check.enrollment_determination(date_of_service: date_of_service, as_of: as_of)
+  end
+
+  def assert_determination(result, outcome, reason, source: nil, evidence_as_of: nil, msg: nil)
+    label = [ msg, "#{outcome}/#{reason}" ].compact.join(": ")
+    assert_instance_of Corvid::AlternateResourceCheck::EnrollmentDetermination, result, label
+    assert result.frozen?, "#{label}: determination must be frozen"
+    assert_equal outcome, result.outcome, label
+    assert_equal reason, result.reason, label
+    assert_equal(outcome != :could_not_determine, result.determined?, "#{label}: determined?")
+
+    if outcome == :eligible_but_unenrolled
+      assert_equal source, result.evidence_source, label
+      assert_instance_of Date, result.evidence_as_of, label
+      assert_equal evidence_as_of, result.evidence_as_of, label
+    else
+      assert_nil result.evidence_source, "#{label}: evidence_source must be nil"
+      assert_nil result.evidence_as_of, "#{label}: evidence_as_of must be nil"
+    end
+  end
+
+  def assert_no_evidence_stored(check, msg = nil)
+    check.reload
+    EVIDENCE_COLUMNS.each do |column|
+      assert_nil check.public_send(column), [ msg, column ].compact.join(": ")
+    end
+  end
+
+  # update_columns skips validation, so this reaches the Postgres check.
+  # The savepoint keeps the test transaction usable after the error.
+  def assert_db_rejects(check, **columns)
+    assert_raises(ActiveRecord::StatementInvalid, columns.keys.inspect) do
+      Corvid::AlternateResourceCheck.transaction(requires_new: true) do
+        check.update_columns(**columns)
+      end
+    end
+  end
+
+  def capture_sql
+    statements = []
+    callback = lambda do |event|
+      name = event.payload[:name]
+      next if name == "SCHEMA" || name == "TRANSACTION"
+
+      statements << event.payload[:sql]
+    end
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+    statements
+  end
+end
