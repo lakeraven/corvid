@@ -18,28 +18,34 @@ module Corvid
   # a validation error rather than truncated or parsed. There is no dollar
   # setter. The amount must be 0 to MAX_PREMIUM_AMOUNT_CENTS.
   #
-  # premium_paid_through accepts a Date on the default reform (Date::ITALY)
-  # with no fractional day, or an ISO-8601 calendar date (YYYY-MM-DD) that
-  # Date.valid_civil? accepts. A Time, a DateTime, a locale date, an
-  # impossible day, or any other value is a validation error rather than
-  # stored as a blank or a guess. It must fall on 2000-01-01 or later and
-  # not more than two years after today.
+  # An assigned premium_paid_through must be a Date on the default reform
+  # (Date::ITALY) with no fractional day, or an ISO-8601 calendar date
+  # (YYYY-MM-DD) that Date.valid_civil? accepts. A Time, a DateTime, a
+  # locale date, an impossible day, a Hash or multiparameter date, an
+  # Array, or any other value is a validation error rather than stored as
+  # a blank, a guess, or a day rolled forward. Only a value loaded from
+  # the database and unchanged since is trusted as the stored day. The
+  # day must fall on 2000-01-01 or later and not more than two years
+  # after today; premium_status is :could_not_determine for any day
+  # outside that range, a stored one included.
   #
   # sponsor_type is one of SPONSOR_TYPES, exactly as written. A self
   # sponsorship names no sponsoring organization. A tribal sponsorship
   # must name one. Employer and federal sponsorships may leave it unknown
-  # (nil). Every identifier that is present, the tenant included, must be
-  # a valid UTF-8 String that is not blank under Unicode whitespace, has
-  # no leading or trailing Unicode whitespace (U+00A0, U+2003, U+FEFF and
-  # the like), and contains no control or format character (NUL
-  # included); a number, a symbol, an array, or a padded value is
-  # refused, not cast into an identifier.
+  # (nil). Every identifier that is present (tenant, patient, coverage,
+  # facility, sponsoring organization, and the for_coverage arguments) is
+  # allowlisted: a String of 1 to 255 printable ASCII characters
+  # (U+0021 to U+007E), so no space, no Unicode whitespace, no invisible
+  # or control character, and no accented letter in either normal form.
+  # A number, a symbol, an array, or anything else is refused, not cast
+  # into an identifier, and no error message repeats the value.
   #
   # tenant_identifier must equal the current tenant context, so a row
   # cannot be written into another tenant, and it never changes once the
   # row is saved. currency_iso never changes once the row is saved
   # either (ADR 0004): the stored cents keep the currency they were
-  # written in.
+  # written in, and premium_amount is nil while a saved row's currency
+  # has been changed in memory.
   #
   # This model is a record only. Nothing in eligibility, PRC, payment, or
   # alternate-resource code reads it in this slice.
@@ -71,13 +77,13 @@ module Corvid
     # the shape is checked first.
     CURRENCY_ISO = /\A[A-Z]{3}\z/
 
-    # Characters that pad or hide an identifier: Unicode whitespace plus
-    # the zero-width and byte-order marks Ruby does not count as space.
-    EDGE_PADDING = /[[:space:]\u180E\u200B-\u200D\u2060\uFEFF]/
+    # The only identifier form accepted: 1 to 255 printable ASCII
+    # characters with no space. An allowlist, so no Unicode space,
+    # invisible filler, control character, or look-alike letter gets in.
+    IDENTIFIER = /\A[\x21-\x7E]{1,255}\z/
 
-    # Control (Cc) and format (Cf) characters, NUL included. None belongs
-    # anywhere in an opaque identifier.
-    HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}]/
+    # Fixed error text. It never includes the refused value.
+    IDENTIFIER_MESSAGE = "must be 1 to 255 printable ASCII characters with no spaces"
 
     # inspect reads this model's filter. SQL bind logging reads
     # ActiveRecord::Base.filter_attributes, registered at boot by the
@@ -87,9 +93,9 @@ module Corvid
 
     validate :tenant_identifier_is_the_context_tenant
     validate :tenant_identifier_unchanged_after_persisted
-    validate :patient_identifier_is_a_trimmed_string
-    validate :coverage_identifier_is_a_trimmed_string
-    validate :facility_identifier_not_blank
+    validate :patient_identifier_is_an_identifier
+    validate :coverage_identifier_is_an_identifier
+    validate :facility_identifier_is_an_identifier
     validate :sponsor_type_is_a_known_code
     validate :sponsoring_organization_identifier_matches_sponsor_type
     validate :premium_amount_cents_is_an_integer_in_range
@@ -105,11 +111,11 @@ module Corvid
     # is "nothing recorded", not "unsponsored". The query goes through the
     # default scope, so a missing tenant context raises and a tenant other
     # than the current context finds nothing. Both arguments must be
-    # trimmed identifiers (see trimmed_identifier?); anything else raises
-    # ArgumentError with a fixed message that omits the caller's value.
+    # identifiers (see identifier?); anything else raises ArgumentError
+    # with a fixed message that omits the caller's value.
     def self.for_coverage(tenant_identifier:, coverage_identifier:)
-      raise ArgumentError, "tenant_identifier must be a non-blank String" unless trimmed_identifier?(tenant_identifier)
-      raise ArgumentError, "coverage_identifier must be a non-blank String" unless trimmed_identifier?(coverage_identifier)
+      raise ArgumentError, "tenant_identifier #{IDENTIFIER_MESSAGE}" unless identifier?(tenant_identifier)
+      raise ArgumentError, "coverage_identifier #{IDENTIFIER_MESSAGE}" unless identifier?(coverage_identifier)
 
       where(tenant_identifier: tenant_identifier, coverage_identifier: coverage_identifier).first
     end
@@ -127,7 +133,11 @@ module Corvid
     # The premium as Money, or nil when the amount is unknown or is not an
     # accepted amount in an accepted currency. Never Money zero for
     # unknown.
+    # A saved row's currency changed in memory is refused on save, so it
+    # never denominates the cents.
     def premium_amount
+      return if persisted? && currency_iso_changed?
+
       cents = accepted_premium_amount_cents
       currency = accepted_currency_iso
       return if cents.nil? || currency.nil?
@@ -141,31 +151,29 @@ module Corvid
 
     # :paid_through when the premium is paid through as_of or later,
     # :lapsed when the paid-through day is known and before as_of, and
-    # :could_not_determine when the paid-through day is unknown or not an
-    # accepted date. as_of must be a Date (not a DateTime, a Time, or a
-    # String); anything else raises ArgumentError with a fixed message.
+    # :could_not_determine when the paid-through day is unknown, not an
+    # accepted date, or outside the accepted range (before EARLIEST_ON or
+    # more than two years after today), stored or not. as_of must be a
+    # Date (not a DateTime, a Time, or a String); anything else raises
+    # ArgumentError with a fixed message.
     def premium_status(as_of:)
       raise ArgumentError, "as_of must be a Date" unless as_of.instance_of?(::Date)
 
       paid_through = accepted_premium_paid_through
       return :could_not_determine if paid_through.nil?
+      return :could_not_determine if too_early?(paid_through) || too_late?(paid_through)
 
       paid_through >= as_of ? :paid_through : :lapsed
     end
 
-    # A valid UTF-8 (or ASCII-only) String that is not empty, starts and
-    # ends with no Unicode whitespace or zero-width mark, and contains no
-    # control or format character. A number, a symbol, an array, a padded
-    # value, or a String in another encoding is not an identifier.
-    def self.trimmed_identifier?(value)
-      return false unless value.instance_of?(::String) && !value.empty?
-      return false unless value.valid_encoding?
-      return false unless value.encoding == ::Encoding::UTF_8 || value.ascii_only?
+    # A String of 1 to 255 printable ASCII characters (see IDENTIFIER).
+    # Encoding is checked first so a bad byte or an ASCII-incompatible
+    # encoding is false, never an exception from the match.
+    def self.identifier?(value)
+      return false unless value.instance_of?(::String)
+      return false unless value.valid_encoding? && value.ascii_only?
 
-      text = value.encode(::Encoding::UTF_8)
-      return false if HIDDEN_CHARACTER.match?(text)
-
-      !EDGE_PADDING.match?(text[0]) && !EDGE_PADDING.match?(text[-1])
+      IDENTIFIER.match?(value)
     end
 
     class << self
@@ -191,8 +199,8 @@ module Corvid
     # other tenant is refused rather than written across tenants.
     def tenant_identifier_is_the_context_tenant
       raw = tenant_identifier_before_type_cast
-      unless self.class.trimmed_identifier?(raw)
-        errors.add(:tenant_identifier, "must be a non-blank String with no surrounding spaces")
+      unless self.class.identifier?(raw)
+        errors.add(:tenant_identifier, IDENTIFIER_MESSAGE)
         return
       end
 
@@ -209,30 +217,30 @@ module Corvid
     end
 
     def uniqueness_keys_are_identifiers?
-      self.class.trimmed_identifier?(tenant_identifier_before_type_cast) &&
-        self.class.trimmed_identifier?(coverage_identifier_before_type_cast)
+      self.class.identifier?(tenant_identifier_before_type_cast) &&
+        self.class.identifier?(coverage_identifier_before_type_cast)
     end
 
     # Identifiers are read before the string column casts a number, a
     # symbol, or an array into text.
-    def patient_identifier_is_a_trimmed_string
-      return if self.class.trimmed_identifier?(patient_identifier_before_type_cast)
+    def patient_identifier_is_an_identifier
+      return if self.class.identifier?(patient_identifier_before_type_cast)
 
-      errors.add(:patient_identifier, "must be a non-blank String with no surrounding spaces")
+      errors.add(:patient_identifier, IDENTIFIER_MESSAGE)
     end
 
-    def coverage_identifier_is_a_trimmed_string
-      return if self.class.trimmed_identifier?(coverage_identifier_before_type_cast)
+    def coverage_identifier_is_an_identifier
+      return if self.class.identifier?(coverage_identifier_before_type_cast)
 
-      errors.add(:coverage_identifier, "must be a non-blank String with no surrounding spaces")
+      errors.add(:coverage_identifier, IDENTIFIER_MESSAGE)
     end
 
-    # Nil means unassigned. Anything else must be a trimmed non-blank String.
-    def facility_identifier_not_blank
+    # Nil means unassigned. Anything else must be an identifier.
+    def facility_identifier_is_an_identifier
       raw = facility_identifier_before_type_cast
-      return if raw.nil? || self.class.trimmed_identifier?(raw)
+      return if raw.nil? || self.class.identifier?(raw)
 
-      errors.add(:facility_identifier, "can't be blank")
+      errors.add(:facility_identifier, IDENTIFIER_MESSAGE)
     end
 
     # Exactly one of SPONSOR_TYPES, as a String. A Symbol is refused
@@ -252,8 +260,8 @@ module Corvid
         errors.add(:sponsoring_organization_identifier, "must be blank for a self sponsorship") unless raw.nil?
       elsif raw.nil?
         errors.add(:sponsoring_organization_identifier, "is required for a tribal sponsorship") if type == "tribal"
-      elsif !self.class.trimmed_identifier?(raw)
-        errors.add(:sponsoring_organization_identifier, "must be a non-blank String with no surrounding spaces")
+      elsif !self.class.identifier?(raw)
+        errors.add(:sponsoring_organization_identifier, IDENTIFIER_MESSAGE)
       end
     end
 
@@ -280,10 +288,16 @@ module Corvid
       date = accepted_premium_paid_through
       return if date.nil?
 
-      errors.add(:premium_paid_through, "is before 2000-01-01") if date < EARLIEST_ON
-      return unless date > ::Date.current + 2.years
+      errors.add(:premium_paid_through, "is before 2000-01-01") if too_early?(date)
+      errors.add(:premium_paid_through, "is more than two years after today") if too_late?(date)
+    end
 
-      errors.add(:premium_paid_through, "is more than two years after today")
+    def too_early?(date)
+      date < EARLIEST_ON
+    end
+
+    def too_late?(date)
+      date > ::Date.current + 2.years
     end
 
     # The raw value when it is an Integer within range, else nil.
@@ -303,18 +317,33 @@ module Corvid
       raw
     end
 
-    # The raw value, when it is a calendar date the column will store as
-    # that same day. A cast that disagrees with the raw value is refused.
-    # A value read from the database is the stored day: the adapter hands
-    # it back as a proleptic-Gregorian Date, which names the same civil day
-    # as Date::ITALY for every date the floor allows.
+    # The stored day when the value was loaded from the database and is
+    # unchanged since. Otherwise the assigned raw value, when it is a
+    # calendar date (see calendar_date) the column will store as that same
+    # day; a Hash, a multiparameter date, an Array, or a cast that
+    # disagrees with the raw value is refused. came_from_user? alone is not
+    # enough: Rails reports a Hash or multiparameter assignment as not
+    # from the user, and casts an impossible day in one forward.
     def accepted_premium_paid_through
-      return premium_paid_through unless premium_paid_through_came_from_user?
+      return premium_paid_through if premium_paid_through_loaded_from_database?
 
       parsed = self.class.calendar_date(premium_paid_through_before_type_cast)
       return if parsed.nil?
 
       parsed if premium_paid_through == parsed
+    end
+
+    # A saved row whose day nobody has assigned since it was read or
+    # written. The adapter hands a stored day back as an ISO String or a
+    # Date (a proleptic-Gregorian Date names the same civil day as
+    # Date::ITALY for every date the floor allows); any other raw value
+    # was assigned, whatever came_from_user? says.
+    def premium_paid_through_loaded_from_database?
+      return false unless persisted?
+      return false if premium_paid_through_came_from_user? || premium_paid_through_changed?
+
+      raw = premium_paid_through_before_type_cast
+      raw.instance_of?(::String) || raw.instance_of?(::Date)
     end
   end
 end

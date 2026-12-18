@@ -212,11 +212,11 @@ class Corvid::CoverageSponsorshipBehaviourTest < ActiveSupport::TestCase
         error = assert_raises(ArgumentError, "coverage #{bad.inspect}") do
           Corvid::CoverageSponsorship.for_coverage(tenant_identifier: TENANT, coverage_identifier: bad)
         end
-        assert_equal "coverage_identifier must be a non-blank String", error.message
+        assert_equal "coverage_identifier must be 1 to 255 printable ASCII characters with no spaces", error.message
         error = assert_raises(ArgumentError, "tenant #{bad.inspect}") do
           Corvid::CoverageSponsorship.for_coverage(tenant_identifier: bad, coverage_identifier: "cov_925")
         end
-        assert_equal "tenant_identifier must be a non-blank String", error.message
+        assert_equal "tenant_identifier must be 1 to 255 printable ASCII characters with no spaces", error.message
       end
     end
   end
@@ -269,6 +269,194 @@ class Corvid::CoverageSponsorshipBehaviourTest < ActiveSupport::TestCase
       sponsorship = Corvid::CoverageSponsorship.create!(attrs(coverage_identifier: coverage))
       refute_includes sponsorship.inspect, coverage
       refute_includes sponsorship.reload.inspect, coverage
+    end
+  end
+
+  # -- gate round 2 regressions ------------------------------------------------------
+
+  MULTIPARAMETER_FEB_30 = {
+    "premium_paid_through(1i)" => "2026", "premium_paid_through(2i)" => "2", "premium_paid_through(3i)" => "30"
+  }.freeze
+
+  def multiparameter(year, month, day)
+    {
+      "premium_paid_through(1i)" => year.to_s,
+      "premium_paid_through(2i)" => month.to_s,
+      "premium_paid_through(3i)" => day.to_s
+    }
+  end
+
+  def saved_row
+    Corvid::CoverageSponsorship.create!(attrs)
+    Corvid::CoverageSponsorship.for_coverage(tenant_identifier: TENANT, coverage_identifier: "cov_925_beh")
+  end
+
+  test "an impossible paid-through day as multiparameter attributes is refused on a new row" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        sponsorship = Corvid::CoverageSponsorship.new(attrs.except(:premium_paid_through).merge(MULTIPARAMETER_FEB_30))
+        refute sponsorship.valid?, "2026-02-30 must not roll forward into 2026-03-02"
+        assert sponsorship.errors[:premium_paid_through].any?
+        assert_equal :could_not_determine, sponsorship.premium_status(as_of: TODAY)
+        refute sponsorship.save
+        assert_equal 0, Corvid::CoverageSponsorship.count
+      end
+    end
+  end
+
+  test "an impossible paid-through day as a Hash is refused on a new row" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        sponsorship = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: { 1 => 2026, 2 => 2, 3 => 30 }))
+        refute sponsorship.valid?, "2026-02-30 must not roll forward into 2026-03-02"
+        assert sponsorship.errors[:premium_paid_through].any?
+        assert_equal :could_not_determine, sponsorship.premium_status(as_of: TODAY)
+        refute sponsorship.save
+        assert_equal 0, Corvid::CoverageSponsorship.count
+      end
+    end
+  end
+
+  test "an impossible paid-through day as multiparameter attributes or a Hash is refused on a persisted row" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        loaded = saved_row
+        [ [ 2027, 2, 31 ], [ 2026, 6, 31 ] ].each do |year, month, day|
+          [ multiparameter(year, month, day), { premium_paid_through: { 1 => year, 2 => month, 3 => day } } ].each do |bad|
+            row = Corvid::CoverageSponsorship.find(loaded.id)
+            refute row.update(bad), "#{bad.inspect} must be refused"
+            assert row.errors[:premium_paid_through].any?, "#{bad.inspect} must be an error on premium_paid_through"
+            assert_equal PAID_THROUGH, Corvid::CoverageSponsorship.find(loaded.id).premium_paid_through
+          end
+        end
+      end
+    end
+  end
+
+  test "a Hash whose rolled-forward day equals the stored day is still refused" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        Corvid::CoverageSponsorship.create!(attrs(premium_paid_through: Date.new(2026, 7, 1)))
+        row = Corvid::CoverageSponsorship.find_by!(coverage_identifier: "cov_925_beh")
+        row.assign_attributes(multiparameter(2026, 6, 31))
+        refute row.valid?, "2026-06-31 must not be accepted because it rolls into the stored 2026-07-01"
+        assert row.errors[:premium_paid_through].any?
+        assert_equal :could_not_determine, row.premium_status(as_of: TODAY)
+      end
+    end
+  end
+
+  test "an Array or other non-Date paid-through value is refused" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        [ [ 2026, 6, 30 ], { 1 => 2026, 2 => 6, 3 => 30 }, 2026.5, Object.new ].each do |bad|
+          sponsorship = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: bad))
+          refute sponsorship.valid?, "#{bad.class} must be refused"
+          assert sponsorship.errors[:premium_paid_through].any?, "#{bad.class} must be an error on premium_paid_through"
+        end
+      end
+    end
+  end
+
+  test "premium_status is could_not_determine for a paid-through day outside the accepted range" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        early = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: Date.new(1999, 12, 31)))
+        assert_equal :could_not_determine, early.premium_status(as_of: TODAY)
+        late = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: TODAY + 2.years + 1.day))
+        assert_equal :could_not_determine, late.premium_status(as_of: TODAY)
+        edge = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: TODAY + 2.years))
+        assert_equal :paid_through, edge.premium_status(as_of: TODAY)
+        floor = Corvid::CoverageSponsorship.new(attrs(premium_paid_through: Date.new(2000, 1, 1)))
+        assert_equal :lapsed, floor.premium_status(as_of: TODAY)
+      end
+    end
+  end
+
+  test "premium_status is could_not_determine for a stored paid-through day outside the accepted range" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        loaded = saved_row
+        loaded.update_column(:premium_paid_through, TODAY + 3.years)
+        row = Corvid::CoverageSponsorship.find(loaded.id)
+        assert_equal TODAY + 3.years, row.premium_paid_through
+        assert_equal :could_not_determine, row.premium_status(as_of: TODAY)
+      end
+    end
+  end
+
+  test "premium_amount is nil while a persisted row's currency is changed in memory" do
+    with_tenant(TENANT) do
+      travel_to(TODAY) do
+        row = saved_row
+        row.currency_iso = "JPY"
+        assert_nil row.premium_amount, "the stored cents must never be denominated in an unsaved currency"
+        refute row.premium_amount_known?
+        row.currency_iso = "USD"
+        assert_equal Money.new(17_490, "USD"), row.premium_amount
+      end
+    end
+  end
+
+  IDENTIFIER_ATTRIBUTES = %i[
+    patient_identifier coverage_identifier facility_identifier sponsoring_organization_identifier
+  ].freeze
+  INVISIBLE_CHARACTERS = [ "\u3164", "\u2800", "\uFE0F", "\u034F" ].freeze
+  NON_ALLOWLIST_IDENTIFIERS = (
+    INVISIBLE_CHARACTERS.flat_map { |c| [ c, "id_925#{c}", "#{c}id_925", "id#{c}925" ] } +
+    [ "id\u00A0925", "id 925", "caf\u00E9_925", "cafe\u0301_925", "x" * 256 ]
+  ).freeze
+
+  test "identifiers outside printable ASCII or longer than 255 characters are refused without echoing the value" do
+    with_tenant(TENANT) do
+      IDENTIFIER_ATTRIBUTES.each do |attr|
+        NON_ALLOWLIST_IDENTIFIERS.each do |bad|
+          sponsorship = Corvid::CoverageSponsorship.new(attrs(attr => bad))
+          refute sponsorship.valid?, "#{attr} #{bad.inspect} should be refused"
+          assert sponsorship.errors[attr].any?, "#{attr} #{bad.inspect} should be an error on #{attr}"
+          sponsorship.errors.full_messages.each { |message| refute_includes message, bad }
+        end
+      end
+      NON_ALLOWLIST_IDENTIFIERS.each do |bad|
+        sponsorship = Corvid::CoverageSponsorship.new(attrs.merge(tenant_identifier: bad))
+        refute sponsorship.valid?, "tenant #{bad.inspect} should be refused"
+        assert sponsorship.errors[:tenant_identifier].any?
+        sponsorship.errors.full_messages.each { |message| refute_includes message, bad }
+      end
+      assert_equal 0, Corvid::CoverageSponsorship.count
+    end
+  end
+
+  test "a 255-character identifier is accepted" do
+    with_tenant(TENANT) do
+      long = "c" * 255
+      sponsorship = Corvid::CoverageSponsorship.new(
+        attrs(patient_identifier: long, coverage_identifier: long, facility_identifier: long,
+              sponsoring_organization_identifier: long)
+      )
+      assert sponsorship.save, sponsorship.errors.full_messages.inspect
+      found = Corvid::CoverageSponsorship.for_coverage(tenant_identifier: TENANT, coverage_identifier: long)
+      assert_equal sponsorship.id, found.id
+    end
+    tenant = "t" * 255
+    with_tenant(tenant) do
+      assert Corvid::CoverageSponsorship.new(attrs).save
+      assert_equal 1, Corvid::CoverageSponsorship.where(tenant_identifier: tenant).count
+    end
+  end
+
+  test "for_coverage refuses identifiers outside the allowlist with a fixed message" do
+    with_tenant(TENANT) do
+      NON_ALLOWLIST_IDENTIFIERS.each do |bad|
+        error = assert_raises(ArgumentError, "coverage #{bad.inspect}") do
+          Corvid::CoverageSponsorship.for_coverage(tenant_identifier: TENANT, coverage_identifier: bad)
+        end
+        refute_includes error.message, bad
+        error = assert_raises(ArgumentError, "tenant #{bad.inspect}") do
+          Corvid::CoverageSponsorship.for_coverage(tenant_identifier: bad, coverage_identifier: "cov_925")
+        end
+        refute_includes error.message, bad
+      end
     end
   end
 end
