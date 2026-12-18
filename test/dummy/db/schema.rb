@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -266,6 +266,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["prc_referral_id"], name: "index_corvid_committee_reviews_on_prc_referral_id"
     t.index ["tenant_identifier", "decision"], name: "idx_on_tenant_identifier_decision_51d5d49df2"
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
+  end
+
+  create_table "corvid_coverage_sponsorships", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "patient_identifier", null: false
+    t.string "coverage_identifier", null: false
+    t.string "sponsor_type", null: false
+    t.string "sponsoring_organization_identifier"
+    t.integer "premium_amount_cents"
+    t.string "currency_iso", limit: 3, default: "USD", null: false
+    t.date "premium_paid_through"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "coverage_identifier"], name: "idx_corvid_coverage_sponsorships_tenant_coverage", unique: true
+    t.index ["tenant_identifier", "patient_identifier"], name: "idx_corvid_coverage_sponsorships_tenant_patient"
+    t.check_constraint "btrim(coverage_identifier::text) <> ''::text", name: "corvid_coverage_sponsorships_coverage_identifier_present_check"
+    t.check_constraint "btrim(patient_identifier::text) <> ''::text", name: "corvid_coverage_sponsorships_patient_identifier_present_check"
+    t.check_constraint "currency_iso::text ~ '^[A-Z]{3}$'::text", name: "corvid_coverage_sponsorships_currency_iso_check"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_coverage_sponsorships_facility_identifier_present_check"
+    t.check_constraint "premium_amount_cents IS NULL OR premium_amount_cents >= 0 AND premium_amount_cents <= 5000000", name: "corvid_coverage_sponsorships_premium_amount_cents_check"
+    t.check_constraint "premium_paid_through IS NULL OR premium_paid_through >= '2000-01-01'::date", name: "corvid_coverage_sponsorships_premium_paid_through_check"
+    t.check_constraint "sponsor_type::text <> 'self'::text OR sponsoring_organization_identifier IS NULL", name: "corvid_coverage_sponsorships_self_no_organization_check"
+    t.check_constraint "sponsor_type::text <> 'tribal'::text OR sponsoring_organization_identifier IS NOT NULL", name: "corvid_coverage_sponsorships_tribal_organization_check"
+    t.check_constraint "sponsor_type::text = ANY (ARRAY['tribal'::character varying, 'self'::character varying, 'employer'::character varying, 'federal'::character varying]::text[])", name: "corvid_coverage_sponsorships_sponsor_type_check"
+    t.check_constraint "sponsoring_organization_identifier IS NULL OR btrim(sponsoring_organization_identifier::text) <> ''::text", name: "corvid_coverage_sponsorships_organization_present_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
