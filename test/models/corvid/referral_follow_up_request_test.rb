@@ -76,6 +76,12 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     assert_equal(/\A[A-Za-z0-9._-]{1,64}\z/, Corvid::ReferralFollowUpRequest::IDENTIFIER)
   end
 
+  # Amendment 4: ADR 0003 §4 token shape (lowercase type prefix, underscore,
+  # opaque body; prefixes such as tnt_ are three letters).
+  test "the vault token pattern is the pinned ADR 0003 §4 pattern" do
+    assert_equal(/\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/, Corvid::ReferralFollowUpRequest::VAULT_TOKEN)
+  end
+
   test "record tokens are not part of this slice" do
     refute Corvid::ReferralFollowUpRequest.const_defined?(:RECORD_TOKEN, false)
     refute Corvid::ReferralFollowUpRequest.const_defined?(:REFERENCE_TOKEN_PREFIXES, false)
@@ -262,7 +268,8 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
   test "well-formed vault tokens are accepted for both code lists" do
     with_tenant(TENANT) do
       referral = build_referral
-      [ "tx_A", "dx_01J8ZB4Q6K7M2N3P4R5S6T7V8W", "tx_#{'A' * 61}" ].each do |token|
+      [ "tx_A", "dx_01J8ZB4Q6K7M2N3P4R5S6T7V8W", "tx_#{'A' * 61}", "tx_#{'A' * 62}", "dxc_01HK8B",
+        "dx_01HK-8B7Z", "tx_#{'A' * 128}" ].each do |token|
         assert create_request(referral, diagnosis_codes_token: token).persisted?, "diagnosis token #{token}"
         assert create_request(referral, service_codes_token: token).persisted?, "service token #{token}"
       end
@@ -271,7 +278,8 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
 
   NOT_TOKENS = [
     nil, "", "   ", "C50.911", "C50.911,R92.8", "99214", "99214,J9355", "TX_ABC123", "t_ABC123", "tx_",
-    "tx-ABC123", "tx_ABC 123", " tx_ABC123", "tx_ABC123 ", "tx_ABC123\n", "tx_#{'A' * 62}", "tx_ABC\u0000123"
+    "tx-ABC123", "tx_ABC 123", " tx_ABC123", "tx_ABC123 ", "tx_ABC123\n", "tx_ABC\u0000123",
+    "tx_#{'A' * 129}", "abcde_X", "tx_ABC.123", "vault:abc", "0f8e3c2a-5b7d-4e1f-9a6c-3d2b1e0f4a5c"
   ].freeze
 
   test "a missing, blank or malformed diagnosis codes token is refused, so a raw code cannot be stored" do

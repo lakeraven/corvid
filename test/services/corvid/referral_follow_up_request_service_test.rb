@@ -24,7 +24,8 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
   OTHER_PROVIDER = "pr_960_other"
   STAFF = "staff_960"
   T0 = Time.utc(2026, 3, 2, 15, 0, 0)
-  VAULT_TOKEN = /\A[a-z]{2}_[A-Za-z0-9]{1,61}\z/
+  VAULT_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
+  UNUSABLE_TOKENS = [ nil, "", "0f8e3c2a-5b7d-4e1f-9a6c-3d2b1e0f4a5c", "vault:abc" ].freeze
 
   teardown do
     Corvid.configuration.vault_text_gateway = nil
@@ -726,9 +727,52 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test "a vault that returns no usable token cannot be determined" do
+  # Amendment 4: a token that does not match VAULT_TOKEN is its own reason,
+  # distinct from an outage. The gateway itself turns an adapter's nil or ""
+  # into StoreError, so the store is stubbed on a configured gateway here.
+  test "a vault that returns no usable token cannot be determined as an unusable token" do
     build_referral
-    Corvid.adapter.define_singleton_method(:store_text) { |**| nil }
+    UNUSABLE_TOKENS.each do |token|
+      gateway = Corvid::VaultTextGateway.new
+      gateway.define_singleton_method(:store) { |**| token }
+      Corvid.configuration.vault_text_gateway = gateway
+
+      result = nil
+      assert_nothing_raised { result = submit }
+      assert_outcome result, :could_not_determine, :vault_token_unusable
+    end
+  end
+
+  test "an adapter token the gateway passes but that is not a vault token is unusable" do
+    build_referral
+    [ "0f8e3c2a-5b7d-4e1f-9a6c-3d2b1e0f4a5c", "vault:abc" ].each do |token|
+      Corvid.adapter.define_singleton_method(:store_text) { |**| token }
+      result = nil
+      assert_nothing_raised { result = submit }
+      assert_outcome result, :could_not_determine, :vault_token_unusable
+    end
+  end
+
+  test "an unusable token on the second list cannot be determined and writes no row" do
+    build_referral
+    calls = 0
+    gateway = Corvid::VaultTextGateway.new
+    gateway.define_singleton_method(:store) do |**|
+      calls += 1
+      calls == 1 ? "dx_01HK8B7Z" : "vault:abc"
+    end
+    Corvid.configuration.vault_text_gateway = gateway
+
+    assert_outcome submit, :could_not_determine, :vault_token_unusable
+    assert_equal 2, calls
+  end
+
+  test "a configured gateway whose store raises NotImplementedError cannot be determined" do
+    build_referral
+    gateway = Corvid::VaultTextGateway.new
+    gateway.define_singleton_method(:store) { |**| raise NotImplementedError, "synthetic unimplemented vault" }
+    Corvid.configuration.vault_text_gateway = gateway
+
     result = nil
     assert_nothing_raised { result = submit }
     assert_outcome result, :could_not_determine, :vault_unavailable
@@ -791,6 +835,42 @@ class Corvid::ReferralFollowUpRequestServiceTest < ActiveSupport::TestCase
     assert_nothing_raised { result = submit }
     refute Corvid::PrcReferral.unscoped.exists?(referral.id), "fixture: the referral must be gone"
     assert_outcome result, :could_not_determine, :referral_not_found
+  end
+
+  # -- amendment 4: the referral's case and the foreign key at insert --------------
+
+  test "a referral repointed to another case between the lookup and the insert cannot be determined" do
+    referral = build_referral
+    other_team = build_team
+    other_case = with_tenant(TENANT) do
+      Corvid::Case.create!(patient_identifier: "pt_960_b", facility_identifier: FACILITY, care_team_id: other_team.id)
+    end
+    count_store_calls do |n|
+      next unless n == 1
+
+      Corvid::PrcReferral.unscoped.where(id: referral.id).update_all(case_id: other_case.id)
+    end
+    result = nil
+    assert_nothing_raised { result = submit }
+    assert_equal other_case.id, Corvid::PrcReferral.unscoped.find(referral.id).case_id,
+                 "fixture: the referral must now point at the other case"
+    assert_outcome result, :could_not_determine, :referral_changed
+  end
+
+  test "a foreign key failure at insert cannot be determined as a missing referral and raises nothing" do
+    build_referral
+    klass = Corvid::ReferralFollowUpRequest
+    klass.define_singleton_method(:create!) do |*, **|
+      raise ActiveRecord::InvalidForeignKey, "synthetic foreign key failure"
+    end
+    begin
+      result = nil
+      assert_nothing_raised { result = submit }
+      assert_outcome result, :could_not_determine, :referral_not_found
+    ensure
+      klass.singleton_class.send(:remove_method, :create!)
+    end
+    assert_submitted(submit)
   end
 
   # -- referral untouched ---------------------------------------------------------
