@@ -31,9 +31,10 @@ module Corvid
     # A provider, staff or referral identifier: letters, digits, dot,
     # underscore and hyphen, 1 to 64 characters.
     IDENTIFIER = /\A[A-Za-z0-9._-]{1,64}\z/
-    # A vault token: a two-letter lowercase prefix, an underscore, then 1-61
-    # alphanumerics.
-    VAULT_TOKEN = /\A[a-z]{2}_[A-Za-z0-9]{1,61}\z/
+    # A vault token (ADR 0003 §4): a lowercase type prefix of two to four
+    # letters, an underscore, then an opaque body of 1-128 letters, digits
+    # and hyphens.
+    VAULT_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
 
     SERVICE_CODES_RANGE = (1..25)
     DIAGNOSIS_CODES_RANGE = (1..12)

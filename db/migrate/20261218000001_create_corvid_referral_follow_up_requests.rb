@@ -5,8 +5,11 @@
 # and only their tokens are kept, so no column holds a code or free text
 # (ADR 0003 §1, like corvid_claim_submissions.diagnosis_codes_token).
 # Append-only, tenant-scoped. Submitting a request never changes the referral.
-# The checks mirror the model lists so a row written around the model still
-# fails closed (ADR 0002).
+# The database checks cover source and urgency (mirroring the model lists,
+# ADR 0002) and non-blank identifiers and tokens only, so a row written around
+# the model still fails closed on those. Code and token shape, the tenant
+# match with the referral, and append-only are enforced by the model, not the
+# database.
 class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   SOURCES = %w[staff_entry].freeze
   URGENCIES = %w[routine urgent asap stat].freeze

@@ -7,11 +7,9 @@ module Corvid
   # conflicting ambient tenant raises CrossTenantAccessError.
   #
   # `#submit` fails closed and returns a Result whose outcome is :submitted,
-  # :determined_no (the request as given is refused: incomplete or malformed
-  # input, a provider not on the referral, or an inactive care team) or
-  # :could_not_determine (something the service must look up is missing or
-  # unavailable: the referral, the care team or the vault). The checks run in
-  # this order, and the first refusal wins:
+  # :determined_no (the request as given is refused) or :could_not_determine
+  # (something the service must look up is missing, unavailable or changed).
+  # The checks run in this order, and the first refusal wins:
   #
   # 1. Inputs, before any lookup: provider and staff identifiers present and
   #    bounded identifiers (never free text); diagnosis and service codes
@@ -20,20 +18,42 @@ module Corvid
   #    minutes from now.
   # 2. The referral, looked up by this service's explicit tenant (and
   #    facility, when set). A referral in another tenant is answered exactly
-  #    as a missing one.
+  #    as a missing one. A blank or malformed referral identifier is
+  #    :could_not_determine :referral_not_found, because the lookup cannot
+  #    be made with it.
   # 3. The care team: the referral case's team in this tenant (none, or one
   #    in another tenant, cannot be determined), active, with the provider an
   #    active member (started, not ended).
   # 4. Each code list is stored in the vault under the referral's case; only
-  #    the tokens are kept (ADR 0003 §1). A vault error cannot be determined;
-  #    no exception escapes.
+  #    the tokens are kept (ADR 0003 §1). No exception escapes.
+  # 5. Inside this tenant, in a transaction, the referral, the case's care
+  #    team and the membership are read again before the insert, so a change
+  #    made while the codes were being stored is refused rather than
+  #    recorded. That re-read narrows the window; it does not lock out a
+  #    concurrent change.
   #
-  # The request is then written inside this tenant, in a transaction that
-  # first reads the referral, the case's care team and the membership again,
-  # so a change made while the codes were being stored is refused rather than
-  # recorded. That re-read narrows the window; it does not lock out a
-  # concurrent change. No row is written for any other outcome, and the
-  # referral itself is never changed.
+  # Reasons, by outcome:
+  #
+  # - :determined_no: :missing_provider, :invalid_provider,
+  #   :missing_entered_by, :invalid_entered_by, :missing_diagnosis_codes,
+  #   :invalid_diagnosis_code, :missing_service_codes, :invalid_service_code,
+  #   :invalid_urgency, :invalid_submitted_at, :care_team_inactive,
+  #   :provider_not_on_referral.
+  # - :could_not_determine: :referral_not_found (no such referral in this
+  #   tenant, a blank or malformed identifier, the referral gone at the
+  #   re-read, or a foreign key failure at insert), :referral_ambiguous,
+  #   :care_team_unknown, :vault_unavailable (the store raised),
+  #   :vault_token_unusable (the store returned something that is not a vault
+  #   token), :referral_changed (the referral moved to another case after the
+  #   codes were stored under its case).
+  #
+  # No row is written for any outcome but :submitted, and the referral itself
+  # is never changed. Vault blobs are not rolled back, though: codes stored
+  # before a later refusal (the second store fails, the re-read refuses, the
+  # insert fails, or a caller's enclosing transaction rolls back) stay in the
+  # vault, unreferenced by any row, because the vault port has no delete
+  # operation. Other store-then-write paths behave the same way
+  # (PrcReferral#deny_exception_review!).
   class ReferralFollowUpRequestService
     include ExplicitTenantScope
 
@@ -164,9 +184,10 @@ module Corvid
     end
 
     # Stores each code list under the referral's case, diagnoses first. A
-    # configured gateway or adapter may raise anything, so any StandardError,
-    # or a token that is not a usable vault token, is an outage that cannot
-    # be determined, never an exception out of submit.
+    # configured gateway or adapter may raise anything: a StandardError or a
+    # NotImplementedError (an unimplemented port) is an outage, and a
+    # returned value that is not a vault token is unusable. Both cannot be
+    # determined; neither is an exception out of submit.
     def store_codes(referral, diagnosis_codes:, service_codes:)
       gateway = Corvid.vault_text_gateway
       case_token = referral.case_id.to_s
@@ -175,10 +196,10 @@ module Corvid
         token =
           begin
             gateway.store(case_token: case_token, kind: kind, text: codes.join(","))
-          rescue StandardError
+          rescue StandardError, NotImplementedError
             return [ nil, :vault_unavailable ]
           end
-        return [ nil, :vault_unavailable ] unless model.vault_token?(token)
+        return [ nil, :vault_token_unusable ] unless model.vault_token?(token)
 
         tokens[:"#{kind}_token"] = token
       end
@@ -186,13 +207,16 @@ module Corvid
     end
 
     # Re-reads the referral, the case's care team and the membership inside
-    # the insert transaction. A referral deleted before the insert commits
-    # fails the foreign key, which cannot be determined either.
+    # the insert transaction. A referral now under a different case than the
+    # one the codes were stored under cannot be determined. A referral
+    # deleted before the insert commits fails the foreign key, which cannot
+    # be determined either.
     def create_request(referral, **attrs)
       with_service_tenant do
         ReferralFollowUpRequest.transaction(requires_new: true) do
           case_id = PrcReferral.unscoped.where(id: referral.id, tenant_identifier: tenant).pick(:case_id)
           next could_not_determine(:referral_not_found) if case_id.nil?
+          next could_not_determine(:referral_changed) unless case_id == referral.case_id
 
           refusal = care_team_refusal(case_id, attrs[:requesting_provider_identifier])
           next refusal if refusal
