@@ -15,15 +15,16 @@ module Corvid
   # folding, no trailing-slash or whitespace normalisation, and never by
   # subject alone, since two issuers may assign the same subject.
   #
-  # Issuer and subject are validated on the value as given, before type
-  # casting, so an Integer, Symbol or Array is refused rather than turned
-  # into a String. An issuer is an https URL of at most 255 characters with
-  # no whitespace, query or fragment. A subject is 1 to 255 characters with
-  # no control characters. Neither may be padded with whitespace.
+  # Tenant, issuer and subject are validated on the value as given, before
+  # type casting, so an Integer, Symbol or Array is refused rather than
+  # turned into a String. An issuer is an https URL of at most 255 characters
+  # with no whitespace, query or fragment. A subject is 1 to 255 characters.
+  # None of the three may contain control characters or be padded with
+  # whitespace.
   #
   # Like every TenantScoped model (ADR 0002), building a profile outside a
-  # tenant context raises. A tenant_identifier that is blank, whitespace-only
-  # or padded with whitespace is invalid.
+  # tenant context raises. A tenant_identifier that is blank, whitespace-only,
+  # padded with whitespace or contains a control character is invalid.
   #
   # resolve fails closed. It says :found with the profile, :no_profile when a
   # well-formed identity has no profile in that tenant, or
@@ -56,7 +57,8 @@ module Corvid
 
     class << self
       def well_formed_issuer?(value)
-        value.is_a?(String) && value.length <= MAX_LENGTH && value == value.strip && ISSUER_FORMAT.match?(value)
+        value.is_a?(String) && value.length <= MAX_LENGTH && value == value.strip &&
+          !CONTROL_CHARACTER.match?(value) && ISSUER_FORMAT.match?(value)
       end
 
       def well_formed_subject?(value)
@@ -65,7 +67,7 @@ module Corvid
       end
 
       def well_formed_tenant?(value)
-        value.is_a?(String) && !value.strip.empty? && value == value.strip
+        value.is_a?(String) && !value.strip.empty? && value == value.strip && !CONTROL_CHARACTER.match?(value)
       end
 
       # Maps (issuer, subject) to a profile in the given tenant. The tenant is
@@ -93,13 +95,13 @@ module Corvid
     private
 
     def identity_well_formed?
-      self.class.well_formed_tenant?(tenant_identifier) &&
+      self.class.well_formed_tenant?(tenant_identifier_before_type_cast) &&
         self.class.well_formed_issuer?(identity_issuer_before_type_cast) &&
         self.class.well_formed_subject?(identity_subject_before_type_cast)
     end
 
     def tenant_identifier_well_formed
-      return if self.class.well_formed_tenant?(tenant_identifier)
+      return if self.class.well_formed_tenant?(tenant_identifier_before_type_cast)
 
       errors.add(:tenant_identifier, :invalid)
     end
