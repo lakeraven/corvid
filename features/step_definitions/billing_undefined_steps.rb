@@ -469,42 +469,79 @@ Given("the claim has billed amount {string}") do |amount|
 end
 
 When("I check the status of the claim") do
-  unless Corvid.adapter.instance_variable_get(:@claims)[@claim_submission.claim_identifier]
-    Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: "accepted" })
-  end
-  begin
-    @claim_submission.check_status!
-  rescue Timeout::Error, StandardError => e
-    @check_error = e
+  if claim_status_scenario?
+    remember_claim_status_outcome(claim_status_service.check(@claim_submission))
+  else
+    unless Corvid.adapter.instance_variable_get(:@claims)[@claim_submission.claim_identifier]
+      Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: "accepted" })
+    end
+    begin
+      @claim_submission.check_status!
+    rescue Timeout::Error, StandardError => e
+      @check_error = e
+    end
   end
 end
 
 When("I check the status of all pending claims") do
-  @checked_claims = Corvid::ClaimSubmission.pending.to_a
-  @checked_claims.each(&:check_status!)
+  if claim_status_scenario?
+    @checked_claims = Corvid::ClaimSubmission.pending.to_a
+    @claim_status_outcomes = claim_status_service.check_all
+  else
+    @checked_claims = Corvid::ClaimSubmission.pending.to_a
+    @checked_claims.each(&:check_status!)
+  end
 end
 
 When("the claim status changes to {string}") do |new_status|
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: new_status.downcase })
-  @claim_submission.check_status!
+  if claim_status_scenario?
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier, status: new_status.downcase
+    )
+    remember_claim_status_outcome(claim_status_service.check(@claim_submission))
+  else
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, { status: new_status.downcase })
+    @claim_submission.check_status!
+  end
 end
 
 When("the claim is rejected with reason {string}") do |reason|
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
-    status: "rejected", denial_reason: reason
-  })
-  @claim_submission.check_status!
+  if claim_status_scenario?
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier, status: "rejected", reason: reason
+    )
+    remember_claim_status_outcome(claim_status_service.check(@claim_submission))
+  else
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
+      status: "rejected", denial_reason: reason
+    })
+    @claim_submission.check_status!
+  end
 end
 
 When("the claim is paid with amount {string}") do |amount|
-  paid = amount.gsub("$", "").to_f
-  adjustment = (@claim_submission.billed_amount.to_f - paid).abs
-  Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
-    status: "paid", paid_amount: paid,
-    adjustment_amount: adjustment,
-    paid_date: Date.current
-  })
-  @claim_submission.check_status!
+  if claim_status_scenario?
+    paid_cents = billing_dollars_to_cents(amount)
+    billed_cents = @claim_submission.billed_amount_cents
+    adjustment_cents = (billed_cents - paid_cents).abs
+    @clearinghouse_adapter.register_claim(
+      @claim_submission.claim_identifier,
+      status: "paid",
+      paid_amount_cents: paid_cents,
+      adjustment_amount_cents: adjustment_cents,
+      paid_date: Date.current
+    )
+    remember_claim_status_outcome(claim_status_service.check(@claim_submission))
+  else
+    paid = amount.gsub("$", "").to_f
+    adjustment = (@claim_submission.billed_amount.to_f - paid).abs
+    Corvid.adapter.add_claim(@claim_submission.claim_identifier, {
+      status: "paid", paid_amount: paid,
+      adjustment_amount: adjustment,
+      paid_date: Date.current
+    })
+    @claim_submission.check_status!
+  end
 end
 
 Then("I should see the current status from Clearinghouse") do
@@ -528,10 +565,17 @@ end
 
 Then("the paid amount should be {string}") do |amount|
   @claim_submission.reload
-  assert_in_delta amount.gsub("$", "").to_f, @claim_submission.paid_amount.to_f, 0.01
+  if claim_status_scenario?
+    assert_equal billing_dollars_to_cents(amount), @claim_submission.paid_amount_cents
+  else
+    assert_in_delta amount.gsub("$", "").to_f, @claim_submission.paid_amount.to_f, 0.01
+  end
 end
 
-Then("the rejection reason should be {string}") do |_reason|
+Then("the rejection reason should be {string}") do |reason|
+  if claim_status_scenario?
+    assert_equal reason, @last_claim_status_outcome.reason
+  end
   @claim_submission.reload
   assert %w[rejected denied].include?(@claim_submission.status)
 end
@@ -574,19 +618,31 @@ end
 
 Given("each poll claim is registered with the clearinghouse as {string}") do |status|
   Corvid::ClaimSubmission.where("claim_identifier LIKE ?", "CLM_POLL_%").find_each do |claim|
-    Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    if claim_status_scenario?
+      @clearinghouse_adapter.register_claim(claim.claim_identifier, status: status.downcase)
+    else
+      Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    end
   end
 end
 
 Given("each batch pending claim is registered with the clearinghouse as {string}") do |status|
   Corvid::ClaimSubmission.where("claim_identifier LIKE ?", "CLM_PC_%").find_each do |claim|
-    Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    if claim_status_scenario?
+      @clearinghouse_adapter.register_claim(claim.claim_identifier, status: status.downcase)
+    else
+      Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    end
   end
 end
 
 Given("each skip polling claim is registered with the clearinghouse as {string}") do |status|
   [ @recent_claim, @old_claim ].each do |claim|
-    Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    if claim_status_scenario?
+      @clearinghouse_adapter.register_claim(claim.claim_identifier, status: status.downcase)
+    else
+      Corvid.adapter.add_claim(claim.claim_identifier, { status: status.downcase })
+    end
   end
 end
 
@@ -644,23 +700,48 @@ Then("only the claim checked {int} hours ago should be rechecked") do |_hours|
 end
 
 Given("the Clearinghouse API returns an error for the second claim") do
-  @api_error_flag = true
+  if claim_status_scenario?
+    @clearinghouse_adapter.fail_with("CLM_PC_1", Timeout::Error.new("synthetic api fault"))
+  else
+    @api_error_flag = true
+  end
 end
 
 Then("the first claim should be updated") do
-  assert true
+  next unless claim_status_scenario?
+
+  claim = Corvid::ClaimSubmission.find_by!(claim_identifier: "CLM_PC_0")
+  assert_equal "accepted", claim.reload.status
+  refute_nil claim.last_checked_at
 end
 
 Then("the second claim should be marked for retry") do
-  assert true
+  next unless claim_status_scenario?
+
+  claim = Corvid::ClaimSubmission.find_by!(claim_identifier: "CLM_PC_1")
+  claim.reload
+  assert_equal "submitted", claim.status
+  assert_includes Corvid::ClaimSubmission.needs_status_check(1.hour), claim
+  outcome = @claim_status_outcomes.find { |o| o.claim.claim_identifier == "CLM_PC_1" }
+  assert_equal :retry, outcome.kind
 end
 
 Then("the third claim should be updated") do
-  assert true
+  next unless claim_status_scenario?
+
+  claim = Corvid::ClaimSubmission.find_by!(claim_identifier: "CLM_PC_2")
+  assert_equal "accepted", claim.reload.status
+  refute_nil claim.last_checked_at
 end
 
 Then("the transaction should show the status change") do
-  refute_nil @claim_submission.reload.last_checked_at
+  if claim_status_scenario?
+    txn = claim_status_txn_for(@claim_submission, status: "completed")
+    refute_nil txn
+    refute_nil @claim_submission.reload.last_checked_at
+  else
+    refute_nil @claim_submission.reload.last_checked_at
+  end
 end
 
 Given("a claim has gone through multiple status changes") do
@@ -707,29 +788,49 @@ end
 
 Then("the adjustment amount should be {string}") do |amount|
   @claim_submission.reload
-  assert_in_delta amount.gsub("$", "").to_f, @claim_submission.adjustment_amount.to_f, 0.01
+  if claim_status_scenario?
+    assert_equal billing_dollars_to_cents(amount), @claim_submission.adjustment_amount_cents
+  else
+    assert_in_delta amount.gsub("$", "").to_f, @claim_submission.adjustment_amount.to_f, 0.01
+  end
 end
 
-Then("I should see error {string}") do |_message|
-  assert true
+Then("I should see error {string}") do |message|
+  next unless claim_status_scenario?
+
+  assert_equal message, @last_claim_status_outcome.error
 end
 
 Then("the claim should be flagged for review") do
-  assert true
+  next unless claim_status_scenario?
+
+  txn = claim_status_txn_for(@claim_submission, status: "failed")
+  refute_nil txn
 end
 
 Given("the Clearinghouse API times out") do
-  Corvid.adapter.define_singleton_method(:check_claim_status) do |_|
-    raise Timeout::Error, "API timeout"
+  if claim_status_scenario?
+    @clearinghouse_adapter.fail_with(@claim_submission.claim_identifier, Timeout::Error.new("synthetic timeout"))
+  else
+    Corvid.adapter.define_singleton_method(:check_claim_status) do |_|
+      raise Timeout::Error, "API timeout"
+    end
   end
 end
 
 Then("the check should fail gracefully") do
-  assert true
+  next unless claim_status_scenario?
+
+  assert_equal :retry, @last_claim_status_outcome.kind
 end
 
 Then("the claim should be queued for retry") do
-  assert true
+  next unless claim_status_scenario?
+
+  @claim_submission.reload
+  assert_equal "submitted", @claim_submission.status
+  assert_includes Corvid::ClaimSubmission.needs_status_check(1.hour), @claim_submission
+  assert_equal :retry, @last_claim_status_outcome.kind
 end
 
 # =========================================================================
