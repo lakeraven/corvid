@@ -78,7 +78,10 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     "over 255 characters" => "https://#{"a" * 248}",
     "NUL inside" => "https://idp.example.test/\u0000x",
     "ESC inside" => "https://idp.example.test/\ex",
-    "DEL inside" => "https://idp.example.test/\u007Fx"
+    "DEL inside" => "https://idp.example.test/\u007Fx",
+    "invalid UTF-8" => "https://idp.example.test/\xFF".dup.force_encoding(Encoding::UTF_8),
+    "non-ASCII host" => "https://idp.ex\u00E4mple.test/realm-a",
+    "no-break space inside" => "https://idp.example.test/realm\u00A0a"
   }.freeze
 
   MALFORMED_SUBJECTS = {
@@ -93,7 +96,12 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
     "Integer" => 921,
     "Symbol" => :"sub-921-a7f3c2",
     "Array" => [ SUBJECT ],
-    "over 255 characters" => "s" * 256
+    "over 255 characters" => "s" * 256,
+    "invalid UTF-8" => "sub-921-\xFF".dup.force_encoding(Encoding::UTF_8),
+    "no-break space only" => "\u00A0",
+    "zero-width space inside" => "sub-921\u200Bx",
+    "non-ASCII letter" => "sub-921-\u00E9",
+    "binary-encoded invalid bytes" => "sub-921-\xFF".b
   }.freeze
 
   # -- schema -----------------------------------------------------------------
@@ -165,7 +173,8 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
 
   test "a profile with a control-character or non-String tenant is invalid and does not raise" do
     with_tenant(TENANT) do
-      [ "tnt\u0000x", "tnt\nx", 921, :tnt_921 ].each do |value|
+      [ "tnt\u0000x", "tnt\nx", 921, :tnt_921,
+        "tnt_921\xFF".dup.force_encoding(Encoding::UTF_8), "tnt_921\u00E9" ].each do |value|
         profile = build_profile(tenant_identifier: value)
         valid = begin
           profile.valid?
@@ -202,6 +211,15 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
         assert profile.errors.key?(:identity_subject)
       end
     end
+  end
+
+  test "subject with an inner ASCII space and punctuation is valid and resolves" do
+    subject = "sub 921|x~y"
+    assert valid_with?(identity_subject: subject)
+    profile = create_profile(identity_subject: subject)
+    resolution = resolve(subject: subject)
+    assert resolution.found?
+    assert_equal profile.id, resolution.profile.id
   end
 
   test "same issuer and subject twice in one tenant is invalid" do
@@ -348,7 +366,9 @@ class Corvid::ExternalProviderProfileTest < ActiveSupport::TestCase
 
   { "nil" => nil, "empty" => "", "whitespace only" => "  ", "padded" => " #{TENANT} ",
     "Symbol" => :tnt_921, "Integer" => 921,
-    "NUL inside" => "tnt\u0000x", "newline inside" => "tnt\nx", "ESC inside" => "tnt\ex" }.each do |label, value|
+    "NUL inside" => "tnt\u0000x", "newline inside" => "tnt\nx", "ESC inside" => "tnt\ex",
+    "invalid UTF-8" => "tnt_921\xFF".dup.force_encoding(Encoding::UTF_8), "non-ASCII" => "tnt_921\u00E9",
+    "zero-width space inside" => "tnt\u200B921" }.each do |label, value|
     test "tenant that is #{label} could not be determined and does not raise" do
       create_profile
       assert_could_not_determine(resolve(tenant_identifier: value), :missing_tenant)
