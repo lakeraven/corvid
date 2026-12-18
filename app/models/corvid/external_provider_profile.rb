@@ -19,12 +19,15 @@ module Corvid
   # type casting, so an Integer, Symbol or Array is refused rather than
   # turned into a String. An issuer is an https URL of at most 255 characters
   # with no whitespace, query or fragment. A subject is 1 to 255 characters.
-  # None of the three may contain control characters or be padded with
-  # whitespace.
+  # All three must consist only of printable ASCII (0x20..0x7E), so control
+  # characters, invalid UTF-8, binary strings with high bytes, non-ASCII
+  # letters and Unicode spaces (U+00A0, U+200B) are refused, and none may be
+  # padded with whitespace. The ASCII check runs before any other string
+  # operation, so a malformed value never raises.
   #
   # Like every TenantScoped model (ADR 0002), building a profile outside a
   # tenant context raises. A tenant_identifier that is blank, whitespace-only,
-  # padded with whitespace or contains a control character is invalid.
+  # padded with whitespace or not printable ASCII is invalid.
   #
   # resolve fails closed. It says :found with the profile, :no_profile when a
   # well-formed identity has no profile in that tenant, or
@@ -37,6 +40,7 @@ module Corvid
     MAX_LENGTH = 255
     ISSUER_FORMAT = %r{\Ahttps://[^\s?#]+\z}
     CONTROL_CHARACTER = /[[:cntrl:]]/
+    PRINTABLE_ASCII = /\A[\x20-\x7E]*\z/
 
     # The outcome of resolve. profile is set only when outcome is :found;
     # reason is set only when it is not.
@@ -57,17 +61,17 @@ module Corvid
 
     class << self
       def well_formed_issuer?(value)
-        value.is_a?(String) && value.length <= MAX_LENGTH && value == value.strip &&
+        printable_ascii?(value) && value.length <= MAX_LENGTH && value == value.strip &&
           !CONTROL_CHARACTER.match?(value) && ISSUER_FORMAT.match?(value)
       end
 
       def well_formed_subject?(value)
-        value.is_a?(String) && value.length.between?(1, MAX_LENGTH) && value == value.strip &&
+        printable_ascii?(value) && value.length.between?(1, MAX_LENGTH) && value == value.strip &&
           !CONTROL_CHARACTER.match?(value)
       end
 
       def well_formed_tenant?(value)
-        value.is_a?(String) && !value.strip.empty? && value == value.strip && !CONTROL_CHARACTER.match?(value)
+        printable_ascii?(value) && !value.strip.empty? && value == value.strip && !CONTROL_CHARACTER.match?(value)
       end
 
       # Maps (issuer, subject) to a profile in the given tenant. The tenant is
@@ -87,9 +91,23 @@ module Corvid
 
       private
 
+      # ascii_only? never raises, even on invalid bytes, so the regex runs
+      # only on a string that is safe to match.
+      def printable_ascii?(value)
+        value.is_a?(String) && value.ascii_only? && PRINTABLE_ASCII.match?(value)
+      end
+
       def could_not_determine(reason)
         Resolution.new(outcome: :could_not_determine, profile: nil, reason: reason)
       end
+    end
+
+    # TenantScoped's presence validation calls blank?, whose regex raises on
+    # invalid UTF-8. Such a string is handed to validators as its bytes, so it
+    # is never blank and the well-formedness check above reports it invalid.
+    def read_attribute_for_validation(attribute)
+      value = super
+      value.is_a?(String) && !value.valid_encoding? ? value.b : value
     end
 
     private
