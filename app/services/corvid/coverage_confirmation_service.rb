@@ -16,7 +16,11 @@ module Corvid
   # tenant that differs raises CrossTenantAccessError. Every query names the
   # tenant explicitly, and the facility when the service has one: the
   # referral, service line and Case lookups all name it, so another
-  # facility's Case never establishes coverage.
+  # facility's Case never establishes coverage. The facility narrows, never
+  # resolves: ambiguity (two referrals in the tenant sharing an
+  # authorization number, two patients sharing a name and date of birth) is
+  # judged tenant-wide before the facility applies, and stays
+  # :ambiguous_match even when the facility would leave one candidate.
   #
   # Every call that passes the caller check writes exactly one
   # CoverageConfirmation audit row with `create!`; if it cannot be written,
@@ -220,13 +224,22 @@ module Corvid
       combine(matched, current_case_ids(matched))
     end
 
+    # Candidates are found tenant-wide (no facility predicate) and the
+    # ambiguity check runs on that set: more than one referral in the tenant
+    # with the number is :ambiguous_match whatever the service's facility.
+    # Only then does the facility apply: the single candidate's referral and
+    # its Case must both carry it, otherwise :no_record. The facility
+    # narrows, never resolves an ambiguous lookup.
     def referrals_by_authorization(request)
-      candidates = referral_scope
+      candidates = tenant_referral_scope
         .where(authorization_number: request.authorization_number)
-        .where(case_id: case_scope.select(:id))
+        .where(case_id: tenant_case_scope.select(:id))
         .to_a
       return could_not_determine(:no_record) if candidates.empty?
       return could_not_determine(:ambiguous_match) if candidates.size > 1
+
+      candidates = referral_scope.where(id: candidates.first.id, case_id: case_scope.select(:id)).to_a
+      return could_not_determine(:no_record) if candidates.empty?
 
       candidates
     end
@@ -383,14 +396,22 @@ module Corvid
 
     # -- scopes ------------------------------------------------------------------
 
+    # Tenant only, no facility predicate: used to judge ambiguity.
+    def tenant_referral_scope
+      PrcReferral.unscoped.where(tenant_identifier: tenant)
+    end
+
+    def tenant_case_scope
+      Case.unscoped.where(tenant_identifier: tenant)
+    end
+
+    # Tenant, and the facility when the service has one.
     def referral_scope
-      scope = PrcReferral.unscoped.where(tenant_identifier: tenant)
-      facility ? scope.where(facility_identifier: facility) : scope
+      facility ? tenant_referral_scope.where(facility_identifier: facility) : tenant_referral_scope
     end
 
     def case_scope
-      scope = Case.unscoped.where(tenant_identifier: tenant)
-      facility ? scope.where(facility_identifier: facility) : scope
+      facility ? tenant_case_scope.where(facility_identifier: facility) : tenant_case_scope
     end
 
     # -- audit -------------------------------------------------------------------
