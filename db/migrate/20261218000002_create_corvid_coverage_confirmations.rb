@@ -18,6 +18,9 @@ class CreateCorvidCoverageConfirmations < ActiveRecord::Migration[8.1]
   ].freeze
   IDENTIFIER_PATTERN = "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
   SERVICE_CODE_PATTERN = "^[A-Z0-9][A-Z0-9.-]{0,15}$"
+  # Same range as CoverageConfirmation::USABLE_DATES.
+  FIRST_USABLE_DATE = "1900-01-01"
+  LAST_USABLE_DATE = "2199-12-31"
 
   def change
     create_table :corvid_coverage_confirmations do |t|
@@ -62,5 +65,8 @@ class CreateCorvidCoverageConfirmations < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_coverage_confirmations,
       "service_code IS NULL OR service_code ~ '#{SERVICE_CODE_PATTERN}'",
       name: "corvid_coverage_confirmations_service_code_shape_check"
+    add_check_constraint :corvid_coverage_confirmations,
+      "service_date IS NULL OR (service_date >= '#{FIRST_USABLE_DATE}' AND service_date <= '#{LAST_USABLE_DATE}')",
+      name: "corvid_coverage_confirmations_service_date_range_check"
   end
 end

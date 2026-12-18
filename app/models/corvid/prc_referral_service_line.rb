@@ -20,6 +20,11 @@ module Corvid
     # of those, dots or hyphens. Same shape as the
     # corvid_prc_service_lines_service_code_shape_check constraint.
     SERVICE_CODE_FORMAT = /\A[A-Z0-9][A-Z0-9.\-]{0,15}\z/
+    # The only dates a span, a service date or a date of birth may hold. A
+    # Date outside them is not a usable date: the database would refuse or
+    # overflow on it. Same range as the corvid_prc_service_lines_date_range_check
+    # and corvid_coverage_confirmations_service_date_range_check constraints.
+    USABLE_DATES = (::Date.new(1900, 1, 1)..::Date.new(2199, 12, 31)).freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
@@ -28,8 +33,8 @@ module Corvid
     normalizes :service_code, with: ->(code) { code.valid_encoding? ? code.strip.upcase : code }
 
     validate :service_code_present_and_shaped
-    validates :service_from, presence: true
-    validates :service_through, presence: true
+    validates :service_from, presence: true, inclusion: { in: USABLE_DATES, allow_nil: true }
+    validates :service_through, presence: true, inclusion: { in: USABLE_DATES, allow_nil: true }
     validate :span_not_reversed
     validate :tenant_matches_referral
 
@@ -37,6 +42,11 @@ module Corvid
     # Invalid UTF-8 is not a code and never raises here.
     def self.service_code?(value)
       value.is_a?(String) && value.valid_encoding? && SERVICE_CODE_FORMAT.match?(value)
+    end
+
+    # True when the value is a Date (not a DateTime) within USABLE_DATES.
+    def self.usable_date?(value)
+      value.instance_of?(::Date) && USABLE_DATES.cover?(value)
     end
 
     private

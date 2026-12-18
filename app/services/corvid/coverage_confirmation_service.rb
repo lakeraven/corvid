@@ -169,9 +169,11 @@ module Corvid
       end
     end
 
-    # A Date only. A DateTime, Time, String or anything else is not a date here.
+    # A Date only, within PrcReferralServiceLine::USABLE_DATES. A DateTime,
+    # Time, String, a Date outside that range, or anything else is not a
+    # date here, so it never reaches a query or the audit row.
     def date_only(value)
-      value.instance_of?(::Date) ? value : nil
+      PrcReferralServiceLine.usable_date?(value) ? value : nil
     end
 
     # -- determination -----------------------------------------------------------

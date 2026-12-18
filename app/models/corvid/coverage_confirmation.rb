@@ -12,7 +12,8 @@ module Corvid
   # when exactly one referral determined the answer.
   #
   # Append-only. Once persisted, a row is read-only: update, save and
-  # destroy raise ActiveRecord::ReadOnlyRecord.
+  # destroy raise ActiveRecord::ReadOnlyRecord, and so do upsert and
+  # upsert_all on the class.
   class CoverageConfirmation < ::ActiveRecord::Base
     self.table_name = "corvid_coverage_confirmations"
 
@@ -37,15 +38,30 @@ module Corvid
     # corvid_coverage_confirmations check constraints.
     IDENTIFIER_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}\z/
     SERVICE_CODE_FORMAT = PrcReferralServiceLine::SERVICE_CODE_FORMAT
+    # Same range as the corvid_coverage_confirmations_service_date_range_check
+    # constraint.
+    USABLE_DATES = PrcReferralServiceLine::USABLE_DATES
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral", optional: true
 
     validates :requested_by_identifier, presence: true, format: { with: IDENTIFIER_FORMAT }
     validates :requesting_organization_identifier, presence: true, format: { with: IDENTIFIER_FORMAT }
     validates :service_code, format: { with: SERVICE_CODE_FORMAT }, allow_nil: true
+    validates :service_date, inclusion: { in: USABLE_DATES }, allow_nil: true
     validates :reason, inclusion: { in: REASONS }
     validates :answer, inclusion: { in: ANSWERS }
     validates :lookup_method, inclusion: { in: LOOKUP_METHODS }
+
+    # An upsert can overwrite an existing row through an id conflict, even
+    # one in another tenant, so append-only evidence refuses it outright.
+    # Insert-only bulk writes stay available.
+    def self.upsert(*, **)
+      raise ActiveRecord::ReadOnlyRecord, "#{name} is append-only; upsert is refused"
+    end
+
+    def self.upsert_all(*, **)
+      raise ActiveRecord::ReadOnlyRecord, "#{name} is append-only; upsert_all is refused"
+    end
 
     def readonly?
       persisted? || super

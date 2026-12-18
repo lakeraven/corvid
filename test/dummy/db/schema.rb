@@ -289,6 +289,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000002) do
     t.check_constraint "requested_by_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requested_by_shape_check"
     t.check_constraint "requesting_organization_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requesting_org_shape_check"
     t.check_constraint "service_code IS NULL OR service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_coverage_confirmations_service_code_shape_check"
+    t.check_constraint "service_date IS NULL OR service_date >= '1900-01-01'::date AND service_date <= '2199-12-31'::date", name: "corvid_coverage_confirmations_service_date_range_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -668,6 +669,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000002) do
     t.index ["prc_referral_id"], name: "index_corvid_prc_referral_service_lines_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_prc_service_lines_tenant_referral"
     t.index ["tenant_identifier", "service_code"], name: "idx_corvid_prc_service_lines_tenant_service_code"
+    t.check_constraint "service_from >= '1900-01-01'::date AND service_from <= '2199-12-31'::date AND service_through >= '1900-01-01'::date AND service_through <= '2199-12-31'::date", name: "corvid_prc_service_lines_date_range_check"
     t.check_constraint "service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_prc_service_lines_service_code_shape_check"
     t.check_constraint "service_through >= service_from", name: "corvid_prc_service_lines_span_check"
   end

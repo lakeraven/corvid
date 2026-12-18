@@ -308,7 +308,7 @@ corvid_coverage_confirmations:
     service_code:
       description: Service code asked about, stripped and upper-cased; null when none was given or it was not code-shaped (a check constraint allows upper-case letters, digits, dots and hyphens, at most 16).
       code: true
-    service_date: Planned service date asked about; null when none was given as a date.
+    service_date: Planned service date asked about; null when none was given as a date or it fell outside 1900-01-01..2199-12-31 (a check constraint allows only that range or null).
     answer:
       description: The answer given (covered, pending, not_covered, could_not_determine).
       code: true
@@ -732,8 +732,8 @@ corvid_prc_referral_service_lines:
     service_code:
       description: Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank.
       code: true
-    service_from: First day of the span, inclusive.
-    service_through: Last day of the span, inclusive; never before service_from.
+    service_from: First day of the span, inclusive; a check constraint keeps it within 1900-01-01..2199-12-31.
+    service_through: Last day of the span, inclusive; never before service_from, and a check constraint keeps it within 1900-01-01..2199-12-31.
     created_at: Row creation time.
     updated_at: Row last-update time.
 

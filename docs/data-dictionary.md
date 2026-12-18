@@ -302,7 +302,7 @@ Append-only audit row for each PRC coverage confirmation answered to an outside 
 | requested_by_identifier | character varying | no |  | identifier | Opaque identifier of the person at the outside facility who asked; a check constraint limits it to identifier characters (letters, digits, underscore, dot, colon, hyphen), at most 64. |
 | requesting_organization_identifier | character varying | no |  | identifier | Opaque identifier of the outside organization that asked; same identifier-shape check constraint as requested_by_identifier. |
 | service_code | character varying | yes |  | code | Service code asked about, stripped and upper-cased; null when none was given or it was not code-shaped (a check constraint allows upper-case letters, digits, dots and hyphens, at most 16). |
-| service_date | date | yes |  | value | Planned service date asked about; null when none was given as a date. |
+| service_date | date | yes |  | value | Planned service date asked about; null when none was given as a date or it fell outside 1900-01-01..2199-12-31 (a check constraint allows only that range or null). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the confirmation was answered in. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
@@ -702,8 +702,8 @@ Service and inclusive date span that a PRC referral asks for or authorizes; cove
 | facility_identifier | character varying | yes |  | identifier | Facility the line belongs to, when set. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the line belongs to. |
 | service_code | character varying | no |  | code | Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank. |
-| service_from | date | no |  | value | First day of the span, inclusive. |
-| service_through | date | no |  | value | Last day of the span, inclusive; never before service_from. |
+| service_from | date | no |  | value | First day of the span, inclusive; a check constraint keeps it within 1900-01-01..2199-12-31. |
+| service_through | date | no |  | value | Last day of the span, inclusive; never before service_from, and a check constraint keeps it within 1900-01-01..2199-12-31. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the line belongs to; must match its referral's tenant. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 

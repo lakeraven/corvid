@@ -8,6 +8,9 @@
 # inclusive.
 class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
   SERVICE_CODE_PATTERN = "^[A-Z0-9][A-Z0-9.-]{0,15}$"
+  # Same range as PrcReferralServiceLine::USABLE_DATES.
+  FIRST_USABLE_DATE = "1900-01-01"
+  LAST_USABLE_DATE = "2199-12-31"
 
   def change
     create_table :corvid_prc_referral_service_lines do |t|
@@ -39,5 +42,9 @@ class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_prc_referral_service_lines,
       "service_through >= service_from",
       name: "corvid_prc_service_lines_span_check"
+    add_check_constraint :corvid_prc_referral_service_lines,
+      "service_from >= '#{FIRST_USABLE_DATE}' AND service_from <= '#{LAST_USABLE_DATE}' " \
+      "AND service_through >= '#{FIRST_USABLE_DATE}' AND service_through <= '#{LAST_USABLE_DATE}'",
+      name: "corvid_prc_service_lines_date_range_check"
   end
 end

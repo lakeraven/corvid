@@ -58,13 +58,73 @@ class Corvid::ExplicitTenantInsertTest < ActiveSupport::TestCase
   # insert_all is not the only bulk path: the class-level insert, insert!,
   # insert_all!, upsert and upsert_all reach the default-scoped relation
   # directly. Each refuses a row for another tenant and writes its own.
+  # The append-only audit table refuses upsert outright (see
+  # coverage_confirmation_round2_test.rb), so upsert is checked on service
+  # lines below.
   BULK_WRITERS = {
     insert_all!: ->(model, row) { model.insert_all!([ row ]) },
-    upsert_all: ->(model, row) { model.upsert_all([ row ]) },
     insert: ->(model, row) { model.insert(row) },
-    insert!: ->(model, row) { model.insert!(row) },
+    insert!: ->(model, row) { model.insert!(row) }
+  }.freeze
+
+  UPSERT_WRITERS = {
+    upsert_all: ->(model, row) { model.upsert_all([ row ]) },
     upsert: ->(model, row) { model.upsert(row) }
   }.freeze
+
+  def line_row(**overrides)
+    referral = Corvid::TenantContext.with_tenant(TENANT) do
+      kase = Corvid::Case.create!(patient_identifier: "pat_963_a", facility_identifier: "fac_963")
+      Corvid::PrcReferral.create!(
+        case: kase, referral_identifier: "ref_963_#{SecureRandom.hex(4)}",
+        facility_identifier: "fac_963", status: "authorized", authorization_number: "AUTH-963-0001"
+      )
+    end
+    now = Time.current
+    {
+      tenant_identifier: TENANT, facility_identifier: "fac_963", prc_referral_id: referral.id,
+      service_code: "SVC963", service_from: Date.new(2026, 7, 1), service_through: Date.new(2026, 7, 31),
+      created_at: now, updated_at: now
+    }.merge(overrides)
+  end
+
+  def line_tenants = Corvid::PrcReferralServiceLine.unscoped.pluck(:tenant_identifier)
+
+  UPSERT_WRITERS.each do |name, writer|
+    test "#{name} on service lines writes a row with its own tenant when no ambient tenant is set" do
+      writer.call(Corvid::PrcReferralServiceLine, line_row)
+      assert_equal [ TENANT ], line_tenants
+    end
+
+    test "#{name} on service lines writes a row for the ambient tenant" do
+      row = line_row
+      with_tenant(TENANT) { writer.call(Corvid::PrcReferralServiceLine, row) }
+      assert_equal [ TENANT ], line_tenants
+    end
+
+    test "#{name} on service lines refuses a row for a different tenant than the ambient one" do
+      row = line_row
+      with_tenant(OTHER_TENANT) do
+        assert_raises(Corvid::CrossTenantAccessError) { writer.call(Corvid::PrcReferralServiceLine, row) }
+        assert_raises(Corvid::CrossTenantAccessError) do
+          writer.call(Corvid::PrcReferralServiceLine, row.stringify_keys)
+        end
+      end
+      assert_empty line_tenants
+    end
+
+    test "#{name} on service lines never fills a missing tenant from the ambient one" do
+      row = line_row.except(:tenant_identifier)
+      with_tenant(TENANT) do
+        assert_raises(ActiveRecord::NotNullViolation) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            writer.call(Corvid::PrcReferralServiceLine, row)
+          end
+        end
+      end
+      assert_empty line_tenants
+    end
+  end
 
   BULK_WRITERS.each do |name, writer|
     test "#{name} writes a row with its own tenant when no ambient tenant is set" do
