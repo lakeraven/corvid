@@ -1,0 +1,520 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+module Corvid
+  class ApiCallRollupServiceTest < ActiveSupport::TestCase
+    TENANT = "tnt_rollup_a"
+    OTHER_TENANT = "tnt_rollup_b"
+    YEAR = 2025
+    MONTH = 3
+
+    setup do
+      # Reference the constants directly so these tests fail before the build
+      # rather than being skipped by the guarded cleanup in test_helper.
+      Corvid::ApiCallRollup.unscoped.delete_all
+      Corvid::ApiCallRollupPeriod.unscoped.delete_all
+      Corvid::ApiCallRollupService
+    end
+
+    def month_start
+      Time.zone.local(YEAR, MONTH, 1)
+    end
+
+    def month_end
+      Time.zone.local(YEAR, MONTH, 1) + 1.month
+    end
+
+    def after_month
+      Time.zone.local(YEAR, 6, 1)
+    end
+
+    def mid_month
+      Time.zone.local(YEAR, MONTH, 15, 12)
+    end
+
+    def log!(tenant, api: "pas", endpoint: "submit", at: Time.zone.local(YEAR, MONTH, 10, 9), patient: "pt_syn_001")
+      with_tenant(tenant) do
+        Corvid::ApiCallLog.create!(api_name: api, endpoint: endpoint, patient_identifier: patient, called_at: at)
+      end
+    end
+
+    def roll_up!(tenant = TENANT, year: YEAR, month: MONTH, now: after_month)
+      Corvid::ApiCallRollupService.roll_up!(tenant: tenant, year: year, month: month, now: now)
+    end
+
+    def rollup_tuples(tenant = TENANT, year: YEAR, month: MONTH)
+      with_tenant(tenant) do
+        Corvid::ApiCallRollup.where(year: year, month: month)
+          .order(:api_name, :endpoint)
+          .pluck(:api_name, :endpoint, :total_calls)
+      end
+    end
+
+    def rollup_snapshot(tenant = TENANT)
+      with_tenant(tenant) { Corvid::ApiCallRollup.order(:id).map(&:attributes) }
+    end
+
+    def period(tenant = TENANT, year: YEAR, month: MONTH)
+      with_tenant(tenant) { Corvid::ApiCallRollupPeriod.find_by(year: year, month: month) }
+    end
+
+    def period_snapshot(tenant = TENANT)
+      with_tenant(tenant) { Corvid::ApiCallRollupPeriod.order(:id).map(&:attributes) }
+    end
+
+    def all_rollup_rows
+      Corvid::ApiCallRollup.unscoped.count + Corvid::ApiCallRollupPeriod.unscoped.count
+    end
+
+    def log_snapshot
+      Corvid::ApiCallLog.unscoped.order(:id).map(&:attributes)
+    end
+
+    def seed_month!
+      3.times { log!(TENANT, api: "pas", endpoint: "submit") }
+      2.times { log!(TENANT, api: "pas", endpoint: "read") }
+      log!(TENANT, api: "patient_access", endpoint: "read")
+    end
+
+    # --- roll_up!: counting ------------------------------------------------
+
+    test "counts the tenant-month grouped by api and endpoint" do
+      seed_month!
+
+      result = roll_up!
+
+      assert_equal :rolled_up, result.status
+      assert_equal 6, result.source_calls
+      assert_equal true, result.complete
+      assert_equal [
+        [ "pas", "read", 2 ],
+        [ "pas", "submit", 3 ],
+        [ "patient_access", "read", 1 ]
+      ], rollup_tuples
+    end
+
+    test "writes one period row whose source_calls equals the summed rollup total_calls" do
+      seed_month!
+
+      roll_up!
+
+      p = period
+      assert p, "expected a period row for the rolled-up month"
+      assert_equal 6, p.source_calls
+      assert_equal rollup_tuples.sum { |(_, _, n)| n }, p.source_calls
+      assert p.rolled_up_at, "rolled_up_at must be set"
+      assert_equal 1, with_tenant(TENANT) { Corvid::ApiCallRollupPeriod.count }
+    end
+
+    test "accepts numeric strings for year and month" do
+      seed_month!
+
+      result = Corvid::ApiCallRollupService.roll_up!(tenant: TENANT, year: YEAR.to_s, month: MONTH.to_s, now: after_month)
+
+      assert_equal :rolled_up, result.status
+      assert_equal 6, result.source_calls
+      assert_equal 6, period.source_calls
+    end
+
+    # --- idempotency and recount ------------------------------------------
+
+    test "re-running with no new rows leaves identical rows and counts" do
+      seed_month!
+
+      roll_up!
+      first_tuples = rollup_tuples
+      first_rollup_count = Corvid::ApiCallRollup.unscoped.count
+      first_period_count = Corvid::ApiCallRollupPeriod.unscoped.count
+
+      second = roll_up!
+
+      assert_equal :rolled_up, second.status
+      assert_equal 6, second.source_calls
+      assert_equal first_tuples, rollup_tuples
+      assert_equal first_rollup_count, Corvid::ApiCallRollup.unscoped.count
+      assert_equal first_period_count, Corvid::ApiCallRollupPeriod.unscoped.count
+      assert_equal 6, period.source_calls
+    end
+
+    test "a re-run after a late row replaces counts with the recount rather than adding" do
+      seed_month!
+      roll_up!(now: mid_month)
+
+      log!(TENANT, api: "pas", endpoint: "submit", at: Time.zone.local(YEAR, MONTH, 20))
+      log!(TENANT, api: "provider_access", endpoint: "search", at: Time.zone.local(YEAR, MONTH, 21))
+
+      result = roll_up!
+
+      assert_equal 8, result.source_calls
+      assert_equal [
+        [ "pas", "read", 2 ],
+        [ "pas", "submit", 4 ],
+        [ "patient_access", "read", 1 ],
+        [ "provider_access", "search", 1 ]
+      ], rollup_tuples
+      assert_equal 8, period.source_calls
+      assert_equal 1, with_tenant(TENANT) { Corvid::ApiCallRollupPeriod.count }
+    end
+
+    # --- partial vs complete ------------------------------------------------
+
+    test "a run before the month ends writes complete: false" do
+      seed_month!
+
+      result = roll_up!(now: mid_month)
+
+      assert_equal false, result.complete
+      assert_equal false, period.complete
+    end
+
+    test "a run exactly at the month end writes complete: true" do
+      seed_month!
+
+      result = roll_up!(now: month_end)
+
+      assert_equal true, result.complete
+      assert_equal true, period.complete
+    end
+
+    test "a run one second before the month end is still partial" do
+      seed_month!
+
+      result = roll_up!(now: month_end - 1.second)
+
+      assert_equal false, result.complete
+      assert_equal false, period.complete
+    end
+
+    test "a partial period becomes complete when re-run after the month ends" do
+      seed_month!
+      roll_up!(now: mid_month)
+      assert_equal false, period.complete
+
+      roll_up!(now: after_month)
+
+      assert_equal true, period.complete
+      assert_equal 1, with_tenant(TENANT) { Corvid::ApiCallRollupPeriod.count }
+    end
+
+    # --- never lose a count ----------------------------------------------
+
+    test "a recount lower than a stored total raises CountDecreased and changes nothing" do
+      seed_month!
+      roll_up!(now: mid_month)
+      with_tenant(TENANT) do
+        Corvid::ApiCallRollup.find_by!(year: YEAR, month: MONTH, api_name: "pas", endpoint: "submit")
+          .update_columns(total_calls: 99)
+      end
+      rollups_before = rollup_snapshot
+      periods_before = period_snapshot
+
+      assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up! }
+
+      assert_equal rollups_before, rollup_snapshot
+      assert_equal periods_before, period_snapshot
+      assert_equal false, period.complete, "the period must not be flipped to complete on a refused recount"
+    end
+
+    test "a recount that would drop a stored key raises CountDecreased and changes nothing" do
+      seed_month!
+      roll_up!(now: mid_month)
+      with_tenant(TENANT) do
+        Corvid::ApiCallRollup.create!(year: YEAR, month: MONTH, api_name: "payer_to_payer", endpoint: "export", total_calls: 1)
+      end
+      rollups_before = rollup_snapshot
+      periods_before = period_snapshot
+
+      assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up! }
+
+      assert_equal rollups_before, rollup_snapshot
+      assert_equal periods_before, period_snapshot
+    end
+
+    test "source rows vanishing after a rollup is a decrease, not a zero" do
+      seed_month!
+      roll_up!(now: mid_month)
+      rollups_before = rollup_snapshot
+      periods_before = period_snapshot
+      Corvid::ApiCallLog.unscoped.where(tenant_identifier: TENANT).delete_all
+
+      assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up! }
+
+      assert_equal rollups_before, rollup_snapshot
+      assert_equal periods_before, period_snapshot
+    end
+
+    test "CountDecreased is an error class" do
+      assert_operator Corvid::ApiCallRollupService::CountDecreased, :<, StandardError
+    end
+
+    # --- missing source is not zero --------------------------------------
+
+    test "no source rows writes nothing and reports :no_source_rows" do
+      result = roll_up!
+
+      assert_equal :no_source_rows, result.status
+      assert_equal 0, all_rollup_rows
+      assert_nil period
+    end
+
+    test "no source rows during a partial month still writes nothing" do
+      result = roll_up!(now: mid_month)
+
+      assert_equal :no_source_rows, result.status
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "no source rows for the tenant even when other tenants have rows writes nothing" do
+      log!(OTHER_TENANT)
+
+      result = roll_up!
+
+      assert_equal :no_source_rows, result.status
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "monthly reports :not_rolled_up with nil totals after a no-source run" do
+      roll_up!
+
+      assert_equal(
+        { status: :not_rolled_up, total_calls: nil, calls_by_endpoint: nil },
+        Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+      )
+    end
+
+    # --- tenant isolation ---------------------------------------------------
+
+    test "other tenants' rows are never counted" do
+      seed_month!
+      4.times { log!(OTHER_TENANT, api: "pas", endpoint: "submit") }
+      log!(OTHER_TENANT, api: "pas", endpoint: "cancel")
+
+      result = roll_up!
+
+      assert_equal 6, result.source_calls
+      assert_equal 3, rollup_tuples.find { |(a, e, _)| a == "pas" && e == "submit" }.last
+      refute rollup_tuples.any? { |(_, e, _)| e == "cancel" }
+      assert_equal 0, Corvid::ApiCallRollup.unscoped.where(tenant_identifier: OTHER_TENANT).count
+      assert_equal 0, Corvid::ApiCallRollupPeriod.unscoped.where(tenant_identifier: OTHER_TENANT).count
+      assert_equal [ TENANT ], Corvid::ApiCallRollup.unscoped.distinct.pluck(:tenant_identifier)
+    end
+
+    test "each tenant's rollup holds only its own counts" do
+      seed_month!
+      2.times { log!(OTHER_TENANT, api: "pas", endpoint: "submit") }
+
+      roll_up!(TENANT)
+      roll_up!(OTHER_TENANT)
+
+      assert_equal 6, period(TENANT).source_calls
+      assert_equal 2, period(OTHER_TENANT).source_calls
+      assert_equal [ [ "pas", "submit", 2 ] ], rollup_tuples(OTHER_TENANT)
+    end
+
+    # --- month boundaries -------------------------------------------------
+
+    test "includes the first and last second of the month and excludes neighbours" do
+      log!(TENANT, endpoint: "submit", at: month_start)
+      log!(TENANT, endpoint: "submit", at: month_end - 1.second)
+      log!(TENANT, endpoint: "submit", at: month_start - 1.second)
+      log!(TENANT, endpoint: "submit", at: month_end)
+
+      result = roll_up!
+
+      assert_equal 2, result.source_calls
+      assert_equal [ [ "pas", "submit", 2 ] ], rollup_tuples
+    end
+
+    test "rows from the same month of another year are excluded" do
+      log!(TENANT, at: Time.zone.local(YEAR, MONTH, 5))
+      log!(TENANT, at: Time.zone.local(YEAR - 1, MONTH, 5))
+
+      assert_equal 1, roll_up!.source_calls
+    end
+
+    test "december rolls over into the next year correctly" do
+      log!(TENANT, at: Time.zone.local(2024, 12, 31, 23, 59, 59))
+      log!(TENANT, at: Time.zone.local(2025, 1, 1))
+
+      result = roll_up!(year: 2024, month: 12, now: after_month)
+
+      assert_equal 1, result.source_calls
+      assert_equal true, result.complete
+    end
+
+    # --- log table untouched ----------------------------------------------
+
+    test "never deletes or modifies api call log rows" do
+      seed_month!
+      log!(OTHER_TENANT)
+      log!(TENANT, at: Time.zone.local(YEAR, MONTH + 1, 2))
+      before = log_snapshot
+
+      roll_up!(now: mid_month)
+      roll_up!
+      roll_up!(OTHER_TENANT)
+
+      assert_equal before, log_snapshot
+    end
+
+    # --- argument validation ----------------------------------------------
+
+    test "month 0 raises ArgumentError and writes nothing" do
+      seed_month!
+      assert_raises(ArgumentError) { roll_up!(month: 0) }
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "month 13 raises ArgumentError and writes nothing" do
+      seed_month!
+      assert_raises(ArgumentError) { roll_up!(month: 13) }
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "non-numeric year or month raises ArgumentError and writes nothing" do
+      seed_month!
+      assert_raises(ArgumentError) { roll_up!(month: "march") }
+      assert_raises(ArgumentError) { roll_up!(year: "twenty") }
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "a month starting after now raises ArgumentError and writes nothing" do
+      seed_month!
+      assert_raises(ArgumentError) { roll_up!(now: month_start - 1.second) }
+      assert_equal 0, all_rollup_rows
+    end
+
+    # --- tenant context ---------------------------------------------------
+
+    test "works with no tenant context and leaves none set" do
+      seed_month!
+      Corvid::TenantContext.reset!
+
+      result = roll_up!
+
+      assert_equal 6, result.source_calls
+      assert_nil Corvid::TenantContext.current_tenant_identifier
+    end
+
+    test "works inside another tenant's context and restores it" do
+      seed_month!
+
+      with_tenant(OTHER_TENANT) do
+        result = roll_up!(TENANT)
+
+        assert_equal 6, result.source_calls
+        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+      assert_equal 0, Corvid::ApiCallRollup.unscoped.where(tenant_identifier: OTHER_TENANT).count
+    end
+
+    test "restores the caller's tenant context when it raises" do
+      with_tenant(OTHER_TENANT) do
+        assert_raises(ArgumentError) { roll_up!(TENANT, month: 13) }
+        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+
+      seed_month!
+      roll_up!(now: mid_month)
+      with_tenant(TENANT) do
+        Corvid::ApiCallRollup.find_by!(year: YEAR, month: MONTH, api_name: "pas", endpoint: "read")
+          .update_columns(total_calls: 50)
+      end
+      with_tenant(OTHER_TENANT) do
+        assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up!(TENANT) }
+        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+    end
+
+    # --- monthly ------------------------------------------------------------
+
+    test "monthly reports :not_rolled_up with nil totals when never rolled up, even with source rows" do
+      seed_month!
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+      assert_equal({ status: :not_rolled_up, total_calls: nil, calls_by_endpoint: nil }, report)
+    end
+
+    test "monthly reports :partial for an incomplete period" do
+      seed_month!
+      roll_up!(now: mid_month)
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+      assert_equal :partial, report[:status]
+      assert_equal 6, report[:total_calls]
+      assert_equal({ "submit" => 3, "read" => 3 }, report[:calls_by_endpoint])
+    end
+
+    test "monthly reports :complete with summed totals across apis" do
+      seed_month!
+      roll_up!
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+      assert_equal(
+        { status: :complete, total_calls: 6, calls_by_endpoint: { "submit" => 3, "read" => 3 } },
+        report
+      )
+    end
+
+    test "monthly filters to one api when given" do
+      seed_month!
+      roll_up!
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH, api: "pas")
+
+      assert_equal :complete, report[:status]
+      assert_equal 5, report[:total_calls]
+      assert_equal({ "submit" => 3, "read" => 2 }, report[:calls_by_endpoint])
+    end
+
+    test "monthly for an api with no calls in a rolled-up month reports zero, not nil" do
+      seed_month!
+      roll_up!
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH, api: "payer_to_payer")
+
+      assert_equal :complete, report[:status]
+      assert_equal 0, report[:total_calls]
+      assert_equal({}, report[:calls_by_endpoint])
+    end
+
+    test "monthly only reads the requested tenant and month" do
+      seed_month!
+      log!(TENANT, at: Time.zone.local(YEAR, MONTH + 1, 3))
+      2.times { log!(OTHER_TENANT) }
+      roll_up!
+      roll_up!(month: MONTH + 1)
+      roll_up!(OTHER_TENANT)
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+      assert_equal 6, report[:total_calls]
+    end
+
+    test "monthly works with no tenant context and leaves none set" do
+      seed_month!
+      roll_up!
+      Corvid::TenantContext.reset!
+
+      report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+      assert_equal 6, report[:total_calls]
+      assert_nil Corvid::TenantContext.current_tenant_identifier
+    end
+
+    test "complete monthly totals for a year add up to annual_report total_calls" do
+      (1..12).each { |m| (m % 3 + 1).times { log!(TENANT, at: Time.zone.local(YEAR, m, 7)) } }
+      (1..12).each { |m| roll_up!(month: m, now: Time.zone.local(YEAR + 1, 1, 1)) }
+
+      monthly_sum = (1..12).sum do |m|
+        Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: m)[:total_calls]
+      end
+
+      assert_equal Corvid::ApiMetricsService.annual_report(tenant: TENANT, year: YEAR)[:total_calls], monthly_sum
+    end
+  end
+end
