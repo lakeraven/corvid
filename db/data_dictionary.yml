@@ -62,10 +62,10 @@ corvid_api_call_rollup_periods:
     tenant_identifier: Tenant the rolled-up calls were made under.
     year: Calendar year of the rolled-up month.
     month: Calendar month (1-12) of the rolled-up month.
-    complete: Whether the month had ended when it was last rolled up; false for a partial month.
+    complete: Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run.
     source_calls: Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals.
-    rolled_up_at: When the month was last rolled up.
-    time_zone: Time zone identifier the month was bounded in; every period for a tenant uses the same zone.
+    rolled_up_at: Latest effective run time of a roll-up of the month; never moves backwards.
+    time_zone: Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock.
     created_at: Row creation time.
     updated_at: Row last-update time.
 

@@ -62,13 +62,13 @@ One row per tenant-month that has been rolled up from corvid_api_call_logs; no r
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
-| complete | boolean | no |  | value | Whether the month had ended when it was last rolled up; false for a partial month. |
+| complete | boolean | no |  | value | Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
-| rolled_up_at | timestamp(6) without time zone | no |  | value | When the month was last rolled up. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | Latest effective run time of a roll-up of the month; never moves backwards. |
 | source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
-| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period for a tenant uses the same zone. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | year | integer | no |  | value | Calendar year of the rolled-up month. |
 

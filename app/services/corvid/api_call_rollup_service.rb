@@ -28,9 +28,13 @@ module Corvid
   #   corvid_api_call_logs are undecided policy, left for a later slice
   #   of #61.
   #
-  # Runs under the given tenant (restoring the caller's context afterwards)
-  # in one transaction that first takes a transaction-scoped advisory lock
-  # on the tenant-month, so concurrent roll-ups of the same month serialise.
+  # The tenant must be a clean, non-blank String, and an ambient tenant
+  # context for a different tenant raises CrossTenantAccessError before
+  # any query. Runs under the given tenant (restoring the caller's context
+  # afterwards) in one transaction, outside the query cache, that first
+  # takes a transaction-scoped advisory lock on the tenant. All roll-ups
+  # for a tenant serialise, which also closes the race between two first
+  # runs recording different zones.
   class ApiCallRollupService
     class CountDecreased < StandardError; end
     class ZoneMismatch < StandardError; end
@@ -42,43 +46,35 @@ module Corvid
 
     class << self
       def roll_up!(tenant:, year:, month:, now: Time.current)
+        require_tenant!(tenant)
         y, m = parse_period(year, month)
-        tenant = require_tenant(tenant)
         window = month_window(y, m)
-        raise ArgumentError, "#{y}-#{m} starts after now" if window.begin > now
-
         effective_now = [ now, Time.current ].min
+        raise ArgumentError, "#{y}-#{m} starts after now" if window.begin > effective_now
+
         complete = effective_now >= window.end + SETTLE_PERIOD
         zone = Time.zone.tzinfo.identifier
 
         TenantContext.with_tenant(tenant) do
-          ApiCallRollup.transaction do
-            lock_period!(tenant, y, m)
-            refuse_zone_mismatch!(tenant, zone)
-            write_period(y, m, window, complete, effective_now, zone)
+          ActiveRecord::Base.uncached do
+            ApiCallRollup.transaction do
+              lock_tenant!(tenant)
+              refuse_zone_mismatch!(tenant, zone)
+              write_period(y, m, window, complete, effective_now, zone)
+            end
           end
         end
       end
 
       def monthly(tenant:, year:, month:, api: nil)
+        require_tenant!(tenant)
         y, m = parse_period(year, month)
-        tenant = require_tenant(tenant)
         if !api.nil? && !ApiCallLog::API_NAMES.include?(api.to_s)
           raise ArgumentError, "unknown api #{api.inspect}"
         end
 
         TenantContext.with_tenant(tenant) do
-          period = ApiCallRollupPeriod.find_by(year: y, month: m)
-          next { status: :not_rolled_up, total_calls: nil, calls_by_endpoint: nil } unless period
-
-          rollups = ApiCallRollup.where(year: y, month: m)
-          rollups = rollups.where(api_name: api.to_s) unless api.nil?
-          calls_by_endpoint = rollups.group(:endpoint).sum(:total_calls)
-          {
-            status: period.complete ? :complete : :partial,
-            total_calls: calls_by_endpoint.values.sum,
-            calls_by_endpoint: calls_by_endpoint
-          }
+          ActiveRecord::Base.uncached { read_period(y, m, api) }
         end
       end
 
@@ -100,23 +96,44 @@ module Corvid
         Integer(s, 10)
       end
 
-      def require_tenant(tenant)
-        raise ArgumentError, "tenant is required" if tenant.to_s.strip.empty?
+      # Present and different is a conflict; unset or the same tenant is not.
+      def require_tenant!(tenant)
+        unless tenant.is_a?(String) && !tenant.strip.empty? && tenant == tenant.strip
+          raise ArgumentError, "tenant must be a non-blank String without surrounding whitespace"
+        end
 
-        tenant.to_s
+        ambient = TenantContext.current_tenant_identifier
+        return unless ambient.present? && ambient != tenant
+
+        raise CrossTenantAccessError, "ambient tenant does not match requested tenant"
       end
 
       def month_window(year, month)
         start = Time.zone.local(year, month, 1)
-        start...(start + 1.month)
+        finish = month == 12 ? Time.zone.local(year + 1, 1, 1) : Time.zone.local(year, month + 1, 1)
+        start...finish
       end
 
-      def lock_period!(tenant, year, month)
+      def lock_tenant!(tenant)
         sql = ActiveRecord::Base.sanitize_sql_array([
           "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-          "#{LOCK_KEY_PREFIX}:#{tenant}:#{year}:#{month}"
+          "#{LOCK_KEY_PREFIX}:#{tenant}"
         ])
         ApiCallRollup.connection.select_value(sql)
+      end
+
+      def read_period(year, month, api)
+        period = ApiCallRollupPeriod.find_by(year: year, month: month)
+        return { status: :not_rolled_up, total_calls: nil, calls_by_endpoint: nil } unless period
+
+        rollups = ApiCallRollup.where(year: year, month: month)
+        rollups = rollups.where(api_name: api.to_s) unless api.nil?
+        calls_by_endpoint = rollups.group(:endpoint).sum(:total_calls)
+        {
+          status: period.complete ? :complete : :partial,
+          total_calls: calls_by_endpoint.values.sum,
+          calls_by_endpoint: calls_by_endpoint
+        }
       end
 
       def refuse_zone_mismatch!(tenant, zone)
