@@ -737,6 +737,19 @@ corvid_prc_referrals:
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
 
+corvid_program_share_rules:
+  description: Configured, dated split of a program's paid amounts between the state and the local share, in basis points that sum to 10000. No rule, or more than one, means the shares could not be determined, never a default split.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the rule belongs to.
+    program_identifier: Program the rule applies to.
+    state_share_basis_points: State share of each paid amount in basis points (0 to 10000).
+    local_share_basis_points: Local share of each paid amount in basis points (0 to 10000); with the state share it sums to 10000.
+    effective_on: First day the rule applies (inclusive).
+    effective_until: Last day the rule applies (inclusive).
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
   columns:

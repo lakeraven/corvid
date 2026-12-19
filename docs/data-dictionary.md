@@ -709,6 +709,22 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_program_share_rules
+
+Configured, dated split of a program's paid amounts between the state and the local share, in basis points that sum to 10000. No rule, or more than one, means the shares could not be determined, never a default split.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First day the rule applies (inclusive). |
+| effective_until | date | no |  | value | Last day the rule applies (inclusive). |
+| local_share_basis_points | integer | no |  | value | Local share of each paid amount in basis points (0 to 10000); with the state share it sums to 10000. |
+| program_identifier | character varying | no |  | identifier | Program the rule applies to. |
+| state_share_basis_points | integer | no |  | value | State share of each paid amount in basis points (0 to 10000). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rule belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_contact_attempts
 
 Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
