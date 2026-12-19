@@ -537,18 +537,28 @@ class Corvid::CaseTest < ActiveSupport::TestCase
 
     def initialize(answers = {})
       @answers = answers.dup
+      @raises = {}
       @calls = []
     end
 
     def answer(patient_identifier, value)
+      @raises.delete(patient_identifier)
       @answers[patient_identifier] = value
+    end
+
+    def answer_raise(patient_identifier, error)
+      @raises[patient_identifier] = error
     end
 
     def find_patient(patient_identifier)
       @calls << [ :find_patient, patient_identifier ]
+      raise @raises[patient_identifier] if @raises.key?(patient_identifier)
+
       @answers[patient_identifier]
     end
   end
+
+  class MemoLookupFailed < StandardError; end
 
   test "nil lookup clears the patient memo (A -> B nil -> A re-queries)" do
     ref_a = Corvid::PatientReference.new(
@@ -581,6 +591,44 @@ class Corvid::CaseTest < ActiveSupport::TestCase
                      "a nil lookup must clear the memo, so returning to pt_memo_a queries the adapter again"
         assert_equal ref_a2, result,
                      "a nil lookup must clear the memo; the stale pt_memo_a reference must not come back"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "failed lookup clears the patient memo (A -> B raises -> A re-queries)" do
+    ref_a = Corvid::PatientReference.new(
+      identifier: "pt_memo_raise_a", display_name: "SYN,RAISE A", dob: nil, sex: nil, ssn_last4: nil
+    )
+    ref_a2 = Corvid::PatientReference.new(
+      identifier: "pt_memo_raise_a", display_name: "SYN,RAISE A2", dob: nil, sex: nil, ssn_last4: nil
+    )
+    source = ProgrammablePatientAdapter.new("pt_memo_raise_a" => ref_a)
+    source.answer_raise("pt_memo_raise_b", MemoLookupFailed.new("synthetic lookup failure"))
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_memo_raise_a")
+        assert_equal ref_a, kase.patient(adapter: source)
+
+        kase.patient_identifier = "pt_memo_raise_b"
+        assert_raises(MemoLookupFailed) { kase.patient(adapter: source) }
+
+        source.answer("pt_memo_raise_a", ref_a2)
+        kase.patient_identifier = "pt_memo_raise_a"
+        result = kase.patient(adapter: source)
+
+        assert_equal [
+          [ :find_patient, "pt_memo_raise_a" ],
+          [ :find_patient, "pt_memo_raise_b" ],
+          [ :find_patient, "pt_memo_raise_a" ]
+        ], source.calls,
+                     "a failed lookup must clear the memo, so returning to pt_memo_raise_a queries the adapter again"
+        assert_equal ref_a2, result,
+                     "a failed lookup must clear the memo; the stale pt_memo_raise_a reference must not come back"
       end
     ensure
       Corvid.configure { |c| c.adapter = previous }
