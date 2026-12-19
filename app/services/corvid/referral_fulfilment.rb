@@ -16,6 +16,15 @@ module Corvid
   # uses the Corvid.adapter global directly rather than per-instance
   # injection, since there's no per-call adapter swap requirement here.
   class ReferralFulfilment
+    # Current return-item statuses that count as the item having arrived.
+    RETURN_ITEM_RECEIVED_STATUSES = Corvid::ReferralReturnItems::RECEIVED_STATUSES
+
+    ReturnItemReceipt = Data.define(:label, :received_at) do
+      def received?
+        label == "received"
+      end
+    end
+
     class << self
       # Record one external report. Each call appends a row; it never
       # overwrites or merges with a prior report — the full reporting
@@ -68,7 +77,80 @@ module Corvid
         end
       end
 
+      # corvid#1004: the orders and documents the outside provider sent back
+      # for the referral, oldest first. Return items never move #status.
+      # The referral is re-found through the tenant scope; its items are then
+      # read across tenants so a stray row cannot hide, and an item under
+      # another tenant or facility than the referral raises
+      # ReferralReturnItems::IndeterminateTrail (ids only). Anything that is
+      # not an instance of a class in ReferralReturnItem::REFERRAL_TYPES
+      # raises ArgumentError. Every read is uncached, so a query cache never
+      # answers from rows read before another connection committed.
+      def return_items(referral)
+        require_return_item_referral!(referral)
+
+        Corvid::ReferralReturnItem.uncached do
+          referral = tenant_referral(referral)
+          items = Corvid::ReferralReturnItem.unscoped
+                                            .where(referral_type: referral.class.polymorphic_name, referral_id: referral.id)
+                                            .order(:id).to_a
+          foreign = items.find { |item| item.tenant_identifier != referral.tenant_identifier }
+          if foreign
+            raise Corvid::ReferralReturnItems::IndeterminateTrail,
+                  "referral #{referral.id} has return item #{foreign.id} under another tenant"
+          end
+          stray = items.find { |item| item.facility_identifier != referral.facility_identifier }
+          if stray
+            raise Corvid::ReferralReturnItems::IndeterminateTrail,
+                  "referral #{referral.id} has return item #{stray.id} under another facility"
+          end
+          items
+        end
+      end
+
+      # The one answer to "did the outside provider's <kind> arrive?" for
+      # every asker. "received" only when an item of that kind currently
+      # stands at received, accepted or completed, at the earliest such
+      # received time; "expected, not received" when one is expected;
+      # otherwise "not received". The referral is re-loaded through the
+      # tenant default scope, so another tenant's referral raises
+      # RecordNotFound (could not determine) rather than answering
+      # "not received" (determined no). A kind outside
+      # ReferralReturnItem::KINDS raises ArgumentError, and an item on the
+      # referral under another tenant, or an item whose trail is empty, out
+      # of order (by status or by time) or holds an event under another
+      # tenant or facility raises ReferralReturnItems::IndeterminateTrail;
+      # neither is answered. Anything that is not a referral raises
+      # ArgumentError. Every read is uncached.
+      # Each item's status and receipt time come from one read of its trail.
+      def return_item_receipt(referral, kind:)
+        require_return_item_referral!(referral)
+        kind = kind.to_s if kind.is_a?(Symbol)
+        raise ArgumentError, "kind is not a return item kind" unless Corvid::ReferralReturnItem::KINDS.include?(kind)
+
+        facts = Corvid::ReferralReturnItem.uncached do
+          items = return_items(referral).select { |item| item.kind == kind }
+          items.map { |item| Corvid::ReferralReturnItems.receipt_facts(item) }
+        end
+
+        received_times = facts.filter_map do |status, received_at|
+          received_at if RETURN_ITEM_RECEIVED_STATUSES.include?(status)
+        end
+        return ReturnItemReceipt.new(label: "received", received_at: received_times.min) if received_times.any?
+        return ReturnItemReceipt.new(label: "expected, not received", received_at: nil) if facts.any? { |status, _| status == "expected" }
+
+        ReturnItemReceipt.new(label: "not received", received_at: nil)
+      end
+
       private
+
+      def tenant_referral(referral)
+        referral.class.find(referral.id)
+      end
+
+      def require_return_item_referral!(referral)
+        raise ArgumentError, "not a referral" unless Corvid::ReferralReturnItem.referral?(referral)
+      end
 
       def store_detail(referral, detail)
         return nil if detail.blank?

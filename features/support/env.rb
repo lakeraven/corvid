@@ -52,6 +52,8 @@ def clean_corvid_tables!
   Corvid::PrcEligibilityDecision.unscoped.delete_all
   Corvid::AlternateResourceCheck.unscoped.delete_all
   Corvid::CommitteeReview.unscoped.delete_all
+  Corvid::ReferralReturnItemEvent.unscoped.delete_all
+  Corvid::ReferralReturnItem.unscoped.delete_all
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all

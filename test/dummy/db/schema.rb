@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_19_000003) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_000004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -763,6 +763,46 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000003) do
     t.check_constraint "source::text = ANY (ARRAY['receiving_specialist'::character varying, 'patient'::character varying, 'staff'::character varying, 'other'::character varying]::text[])", name: "corvid_fulfilment_reports_source_check"
   end
 
+  create_table "corvid_referral_return_item_events", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "referral_return_item_id", null: false
+    t.string "status", null: false
+    t.datetime "occurred_at", null: false
+    t.string "actor_identifier", null: false
+    t.string "source_document_token"
+    t.string "match_identifier_kinds", default: [], null: false, array: true
+    t.string "rejection_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["referral_return_item_id", "id"], name: "idx_corvid_return_item_events_item_id"
+    t.check_constraint "\nCASE status\n    WHEN 'received'::text THEN source_document_token IS NOT NULL AND source_document_token::text ~ '^dc_[0-7][0-9A-HJKMNP-TV-Z]{25}$'::text AND (\n    CASE\n        WHEN 'name'::text = ANY (match_identifier_kinds::text[]) THEN 1\n        ELSE 0\n    END +\n    CASE\n        WHEN 'date_of_birth'::text = ANY (match_identifier_kinds::text[]) THEN 1\n        ELSE 0\n    END +\n    CASE\n        WHEN 'medical_record_number'::text = ANY (match_identifier_kinds::text[]) THEN 1\n        ELSE 0\n    END +\n    CASE\n        WHEN 'address'::text = ANY (match_identifier_kinds::text[]) THEN 1\n        ELSE 0\n    END +\n    CASE\n        WHEN 'phone'::text = ANY (match_identifier_kinds::text[]) THEN 1\n        ELSE 0\n    END) >= 2 AND match_identifier_kinds <@ ARRAY['name'::character varying, 'date_of_birth'::character varying, 'medical_record_number'::character varying, 'address'::character varying, 'phone'::character varying] AND rejection_reason IS NULL\n    WHEN 'rejected'::text THEN rejection_reason IS NOT NULL AND source_document_token IS NULL AND cardinality(match_identifier_kinds) = 0\n    ELSE source_document_token IS NULL AND rejection_reason IS NULL AND cardinality(match_identifier_kinds) = 0\nEND", name: "corvid_return_item_events_evidence_check"
+    t.check_constraint "actor_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text", name: "corvid_return_item_events_actor_format_check"
+    t.check_constraint "array_ndims(match_identifier_kinds) IS NULL OR array_ndims(match_identifier_kinds) = 1", name: "corvid_return_item_events_match_kinds_ndims_check"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text AND facility_identifier::text = btrim(facility_identifier::text)", name: "corvid_return_item_events_facility_identifier_check"
+    t.check_constraint "occurred_at >= '2000-01-01 00:00:00'::timestamp without time zone AND isfinite(occurred_at)", name: "corvid_return_item_events_occurred_at_range_check"
+    t.check_constraint "rejection_reason IS NULL OR (rejection_reason::text = ANY (ARRAY['wrong_patient'::character varying, 'illegible'::character varying, 'needs_resend'::character varying]::text[]))", name: "corvid_return_item_events_rejection_reason_check"
+    t.check_constraint "status::text = ANY (ARRAY['expected'::character varying, 'received'::character varying, 'accepted'::character varying, 'completed'::character varying, 'rejected'::character varying]::text[])", name: "corvid_return_item_events_status_check"
+  end
+
+  create_table "corvid_referral_return_items", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "referral_type", null: false
+    t.bigint "referral_id", null: false
+    t.string "kind", null: false
+    t.string "source_channel", null: false
+    t.string "recorded_by_identifier", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "referral_type", "referral_id"], name: "idx_corvid_return_items_tenant_referral"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text AND facility_identifier::text = btrim(facility_identifier::text)", name: "corvid_return_items_facility_identifier_check"
+    t.check_constraint "kind::text = ANY (ARRAY['order'::character varying, 'consult_note'::character varying, 'result'::character varying]::text[])", name: "corvid_return_items_kind_check"
+    t.check_constraint "recorded_by_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text", name: "corvid_return_items_recorded_by_format_check"
+    t.check_constraint "referral_type::text = 'Corvid::PrcReferral'::text", name: "corvid_return_items_referral_type_check"
+    t.check_constraint "source_channel::text = ANY (ARRAY['fax'::character varying, 'portal'::character varying, 'fhir'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_return_items_source_channel_check"
+  end
+
   create_table "corvid_referral_status_syncs", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -855,5 +895,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000003) do
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_referral_return_item_events", "corvid_referral_return_items", column: "referral_return_item_id"
+  add_foreign_key "corvid_referral_return_items", "corvid_prc_referrals", column: "referral_id"
   add_foreign_key "corvid_referral_status_syncs", "corvid_prc_referrals", column: "prc_referral_id"
 end
