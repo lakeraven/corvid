@@ -698,6 +698,93 @@ class Corvid::CaseTest < ActiveSupport::TestCase
     end
   end
 
+  class ArgumentMutatingPatientAdapter
+    attr_reader :calls
+
+    def initialize
+      @calls = []
+    end
+
+    def find_patient(id)
+      asked = id.dup
+      @calls << asked
+      reference = Corvid::PatientReference.new(
+        identifier: asked, display_name: "SYN,ARGMUT", dob: nil, sex: nil, ssn_last4: nil
+      )
+      id << "_mut"
+      reference
+    end
+  end
+
+  test "adapter mutating its argument cannot key the memo to another identifier" do
+    adapter = ArgumentMutatingPatientAdapter.new
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: +"pt_memo_argmut")
+        assert_equal "pt_memo_argmut", kase.patient(adapter: adapter).identifier
+
+        result = kase.patient(adapter: adapter)
+
+        unless result.nil?
+          assert_equal kase.patient_identifier, result.identifier,
+                       "the memo must not return a reference for an identifier other than the current one"
+        end
+        assert_equal "pt_memo_argmut", kase.patient_identifier,
+                     "the adapter must not be able to mutate the record's patient_identifier"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  class ReassigningDuringLookupPatientAdapter
+    attr_reader :calls
+
+    def initialize(&on_first_lookup)
+      @on_first_lookup = on_first_lookup
+      @calls = []
+    end
+
+    def find_patient(id)
+      asked = id.dup
+      @calls << asked
+      if @on_first_lookup
+        callback = @on_first_lookup
+        @on_first_lookup = nil
+        callback.call
+      end
+      Corvid::PatientReference.new(
+        identifier: asked, display_name: "SYN,DURING", dob: nil, sex: nil, ssn_last4: nil
+      )
+    end
+  end
+
+  test "identifier reassigned during lookup does not key the memo to the new identifier" do
+    kase = nil
+    adapter = ReassigningDuringLookupPatientAdapter.new { kase.patient_identifier = "pt_memo_during_b" }
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_memo_during_a")
+        kase.patient(adapter: adapter)
+
+        result = kase.patient(adapter: adapter)
+
+        assert_equal "pt_memo_during_b", result.identifier,
+                     "a reference resolved for the old identifier must not be memoized under the new one"
+        assert_equal [ "pt_memo_during_a", "pt_memo_during_b" ], adapter.calls,
+                     "the adapter must be asked again for the identifier assigned during the lookup"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
   def poison_global_adapter
     Object.new.tap do |o|
       def o.method_missing(name, *_a, **_kw)
