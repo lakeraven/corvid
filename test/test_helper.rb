@@ -44,9 +44,7 @@ def clean_corvid_tables!
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all
-  if Corvid.const_defined?(:ProviderCredential, false)
-    Corvid::ProviderCredential.unscoped.delete_all
-  end
+  Corvid::ProviderCredential.unscoped.delete_all
   if Corvid.const_defined?(:IsdeaaCostEntry, false)
     Corvid::IsdeaaCostEntry.unscoped.delete_all
   end
