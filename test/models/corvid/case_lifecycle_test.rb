@@ -482,6 +482,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
         with_tenant(TENANT) do
           kase = case_in(from)
           closed_at_before = kase.closed_at
+          assert_nil closed_at_before
 
           err = travel_to FROZEN_NOW do
             assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: blank) }
@@ -491,10 +492,10 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
 
           persisted = Corvid::Case.find(kase.id)
           assert_equal from, persisted.lifecycle_status
-          assert_equal closed_at_before, persisted.closed_at
+          assert_nil persisted.closed_at
           assert_not kase.changed?, "unsaved changes left behind: #{kase.changed.inspect}"
           assert_equal from, kase.lifecycle_status
-          assert_equal closed_at_before, kase.closed_at
+          assert_nil kase.closed_at
         end
       end
     end
