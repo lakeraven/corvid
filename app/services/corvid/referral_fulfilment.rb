@@ -17,7 +17,7 @@ module Corvid
   # injection, since there's no per-call adapter swap requirement here.
   class ReferralFulfilment
     # Current return-item statuses that count as the item having arrived.
-    RETURN_ITEM_RECEIVED_STATUSES = %w[received accepted completed].freeze
+    RETURN_ITEM_RECEIVED_STATUSES = Corvid::ReferralReturnItems::RECEIVED_STATUSES
 
     ReturnItemReceipt = Data.define(:label, :received_at) do
       def received?
@@ -79,8 +79,21 @@ module Corvid
 
       # corvid#1004: the orders and documents the outside provider sent back
       # for the referral, oldest first. Return items never move #status.
+      # The referral is re-found through the tenant scope; its items are then
+      # read across tenants so a stray row cannot hide, and an item under
+      # another tenant than the referral raises
+      # ReferralReturnItems::IndeterminateTrail (ids only).
       def return_items(referral)
-        tenant_referral(referral).return_items.order(:id).to_a
+        referral = tenant_referral(referral)
+        items = Corvid::ReferralReturnItem.unscoped
+                                          .where(referral_type: referral.class.polymorphic_name, referral_id: referral.id)
+                                          .order(:id).to_a
+        foreign = items.find { |item| item.tenant_identifier != referral.tenant_identifier }
+        if foreign
+          raise Corvid::ReferralReturnItems::IndeterminateTrail,
+                "referral #{referral.id} has return item #{foreign.id} under another tenant"
+        end
+        items
       end
 
       # The one answer to "did the outside provider's <kind> arrive?" for
@@ -91,9 +104,11 @@ module Corvid
       # tenant default scope, so another tenant's referral raises
       # RecordNotFound (could not determine) rather than answering
       # "not received" (determined no). A kind outside
-      # ReferralReturnItem::KINDS raises ArgumentError, and an item whose
-      # trail is empty, out of order or holds an event under another tenant
-      # raises ReferralReturnItems::IndeterminateTrail; neither is answered.
+      # ReferralReturnItem::KINDS raises ArgumentError, and an item on the
+      # referral under another tenant, or an item whose trail is empty, out
+      # of order (by status or by time) or holds an event under another
+      # tenant raises ReferralReturnItems::IndeterminateTrail; neither is
+      # answered.
       # Each item's status and receipt time come from one read of its trail.
       def return_item_receipt(referral, kind:)
         kind = kind.to_s if kind.is_a?(Symbol)

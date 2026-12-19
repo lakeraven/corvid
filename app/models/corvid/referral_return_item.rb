@@ -7,13 +7,16 @@ module Corvid
   #
   # The item's status lives in its append-only event trail
   # (Corvid::ReferralReturnItemEvent); the row itself is immutable: update,
-  # destroy, update_columns, delete and touch are refused once it is
-  # persisted. Items and events are written only through
+  # destroy, update_columns, delete, touch, increment! and decrement! are
+  # refused once it is persisted. Items and events are written only through
   # Corvid::ReferralReturnItems. The recorder is an opaque ASCII identifier
   # (RECORDER_FORMAT).
   #
-  # The referral is polymorphic so an item attaches to any known referral
-  # class; no PRC state, eligibility or authorization is read or required.
+  # The referral is polymorphic, but REFERRAL_TYPES (and its check
+  # constraint) pins it to Corvid::PrcReferral, which lets referral_id carry
+  # a foreign key to corvid_prc_referrals; a second referral class needs a
+  # new design. No PRC state, eligibility or authorization is read or
+  # required.
   class ReferralReturnItem < ::ActiveRecord::Base
     self.table_name = "corvid_referral_return_items"
 
@@ -59,6 +62,18 @@ module Corvid
       super
     end
 
+    def increment!(attribute, by = 1, touch: nil)
+      refuse_if_persisted!
+
+      super
+    end
+
+    def decrement!(attribute, by = 1, touch: nil)
+      refuse_if_persisted!
+
+      super
+    end
+
     private
 
     def refuse_if_persisted!
@@ -66,12 +81,13 @@ module Corvid
     end
 
     # The raw value must be a String: the cast would turn an Integer into a
-    # matching one.
+    # matching one. Matching a String with invalid encoding raises, so it is
+    # checked first.
     def recorded_by_identifier_format
       raw = recorded_by_identifier_before_type_cast
       if raw.nil?
         errors.add(:recorded_by_identifier, :blank)
-      elsif !raw.is_a?(::String) || !raw.match?(RECORDER_FORMAT)
+      elsif !raw.is_a?(::String) || !raw.valid_encoding? || !raw.match?(RECORDER_FORMAT)
         errors.add(:recorded_by_identifier, "must be an opaque ASCII identifier")
       end
     end

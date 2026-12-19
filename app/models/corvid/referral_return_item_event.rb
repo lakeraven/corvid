@@ -3,8 +3,8 @@
 module Corvid
   # corvid#1004: one step in a return item's status history. Append-only:
   # the item's current status is its latest event by id, never an edit, and
-  # update, destroy, update_columns, delete and touch are refused once a row
-  # is persisted.
+  # update, destroy, update_columns, delete, touch, increment! and decrement!
+  # are refused once a row is persisted.
   #
   # "received" needs evidence: an attached source document (a vault
   # document token, ADR 0003) and at least two distinct identifier KINDS a
@@ -35,10 +35,11 @@ module Corvid
     MINIMUM_MATCH_KINDS = 2
 
     # The shape of a vault document token (ADR 0003): dc_ then a ULID in
-    # Crockford base32 (uppercase, no I, L, O or U). Same as the evidence
-    # check constraint, so a file name, free text or another kind of token
-    # is refused.
-    TOKEN_FORMAT = /\Adc_[0-9A-HJKMNP-TV-Z]{26}\z/
+    # Crockford base32 (uppercase, no I, L, O or U) whose first character is
+    # 0-7, since a ULID is 128 bits and 26 characters hold 130. Same as the
+    # evidence check constraint, so a file name, free text or another kind
+    # of token is refused.
+    TOKEN_FORMAT = /\Adc_[0-7][0-9A-HJKMNP-TV-Z]{25}\z/
 
     # The shape of an actor: an opaque ASCII identifier of up to 128
     # characters starting with a letter or digit. Same as the
@@ -100,6 +101,18 @@ module Corvid
       super
     end
 
+    def increment!(attribute, by = 1, touch: nil)
+      refuse_if_persisted!
+
+      super
+    end
+
+    def decrement!(attribute, by = 1, touch: nil)
+      refuse_if_persisted!
+
+      super
+    end
+
     def occurred_at_time?
       occurred_at.is_a?(::Time) || occurred_at.is_a?(::ActiveSupport::TimeWithZone)
     end
@@ -111,12 +124,13 @@ module Corvid
     end
 
     # The raw value must be a String: the cast would turn an Integer into a
-    # matching one.
+    # matching one. Matching a String with invalid encoding raises, so it is
+    # checked first.
     def actor_identifier_format
       raw = actor_identifier_before_type_cast
       if raw.nil?
         errors.add(:actor_identifier, :blank)
-      elsif !raw.is_a?(::String) || !raw.match?(ACTOR_FORMAT)
+      elsif !raw.is_a?(::String) || !raw.valid_encoding? || !raw.match?(ACTOR_FORMAT)
         errors.add(:actor_identifier, "must be an opaque ASCII identifier")
       end
     end

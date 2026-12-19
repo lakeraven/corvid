@@ -14,9 +14,11 @@ module Corvid
   # The database enforces the evidence on each event but not the order of
   # events, so the read side checks the whole trail: an item with no events,
   # an event under another tenant than the item, a first status outside
-  # FIRST_STATUSES or a step outside TRANSITIONS raises IndeterminateTrail
-  # (could not determine) rather than answering. transition! refuses to
-  # append to such a trail too. Items are re-found through the tenant default
+  # FIRST_STATUSES, a step outside TRANSITIONS or a step dated earlier than
+  # the one before it raises IndeterminateTrail (could not determine) rather
+  # than answering. transition! refuses to append to such a trail too. The
+  # trail is always read uncached, so a query cache cannot decide an answer
+  # or an append from rows read before another connection committed. Items are re-found through the tenant default
   # scope, so another tenant's item raises RecordNotFound, and anything that
   # is not a ReferralReturnItem raises ArgumentError.
   #
@@ -78,31 +80,35 @@ module Corvid
 
         match_identifier_kinds = Array(match_identifier_kinds)
 
-        ReferralReturnItem.transaction do
-          # The item row is immutable, so the lock serialises appends without
-          # any UPDATE following it. The trail is read after the lock.
-          item = ReferralReturnItem.lock.find(item.id)
-          latest = legal_trail(item).last
-          unless TRANSITIONS.fetch(latest.status).include?(to)
-            raise InvalidTransition, "a return item cannot move from #{latest.status} to #{to}"
-          end
+        # Uncached, so a query cache never hands back a trail read before the
+        # lock was taken and a step committed meanwhile is always seen.
+        ReferralReturnItem.uncached do
+          ReferralReturnItem.transaction do
+            # The item row is immutable, so the lock serialises appends without
+            # any UPDATE following it. The trail is read after the lock.
+            item = ReferralReturnItem.lock.find(item.id)
+            latest = legal_trail(item).last
+            unless TRANSITIONS.fetch(latest.status).include?(to)
+              raise InvalidTransition, "a return item cannot move from #{latest.status} to #{to}"
+            end
 
-          event = ReferralReturnItemEvent.new(
-            referral_return_item: item,
-            facility_identifier: item.facility_identifier,
-            status: to,
-            occurred_at: occurred_at,
-            actor_identifier: actor_identifier,
-            source_document_token: source_document_token,
-            match_identifier_kinds: match_identifier_kinds,
-            rejection_reason: rejection_reason
-          )
-          if event.occurred_at_time? && event.occurred_at < latest.occurred_at
-            raise InvalidTransition, "occurred_at is earlier than the item's latest event"
-          end
+            event = ReferralReturnItemEvent.new(
+              referral_return_item: item,
+              facility_identifier: item.facility_identifier,
+              status: to,
+              occurred_at: occurred_at,
+              actor_identifier: actor_identifier,
+              source_document_token: source_document_token,
+              match_identifier_kinds: match_identifier_kinds,
+              rejection_reason: rejection_reason
+            )
+            if event.occurred_at_time? && event.occurred_at < latest.occurred_at
+              raise InvalidTransition, "occurred_at is earlier than the item's latest event"
+            end
 
-          event.save!
-          event
+            event.save!
+            event
+          end
         end
       end
 
@@ -117,11 +123,11 @@ module Corvid
         receipt_facts(item).last
       end
 
-      # [status, received_at] from one read of the item's legal trail, so the
-      # two answers always describe the same trail.
+      # [status, received_at] from one uncached read of the item's legal
+      # trail, so the two answers always describe the same committed trail.
       def receipt_facts(item)
         require_return_item!(item)
-        events = legal_trail(ReferralReturnItem.find(item.id))
+        events = ReferralReturnItem.uncached { legal_trail(ReferralReturnItem.find(item.id)) }
         current = events.last.status
         received_at =
           if RECEIVED_STATUSES.include?(current)
@@ -136,12 +142,16 @@ module Corvid
         raise ArgumentError, "not a return item" unless item.is_a?(ReferralReturnItem)
       end
 
-      # The item's events by id, across tenants so a stray row cannot hide,
-      # raising IndeterminateTrail if any event is under another tenant than
-      # the item, or unless they start in FIRST_STATUSES and every step is in
-      # TRANSITIONS. Messages carry ids and status codes only.
+      # The item's events by id, uncached and across tenants so a stray row
+      # cannot hide, raising IndeterminateTrail if any event is under another
+      # tenant than the item, or unless they start in FIRST_STATUSES, every
+      # step is in TRANSITIONS and no step's occurred_at is earlier than the
+      # step before it (equal is allowed). Messages carry ids and status
+      # codes only.
       def legal_trail(item)
-        events = ReferralReturnItemEvent.unscoped.where(referral_return_item_id: item.id).order(:id).to_a
+        events = ReferralReturnItemEvent.uncached do
+          ReferralReturnItemEvent.unscoped.where(referral_return_item_id: item.id).order(:id).to_a
+        end
         raise IndeterminateTrail, "return item #{item.id} has no events" if events.empty?
 
         foreign = events.find { |event| event.tenant_identifier != item.tenant_identifier }
@@ -155,10 +165,14 @@ module Corvid
         end
 
         events.each_cons(2) do |from, to|
-          next if TRANSITIONS.fetch(from.status, []).include?(to.status)
+          unless TRANSITIONS.fetch(from.status, []).include?(to.status)
+            raise IndeterminateTrail,
+                  "return item #{item.id} moves from #{from.status} (event #{from.id}) to #{to.status} (event #{to.id})"
+          end
+          next unless to.occurred_at < from.occurred_at
 
           raise IndeterminateTrail,
-                "return item #{item.id} moves from #{from.status} (event #{from.id}) to #{to.status} (event #{to.id})"
+                "return item #{item.id} has event #{to.id} dated earlier than event #{from.id}"
         end
         events
       end

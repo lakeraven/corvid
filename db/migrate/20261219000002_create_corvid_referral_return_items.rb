@@ -50,6 +50,12 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       "recorded_by_identifier ~ '#{OPAQUE_IDENTIFIER}'",
       name: "corvid_return_items_recorded_by_format_check"
 
+    # The association is polymorphic, but the referral_type check above pins
+    # every row to Corvid::PrcReferral, so referral_id can carry a plain
+    # foreign key. A second referral class will need a new design, not a
+    # wider referral_type check.
+    add_foreign_key :corvid_referral_return_items, :corvid_prc_referrals, column: :referral_id
+
     create_table :corvid_referral_return_item_events do |t|
       t.string :tenant_identifier, null: false
       t.string :facility_identifier
@@ -108,7 +114,7 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       CASE status
         WHEN 'received' THEN
           source_document_token IS NOT NULL
-          AND source_document_token ~ '^dc_[0-9A-HJKMNP-TV-Z]{26}$'
+          AND source_document_token ~ '^dc_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
           AND (#{distinct_kinds_count}) >= 2
           AND match_identifier_kinds <@ ARRAY[#{quoted(IDENTIFIER_KINDS)}]::varchar[]
           AND rejection_reason IS NULL

@@ -805,7 +805,7 @@ corvid_referral_fulfilment_reports:
     updated_at: Row last-update time.
 
 corvid_referral_return_item_events:
-  description: Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two distinct identifier kinds. The database checks each event's evidence but not the order of events; the read side refuses an empty or out-of-order trail.
+  description: Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two distinct identifier kinds. The database checks each event's evidence but not the order of events; the read side refuses an empty trail, or one out of order by status or by occurred_at.
   columns:
     id: Primary key.
     tenant_identifier: Tenant the event belongs to.
@@ -816,7 +816,7 @@ corvid_referral_return_item_events:
       code: true
     occurred_at: When the step happened, as recorded by staff; finite and no earlier than 2000-01-01.
     actor_identifier: Opaque ASCII identifier of the staff member who recorded the step (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens).
-    source_document_token: Vault document token (dc_ followed by a 26-character ULID) for the attached source document; set only on received.
+    source_document_token: Vault document token (dc_ followed by a 26-character ULID whose first character is 0-7) for the attached source document; set only on received.
     match_identifier_kinds:
       description: Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. A one-dimensional list; at least two distinct kinds on received, empty otherwise.
       code: true
@@ -835,7 +835,7 @@ corvid_referral_return_items:
     referral_type:
       description: Class of the referral the item belongs to (Corvid::PrcReferral).
       code: true
-    referral_id: The referral the item belongs to.
+    referral_id: The referral the item belongs to; a foreign key to corvid_prc_referrals, valid because referral_type is pinned to Corvid::PrcReferral.
     kind:
       description: What came back (order, consult_note, result).
       code: true
