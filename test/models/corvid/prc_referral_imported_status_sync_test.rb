@@ -7,6 +7,8 @@ require "test_helper"
 # provenance after commit.
 module Corvid
   class PrcReferralImportedStatusSyncTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     TENANT = "tnt_import_sync"
     FACILITY = "fac_import_sync"
     PATIENT = "pt_import_sync"
@@ -23,6 +25,7 @@ module Corvid
           c.on_provenance = ->(**attrs) { provenance_activities << attrs[:activity] }
         end
 
+        referral = nil
         with_tenant(TENANT) do
           Corvid.adapter.define_singleton_method(:update_referral) do |identifier, params|
             ehr_updates << [ identifier, params.dup ]
@@ -31,7 +34,7 @@ module Corvid
 
           kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
           ActiveRecord::Base.transaction do
-            PrcReferral.create!(
+            referral = PrcReferral.create!(
               case: kase,
               referral_identifier: "REF-IMPORT-#{imported_status}-#{SecureRandom.hex(2)}",
               facility_identifier: FACILITY,
@@ -41,6 +44,10 @@ module Corvid
           end
         end
 
+        perform_enqueued_jobs
+        with_tenant(TENANT) do
+          assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+        end
         assert_empty ehr_updates,
           "imported #{imported_status} referral must not sync to EHR, got #{ehr_updates.inspect}"
         assert_empty provenance_activities,
@@ -55,6 +62,7 @@ module Corvid
         c.on_provenance = ->(**attrs) { provenance_activities << attrs[:activity] }
       end
 
+      referral = nil
       with_tenant(TENANT) do
         Corvid.adapter.define_singleton_method(:update_referral) do |identifier, params|
           ehr_updates << [ identifier, params.dup ]
@@ -74,6 +82,10 @@ module Corvid
         end
       end
 
+      perform_enqueued_jobs
+      with_tenant(TENANT) do
+        assert_nil ReferralStatusSync.find_by(prc_referral_id: referral.id)
+      end
       assert_empty ehr_updates,
         "direct status write must not sync to EHR, got #{ehr_updates.inspect}"
       assert_empty provenance_activities,

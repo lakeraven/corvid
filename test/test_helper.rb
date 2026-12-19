@@ -4,6 +4,8 @@ ENV["RAILS_ENV"] = "test"
 
 require_relative "dummy/config/environment"
 require "rails/test_help"
+require "active_job"
+require "active_job/test_helper"
 require_relative "../features/support/alternate_resource_exhaustion_helper"
 
 # FK-correct table cleanup. Mirrors features/support/env.rb so minitest
@@ -24,6 +26,8 @@ def clean_corvid_tables!
   end
   Corvid::LocalityLookup.clear_cache!
   Corvid::ApiCallLog.unscoped.delete_all
+  Corvid::ApiCallRollup.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollup, false)
+  Corvid::ApiCallRollupPeriod.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollupPeriod, false)
   Corvid::Payment.unscoped.delete_all
   Corvid::ClaimSubmission.unscoped.delete_all
   Corvid::BillingTransaction.unscoped.delete_all
@@ -41,6 +45,13 @@ def clean_corvid_tables!
   # rather than being cleaned up. features/support/env.rb orders it the same way.
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  Corvid::MedicaidRenewal.unscoped.delete_all
+  if Corvid.const_defined?(:IsdeaaCostEntry, false)
+    Corvid::IsdeaaCostEntry.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:ReferralStatusSync, false)
+    Corvid::ReferralStatusSync.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all
@@ -52,6 +63,7 @@ end
 module ActiveSupport
   class TestCase
     setup do
+      ActiveJob::Base.queue_adapter = :test
       Corvid::TenantContext.reset!
       Corvid.configure { |c| c.adapter = Corvid::Adapters::MockAdapter.new }
       clean_corvid_tables!

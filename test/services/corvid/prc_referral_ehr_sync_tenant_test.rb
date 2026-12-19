@@ -5,6 +5,8 @@ require "test_helper"
 # Issue #668 / PR #689 pin 2: deferred EHR status sync runs in the decision's
 # tenant context after the outer transaction commits.
 class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   TENANT = "tnt_test"
   OTHER_TENANT = "tnt_other_ehr"
   FACILITY = "fac_ehr_sync_tenant"
@@ -26,6 +28,7 @@ class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
       end
     end
 
+    perform_enqueued_jobs
     assert_equal 1, ehr_tenants.size
     assert_equal TENANT, ehr_tenants.first,
       "EHR sync must run under decision tenant #{TENANT}, got #{ehr_tenants.inspect}"
@@ -42,6 +45,7 @@ class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
       end
     end
 
+    perform_enqueued_jobs
     assert_equal 1, ehr_tenants.size
     assert_equal TENANT, ehr_tenants.first,
       "EHR sync must not run under outer tenant #{OTHER_TENANT}, got #{ehr_tenants.inspect}"

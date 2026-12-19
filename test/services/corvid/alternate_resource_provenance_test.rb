@@ -5,6 +5,8 @@ require "minitest/mock"
 
 # Issue #668 (D): provenance for alternate resource checks relied on at decision time.
 class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   TENANT = "tnt_test"
   FACILITY = "fac_test"
   PATIENT = "pt-test-004"
@@ -166,6 +168,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
 
       assert referral.authorize
       referral.save!
+      perform_enqueued_jobs
 
       assert_equal "authorized", referral.reload.status
       authorized_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "A" }
@@ -190,6 +193,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
 
       assert referral.mark_denied
       referral.save!
+      perform_enqueued_jobs
 
       assert_equal "denied", referral.reload.status
       denied_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "D" }
@@ -211,6 +215,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
 
       assert referral.mark_deferred
       referral.save!
+      perform_enqueued_jobs
 
       assert_equal "deferred", referral.reload.status
       deferred_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "P" }
@@ -239,6 +244,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
 
       assert_empty during_outer,
         "expected no authorized CHS sync before outer commit, got #{during_outer.inspect}"
+      perform_enqueued_jobs
       authorized_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "A" }
       assert_equal 1, authorized_syncs.size,
         "expected exactly one authorized CHS sync after outer commit, got #{updates.inspect}"
@@ -265,6 +271,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
           assert referral.committee_review?
           referral.authorize!
         end
+        perform_enqueued_jobs
 
         assert_equal "authorized", referral.reload.status
         authorized_syncs = updates.select { |(_, params)| params[:chs_approval_status] == "A" }
@@ -292,6 +299,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
         assert referral.authorize!
         raise ActiveRecord::Rollback
       end
+      perform_enqueued_jobs
 
       refute referral.reload.authorized?
       refute updates.any? { |(_, params)| params[:chs_approval_status] == "A" },

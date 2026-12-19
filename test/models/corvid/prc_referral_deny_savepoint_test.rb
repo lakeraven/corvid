@@ -176,6 +176,7 @@ module Corvid
         AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
         EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
         referral_case_ids = PrcReferral.unscoped.where(id: ids).pluck(:case_id)
+        ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
         PrcReferral.unscoped.where(id: ids).delete_all
         all_case_ids = (referral_case_ids + @created_case_ids).uniq
         Case.unscoped.where(id: all_case_ids).delete_all if all_case_ids.present?

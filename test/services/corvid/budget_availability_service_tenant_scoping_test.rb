@@ -171,6 +171,7 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
       referral = build_referral(facility: FACILITY_A, estimated_cost_cents: 10_000)
     end
     Corvid::TenantContext.reset!
+    Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: referral.id).delete_all
     Corvid::PrcReferral.unscoped.where(id: referral.id).delete_all
 
     service = Corvid::BudgetAvailabilityService.new(tenant: TENANT_A, adapter: @fake)
