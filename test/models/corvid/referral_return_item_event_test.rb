@@ -78,7 +78,9 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
     col = Corvid::ReferralReturnItemEvent.columns_hash.fetch("match_identifier_kinds")
     assert col.array, "match_identifier_kinds should be a Postgres array"
     assert_equal :string, col.type
-    assert_equal [], Corvid::ReferralReturnItemEvent.new.match_identifier_kinds
+    with_tenant(TENANT) do
+      assert_equal [], Corvid::ReferralReturnItemEvent.new.match_identifier_kinds
+    end
   end
 
   test "there is no free-text column, so no new PHI surface" do
