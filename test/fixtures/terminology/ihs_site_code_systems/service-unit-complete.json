@@ -1,0 +1,17 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-service-unit",
+  "version": "example-site-2026.1",
+  "name": "ExampleSiteServiceUnit",
+  "title": "Example Site Service Unit Codes",
+  "status": "active",
+  "experimental": true,
+  "publisher": "Example Site",
+  "description": "Synthetic service unit table for tests. Not a real IHS list.",
+  "caseSensitive": true,
+  "content": "complete",
+  "concept": [
+    { "code": "EX01", "display": "Example Service Unit One" },
+    { "code": "EX02", "display": "Example Service Unit Two" }
+  ]
+}

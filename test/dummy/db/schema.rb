@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_16_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_000329) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -82,6 +82,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000001) do
     t.index ["tenant_identifier", "api_name", "called_at", "patient_identifier"], name: "idx_corvid_api_calls_tenant_api_time_patient"
     t.index ["tenant_identifier", "api_name", "endpoint", "called_at"], name: "idx_corvid_api_calls_tenant_api_endpoint_time"
     t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_logs_api_name_check"
+  end
+
+  create_table "corvid_api_call_rollup_periods", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.boolean "complete", default: false, null: false
+    t.bigint "source_calls", null: false
+    t.datetime "rolled_up_at", null: false
+    t.string "time_zone", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "year", "month"], name: "idx_corvid_api_call_rollup_periods_key", unique: true
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollup_periods_month_check"
+    t.check_constraint "source_calls >= 0", name: "corvid_api_call_rollup_periods_source_calls_check"
+  end
+
+  create_table "corvid_api_call_rollups", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "api_name", null: false
+    t.string "endpoint", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.bigint "total_calls", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "api_name", "endpoint", "year", "month"], name: "idx_corvid_api_call_rollups_key", unique: true
+    t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_rollups_api_name_check"
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollups_month_check"
+    t.check_constraint "total_calls >= 0", name: "corvid_api_call_rollups_total_calls_check"
   end
 
   create_table "corvid_asc_conversion_factors", force: :cascade do |t|
@@ -693,6 +723,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_16_000001) do
     t.index ["tenant_identifier", "status"], name: "index_corvid_prc_referrals_on_tenant_identifier_and_status"
     t.check_constraint "priority_system IS NULL OR priority_system::text = 'corvid_v1'::text", name: "corvid_prc_referrals_priority_system_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'submitted'::character varying, 'eligibility_review'::character varying, 'management_approval'::character varying, 'alternate_resource_review'::character varying, 'priority_assignment'::character varying, 'committee_review'::character varying, 'exception_review'::character varying, 'authorized'::character varying, 'denied'::character varying, 'deferred'::character varying, 'cancelled'::character varying]::text[])", name: "corvid_prc_referrals_status_check"
+  end
+
+  create_table "corvid_provider_credentials", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "provider_identifier", null: false
+    t.string "npi", null: false
+    t.string "payer_identifier", null: false
+    t.string "enrollment_status", null: false
+    t.date "npi_verified_on"
+    t.date "effective_on", null: false
+    t.date "expires_on", null: false
+    t.date "as_of_on", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "provider_identifier", "payer_identifier", "as_of_on"], name: "idx_corvid_provider_credentials_tenant_provider_payer_as_of"
+    t.check_constraint "as_of_on <= (created_at + 'P1D'::interval)::date", name: "corvid_provider_credentials_as_of_on_created_at_check"
+    t.check_constraint "as_of_on >= '2000-01-01'::date", name: "corvid_provider_credentials_as_of_on_floor_check"
+    t.check_constraint "btrim(payer_identifier::text) <> ''::text", name: "corvid_provider_credentials_payer_identifier_present_check"
+    t.check_constraint "btrim(provider_identifier::text) <> ''::text", name: "corvid_provider_credentials_provider_identifier_present_check"
+    t.check_constraint "enrollment_status::text = ANY (ARRAY['enrolled'::character varying, 'pending'::character varying, 'denied'::character varying, 'terminated'::character varying]::text[])", name: "corvid_provider_credentials_enrollment_status_check"
+    t.check_constraint "expires_on >= effective_on", name: "corvid_provider_credentials_window_check"
+    t.check_constraint "isfinite(effective_on) AND isfinite(expires_on) AND isfinite(as_of_on) AND (npi_verified_on IS NULL OR isfinite(npi_verified_on))", name: "corvid_provider_credentials_dates_finite_check"
+    t.check_constraint "npi::text ~ '^[0-9]{10}$'::text", name: "corvid_provider_credentials_npi_format_check"
+    t.check_constraint "npi_verified_on IS NULL OR npi_verified_on >= '2000-01-01'::date AND npi_verified_on <= as_of_on", name: "corvid_provider_credentials_npi_verified_on_range_check"
   end
 
   create_table "corvid_referral_contact_attempts", force: :cascade do |t|
