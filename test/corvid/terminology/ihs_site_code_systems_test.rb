@@ -16,6 +16,11 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
 
   STATUS_PROPERTY_CODES = %w[status inactive].freeze
   UNICODE_BLANKS = [ "\u00A0", "\u3000", "\u2028", "\u200B", "\uFEFF", " \u00A0 ", "\u200B \u3000\t" ].freeze
+  INVISIBLE_ONLY = [
+    "\u3164", "\u115F", "\u1160", "\uFFA0", "\u034F", "\uFE0F", "\u180B", "\u17B4",
+    "\u2800", "\uFFFC", "\u0301", "\u0000", "\u001B", "\u007F", "\u3164 \u200B"
+  ].freeze
+  INVISIBLE_LOOKUP_CODES = [ "\u3164", "\u2800", "\u0000", "\u034F", "\uFFFC", "\u0301", "\u3164 \u200B" ].freeze
   FIXTURES = File.expand_path("../../fixtures/terminology/ihs_site_code_systems", __dir__)
 
   EXPECTED = {
@@ -718,6 +723,189 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     end
   end
 
+  # --- site_table: visible text only -------------------------------------
+
+  test "site_table refuses a code, display or version with no visible character, with exactly ArgumentError" do
+    INVISIBLE_ONLY.each do |invisible|
+      assert_refused("code #{invisible.inspect}") { |r| r["concept"][0]["code"] = invisible }
+      assert_refused("display #{invisible.inspect}") { |r| r["concept"][1]["display"] = invisible }
+      assert_refused("version #{invisible.inspect}") { |r| r["version"] = invisible }
+    end
+  end
+
+  test "site_table refuses a control character inside a display or version" do
+    [ "Example\u0000Service Unit", "Example Service Unit\u001B", "\u001BExample Service Unit" ].each do |display|
+      assert_refused("display #{display.inspect}") { |r| r["concept"][1]["display"] = display }
+    end
+    [ "example\u0000site", "example-site\u001B", "example\u007Fsite" ].each do |version|
+      assert_refused("version #{version.inspect}") { |r| r["version"] = version }
+    end
+  end
+
+  test "site_table refuses a code with any invisible or control character" do
+    [
+      "EX\u200B01", "EX01\u3164", "EX01\u034F", "EX01\uFE0F", "EX01\u0000", "\u3164EX03",
+      "EX\t01", "EX\u001B01", "EX01\u007F", "EX\u2800\u0031", "EX01\uFFFC", "EX\u00A001"
+    ].each do |code|
+      assert_refused(code.inspect) { |r| r["concept"][0]["code"] = code }
+    end
+  end
+
+  test "site_table refuses an invisible look-alike of an existing code" do
+    [ "EX01\u3164", "EX01\u034F", "EX01\uFE0F", "EX\u200B01", "EX01\u0000" ].each do |code|
+      assert_refused("look-alike #{code.inspect}") do |r|
+        r["concept"] << { "code" => code, "display" => "Example Service Unit Look-alike" }
+      end
+    end
+  end
+
+  test "site_table refuses a code or display that is not in Unicode NFC" do
+    assert_refused("NFD code") { |r| r["concept"][0]["code"] = "EXe\u0301" }
+    assert_refused("NFD display") { |r| r["concept"][1]["display"] = "Example Service Unit Caf" + "e\u0301" }
+  end
+
+  test "site_table accepts an NFC code and display" do
+    resource = fixture("service-unit-complete.json")
+    resource["concept"][0]["code"] = "EX\u00E9"
+    resource["concept"][1]["display"] = "Example Service Unit Caf\u00E9"
+    table = site.site_table(resource)
+    assert_equal "Example Service Unit One", table.lookup("EX\u00E9").display
+    assert_equal "Example Service Unit Caf\u00E9", table.lookup("EX02").display
+  end
+
+  # --- site_table: modifiers, caseSensitive, supplements -----------------
+
+  test "site_table refuses modifierExtension anywhere, even empty" do
+    modifier = [ { "url" => "https://example.org/fhir/StructureDefinition/modifier", "valueBoolean" => true } ]
+    [ modifier, [] ].each do |value|
+      assert_refused("top level #{value.inspect}") { |r| r["modifierExtension"] = deep_dup(value) }
+      assert_refused("concept #{value.inspect}") { |r| r["concept"][0]["modifierExtension"] = deep_dup(value) }
+      assert_refused("inside extension #{value.inspect}") do |r|
+        r["extension"] = [ { "url" => "https://example.org/ext", "modifierExtension" => deep_dup(value) } ]
+      end
+      assert_refused("deep inside extension #{value.inspect}") do |r|
+        r["extension"] = [ { "url" => "https://example.org/ext",
+                             "extension" => [ { "url" => "inner", "modifierExtension" => deep_dup(value) } ] } ]
+      end
+    end
+  end
+
+  test "site_table refuses caseSensitive other than exactly true" do
+    [ false, "true", nil, 1, "false" ].each do |value|
+      assert_refused("caseSensitive #{value.inspect}") { |r| r["caseSensitive"] = value }
+    end
+  end
+
+  test "site_table accepts caseSensitive true or absent" do
+    resource = fixture("service-unit-complete.json")
+    resource.delete("caseSensitive")
+    assert site.site_table(resource).lookup("EX01").found?
+    assert site.site_table(fixture("service-unit-complete.json")).lookup("EX01").found?
+  end
+
+  test "site_table refuses any supplements key" do
+    [ "https://example.org/fhir/CodeSystem/other", SERVICE_UNIT_URL, "", nil ].each do |value|
+      assert_refused("supplements #{value.inspect}") { |r| r["supplements"] = value }
+    end
+  end
+
+  # --- site_table: fragment count ----------------------------------------
+
+  test "site_table accepts a fragment count that is an Integer at least the number of concepts" do
+    [ 50, 1 ].each do |count|
+      resource = fixture(FRAGMENT_FIXTURE)
+      resource["count"] = count
+      table = site.site_table(resource)
+      refute table.complete?, count.to_s
+      assert table.lookup("EX01").found?, count.to_s
+    end
+  end
+
+  test "site_table refuses a fragment count below the number of concepts or not an Integer" do
+    [ 0, -1, "50", 50.0, nil, [ 50 ] ].each do |count|
+      assert_refused("fragment count #{count.inspect}", FRAGMENT_FIXTURE) { |r| r["count"] = count }
+    end
+    assert_refused("fragment count below 2 concepts", FRAGMENT_FIXTURE) do |r|
+      r["concept"] << { "code" => "EX02", "display" => "Example Service Unit Two" }
+      r["count"] = 1
+    end
+  end
+
+  # --- site_table: shared containers and odd objects ---------------------
+
+  test "site_table accepts one container reused in two places without a cycle" do
+    resource = fixture("service-unit-complete.json")
+    shared_extension = { "url" => "https://example.org/ext", "valueString" => "Example" }
+    resource["concept"][0]["extension"] = [ shared_extension ]
+    resource["concept"][1]["extension"] = [ shared_extension ]
+    assert site.site_table(resource).lookup("EX01").found?, "shared extension Hash"
+
+    resource = fixture("service-unit-complete.json")
+    shared_array = []
+    resource["identifier"] = shared_array
+    resource["useContext"] = shared_array
+    assert site.site_table(resource).lookup("EX01").found?, "shared empty Array"
+
+    resource = fixture("service-unit-complete.json")
+    shared_list = [ { "url" => "https://example.org/ext", "valueBoolean" => true } ]
+    resource["extension"] = shared_list
+    resource["concept"][0]["extension"] = shared_list
+    assert site.site_table(resource).lookup("EX02").found?, "shared extension Array"
+  end
+
+  test "site_table still refuses a cycle through a shared container" do
+    resource = fixture("service-unit-complete.json")
+    outer = { "url" => "https://example.org/ext" }
+    inner = { "url" => "https://example.org/inner", "back" => [ outer ] }
+    outer["extension"] = [ inner ]
+    resource["extension"] = [ outer ]
+    assert_raises(ArgumentError) { site.site_table(resource) }
+  end
+
+  test "site_table refuses a String subclass anywhere with ArgumentError" do
+    subclass = Class.new(String)
+    cases = {
+      "code" => ->(r) { r["concept"][0]["code"] = subclass.new("EX03") },
+      "display" => ->(r) { r["concept"][1]["display"] = subclass.new("Example Service Unit Two") },
+      "version" => ->(r) { r["version"] = subclass.new("example-site-2026.1") },
+      "url" => ->(r) { r["url"] = subclass.new(SERVICE_UNIT_URL) },
+      "extension value" => ->(r) { r["extension"] = [ { "url" => "https://example.org/ext", "valueString" => subclass.new("Example") } ] },
+      "top-level key" => ->(r) { r[subclass.new("copyright")] = "Example Site" },
+      "concept key" => ->(r) { r["concept"][0][subclass.new("definition")] = "Example" }
+    }
+    cases.each do |label, mutate|
+      assert_refused("String subclass #{label}") { |r| mutate.call(r) }
+    end
+  end
+
+  test "site_table refuses a BasicObject anywhere with ArgumentError" do
+    error = assert_raises(ArgumentError, "whole resource") { site.site_table(BasicObject.new) }
+    assert_equal ArgumentError, error.class, "whole resource"
+
+    cases = {
+      "extension value" => ->(r) { r["extension"] = [ { "url" => "https://example.org/ext", "value" => BasicObject.new } ] },
+      "extension" => ->(r) { r["extension"] = BasicObject.new },
+      "concept entry" => ->(r) { r["concept"] << BasicObject.new },
+      "code" => ->(r) { r["concept"][0]["code"] = BasicObject.new },
+      "key" => ->(r) { r["concept"][0][BasicObject.new] = "Example" }
+    }
+    cases.each do |label, mutate|
+      assert_refused("BasicObject #{label}") { |r| mutate.call(r) }
+    end
+  end
+
+  # --- lookup of codes with no visible character -------------------------
+
+  test "lookup of a code with no visible character is missing_code" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    INVISIBLE_LOOKUP_CODES.each do |code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :missing_code, code.inspect
+      SITE_URLS.each do |url|
+        assert_not_found site.lookup(url, code), :missing_code, "#{url} #{code.inspect}"
+      end
+    end
+  end
+
   # --- isolation ---------------------------------------------------------
 
   test "loading a site table does not change the shipped definitions" do
@@ -750,6 +938,17 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     resource = fixture("service-unit-complete.json")
     yield resource
     assert_raises(ArgumentError, label) { site.site_table(resource) }
+  end
+
+  def assert_refused(label, filename = "service-unit-complete.json")
+    resource = fixture(filename)
+    yield resource
+    error = assert_raises(ArgumentError, label) { site.site_table(resource) }
+    assert_equal ArgumentError, error.class, label
+  end
+
+  def deep_dup(value)
+    Marshal.load(Marshal.dump(value))
   end
 
   def bad_strings
