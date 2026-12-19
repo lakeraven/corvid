@@ -324,6 +324,153 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
     end
   end
 
+  # -- date bounds and forms (round 2) ---------------------------------------
+
+  DATE_ATTRIBUTES = %i[npi_verified_on effective_on expires_on as_of_on].freeze
+
+  # Each must be a validation error on the attribute, never a cast or a raise.
+  BAD_DATE_VALUES = {
+    "Integer" => 20_260_110,
+    "locale string" => "01/02/2026",
+    "Time" => Time.utc(2026, 1, 10),
+    "zoned Time" => Time.utc(2026, 1, 10).in_time_zone,
+    "DateTime" => DateTime.new(2026, 1, 10),
+    "true" => true,
+    "Symbol" => :"2026-01-10",
+    "impossible ISO day" => "2026-02-30",
+    "ISO with time" => "2026-01-10T00:00:00",
+    "padded ISO" => " 2026-01-10",
+    "fractional Date" => Date.new(2026, 1, 10) + Rational(1, 2),
+    "Julian Date" => Date.new(2026, 1, 10, Date::JULIAN),
+    "proleptic Gregorian Date" => Date.new(2026, 1, 10, Date::GREGORIAN)
+  }.freeze
+
+  def save_without_raising(credential, label)
+    valid = credential.valid?
+    saved = credential.save
+    [ valid, saved ]
+  rescue StandardError => e
+    flunk "#{label} raised #{e.class} out of valid? or save"
+  end
+
+  test "as_of_on after today is a validation error and nothing is saved" do
+    with_tenant(TENANT) do
+      [ Date.current + 1, Date.new(2062, 1, 10) ].each do |future|
+        credential = build_credential(as_of_on: future)
+        refute credential.save, "as_of_on #{future.iso8601} should be refused"
+        assert credential.errors[:as_of_on].any?, "as_of_on #{future.iso8601} should carry an error"
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "as_of_on before 2000-01-01 is a validation error and nothing is saved" do
+    with_tenant(TENANT) do
+      credential = build_credential(npi_verified_on: nil, as_of_on: Date.new(1999, 12, 31))
+      refute credential.save
+      assert credential.errors[:as_of_on].any?
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "as_of_on on 2000-01-01 and on today are accepted" do
+    with_tenant(TENANT) do
+      assert record(provider_identifier: "prov_147_floor", npi_verified_on: Date.new(2000, 1, 1),
+                    as_of_on: Date.new(2000, 1, 1)).persisted?
+      assert record(provider_identifier: "prov_147_today", as_of_on: Date.current).persisted?
+    end
+  end
+
+  test "npi_verified_on after as_of_on is a validation error and nothing is saved" do
+    with_tenant(TENANT) do
+      [ AS_OF + 1, Date.new(2026, 12, 1) ].each do |later|
+        credential = build_credential(npi_verified_on: later, as_of_on: AS_OF)
+        refute credential.save, "npi_verified_on #{later.iso8601} should be refused"
+        assert credential.errors[:npi_verified_on].any?
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "npi_verified_on before 2000-01-01 is a validation error and nothing is saved" do
+    with_tenant(TENANT) do
+      credential = build_credential(npi_verified_on: Date.new(1999, 12, 31))
+      refute credential.save
+      assert credential.errors[:npi_verified_on].any?
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "npi_verified_on equal to as_of_on is accepted" do
+    with_tenant(TENANT) do
+      assert record(npi_verified_on: AS_OF, as_of_on: AS_OF).persisted?
+    end
+  end
+
+  test "a date given in any form other than a default-reform Date or an ISO day is a validation error" do
+    with_tenant(TENANT) do
+      DATE_ATTRIBUTES.each do |attr|
+        BAD_DATE_VALUES.each do |label, bad|
+          credential = build_credential(attr => bad)
+          valid, saved = save_without_raising(credential, "#{attr} #{label}")
+          refute valid, "#{attr} #{label} should be invalid"
+          refute saved, "#{attr} #{label} should not be saved"
+          assert credential.errors[attr].any?, "#{attr} #{label} should carry an error on #{attr}"
+        end
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "an ISO YYYY-MM-DD String for each date is accepted as that day" do
+    with_tenant(TENANT) do
+      credential = record(
+        npi_verified_on: "2026-01-10", effective_on: "2026-01-01",
+        expires_on: "2026-12-31", as_of_on: "2026-01-10"
+      ).reload
+      assert_equal AS_OF, credential.npi_verified_on
+      assert_equal EFFECTIVE, credential.effective_on
+      assert_equal EXPIRES, credential.expires_on
+      assert_equal AS_OF, credential.as_of_on
+    end
+  end
+
+  test "the database rejects as_of_on before 2000-01-01 and accepts 2000-01-01" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::ProviderCredential.insert_all([ raw_row(npi_verified_on: nil, as_of_on: Date.new(1999, 12, 31)) ])
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+      Corvid::ProviderCredential.insert_all([ raw_row(npi_verified_on: nil, as_of_on: Date.new(2000, 1, 1)) ])
+      assert_equal 1, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "the database rejects npi_verified_on after as_of_on and accepts them equal" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::ProviderCredential.insert_all([ raw_row(npi_verified_on: AS_OF + 1, as_of_on: AS_OF) ])
+      end
+      assert_db_rejects do
+        Corvid::ProviderCredential.insert_all([ raw_row(npi_verified_on: Date.new(1999, 12, 31)) ])
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+      Corvid::ProviderCredential.insert_all([ raw_row(npi_verified_on: AS_OF, as_of_on: AS_OF) ])
+      assert_equal 1, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "the database rejects infinite dates" do
+    with_tenant(TENANT) do
+      DATE_ATTRIBUTES.each do |attr|
+        %w[infinity -infinity].each do |infinite|
+          assert_db_rejects { Corvid::ProviderCredential.insert_all([ raw_row(attr => infinite) ]) }
+        end
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
   # -- append-only ----------------------------------------------------------
 
   test "a recorded credential cannot be updated" do

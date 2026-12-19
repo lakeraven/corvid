@@ -16,6 +16,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
   EFFECTIVE = Date.new(2026, 1, 1)
   EXPIRES = Date.new(2026, 12, 31)
   AS_OF = Date.new(2026, 1, 10)
+  VERIFIED = Date.new(2025, 12, 1)
   ON = Date.new(2026, 6, 1)
 
   REASONS = %i[credentialed no_record npi_unverified npi_invalid not_enrolled not_yet_effective expired].freeze
@@ -29,7 +30,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
         npi: VALID_NPI,
         payer_identifier: PAYER,
         enrollment_status: "enrolled",
-        npi_verified_on: AS_OF,
+        npi_verified_on: VERIFIED,
         effective_on: EFFECTIVE,
         expires_on: EXPIRES,
         as_of_on: AS_OF
@@ -45,7 +46,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
         npi: VALID_NPI,
         payer_identifier: PAYER,
         enrollment_status: "enrolled",
-        npi_verified_on: AS_OF,
+        npi_verified_on: VERIFIED,
         effective_on: EFFECTIVE,
         expires_on: EXPIRES,
         as_of_on: AS_OF
@@ -329,6 +330,92 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
       second = assert_raises(ArgumentError) { status(provider: 12_345) }.message
       assert_equal first, second
     end
+  end
+
+  test "an identifier in an invalid encoding or with a NUL byte raises the fixed ArgumentError" do
+    with_tenant(TENANT) do
+      record
+      fixed = assert_raises(ArgumentError) { status(provider: 12_345) }.message
+      invalid_encoding = "#{PROVIDER}\xFF".dup.force_encoding(Encoding::UTF_8)
+      refute_predicate invalid_encoding, :valid_encoding?
+      [ invalid_encoding, "#{PROVIDER}\u0000" ].each_with_index do |bad, i|
+        err = assert_raises(ArgumentError, "provider case #{i} should raise") { status(provider: bad) }
+        assert_equal fixed, err.message, "provider case #{i} message"
+        err = assert_raises(ArgumentError, "payer case #{i} should raise") { status(payer: bad) }
+        assert_equal fixed, err.message, "payer case #{i} message"
+      end
+    end
+  end
+
+  # -- date bounds (round 2) ----------------------------------------------------
+
+  test "a far-future as_of_on typo cannot hide a later termination" do
+    with_tenant(TENANT) do
+      typo = Corvid::ProviderCredential.new(
+        provider_identifier: PROVIDER, npi: VALID_NPI, payer_identifier: PAYER,
+        enrollment_status: "enrolled", npi_verified_on: AS_OF,
+        effective_on: EFFECTIVE, expires_on: EXPIRES, as_of_on: Date.new(2062, 1, 10)
+      )
+      refute typo.save
+      record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :not_enrolled
+    end
+  end
+
+  test "a day before npi_verified_on is npi_unverified and the verification day may be credentialed" do
+    with_tenant(TENANT) do
+      verified = Date.new(2026, 3, 1)
+      record(npi_verified_on: verified, as_of_on: verified)
+      assert_status status(on: verified - 1), :npi_unverified
+      assert_status status(on: EFFECTIVE), :npi_unverified
+      assert_status status(on: verified), :credentialed
+      assert_status status(on: verified + 1), :credentialed
+    end
+  end
+
+  # -- the caller's relation is not inherited ----------------------------------
+
+  def seed_enrolled_then_terminated
+    record(as_of_on: Date.new(2026, 1, 10))
+    record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
+  end
+
+  def status_on(relation)
+    relation.status_for(provider_identifier: PROVIDER, payer_identifier: PAYER, on: ON)
+  end
+
+  test "a where relation does not skip the current row" do
+    with_tenant(TENANT) do
+      seed_enrolled_then_terminated
+      assert_status status, :not_enrolled
+      assert_status status_on(Corvid::ProviderCredential.where(enrollment_status: "enrolled")), :not_enrolled
+      assert_status status_on(Corvid::ProviderCredential.where(as_of_on: ..Date.new(2026, 2, 1))), :not_enrolled
+    end
+  end
+
+  test "an ordered relation does not change which row is current" do
+    with_tenant(TENANT) do
+      seed_enrolled_then_terminated
+      assert_status status_on(Corvid::ProviderCredential.order(:id)), :not_enrolled
+      assert_status status_on(Corvid::ProviderCredential.order(as_of_on: :asc)), :not_enrolled
+    end
+  end
+
+  test "inside unscoped with a tenant set, another tenant's row is still invisible" do
+    with_tenant(OTHER_TENANT) { record }
+    with_tenant(TENANT) do
+      result = Corvid::ProviderCredential.unscoped { status }
+      assert_status result, :no_record
+    end
+  end
+
+  test "inside unscoped without tenant context status_for raises" do
+    with_tenant(OTHER_TENANT) { record }
+    result = nil
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::ProviderCredential.unscoped { result = status }
+    end
+    assert_nil result
   end
 
   # -- tenant context ---------------------------------------------------------
