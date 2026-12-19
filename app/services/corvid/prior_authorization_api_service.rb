@@ -64,7 +64,8 @@ module Corvid
         # facilities in the same tenant don't attach a PA to the wrong case.
         # Tenant is applied automatically by TenantScoped#default_scope.
         facility_id = Corvid::TenantContext.current_facility_identifier
-        kase = Corvid::Case.find_or_create_by!(
+        # A facility-keyed lookup must never attach to a community-setting Case (#902).
+        kase = Corvid::Case.outside_community.find_or_create_by!(
           patient_identifier: patient_id,
           facility_identifier: facility_id
         )
