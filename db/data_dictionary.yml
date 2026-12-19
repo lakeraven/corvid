@@ -766,6 +766,26 @@ corvid_prc_referrals:
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
 
+corvid_provider_credentials:
+  description: Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the credential belongs to.
+    provider_identifier: Opaque identifier of the provider.
+    npi:
+      description: National Provider Identifier of the provider, ten digits.
+      code: true
+    payer_identifier: Opaque identifier of the payer the provider is enrolled with.
+    enrollment_status:
+      description: Enrollment status with the payer (enrolled, pending, denied, terminated).
+      code: true
+    npi_verified_on: Day the NPI was verified. Null means not verified; it is never read as verified.
+    effective_on: First day the enrollment covers.
+    expires_on: Last day the enrollment covers.
+    as_of_on: Day this fact was known.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
   columns:

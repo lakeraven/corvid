@@ -27,36 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
-- Return items on a referral (#1004). `corvid_referral_return_items` records
-  each order, consult note or result an outside provider sends back (kind,
-  source channel, recorder; codes only), and the append-only
-  `corvid_referral_return_item_events` trail holds its status (expected,
-  received, accepted, completed, rejected). `Corvid::ReferralReturnItems`
-  is the only writer: `record!` and `transition!` enforce the allowed
-  transitions and write atomically. Received needs a vault document token
-  (`dc_` plus a ULID, first character 0-7) and at least two distinct
-  identifier kinds a person matched (kinds only, never values); a rejected
-  document carries a reason and is not attached. Actors and recorders are
-  opaque ASCII identifiers; one with invalid encoding is a validation error.
-  Persisted items and events refuse update, destroy, `update_columns`,
-  `delete`, `touch`, `increment!` and `decrement!`. `referral_id` has a
-  foreign key to `corvid_prc_referrals`. The database enforces each event's
-  evidence (distinct known kinds in a one-dimensional list, token shape,
-  actor and recorder shape, a finite `occurred_at` from 2000 on) but not the
-  order of events; the read side raises `IndeterminateTrail` for an empty
-  trail, one out of order by status or with a step dated earlier than the
-  step before it, or one holding an event under another tenant, rather than
-  answering. `transition!` reads the trail after locking the item and
-  outside the query cache, as do the read-side answers. `received_at` is
-  nil unless the item currently stands received, accepted or completed.
-  `Corvid::ReferralFulfilment.return_items` and
-  `return_item_receipt(referral, kind:)` give one answer ("received",
-  "expected, not received" or "not received") to every asker; another
-  tenant's referral raises rather than answering "not received", an item
-  on the referral under another tenant raises `IndeterminateTrail`, and an
-  unknown kind raises `ArgumentError`. No PRC
-  state, eligibility or authorization is read, and fulfilment status is
-  unchanged.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
