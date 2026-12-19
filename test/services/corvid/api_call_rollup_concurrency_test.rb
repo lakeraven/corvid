@@ -7,9 +7,10 @@ module Corvid
     self.use_transactional_tests = false
 
     TENANT = "tnt_rollup_conc"
+    OTHER_TENANT = "tnt_rollup_conc_b"
     YEAR = 2025
     MONTH = 3
-    LOCK_KEY = "corvid.api_call_rollup:#{TENANT}:#{YEAR}:#{MONTH}"
+    LOCK_KEY = "corvid.api_call_rollup:#{TENANT}"
     JOIN_TIMEOUT = 15
 
     setup do
@@ -51,7 +52,7 @@ module Corvid
       end
     end
 
-    test "a roll-up waits on a held tenant-month advisory lock and finishes after it is released" do
+    test "a roll-up waits on a held tenant advisory lock and finishes after it is released" do
       held = Queue.new
       release = Queue.new
       holder = Thread.new do
@@ -94,10 +95,104 @@ module Corvid
       [ holder, worker ].compact.each { |t| t.join(JOIN_TIMEOUT) || t.kill }
     end
 
+    test "a held tenant lock blocks another month for that tenant but not another tenant" do
+      log!(TENANT, at: Time.zone.local(YEAR, MONTH + 1, 10, 9))
+      log!(OTHER_TENANT, at: Time.zone.local(YEAR, MONTH, 10, 9))
+
+      held = Queue.new
+      release = Queue.new
+      holder = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ActiveRecord::Base.transaction do
+            ActiveRecord::Base.connection.select_value(
+              ActiveRecord::Base.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", LOCK_KEY ])
+            )
+            held << :held
+            release.pop
+          end
+        end
+      end
+      assert_equal :held, Timeout.timeout(JOIN_TIMEOUT) { held.pop }
+
+      worker_pid = Queue.new
+      same_tenant = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          with_lock_timeout do
+            worker_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+            roll_up!(month: MONTH + 1)
+          end
+        end
+      end
+      pid = Timeout.timeout(JOIN_TIMEOUT) { worker_pid.pop }
+
+      sleep 0.3
+      assert same_tenant.alive?, "a different month for the same tenant finished while the tenant lock was held"
+      assert waiting_advisory_lock?(pid), "expected pg_locks to show the same-tenant roll-up waiting on an advisory lock"
+
+      other_tenant = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          with_lock_timeout { roll_up!(tenant: OTHER_TENANT) }
+        end
+      end
+      other_result = join_value(other_tenant)
+
+      assert holder.alive?, "the holder must still hold the lock while the other tenant finishes"
+      assert same_tenant.alive?, "the same-tenant roll-up must still be waiting"
+      assert_equal :rolled_up, other_result.status
+      assert_equal 1, other_result.source_calls
+      ActiveRecord::Base.uncached do
+        with_tenant(TENANT) { assert_nil Corvid::ApiCallRollupPeriod.find_by(year: YEAR, month: MONTH + 1) }
+        with_tenant(OTHER_TENANT) { assert_equal 1, Corvid::ApiCallRollupPeriod.find_by!(year: YEAR, month: MONTH).source_calls }
+      end
+
+      release << :go
+      join_value(holder)
+      result = join_value(same_tenant)
+
+      assert_equal :rolled_up, result.status
+      assert_equal 1, result.source_calls
+      ActiveRecord::Base.uncached do
+        with_tenant(TENANT) { assert_equal 1, Corvid::ApiCallRollupPeriod.find_by!(year: YEAR, month: MONTH + 1).source_calls }
+      end
+    ensure
+      release << :go if holder&.alive?
+      [ holder, same_tenant, other_tenant ].compact.each { |t| t.join(JOIN_TIMEOUT) || t.kill }
+    end
+
+    test "inside a query cache block a roll-up counts a row committed on another connection" do
+      month = MONTH + 1
+
+      ActiveRecord::Base.cache do
+        first = roll_up!(month: month)
+        assert_equal :no_source_rows, first.status
+
+        writer = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            log!(TENANT, at: Time.zone.local(YEAR, month, 10, 9))
+          end
+        end
+        join_value(writer)
+
+        second = roll_up!(month: month)
+        assert_equal :rolled_up, second.status
+        assert_equal 1, second.source_calls
+      end
+
+      ActiveRecord::Base.uncached do
+        with_tenant(TENANT) { assert_equal 1, Corvid::ApiCallRollupPeriod.find_by!(year: YEAR, month: month).source_calls }
+      end
+    end
+
     private
 
-    def roll_up!
-      Corvid::ApiCallRollupService.roll_up!(tenant: TENANT, year: YEAR, month: MONTH, now: Time.zone.local(YEAR, 6, 1))
+    def roll_up!(tenant: TENANT, month: MONTH)
+      Corvid::ApiCallRollupService.roll_up!(tenant: tenant, year: YEAR, month: month, now: Time.zone.local(YEAR, 6, 1))
+    end
+
+    def log!(tenant, at:)
+      with_tenant(tenant) do
+        Corvid::ApiCallLog.create!(api_name: "pas", endpoint: "submit", patient_identifier: "pt_syn_conc_9", called_at: at)
+      end
     end
 
     def seed_month!
@@ -152,9 +247,10 @@ module Corvid
     end
 
     def delete_tenant_rows!
-      Corvid::ApiCallRollup.unscoped.where(tenant_identifier: TENANT).delete_all
-      Corvid::ApiCallRollupPeriod.unscoped.where(tenant_identifier: TENANT).delete_all
-      Corvid::ApiCallLog.unscoped.where(tenant_identifier: TENANT).delete_all
+      tenants = [ TENANT, OTHER_TENANT ]
+      Corvid::ApiCallRollup.unscoped.where(tenant_identifier: tenants).delete_all
+      Corvid::ApiCallRollupPeriod.unscoped.where(tenant_identifier: tenants).delete_all
+      Corvid::ApiCallLog.unscoped.where(tenant_identifier: tenants).delete_all
     end
   end
 end

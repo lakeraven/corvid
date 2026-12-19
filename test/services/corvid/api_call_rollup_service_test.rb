@@ -8,6 +8,7 @@ module Corvid
     OTHER_TENANT = "tnt_rollup_b"
     YEAR = 2025
     MONTH = 3
+    BAD_TENANTS = [ " tnt_rollup_a ", "tnt_rollup_a\n", :tnt_rollup_a, nil, "", "   " ].freeze
 
     setup do
       # Reference the constants directly so these tests fail before the build
@@ -69,6 +70,21 @@ module Corvid
 
     def log_snapshot
       Corvid::ApiCallLog.unscoped.order(:id).map(&:attributes)
+    end
+
+    def sql_payloads(&block)
+      payloads = []
+      callback = ->(_name, _start, _finish, _id, payload) { payloads << payload }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record", &block)
+      payloads
+    end
+
+    def sql_during(&block)
+      sql_payloads(&block).map { |p| p[:sql].to_s }
+    end
+
+    def lock_payloads(&block)
+      sql_payloads(&block).select { |p| p[:sql].to_s.include?("pg_advisory_xact_lock") }
     end
 
     def seed_month!
@@ -624,23 +640,61 @@ module Corvid
       assert_nil Corvid::TenantContext.current_tenant_identifier
     end
 
-    test "works inside another tenant's context and restores it" do
+    test "roll_up! inside another tenant's context raises CrossTenantAccessError and touches nothing" do
       seed_month!
+      log!(OTHER_TENANT)
 
+      statements = nil
       with_tenant(OTHER_TENANT) do
-        result = roll_up!(TENANT)
-
-        assert_equal 6, result.source_calls
+        statements = sql_during do
+          assert_raises(Corvid::CrossTenantAccessError) { roll_up!(TENANT) }
+        end
         assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
       end
-      assert_equal 0, Corvid::ApiCallRollup.unscoped.where(tenant_identifier: OTHER_TENANT).count
+
+      assert_equal 0, all_rollup_rows, "nothing may be written for either tenant"
+      assert_empty statements.grep(/pg_advisory_xact_lock|corvid_api_call_rollup|corvid_api_call_logs/),
+        "a refused roll-up must not lock, read or write"
+    end
+
+    test "monthly inside another tenant's context raises CrossTenantAccessError and reads nothing" do
+      seed_month!
+      roll_up!
+
+      statements = nil
+      with_tenant(OTHER_TENANT) do
+        statements = sql_during do
+          assert_raises(Corvid::CrossTenantAccessError) do
+            Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+          end
+        end
+        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+
+      assert_empty statements.grep(/corvid_api_call_rollup/), "a refused monthly must not read rollups"
+    end
+
+    test "works inside the same tenant's context and leaves it set" do
+      seed_month!
+
+      with_tenant(TENANT) do
+        result = roll_up!(TENANT)
+        report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH)
+
+        assert_equal :rolled_up, result.status
+        assert_equal 6, result.source_calls
+        assert_equal 6, report[:total_calls]
+        assert_equal TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+      assert_nil Corvid::TenantContext.current_tenant_identifier
     end
 
     test "restores the caller's tenant context when it raises" do
-      with_tenant(OTHER_TENANT) do
+      with_tenant(TENANT) do
         assert_raises(ArgumentError) { roll_up!(TENANT, month: 13) }
-        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+        assert_equal TENANT, Corvid::TenantContext.current_tenant_identifier
       end
+      assert_nil Corvid::TenantContext.current_tenant_identifier
 
       seed_month!
       roll_up!(now: mid_month)
@@ -648,9 +702,120 @@ module Corvid
         Corvid::ApiCallRollup.find_by!(year: YEAR, month: MONTH, api_name: "pas", endpoint: "read")
           .update_columns(total_calls: 50)
       end
-      with_tenant(OTHER_TENANT) do
+      with_tenant(TENANT) do
         assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up!(TENANT) }
-        assert_equal OTHER_TENANT, Corvid::TenantContext.current_tenant_identifier
+        assert_equal TENANT, Corvid::TenantContext.current_tenant_identifier
+      end
+      assert_raises(Corvid::ApiCallRollupService::CountDecreased) { roll_up!(TENANT) }
+      assert_nil Corvid::TenantContext.current_tenant_identifier
+    end
+
+    test "roll_up! refuses a tenant that is not a clean non-blank String and writes nothing" do
+      seed_month!
+
+      BAD_TENANTS.each do |bad|
+        assert_raises(ArgumentError, "tenant #{bad.inspect}") { roll_up!(bad) }
+      end
+
+      assert_equal 0, all_rollup_rows
+      assert_nil Corvid::TenantContext.current_tenant_identifier
+    end
+
+    test "monthly refuses a tenant that is not a clean non-blank String" do
+      seed_month!
+      roll_up!
+
+      BAD_TENANTS.each do |bad|
+        assert_raises(ArgumentError, "tenant #{bad.inspect}") do
+          Corvid::ApiCallRollupService.monthly(tenant: bad, year: YEAR, month: MONTH)
+        end
+      end
+      assert_nil Corvid::TenantContext.current_tenant_identifier
+    end
+
+    # --- query cache --------------------------------------------------------
+
+    test "the advisory lock is never served from the query cache, with no source rows" do
+      payloads = lock_payloads do
+        ActiveRecord::Base.cache do
+          roll_up!
+          roll_up!
+        end
+      end
+
+      assert_operator payloads.size, :>=, 2, "each roll_up! must issue the advisory lock"
+      payloads.each { |p| refute p[:cached], "advisory lock served from the query cache" }
+    end
+
+    test "the advisory lock is never served from the query cache, with source rows" do
+      seed_month!
+
+      payloads = lock_payloads do
+        ActiveRecord::Base.cache do
+          roll_up!(now: mid_month)
+          roll_up!
+        end
+      end
+
+      assert_operator payloads.size, :>=, 2, "each roll_up! must issue the advisory lock"
+      payloads.each { |p| refute p[:cached], "advisory lock served from the query cache" }
+    end
+
+    # --- future guard and DST -----------------------------------------------
+
+    test "the future guard uses the effective now, not a caller-supplied future now" do
+      travel_to Time.zone.local(2026, 12, 19, 12) do
+        log!(TENANT, at: Time.zone.local(2027, 1, 10, 9))
+
+        assert_raises(ArgumentError) do
+          roll_up!(year: 2027, month: 1, now: Time.zone.local(2027, 2, 15))
+        end
+
+        assert_equal 0, all_rollup_rows
+        assert_nil period(year: 2027, month: 1)
+      end
+    end
+
+    test "a month boundary after a DST gap is the next month's local midnight" do
+      Time.use_zone("America/Asuncion") do
+        log!(TENANT, endpoint: "late_sep", at: Time.zone.local(2023, 9, 30, 23, 30))
+        log!(TENANT, endpoint: "oct_first", at: Time.zone.local(2023, 10, 1))
+        log!(TENANT, endpoint: "oct_last", at: Time.zone.local(2023, 10, 31, 23, 59, 59))
+        log!(TENANT, endpoint: "nov_early", at: Time.zone.local(2023, 11, 1, 0, 30))
+        later = Time.zone.local(2024, 2, 1)
+
+        september = roll_up!(year: 2023, month: 9, now: later)
+        october = roll_up!(year: 2023, month: 10, now: later)
+        november = roll_up!(year: 2023, month: 11, now: later)
+
+        assert_equal 1, september.source_calls
+        assert_equal 2, october.source_calls
+        assert_equal 1, november.source_calls
+        assert_equal [ [ "pas", "late_sep", 1 ] ], rollup_tuples(year: 2023, month: 9)
+        assert_equal [ [ "pas", "oct_first", 1 ], [ "pas", "oct_last", 1 ] ], rollup_tuples(year: 2023, month: 10)
+        assert_equal [ [ "pas", "nov_early", 1 ] ], rollup_tuples(year: 2023, month: 11)
+      end
+    end
+
+    test "complete monthly totals add up to annual_report across a DST gap" do
+      Time.use_zone("America/Asuncion") do
+        (1..12).each do |m|
+          log!(TENANT, endpoint: "first", at: Time.zone.local(2023, m, 1, 0, 30))
+          log!(TENANT, endpoint: "mid", at: Time.zone.local(2023, m, 15, 12))
+        end
+        later = Time.zone.local(2024, 1, 3)
+
+        travel_to Time.zone.local(2026, 12, 19, 12) do
+          (1..12).each { |m| roll_up!(year: 2023, month: m, now: later) }
+        end
+
+        reports = (1..12).map { |m| Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: 2023, month: m) }
+        reports.each_with_index { |r, i| assert_equal :complete, r[:status], "month #{i + 1}" }
+        reports.each_with_index { |r, i| assert_equal 2, r[:total_calls], "month #{i + 1}" }
+
+        annual = Corvid::ApiMetricsService.annual_report(tenant: TENANT, year: 2023)[:total_calls]
+        assert_equal 24, annual
+        assert_equal annual, reports.sum { |r| r[:total_calls] }
       end
     end
 

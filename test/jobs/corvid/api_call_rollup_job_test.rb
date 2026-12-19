@@ -58,6 +58,27 @@ module Corvid
       assert_equal 0, Corvid::ApiCallRollupPeriod.unscoped.count
     end
 
+    test "perform inside another tenant's context raises CrossTenantAccessError and writes nothing" do
+      log!(endpoint: "submit", at: Time.zone.local(2025, 3, 4))
+
+      with_tenant("tnt_rollup_b") do
+        assert_raises(Corvid::CrossTenantAccessError) { Corvid::ApiCallRollupJob.perform_now(TENANT, 2025, 3) }
+        assert_equal "tnt_rollup_b", Corvid::TenantContext.current_tenant_identifier
+      end
+
+      assert_equal 0, Corvid::ApiCallRollup.unscoped.count
+      assert_equal 0, Corvid::ApiCallRollupPeriod.unscoped.count
+    end
+
+    test "perform with a padded tenant raises ArgumentError and writes nothing" do
+      log!(endpoint: "submit", at: Time.zone.local(2025, 3, 4))
+
+      assert_raises(ArgumentError) { Corvid::ApiCallRollupJob.perform_now(" #{TENANT} ", 2025, 3) }
+
+      assert_equal 0, Corvid::ApiCallRollup.unscoped.count
+      assert_equal 0, Corvid::ApiCallRollupPeriod.unscoped.count
+    end
+
     test "perform_later enqueues with tenant, year and month" do
       assert_enqueued_with(job: Corvid::ApiCallRollupJob, args: [ TENANT, 2025, 3 ]) do
         Corvid::ApiCallRollupJob.perform_later(TENANT, 2025, 3)
