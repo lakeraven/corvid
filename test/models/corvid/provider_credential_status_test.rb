@@ -471,7 +471,10 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       travel_to Time.zone.local(2026, 12, 19, 12)
       remove_created_at_checks
-      insert_raw(as_of_on: Date.new(2027, 3, 1), effective_on: EFFECTIVE, expires_on: FAR_EXPIRES)
+      insert_raw(
+        as_of_on: Date.new(2027, 3, 1), effective_on: EFFECTIVE, expires_on: FAR_EXPIRES,
+        created_at: Time.utc(2026, 12, 19, 12), updated_at: Time.utc(2026, 12, 19, 12)
+      )
 
       travel_to Time.zone.local(2027, 1, 15, 12)
       record(enrollment_status: "terminated", as_of_on: Date.new(2027, 1, 15))
