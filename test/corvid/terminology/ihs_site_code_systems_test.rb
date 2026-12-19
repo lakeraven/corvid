@@ -15,6 +15,7 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
   OTHER_SLICE_URLS = [ IHS_ELIGIBILITY_URL, IHS_BENEFICIARY_URL, AUTHORIZATION_STATUS_URL, MEDICAL_PRIORITY_URL ].freeze
 
   STATUS_PROPERTY_CODES = %w[status inactive].freeze
+  UNICODE_BLANKS = [ "\u00A0", "\u3000", "\u2028", "\u200B", "\uFEFF", " \u00A0 ", "\u200B \u3000\t" ].freeze
   FIXTURES = File.expand_path("../../fixtures/terminology/ihs_site_code_systems", __dir__)
 
   EXPECTED = {
@@ -519,6 +520,177 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     end
   end
 
+  # --- site_table: flat, active tables only ------------------------------
+
+  test "site_table rejects a concept that carries any property" do
+    properties = [
+      [],
+      [ { "code" => "status", "valueCode" => "retired" } ],
+      [ { "code" => "inactive", "valueBoolean" => true } ],
+      [ { "code" => "inactive", "valueBoolean" => false } ],
+      [ { "code" => "parent", "valueCode" => "EX02" } ],
+      [ { "code" => "child", "valueCode" => "EX02" } ],
+      nil
+    ]
+    properties.each do |property|
+      assert_rejected(property.inspect) { |r| r["concept"][0]["property"] = property }
+    end
+  end
+
+  test "site_table rejects a status other than exactly active" do
+    [ nil, "", "retired", "draft", "unknown", "Active", "active ", :active ].each do |status|
+      assert_rejected(status.inspect) { |r| r["status"] = status }
+    end
+    assert_rejected("no status") { |r| r.delete("status") }
+  end
+
+  # --- site_table: Unicode and encoding ----------------------------------
+
+  test "site_table rejects a code, display or version made only of Unicode blanks" do
+    UNICODE_BLANKS.each do |blank|
+      assert_rejected("code #{blank.inspect}") { |r| r["concept"][0]["code"] = blank }
+      assert_rejected("display #{blank.inspect}") { |r| r["concept"][1]["display"] = blank }
+      assert_rejected("version #{blank.inspect}") { |r| r["version"] = blank }
+    end
+  end
+
+  test "site_table rejects a code with leading or trailing whitespace" do
+    [ " EX03", "EX03 ", "\tEX03", "EX03\n", "EX03\u00A0", "\u3000EX03", "EX03\u2028" ].each do |code|
+      assert_rejected(code.inspect) { |r| r["concept"][0]["code"] = code }
+    end
+  end
+
+  test "site_table rejects look-alike codes that differ only by surrounding whitespace" do
+    assert_rejected("EX01 with trailing NBSP") do |r|
+      r["concept"] << { "code" => "EX01\u00A0", "display" => "Example Service Unit Look-alike" }
+    end
+  end
+
+  test "site_table raises ArgumentError for an invalid or non-UTF-8 code, display or version" do
+    bad_strings.each do |label, bad|
+      { "code" => ->(r) { r["concept"][0]["code"] = bad.dup },
+        "display" => ->(r) { r["concept"][1]["display"] = bad.dup },
+        "version" => ->(r) { r["version"] = bad.dup } }.each do |field, mutate|
+        resource = fixture("service-unit-complete.json")
+        mutate.call(resource)
+        error = assert_raises(ArgumentError, "#{field} #{label}") { site.site_table(resource) }
+        assert_kind_of ArgumentError, error, "#{field} #{label}"
+      end
+    end
+  end
+
+  # --- site_table: count -------------------------------------------------
+
+  test "site_table accepts a count equal to the number of concepts" do
+    resource = fixture("service-unit-complete.json")
+    resource["count"] = 2
+    assert site.site_table(resource).lookup("EX01").found?
+  end
+
+  test "site_table rejects a count that is not an Integer equal to the number of concepts" do
+    [ 99, 1, 0, -2, "2", 2.0, nil, [ 2 ] ].each do |count|
+      assert_rejected(count.inspect) { |r| r["count"] = count }
+    end
+  end
+
+  # --- site_table: JSON value types only ---------------------------------
+
+  test "site_table accepts JSON value types anywhere in the resource" do
+    resource = fixture("service-unit-complete.json")
+    resource["extension"] = [
+      { "url" => "https://example.org/ext", "valueDecimal" => 1.5, "valueInteger" => 3,
+        "valueBoolean" => false, "valueString" => "Example", "valueNull" => nil,
+        "nested" => [ { "deeper" => [ true ] } ] }
+    ]
+    assert site.site_table(resource).lookup("EX01").found?
+  end
+
+  test "site_table rejects a non-JSON value anywhere and does not freeze it" do
+    example_struct = Struct.new(:code)
+    values = {
+      "Struct" => example_struct.new("EX01"),
+      "Set" => Set.new([ "EX01" ]),
+      "Object" => Object.new,
+      "Time" => Time.at(0),
+      "Symbol" => :EX01
+    }
+    values.each do |label, value|
+      [ ->(r) { r["extension"] = [ { "url" => "https://example.org/ext", "value" => value } ] },
+        ->(r) { r["extension"] = value },
+        ->(r) { r["concept"][0]["designation"] = [ value ] } ].each_with_index do |mutate, index|
+        resource = fixture("service-unit-complete.json")
+        mutate.call(resource)
+        assert_raises(ArgumentError, "#{label} at #{index}") { site.site_table(resource) }
+        refute value.frozen?, "#{label} at #{index} was frozen" unless value.is_a?(Symbol)
+      end
+    end
+  end
+
+  test "site_table rejects a non-String key anywhere" do
+    [ :url, 1, nil ].each do |key|
+      assert_rejected("extension key #{key.inspect}") { |r| r["extension"] = [ { key => "https://example.org/ext" } ] }
+      assert_rejected("concept key #{key.inspect}") { |r| r["concept"][0][key] = "Example" }
+    end
+  end
+
+  test "site_table rejects a self-referential resource with ArgumentError" do
+    resource = fixture("service-unit-complete.json")
+    loop_hash = { "url" => "https://example.org/ext" }
+    loop_hash["self"] = loop_hash
+    resource["extension"] = [ loop_hash ]
+    assert_raises(ArgumentError) { site.site_table(resource) }
+
+    resource = fixture("service-unit-complete.json")
+    loop_array = []
+    loop_array << loop_array
+    resource["extension"] = loop_array
+    assert_raises(ArgumentError) { site.site_table(resource) }
+  end
+
+  test "site_table rejects nesting deeper than 100 levels with ArgumentError" do
+    [ 150, 10_000 ].each do |depth|
+      resource = fixture("service-unit-complete.json")
+      resource["extension"] = nested_value(depth)
+      assert_raises(ArgumentError, depth.to_s) { site.site_table(resource) }
+    end
+  end
+
+  # --- SiteTable construction --------------------------------------------
+
+  test "SiteTable.new is not callable from outside" do
+    assert_raises(NoMethodError) do
+      Corvid::Terminology::IhsSiteCodeSystems::SiteTable.new(fixture("service-unit-complete.json"))
+    end
+    assert site.site_table(fixture("service-unit-complete.json")).lookup("EX01").found?
+  end
+
+  # --- lookup of invalid or Unicode-blank codes --------------------------
+
+  test "site table lookup of an invalid or non-UTF-8 code is unknown_code and never raises" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    bad_strings.each do |label, code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :unknown_code, label
+    end
+  end
+
+  test "shipped lookup of an invalid or non-UTF-8 code is concepts_not_present and never raises" do
+    SITE_URLS.each do |url|
+      bad_strings.each do |label, code|
+        assert_not_found site.lookup(url, code), :concepts_not_present, "#{url} #{label}"
+      end
+    end
+  end
+
+  test "lookup of a code made only of Unicode blanks is missing_code" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    UNICODE_BLANKS.each do |code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :missing_code, code.inspect
+      SITE_URLS.each do |url|
+        assert_not_found site.lookup(url, code), :missing_code, "#{url} #{code.inspect}"
+      end
+    end
+  end
+
   # --- isolation ---------------------------------------------------------
 
   test "loading a site table does not change the shipped definitions" do
@@ -551,6 +723,21 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     resource = fixture("service-unit-complete.json")
     yield resource
     assert_raises(ArgumentError, label) { site.site_table(resource) }
+  end
+
+  def bad_strings
+    {
+      "invalid UTF-8" => "EX\xFF".dup.force_encoding("UTF-8"),
+      "UTF-16LE" => "EX03".encode("UTF-16LE"),
+      "ISO-8859-1" => "\xC9".dup.force_encoding("ISO-8859-1"),
+      "invalid UTF-8 blank" => " \xFF ".dup.force_encoding("UTF-8")
+    }
+  end
+
+  def nested_value(depth)
+    value = "Example"
+    depth.times { |level| value = level.even? ? [ value ] : { "nested" => value } }
+    value
   end
 
   def whole_system_value_set(url)
