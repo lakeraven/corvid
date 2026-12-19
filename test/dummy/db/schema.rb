@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -730,6 +730,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.check_constraint "chs_approval_status::text = ANY (ARRAY['A'::character varying, 'D'::character varying, 'P'::character varying]::text[])", name: "corvid_status_syncs_chs_status_check"
     t.check_constraint "state::text = ANY (ARRAY['pending'::character varying, 'synced'::character varying, 'superseded'::character varying, 'dead_lettered'::character varying]::text[])", name: "corvid_status_syncs_state_check"
     t.check_constraint "target_status::text = ANY (ARRAY['authorized'::character varying, 'denied'::character varying, 'deferred'::character varying]::text[])", name: "corvid_status_syncs_target_status_check"
+  end
+
+  create_table "corvid_resources", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "resource_identifier", null: false
+    t.string "resource_type", null: false
+    t.integer "capacity", null: false
+    t.integer "occupied", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "resource_identifier"], name: "idx_corvid_resources_tenant_resource_identifier", unique: true
+    t.index ["tenant_identifier", "resource_type"], name: "idx_corvid_resources_tenant_resource_type"
+    t.check_constraint "resource_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_resource_identifier_present_check"
+    t.check_constraint "tenant_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_tenant_identifier_present_check"
+    t.check_constraint "capacity >= 0", name: "corvid_resources_capacity_non_negative_check"
+    t.check_constraint "occupied <= capacity", name: "corvid_resources_occupied_within_capacity_check"
+    t.check_constraint "occupied >= 0", name: "corvid_resources_occupied_non_negative_check"
   end
 
   create_table "corvid_tasks", force: :cascade do |t|
