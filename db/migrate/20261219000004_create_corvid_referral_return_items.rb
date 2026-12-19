@@ -19,6 +19,10 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
   # An opaque ASCII actor or recorder identifier. The trailing - in the
   # bracket expression is literal.
   OPAQUE_IDENTIFIER = "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+  # A facility is NULL or non-blank and unpadded. Whether it is the parent's
+  # crosses tables, so the model and the read side check that.
+  FACILITY_IDENTIFIER_CHECK =
+    "facility_identifier IS NULL OR (btrim(facility_identifier) <> '' AND facility_identifier = btrim(facility_identifier))"
 
   def change
     create_table :corvid_referral_return_items do |t|
@@ -49,6 +53,9 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_referral_return_items,
       "recorded_by_identifier ~ '#{OPAQUE_IDENTIFIER}'",
       name: "corvid_return_items_recorded_by_format_check"
+    add_check_constraint :corvid_referral_return_items,
+      FACILITY_IDENTIFIER_CHECK,
+      name: "corvid_return_items_facility_identifier_check"
 
     # The association is polymorphic, but the referral_type check above pins
     # every row to Corvid::PrcReferral, so referral_id can carry a plain
@@ -84,6 +91,9 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_referral_return_item_events,
       "actor_identifier ~ '#{OPAQUE_IDENTIFIER}'",
       name: "corvid_return_item_events_actor_format_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      FACILITY_IDENTIFIER_CHECK,
+      name: "corvid_return_item_events_facility_identifier_check"
     add_check_constraint :corvid_referral_return_item_events,
       "occurred_at >= '2000-01-01 00:00:00' AND isfinite(occurred_at)",
       name: "corvid_return_item_events_occurred_at_range_check"

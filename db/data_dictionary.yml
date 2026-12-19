@@ -829,7 +829,7 @@ corvid_referral_return_item_events:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the event belongs to.
-    facility_identifier: Facility copied from the return item, when set.
+    facility_identifier: Facility copied from the return item and equal to it; NULL only when the item's is NULL, otherwise non-blank with no surrounding whitespace.
     referral_return_item_id: The return item this event belongs to.
     status:
       description: Item status from this event on (expected, received, accepted, completed, rejected).
@@ -851,7 +851,7 @@ corvid_referral_return_items:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the item belongs to.
-    facility_identifier: Facility copied from the referral, when set.
+    facility_identifier: Facility copied from the referral and equal to it; NULL only when the referral's is NULL, otherwise non-blank with no surrounding whitespace.
     referral_type:
       description: Class of the referral the item belongs to (Corvid::PrcReferral).
       code: true

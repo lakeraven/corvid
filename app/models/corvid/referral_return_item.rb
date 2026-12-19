@@ -17,6 +17,11 @@ module Corvid
   # a foreign key to corvid_prc_referrals; a second referral class needs a
   # new design. No PRC state, eligibility or authorization is read or
   # required.
+  #
+  # facility_identifier is the referral's: nil only when the referral's is
+  # nil, otherwise the same non-blank, stripped String. The database refuses
+  # a blank or padded value but cannot compare across tables, so the read
+  # side refuses an item whose facility is not its referral's.
   class ReferralReturnItem < ::ActiveRecord::Base
     self.table_name = "corvid_referral_return_items"
 
@@ -40,6 +45,12 @@ module Corvid
     validates :referral_type, inclusion: { in: REFERRAL_TYPES }
     validate :recorded_by_identifier_format
     validate :referral_in_same_tenant
+    validate :facility_identifier_matches_referral
+
+    # True only for an instance of a class named in REFERRAL_TYPES.
+    def self.referral?(value)
+      REFERRAL_TYPES.include?(value.class.name)
+    end
 
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
@@ -97,6 +108,18 @@ module Corvid
       return if referral.tenant_identifier == tenant_identifier
 
       errors.add(:referral, "must belong to the same tenant")
+    end
+
+    # The raw value must be a String: the cast would turn an Integer into a
+    # matching one.
+    def facility_identifier_matches_referral
+      raw = facility_identifier_before_type_cast
+      expected = referral&.facility_identifier
+      return if raw.nil? && expected.nil?
+
+      unless raw.instance_of?(::String) && !raw.strip.empty? && raw == raw.strip && raw == expected
+        errors.add(:facility_identifier, "must be the referral's facility")
+      end
     end
   end
 end

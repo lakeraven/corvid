@@ -13,14 +13,17 @@ module Corvid
   #
   # The database enforces the evidence on each event but not the order of
   # events, so the read side checks the whole trail: an item with no events,
-  # an event under another tenant than the item, a first status outside
+  # an event under another tenant or facility than the item, a first status outside
   # FIRST_STATUSES, a step outside TRANSITIONS or a step dated earlier than
   # the one before it raises IndeterminateTrail (could not determine) rather
   # than answering. transition! refuses to append to such a trail too. The
   # trail is always read uncached, so a query cache cannot decide an answer
   # or an append from rows read before another connection committed. Items are re-found through the tenant default
   # scope, so another tenant's item raises RecordNotFound, and anything that
-  # is not a ReferralReturnItem raises ArgumentError.
+  # is not a ReferralReturnItem raises ArgumentError. record! raises
+  # ArgumentError, writing nothing, for anything that is not an instance of a
+  # class in ReferralReturnItem::REFERRAL_TYPES, and copies the referral's
+  # facility onto the item and its first event.
   #
   # Nothing here reads or needs PRC eligibility, authorization or status, and
   # recording a return item never changes the referral's fulfilment.
@@ -49,12 +52,13 @@ module Corvid
           raise InvalidTransition, "a return item must start as one of #{FIRST_STATUSES.join(', ')}"
         end
 
+        require_referral!(referral)
         match_identifier_kinds = Array(match_identifier_kinds)
 
         ReferralReturnItem.transaction do
           item = ReferralReturnItem.create!(
             referral: referral,
-            facility_identifier: referral&.facility_identifier,
+            facility_identifier: referral.facility_identifier,
             kind: kind,
             source_channel: source_channel,
             recorded_by_identifier: actor_identifier
@@ -125,9 +129,15 @@ module Corvid
 
       # [status, received_at] from one uncached read of the item's legal
       # trail, so the two answers always describe the same committed trail.
+      # An item whose referral is missing, or whose facility is not its
+      # referral's, raises IndeterminateTrail.
       def receipt_facts(item)
         require_return_item!(item)
-        events = ReferralReturnItem.uncached { legal_trail(ReferralReturnItem.find(item.id)) }
+        events = ReferralReturnItem.uncached do
+          current_item = ReferralReturnItem.find(item.id)
+          require_referral_facility!(current_item)
+          legal_trail(current_item)
+        end
         current = events.last.status
         received_at =
           if RECEIVED_STATUSES.include?(current)
@@ -142,9 +152,27 @@ module Corvid
         raise ArgumentError, "not a return item" unless item.is_a?(ReferralReturnItem)
       end
 
+      def require_referral!(referral)
+        raise ArgumentError, "not a referral" unless ReferralReturnItem.referral?(referral)
+      end
+
+      # The referral is read unscoped by id so a missing row is told apart
+      # from another tenant's; either way the item cannot be answered for.
+      def require_referral_facility!(item)
+        unless ReferralReturnItem::REFERRAL_TYPES.include?(item.referral_type)
+          raise IndeterminateTrail, "return item #{item.id} has an unknown referral type"
+        end
+
+        referral = item.referral_type.constantize.unscoped.find_by(id: item.referral_id)
+        raise IndeterminateTrail, "return item #{item.id} has no referral" if referral.nil?
+        return if referral.facility_identifier == item.facility_identifier
+
+        raise IndeterminateTrail, "return item #{item.id} is under another facility than referral #{referral.id}"
+      end
+
       # The item's events by id, uncached and across tenants so a stray row
       # cannot hide, raising IndeterminateTrail if any event is under another
-      # tenant than the item, or unless they start in FIRST_STATUSES, every
+      # tenant or facility than the item, or unless they start in FIRST_STATUSES, every
       # step is in TRANSITIONS and no step's occurred_at is earlier than the
       # step before it (equal is allowed). Messages carry ids and status
       # codes only.
@@ -157,6 +185,11 @@ module Corvid
         foreign = events.find { |event| event.tenant_identifier != item.tenant_identifier }
         if foreign
           raise IndeterminateTrail, "return item #{item.id} has event #{foreign.id} under another tenant"
+        end
+
+        stray = events.find { |event| event.facility_identifier != item.facility_identifier }
+        if stray
+          raise IndeterminateTrail, "return item #{item.id} has event #{stray.id} under another facility"
         end
 
         first = events.first

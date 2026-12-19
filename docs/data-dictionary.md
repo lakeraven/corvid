@@ -806,7 +806,7 @@ Append-only status trail of a referral return item; the latest event by id is th
 | id | bigint | no |  | identifier | Primary key. |
 | actor_identifier | character varying | no |  | identifier | Opaque ASCII identifier of the staff member who recorded the step (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens). |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| facility_identifier | character varying | yes |  | identifier | Facility copied from the return item, when set. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the return item and equal to it; NULL only when the item's is NULL, otherwise non-blank with no surrounding whitespace. |
 | match_identifier_kinds | character varying[] | no |  | code | Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. A one-dimensional list; at least two distinct kinds on received, empty otherwise. |
 | occurred_at | timestamp(6) without time zone | no |  | value | When the step happened, as recorded by staff; finite and no earlier than 2000-01-01. |
 | referral_return_item_id | bigint | no | corvid_referral_return_items.id | identifier | The return item this event belongs to. |
@@ -824,7 +824,7 @@ Immutable orders and documents an outside provider sends back for a referral, co
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral and equal to it; NULL only when the referral's is NULL, otherwise non-blank with no surrounding whitespace. |
 | kind | character varying | no |  | code | What came back (order, consult_note, result). |
 | recorded_by_identifier | character varying | no |  | identifier | Opaque ASCII identifier of the staff member who recorded the item (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens). |
 | referral_id | bigint | no | corvid_prc_referrals.id | identifier | The referral the item belongs to; a foreign key to corvid_prc_referrals, valid because referral_type is pinned to Corvid::PrcReferral. |

@@ -20,6 +20,9 @@ module Corvid
   # String must be a zoned ISO-8601 timestamp with a real calendar date,
   # any other raw value must already be a time, and the time must lie
   # between OCCURRED_AT_FLOOR and FUTURE_TOLERANCE past the server clock.
+  #
+  # facility_identifier is the item's: nil only when the item's is nil,
+  # otherwise the same non-blank, stripped String.
   class ReferralReturnItemEvent < ::ActiveRecord::Base
     self.table_name = "corvid_referral_return_item_events"
 
@@ -79,6 +82,7 @@ module Corvid
     validate :occurred_at_in_plausible_range
     validate :evidence_matches_status
     validate :item_in_same_tenant
+    validate :facility_identifier_matches_item
 
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
@@ -218,6 +222,18 @@ module Corvid
       return if referral_return_item.tenant_identifier == tenant_identifier
 
       errors.add(:referral_return_item, "must belong to the same tenant")
+    end
+
+    # The raw value must be a String: the cast would turn an Integer into a
+    # matching one.
+    def facility_identifier_matches_item
+      raw = facility_identifier_before_type_cast
+      expected = referral_return_item&.facility_identifier
+      return if raw.nil? && expected.nil?
+
+      unless raw.instance_of?(::String) && !raw.strip.empty? && raw == raw.strip && raw == expected
+        errors.add(:facility_identifier, "must be the return item's facility")
+      end
     end
   end
 end
