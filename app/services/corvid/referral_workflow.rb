@@ -8,25 +8,17 @@ module Corvid
   # fire! and can_fire? both raise ArgumentError when the event is invalid:
   # not a Symbol or String, or not one of the PrcReferral events (EVENTS).
   #
-  # fire! raises AASM::InvalidTransition when a known event is refused in the
-  # current state or its guard fails. It returns false on a failed save
-  # (whiny_persistence is false) without rolling back callback writes made
-  # before the save, such as the checklist's management approval, or
-  # re-verification evidence. Database errors still raise.
+  # fire! raises AASM::InvalidTransition when a known event is refused. A
+  # refusal does not by itself mean the system determined no: an
+  # alternate-resource re-verification that fails or cannot be read also
+  # ends in a refusal. fire! returns false when the record fails to save;
+  # writes that callbacks made before the save are kept.
   #
-  # can_fire? runs guards only, never callbacks, so it never re-verifies stale
-  # alternate-resource checks; false means refused or not decidable until fire!
-  # re-verifies. A re-verification that fails or cannot be read leaves the check
-  # stale, and fire! raises the same InvalidTransition as a determined no; use
-  # PrcReferral#authorization_blockers, which reports that check "not current".
+  # can_fire? evaluates guards only and never runs callbacks, so it never
+  # re-verifies stale alternate-resource checks. false means refused, or not
+  # decidable until fire! re-verifies; true does not promise fire! succeeds.
   #
-  # Only guards refuse (callback results are ignored), but true does not
-  # promise fire! succeeds: its guard may see different input (approve_management
-  # is offered while pending_approval_by is blank; dual control is enforced at
-  # fire time, and firing without it raises ArgumentError when the referral has
-  # an eligibility checklist), the save may fail, or a callback may raise.
-  # requires_committee? (complete_priority_assignment) calls Corvid.adapter, so
-  # both methods can raise adapter errors for that event.
+  # Guards and callbacks can raise other errors through either method.
   class ReferralWorkflow
     EVENTS = Corvid::PrcReferral.aasm.events.map(&:name).freeze
 
