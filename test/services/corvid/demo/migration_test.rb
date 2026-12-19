@@ -199,4 +199,73 @@ class Corvid::Demo::MigrationTest < ActiveSupport::TestCase
       end
     end
   end
+  test "reset! removes a hero referral's patient notifications instead of raising" do
+    referral = nil
+    with_tenant(TENANT) do
+      Corvid::Demo::Migration.seed!(tenant: TENANT)
+      hero = Corvid::Case.find_by!(patient_identifier: Corvid::Demo::Migration::HEROES.keys.first)
+      referral = create_notified_referral!(hero)
+    end
+
+    assert_nothing_raised { Corvid::Demo::Migration.reset!(tenant: TENANT) }
+
+    with_tenant(TENANT) do
+      assert_equal 0, Corvid::Case.where(patient_identifier: Corvid::Demo::Migration::HEROES.keys).count
+    end
+    assert_equal 0, Corvid::PatientNotification.unscoped.where(prc_referral_id: referral.id).count
+  end
+
+  test "reset! leaves patient notifications for non-hero cases and other tenants" do
+    other_tenant = "#{TENANT}_notifications_other"
+    non_hero_referral = nil
+    other_tenant_referral = nil
+
+    with_tenant(TENANT) do
+      Corvid::Demo::Migration.seed!(tenant: TENANT)
+      non_hero = Corvid::Case.create!(
+        tenant_identifier: TENANT,
+        facility_identifier: Corvid::Demo::Migration::FACILITY,
+        patient_identifier: "pt_demo_non_hero_notified",
+        status: "active",
+        lifecycle_status: "intake",
+        intake_at: Time.current
+      )
+      non_hero_referral = create_notified_referral!(non_hero)
+    end
+
+    with_tenant(other_tenant) do
+      other_hero = Corvid::Case.create!(
+        tenant_identifier: other_tenant,
+        facility_identifier: Corvid::Demo::Migration::FACILITY,
+        patient_identifier: Corvid::Demo::Migration::HEROES.keys.first,
+        status: "active",
+        lifecycle_status: "intake",
+        intake_at: Time.current
+      )
+      other_tenant_referral = create_notified_referral!(other_hero)
+    end
+
+    Corvid::Demo::Migration.reset!(tenant: TENANT)
+
+    assert_equal 1, Corvid::PatientNotification.unscoped.where(prc_referral_id: non_hero_referral.id).count,
+                 "a non-hero case's notification in the demo tenant must survive reset!"
+    assert_equal 1, Corvid::PatientNotification.unscoped.where(prc_referral_id: other_tenant_referral.id).count,
+                 "a notification in another tenant must survive reset!"
+  end
+
+  private
+
+  # A submitted referral with its referral_submitted notification, emitted
+  # through the service under the current tenant.
+  def create_notified_referral!(kase)
+    referral = Corvid::PrcReferral.create!(
+      case: kase,
+      referral_identifier: "SR-DEMO-PN-#{SecureRandom.hex(4)}",
+      facility_identifier: Corvid::Demo::Migration::FACILITY,
+      status: "submitted"
+    )
+    result = Corvid::ReferralNotificationService.new.notify_status_change(referral)
+    assert_equal :emitted, result.outcome, "fixture notification was not emitted"
+    referral
+  end
 end

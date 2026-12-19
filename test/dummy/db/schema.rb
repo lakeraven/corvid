@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -532,6 +532,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["calendar_year", "locality"], name: "idx_corvid_opps_conversion_factors_cy_locality", unique: true
   end
 
+  create_table "corvid_patient_notifications", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "kind", null: false
+    t.string "referral_status", null: false
+    t.text "next_steps", null: false
+    t.string "explanation_token"
+    t.text "appeal_info"
+    t.string "documentation_request_identifier"
+    t.string "document_types", default: [], array: true
+    t.string "idempotency_key", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["idempotency_key"], name: "idx_corvid_patient_notifications_idempotency_key", unique: true
+    t.index ["prc_referral_id"], name: "index_corvid_patient_notifications_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_patient_notifications_tenant_referral"
+    t.check_constraint "kind::text = 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) <> ''::text AND COALESCE(cardinality(document_types), 0) > 0 OR kind::text <> 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) = ''::text AND COALESCE(cardinality(document_types), 0) = 0", name: "corvid_patient_notifications_documentation_fields_check"
+    t.check_constraint "kind::text = 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) <> ''::text AND COALESCE(btrim(appeal_info), ''::text) <> ''::text OR kind::text <> 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) = ''::text AND COALESCE(btrim(appeal_info), ''::text) = ''::text", name: "corvid_patient_notifications_denial_fields_check"
+    t.check_constraint "kind::text = ANY (ARRAY['referral_submitted'::character varying, 'referral_approved'::character varying, 'referral_denied'::character varying, 'documentation_needed'::character varying]::text[])", name: "corvid_patient_notifications_kind_check"
+  end
+
   create_table "corvid_payments", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -795,6 +817,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
+  add_foreign_key "corvid_patient_notifications", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"

@@ -120,8 +120,12 @@ module Corvid
           )
           count = cases.count
           referral_ids = Corvid::PrcReferral.where(case_id: cases.select(:id)).select(:id)
-          # Rebuilding a demo tenant is the one legitimate reason to discard them.
+          # Rebuilding a demo tenant is the one legitimate reason to discard
+          # these hero referrals' status syncs and patient notifications.
           Corvid::ReferralStatusSync.where(prc_referral_id: referral_ids).delete_all
+          Corvid::PatientNotification.unscoped
+            .where(tenant_identifier: tenant, prc_referral_id: referral_ids)
+            .delete_all
           cases.destroy_all
           count
         end

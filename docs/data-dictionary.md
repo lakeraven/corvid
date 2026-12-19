@@ -564,6 +564,27 @@ CMS OPPS conversion factor and wage index by calendar year and locality.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
 
+## corvid_patient_notifications
+
+Channel-agnostic patient notification emitted when a PRC referral is submitted, approved, denied, or needs documents; fixed template text and tokens only, no clinical or patient-identifying text. Delivery is a later slice.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appeal_info | text | yes |  | value | Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| document_types | character varying[] | yes |  | code | Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). |
+| documentation_request_identifier | character varying | yes |  | identifier | Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check). |
+| explanation_token | character varying | yes |  | token | Vault token of the latest denied determination's reasons; required on a referral_denied row and blank on other kinds (database check). Never free text. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| idempotency_key | character varying | no |  | value | Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard. |
+| kind | character varying | no |  | code | Notification trigger (referral_submitted, referral_approved, referral_denied, documentation_needed). |
+| next_steps | text | no |  | value | Fixed template text telling the patient what happens next; no referral or patient data is interpolated. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this notification is about; the patient is reached through it. |
+| referral_status | character varying | no |  | code | Referral status that triggered the notification, as persisted when it was emitted. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the notification belongs to, copied from the referral. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_payments
 
 A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
