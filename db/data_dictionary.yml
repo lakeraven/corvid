@@ -55,6 +55,35 @@ corvid_api_call_logs:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_api_call_rollup_periods:
+  description: One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the rolled-up calls were made under.
+    year: Calendar year of the rolled-up month.
+    month: Calendar month (1-12) of the rolled-up month.
+    complete: Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run.
+    source_calls: Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals.
+    rolled_up_at: Latest effective run time of a roll-up of the month; never moves backwards.
+    time_zone: Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_api_call_rollups:
+  description: Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the calls were made under.
+    api_name:
+      description: Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer).
+      code: true
+    endpoint: API endpoint path that was called.
+    year: Calendar year of the counted month.
+    month: Calendar month (1-12) of the counted month.
+    total_calls: Number of calls in the month for this api and endpoint; set to the recount, never decreased.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_asc_conversion_factors:
   description: CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
   columns:
@@ -736,6 +765,26 @@ corvid_prc_referrals:
     management_rejected_at: When management rejected the referral.
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
+
+corvid_provider_credentials:
+  description: Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the credential belongs to.
+    provider_identifier: Opaque identifier of the provider.
+    npi:
+      description: National Provider Identifier of the provider, ten digits.
+      code: true
+    payer_identifier: Opaque identifier of the payer the provider is enrolled with.
+    enrollment_status:
+      description: Enrollment status with the payer (enrolled, pending, denied, terminated).
+      code: true
+    npi_verified_on: Day the NPI was verified. Null means not verified; it is never read as verified.
+    effective_on: First day the enrollment covers.
+    expires_on: Last day the enrollment covers.
+    as_of_on: Day this fact was known.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
 
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.

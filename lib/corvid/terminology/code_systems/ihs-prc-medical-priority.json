@@ -1,0 +1,32 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-prc-medical-priority",
+  "version": "1.0.0",
+  "name": "IHSPRCMedicalPriority",
+  "title": "IHS PRC Medical Priority Levels",
+  "status": "active",
+  "experimental": false,
+  "publisher": "Lakeraven",
+  "description": "IHS Purchased/Referred Care medical priority levels. Source: IHS \"Indian Health Service Medical Priority Levels\" (dated 02/06/2025), section 3 \"Description of IHS Medical Priority Levels\" and section 5 \"IHS PRC Medical Priorities List\", https://www.ihs.gov/sites/prc/themes/responsive2017/display_objects/documents/PRC_Medical_Priorities.pdf . The code is the priority level number. The service categories A-D are not part of this code system. Publishing this vocabulary decides nothing about priority or payment.",
+  "caseSensitive": true,
+  "content": "complete",
+  "count": 4,
+  "concept": [
+    {
+      "code": "1",
+      "display": "CORE (Priority 1): Essential"
+    },
+    {
+      "code": "2",
+      "display": "INTERMEDIATE (Priority 2): Necessary"
+    },
+    {
+      "code": "3",
+      "display": "ELECTIVE (Priority 3): Justifiable"
+    },
+    {
+      "code": "4",
+      "display": "Excluded Services (Priority 4)"
+    }
+  ]
+}
