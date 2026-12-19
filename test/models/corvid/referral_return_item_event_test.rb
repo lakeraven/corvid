@@ -1,0 +1,324 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# corvid#1004: a return item's status history. Append-only and tenant-scoped.
+# "received" needs evidence: an attached source document token and at least
+# two distinct identifier KINDS a person checked (never their values). A
+# rejected document is not attached. Each rule holds in the model and in the
+# database, so a raw insert that skips the model is refused too.
+class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
+  TENANT = "tnt_1004"
+  FACILITY = "fac_1004"
+  STAFF = "staff_1004_1"
+  T0 = Time.utc(2026, 12, 1, 15, 0, 0)
+  DOC = "doc_fax_1004_model"
+
+  def build_referral(suffix = "a")
+    kase = Corvid::Case.create!(patient_identifier: "pt_1004_#{suffix}", facility_identifier: FACILITY)
+    Corvid::PrcReferral.create!(case: kase, referral_identifier: "rf_1004_#{suffix}", facility_identifier: FACILITY)
+  end
+
+  def build_item(referral = build_referral)
+    Corvid::ReferralReturnItem.create!(
+      referral: referral, facility_identifier: FACILITY, kind: "order", source_channel: "fax",
+      recorded_by_identifier: STAFF
+    )
+  end
+
+  def evidence_for(status)
+    case status
+    when "received" then { source_document_token: DOC, match_identifier_kinds: %w[name date_of_birth] }
+    when "rejected" then { rejection_reason: "illegible" }
+    else {}
+    end
+  end
+
+  def event_attrs(item, status, overrides = {})
+    { referral_return_item_id: item.id, facility_identifier: FACILITY, status: status, occurred_at: T0,
+      actor_identifier: STAFF }.merge(evidence_for(status)).merge(overrides)
+  end
+
+  def build_event(item, status, overrides = {})
+    Corvid::ReferralReturnItemEvent.new(event_attrs(item, status, overrides))
+  end
+
+  def assert_db_rejects(&block)
+    assert_raises(ActiveRecord::StatementInvalid) do
+      ActiveRecord::Base.transaction(requires_new: true, &block)
+    end
+  end
+
+  def raw_row(item, status, overrides = {})
+    now = Time.current
+    { tenant_identifier: TENANT, facility_identifier: FACILITY, referral_return_item_id: item.id,
+      status: status, occurred_at: T0, actor_identifier: STAFF, source_document_token: nil,
+      match_identifier_kinds: [], rejection_reason: nil, created_at: now, updated_at: now }
+      .merge(evidence_for(status)).merge(overrides)
+  end
+
+  # -- constants and schema -------------------------------------------------
+
+  test "status, rejection reason and identifier kind codes are exactly the contract's lists" do
+    assert_equal %w[expected received accepted completed rejected], Corvid::ReferralReturnItemEvent::STATUSES
+    assert_equal %w[wrong_patient illegible needs_resend], Corvid::ReferralReturnItemEvent::REJECTION_REASONS
+    assert_equal %w[name date_of_birth medical_record_number address phone],
+                 Corvid::ReferralReturnItemEvent::IDENTIFIER_KINDS
+  end
+
+  test "table is corvid_referral_return_item_events with exactly the pinned columns" do
+    assert_equal "corvid_referral_return_item_events", Corvid::ReferralReturnItemEvent.table_name
+    expected = %w[id tenant_identifier facility_identifier referral_return_item_id status occurred_at
+                  actor_identifier source_document_token match_identifier_kinds rejection_reason
+                  created_at updated_at]
+    assert_equal expected.sort, Corvid::ReferralReturnItemEvent.column_names.sort
+  end
+
+  test "match_identifier_kinds is a string array defaulting to empty" do
+    col = Corvid::ReferralReturnItemEvent.columns_hash.fetch("match_identifier_kinds")
+    assert col.array, "match_identifier_kinds should be a Postgres array"
+    assert_equal :string, col.type
+    assert_equal [], Corvid::ReferralReturnItemEvent.new.match_identifier_kinds
+  end
+
+  test "there is no free-text column, so no new PHI surface" do
+    names = Corvid::ReferralReturnItemEvent.column_names
+    %w[note reason_text name comment description detail text value dob mrn].each do |word|
+      assert names.none? { |n| n.include?(word) }, "column containing #{word.inspect} found in #{names.inspect}"
+    end
+  end
+
+  test "includes TenantScoped" do
+    assert_includes Corvid::ReferralReturnItemEvent.ancestors, Corvid::TenantScoped
+  end
+
+  # -- validations ----------------------------------------------------------
+
+  test "every status with its evidence is valid" do
+    with_tenant(TENANT) do
+      item = build_item
+      Corvid::ReferralReturnItemEvent::STATUSES.each do |status|
+        event = build_event(item, status)
+        assert event.valid?, "#{status}: #{event.errors.full_messages.inspect}"
+      end
+    end
+  end
+
+  test "an unknown status is invalid" do
+    with_tenant(TENANT) do
+      event = build_event(build_item, "arrived_by_phone")
+      refute event.valid?
+      assert event.errors[:status].any?
+    end
+  end
+
+  test "a blank actor is refused" do
+    with_tenant(TENANT) do
+      item = build_item
+      [ nil, "", "   " ].each do |blank|
+        event = build_event(item, "expected", actor_identifier: blank)
+        refute event.save, "actor #{blank.inspect} should be refused"
+        assert event.errors[:actor_identifier].any?
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "occurred_at is required and may not be in the future beyond five minutes" do
+    with_tenant(TENANT) do
+      item = build_item
+      missing = build_event(item, "expected", occurred_at: nil)
+      refute missing.valid?
+      assert missing.errors[:occurred_at].any?
+
+      future = build_event(item, "expected", occurred_at: Time.current + 10.minutes)
+      refute future.valid?
+      assert future.errors[:occurred_at].any?
+
+      assert build_event(item, "expected", occurred_at: Time.current + 1.minute).valid?
+    end
+  end
+
+  test "received needs a source document token" do
+    with_tenant(TENANT) do
+      item = build_item
+      [ nil, "" ].each do |blank|
+        event = build_event(item, "received", source_document_token: blank)
+        refute event.valid?, "token #{blank.inspect} should be refused"
+        assert event.errors[:source_document_token].any?
+      end
+    end
+  end
+
+  test "received needs at least two distinct known identifier kinds" do
+    with_tenant(TENANT) do
+      item = build_item
+      [ [], %w[name], %w[name name], %w[name ssn], %w[patient_name date_of_birth] ].each do |kinds|
+        event = build_event(item, "received", match_identifier_kinds: kinds)
+        refute event.valid?, "kinds #{kinds.inspect} should be refused"
+        assert event.errors[:match_identifier_kinds].any?
+      end
+      assert build_event(item, "received", match_identifier_kinds: %w[name date_of_birth]).valid?
+      assert build_event(item, "received", match_identifier_kinds: %w[medical_record_number address phone]).valid?
+    end
+  end
+
+  test "rejected needs a known rejection reason" do
+    with_tenant(TENANT) do
+      item = build_item
+      Corvid::ReferralReturnItemEvent::REJECTION_REASONS.each do |reason|
+        assert build_event(item, "rejected", rejection_reason: reason).valid?
+      end
+      [ nil, "", "looked_wrong" ].each do |reason|
+        event = build_event(item, "rejected", rejection_reason: reason)
+        refute event.valid?, "reason #{reason.inspect} should be refused"
+        assert event.errors[:rejection_reason].any?
+      end
+    end
+  end
+
+  test "a rejected document is not attached: no token and no match kinds" do
+    with_tenant(TENANT) do
+      item = build_item
+      refute build_event(item, "rejected", source_document_token: DOC).valid?
+      refute build_event(item, "rejected", match_identifier_kinds: %w[name date_of_birth]).valid?
+    end
+  end
+
+  test "expected, accepted and completed carry no token, match kinds or rejection reason" do
+    with_tenant(TENANT) do
+      item = build_item
+      %w[expected accepted completed].each do |status|
+        refute build_event(item, status, source_document_token: DOC).valid?, "#{status} with token"
+        refute build_event(item, status, match_identifier_kinds: %w[name date_of_birth]).valid?, "#{status} with kinds"
+        refute build_event(item, status, rejection_reason: "illegible").valid?, "#{status} with reason"
+      end
+    end
+  end
+
+  # -- database constraints (bypass model validation) -----------------------
+
+  test "the database accepts valid raw rows (the constraint tests are not vacuous)" do
+    with_tenant(TENANT) do
+      item = build_item
+      Corvid::ReferralReturnItemEvent.insert_all(%w[expected received rejected].map { |s| raw_row(item, s) })
+      assert_equal 3, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses received without a source document token" do
+    with_tenant(TENANT) do
+      item = build_item
+      assert_db_rejects do
+        Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "received", source_document_token: nil) ])
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses received with fewer than two identifier kinds" do
+    with_tenant(TENANT) do
+      item = build_item
+      [ [], %w[name] ].each do |kinds|
+        assert_db_rejects do
+          Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "received", match_identifier_kinds: kinds) ])
+        end
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses rejected without a reason, or with a document attached" do
+    with_tenant(TENANT) do
+      item = build_item
+      assert_db_rejects do
+        Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "rejected", rejection_reason: nil) ])
+      end
+      assert_db_rejects do
+        Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "rejected", source_document_token: DOC) ])
+      end
+      assert_db_rejects do
+        Corvid::ReferralReturnItemEvent.insert_all(
+          [ raw_row(item, "rejected", match_identifier_kinds: %w[name date_of_birth]) ]
+        )
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses evidence on expected, accepted and completed" do
+    with_tenant(TENANT) do
+      item = build_item
+      %w[expected accepted completed].each do |status|
+        assert_db_rejects do
+          Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, status, source_document_token: DOC) ])
+        end
+        assert_db_rejects do
+          Corvid::ReferralReturnItemEvent.insert_all(
+            [ raw_row(item, status, match_identifier_kinds: %w[name date_of_birth]) ]
+          )
+        end
+        assert_db_rejects do
+          Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, status, rejection_reason: "illegible") ])
+        end
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "a raw SQL insert of an unmatched received event is refused" do
+    with_tenant(TENANT) do
+      item = build_item
+      conn = ActiveRecord::Base.connection
+      assert_db_rejects do
+        conn.execute(<<~SQL)
+          INSERT INTO corvid_referral_return_item_events
+            (tenant_identifier, facility_identifier, referral_return_item_id, status, occurred_at,
+             actor_identifier, source_document_token, match_identifier_kinds, created_at, updated_at)
+          VALUES (#{conn.quote(TENANT)}, #{conn.quote(FACILITY)}, #{item.id}, 'received', NOW(),
+                  #{conn.quote(STAFF)}, #{conn.quote(DOC)}, ARRAY['name']::varchar[], NOW(), NOW())
+        SQL
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  # -- append-only ----------------------------------------------------------
+
+  test "an event cannot be edited or deleted" do
+    with_tenant(TENANT) do
+      event = Corvid::ReferralReturnItemEvent.create!(event_attrs(build_item, "expected"))
+      before = event.reload.attributes
+
+      assert_equal false, event.update(status: "completed")
+      assert_equal false, Corvid::ReferralReturnItemEvent.find(event.id).destroy
+      assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
+    end
+  end
+
+  # -- tenant isolation -----------------------------------------------------
+
+  test "another tenant's events are invisible" do
+    with_tenant("tnt_1004_a") do
+      Corvid::ReferralReturnItemEvent.create!(event_attrs(build_item(build_referral("iso")), "expected"))
+    end
+
+    with_tenant("tnt_1004_b") do
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+      assert_empty Corvid::ReferralReturnItemEvent.all.to_a
+    end
+    with_tenant("tnt_1004_a") { assert_equal 1, Corvid::ReferralReturnItemEvent.count }
+  end
+
+  test "an event whose tenant differs from its item's tenant is refused" do
+    item = nil
+    with_tenant("tnt_1004_a") { item = build_item(build_referral("xt")) }
+
+    with_tenant("tnt_1004_b") do
+      event = build_event(item, "expected")
+      refute event.save
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+    with_tenant("tnt_1004_a") { assert_equal 0, Corvid::ReferralReturnItemEvent.count }
+  end
+end
