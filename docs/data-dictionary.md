@@ -24,6 +24,9 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 | coverage_end | date | yes |  | value | Coverage end date returned by the eligibility check. |
 | coverage_start | date | yes |  | value | Coverage start date returned by the eligibility check. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| eligibility_evidence_as_of | date | yes |  | value | Date the evidence source says the patient was eligible; set together with the source, or null. |
+| eligibility_evidence_recorded_at | timestamp(6) without time zone | yes |  | value | When Corvid recorded the eligibility evidence; set together with the source, or null. |
+| eligibility_evidence_source | character varying | yes |  | code | Where positive evidence of eligibility for an unenrolled resource came from (eligibility_response, state_case_data, registration, staff_entry); set together with the other two evidence columns, or null. |
 | eligibility_group | character varying | yes |  | code | Medicaid eligibility group on a medicaid row (expansion_adult, waiver_adult, other, unknown); null otherwise. |
 | eligibility_group_as_of | timestamp(6) without time zone | yes |  | value | When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference. |
 | eligibility_group_set_at | timestamp(6) without time zone | yes |  | value | When the eligibility group was recorded; present exactly when the group is. |

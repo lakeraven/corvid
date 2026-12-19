@@ -47,6 +47,26 @@ module Corvid
     REAL_STATED_GROUPS = (ELIGIBILITY_GROUPS - %w[unknown]).freeze
     private_constant :REAL_STATED_GROUPS
 
+    # Issue #926: positive evidence that the patient is eligible for this
+    # resource. Same set as corvid_arc_eligibility_evidence_source_check.
+    # "inferred" is not evidence. Source, as_of, and recorded_at are
+    # stored together or not at all.
+    ELIGIBILITY_EVIDENCE_SOURCES = %w[
+      eligibility_response state_case_data registration staff_entry
+    ].freeze
+
+    # What enrollment_determination answers. outcome is :enrolled,
+    # :exhausted, :denied, :not_enrolled, :eligible_but_unenrolled, or
+    # :could_not_determine. evidence_source and evidence_as_of are set only
+    # for :eligible_but_unenrolled. Data instances are frozen.
+    EnrollmentDetermination = Data.define(:outcome, :reason, :evidence_source, :evidence_as_of) do
+      # False only when the system could not determine. Every other
+      # outcome, including a no, is a determination.
+      def determined?
+        outcome != :could_not_determine
+      end
+    end
+
     # Fixed text only. No patient identifier and no exception text (ADR 0003).
     VERIFY_MEDICAID_ELIGIBILITY_GROUP_WARNING =
       "medicaid eligibility group could not be recorded during verification"
@@ -61,6 +81,8 @@ module Corvid
     validate :eligibility_group_paired_with_source
     validate :eligibility_group_set_at_paired_with_group
     validate :eligibility_group_as_of_only_for_stated_source
+    validates :eligibility_evidence_source, inclusion: { in: ELIGIBILITY_EVIDENCE_SOURCES }, allow_nil: true
+    validate :eligibility_evidence_all_or_none
 
     RESOURCE_NAMES = {
       "medicare_a" => "Medicare Part A", "medicare_b" => "Medicare Part B",
@@ -131,16 +153,22 @@ module Corvid
     end
 
     # Seed checks for a new referral from a previous referral's results.
-    # Copies status and policy_token only. checked_at stays nil and coverage
-    # dates are not copied, so a seeded row is not a current determination
-    # (#640) and must be re-verified. Coordination of benefits is per service,
-    # so a previous coordinated determination is copied as enrolled.
+    # Copies status, policy_token and the three eligibility evidence columns
+    # unchanged. checked_at stays nil and coverage dates are not copied, so a
+    # seeded row is not a current determination (#640) and must be
+    # re-verified. Copied evidence predates any later check on the new row, so
+    # it can only make that row could-not-determine, never eligible.
+    # Coordination of benefits is per service, so a previous coordinated
+    # determination is copied as enrolled.
     def self.seed_from_previous!(new_referral, previous_referral)
       previous_referral.alternate_resource_checks.each do |prev_check|
         new_referral.alternate_resource_checks.find_or_create_by!(resource_type: prev_check.resource_type) do |check|
           check.status = prev_check.coordinated? ? "enrolled" : prev_check.status
           check.checked_at = nil
           check.policy_token = prev_check.policy_token
+          check.eligibility_evidence_source = prev_check.eligibility_evidence_source
+          check.eligibility_evidence_as_of = prev_check.eligibility_evidence_as_of
+          check.eligibility_evidence_recorded_at = prev_check.eligibility_evidence_recorded_at
         end
       end
     end
@@ -230,7 +258,117 @@ module Corvid
         renewal_current?(date_of_service, as_of)
     end
 
+    # Record positive evidence of eligibility (#926). source is one of
+    # ELIGIBILITY_EVIDENCE_SOURCES, as a String or Symbol. as_of is the
+    # exact Date the source says eligibility held, not after today.
+    # Replaces earlier evidence. status and checked_at are not touched.
+    # A bad argument, an unsaved (new) record, or a record with any unsaved
+    # change raises ArgumentError before any write and saves nothing, so
+    # the recorder never persists unrelated changes.
+    def record_eligibility_evidence!(source:, as_of:)
+      raise ArgumentError, "record must be saved before evidence is recorded" if new_record?
+      raise ArgumentError, "record has unsaved changes" if changed?
+
+      token = evidence_source_token(source)
+      raise ArgumentError, "source is not an accepted evidence source" unless ELIGIBILITY_EVIDENCE_SOURCES.include?(token)
+      raise ArgumentError, "as_of must be a Date" unless as_of.instance_of?(Date)
+      raise ArgumentError, "as_of must not be in the future" if as_of > Date.current
+
+      update!(
+        eligibility_evidence_source: token,
+        eligibility_evidence_as_of: as_of,
+        eligibility_evidence_recorded_at: Time.current
+      )
+      true
+    end
+
+    # Not enrolled (determined no) or eligible but unenrolled, for a date
+    # of service as known at as_of (#926). Arguments are those of
+    # current_for?. Reads attributes only: no query and no write. Missing,
+    # stale, incomplete, or contradictory data is :could_not_determine.
+    def enrollment_determination(date_of_service:, as_of: Time.current)
+      current = current_for?(date_of_service, as_of: as_of)
+
+      status_determination(current) || evidence_determination(as_of)
+    end
+
     private
+
+    # Steps that do not read evidence. nil leaves denied and not_enrolled
+    # to evidence_determination.
+    def status_determination(current)
+      return undetermined(:not_checked) if not_checked? || checking?
+      return undetermined(:pending_enrollment) if pending_enrollment?
+      return undetermined(:not_current) unless current
+      return determination(:enrolled, :enrolled) if enrolled? || coordinated?
+
+      determination(:exhausted, :exhausted) if exhausted?
+    end
+
+    # denied and not_enrolled. Unusable evidence is could-not-determine.
+    # Evidence on a denied row contradicts it. Without evidence, denied and
+    # not_enrolled are a determined no. Any other status fails closed.
+    def evidence_determination(as_of)
+      problem = evidence_problem(as_of)
+      return undetermined(problem) if problem
+      return undetermined(:not_checked) unless denied? || not_enrolled?
+
+      if denied?
+        evidence_present? ? undetermined(:evidence_contradicted) : determination(:denied, :denied)
+      elsif evidence_present?
+        EnrollmentDetermination.new(
+          outcome: :eligible_but_unenrolled,
+          reason: :eligibility_evidence,
+          evidence_source: eligibility_evidence_source.dup.freeze,
+          evidence_as_of: eligibility_evidence_as_of
+        )
+      else
+        determination(:not_enrolled, :no_eligibility_evidence)
+      end
+    end
+
+    # nil when there is no evidence or the evidence is usable. Part of the
+    # columns, or a source outside the set, is incomplete. Evidence recorded,
+    # or dated, after as_of was not known then. Evidence older than the
+    # type's max age before the as_of date is stale; the boundary is fresh.
+    # Evidence recorded before checked_at predates the current payer answer,
+    # which supersedes it; recorded exactly at checked_at does not predate.
+    def evidence_problem(as_of)
+      return if evidence_values.all?(&:nil?)
+      return :evidence_incomplete unless evidence_present?
+
+      as_of_date = as_of.in_time_zone.to_date
+      return :evidence_recorded_after_as_of if eligibility_evidence_recorded_at > as_of
+      return :evidence_recorded_after_as_of if eligibility_evidence_as_of > as_of_date
+
+      return :evidence_stale if eligibility_evidence_as_of < as_of_date - configured_max_age
+
+      :evidence_predates_check if checked_at && eligibility_evidence_recorded_at < checked_at
+    end
+
+    # All three columns present and the source accepted.
+    def evidence_present?
+      evidence_values.none?(&:nil?) && ELIGIBILITY_EVIDENCE_SOURCES.include?(eligibility_evidence_source)
+    end
+
+    def evidence_values
+      [ eligibility_evidence_source, eligibility_evidence_as_of, eligibility_evidence_recorded_at ]
+    end
+
+    def evidence_source_token(source)
+      case source
+      when Symbol then source.name
+      when String then source
+      end
+    end
+
+    def undetermined(reason)
+      determination(:could_not_determine, reason)
+    end
+
+    def determination(outcome, reason)
+      EnrollmentDetermination.new(outcome: outcome, reason: reason, evidence_source: nil, evidence_as_of: nil)
+    end
 
     # checked_at is when eligibility was answered. Only a persisted row
     # leaving not_checked or checking records one. Coordination is not an
@@ -500,6 +638,14 @@ module Corvid
       return if STATED_ELIGIBILITY_GROUP_SOURCES.include?(eligibility_group_source)
 
       errors.add(:eligibility_group_as_of, "is only recorded for a stated source")
+    end
+
+    # Same rule as corvid_arc_eligibility_evidence_complete_check.
+    def eligibility_evidence_all_or_none
+      present = evidence_values.count { |value| !value.nil? }
+      return if present.zero? || present == evidence_values.size
+
+      errors.add(:base, "eligibility evidence source, as_of, and recorded_at must all be set or all be empty")
     end
 
     class << self

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -32,8 +32,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "eligibility_group_set_at"
     t.date "renewal_date"
     t.datetime "eligibility_group_as_of"
+    t.string "eligibility_evidence_source"
+    t.date "eligibility_evidence_as_of"
+    t.datetime "eligibility_evidence_recorded_at"
     t.index ["prc_referral_id", "resource_type"], name: "idx_corvid_arc_referral_type", unique: true
     t.index ["prc_referral_id"], name: "index_corvid_alternate_resource_checks_on_prc_referral_id"
+    t.check_constraint "eligibility_evidence_source IS NULL AND eligibility_evidence_as_of IS NULL AND eligibility_evidence_recorded_at IS NULL OR eligibility_evidence_source IS NOT NULL AND eligibility_evidence_as_of IS NOT NULL AND eligibility_evidence_recorded_at IS NOT NULL", name: "corvid_arc_eligibility_evidence_complete_check"
+    t.check_constraint "eligibility_evidence_source IS NULL OR (eligibility_evidence_source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'registration'::character varying, 'staff_entry'::character varying]::text[]))", name: "corvid_arc_eligibility_evidence_source_check"
     t.check_constraint "eligibility_group IS NULL AND eligibility_group_set_at IS NULL OR eligibility_group IS NOT NULL AND eligibility_group_set_at IS NOT NULL", name: "corvid_arc_eligibility_group_set_at_check"
     t.check_constraint "eligibility_group IS NULL AND eligibility_group_source IS NULL OR eligibility_group IS NOT NULL AND eligibility_group_source IS NOT NULL", name: "corvid_arc_eligibility_group_pair_check"
     t.check_constraint "eligibility_group IS NULL OR (eligibility_group::text = ANY (ARRAY['expansion_adult'::character varying, 'waiver_adult'::character varying, 'other'::character varying, 'unknown'::character varying]::text[]))", name: "corvid_arc_eligibility_group_check"
