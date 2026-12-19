@@ -1,0 +1,17 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-community",
+  "version": "example-site-2026.1",
+  "name": "ExampleSiteCommunity",
+  "title": "Example Site Community Codes",
+  "status": "active",
+  "experimental": true,
+  "publisher": "Example Site",
+  "description": "Synthetic community table for tests. Not a real IHS list.",
+  "caseSensitive": true,
+  "content": "complete",
+  "concept": [
+    { "code": "EX01", "display": "Example Community One" },
+    { "code": "EX02", "display": "Example Community Two" }
+  ]
+}
