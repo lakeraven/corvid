@@ -21,7 +21,7 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
 
   def evidence_for(status)
     case status
-    when "received" then { source_document_token: "doc_fax_1004_rcpt", match_identifier_kinds: %w[name date_of_birth] }
+    when "received" then { source_document_token: "dc_01JF1004000000000000000RCP", match_identifier_kinds: %w[name date_of_birth] }
     when "rejected" then { rejection_reason: "needs_resend" }
     else {}
     end
@@ -120,6 +120,22 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
 
       record(referral, status: "received", at: T0 + 1.hour)
       assert_equal T0 + 1.hour, receipt(referral).received_at
+    end
+  end
+
+  test "deleting the rejection of a received item is refused and the order stays not received" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item = record(referral, status: "received", at: T0)
+      rejected_event = Corvid::ReferralReturnItems.transition!(
+        item, to: "rejected", occurred_at: T0 + 1.minute, actor_identifier: STAFF, rejection_reason: "wrong_patient"
+      )
+      assert_not_received(receipt(referral))
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { rejected_event.delete }
+      assert Corvid::ReferralReturnItemEvent.exists?(rejected_event.id)
+      assert_equal "rejected", Corvid::ReferralReturnItems.status(item)
+      assert_not_received(receipt(referral))
     end
   end
 
@@ -230,6 +246,23 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
         item_with_raw_trail(referral, trail)
         assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { receipt(referral, kind: "order") }
       end
+    end
+  end
+
+  test "an order whose trail holds an event under another tenant raises IndeterminateTrail" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item = record(referral, status: "received", at: T0)
+      conn = ActiveRecord::Base.connection
+      conn.execute(<<~SQL)
+        INSERT INTO corvid_referral_return_item_events
+          (tenant_identifier, facility_identifier, referral_return_item_id, status, occurred_at,
+           actor_identifier, source_document_token, match_identifier_kinds, rejection_reason, created_at, updated_at)
+        VALUES (#{conn.quote('tnt_1004_other')}, #{conn.quote(FACILITY)}, #{item.id}, 'rejected',
+                #{conn.quote(T0 + 1.minute)}, #{conn.quote(STAFF)}, NULL, ARRAY[]::varchar[], 'wrong_patient',
+                NOW(), NOW())
+      SQL
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { receipt(referral, kind: "order") }
     end
   end
 

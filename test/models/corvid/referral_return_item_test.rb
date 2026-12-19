@@ -26,6 +26,22 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
     Corvid::ReferralReturnItem.create!(item_attrs(referral, overrides))
   end
 
+  def raw_item_row(referral, overrides = {})
+    now = Time.current
+    { tenant_identifier: TENANT, facility_identifier: FACILITY, referral_type: "Corvid::PrcReferral",
+      referral_id: referral.id, kind: "order", source_channel: "fax", recorded_by_identifier: STAFF,
+      created_at: now, updated_at: now }.merge(overrides)
+  end
+
+  def assert_db_rejects(&block)
+    assert_raises(ActiveRecord::StatementInvalid) do
+      ActiveRecord::Base.transaction(requires_new: true, &block)
+    end
+  end
+
+  REFUSED_RECORDERS = [ "\u200B", "\u2060", "\uFEFF", "\u00A0", "\u00AD", "\t", " staff_1", "staff 1" ].freeze
+  ACCEPTED_RECORDERS = %w[staff_1004_1 pr_01HK8B7Z9XCQVG3F8N5K0R4MWC].freeze
+
   # -- constants and schema -------------------------------------------------
 
   test "kind and source channel codes are exactly the contract's lists" do
@@ -119,6 +135,44 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
     end
   end
 
+  test "the recorder format is the event's opaque ASCII actor format" do
+    assert_equal(/\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z/, Corvid::ReferralReturnItem::RECORDER_FORMAT)
+    assert_equal Corvid::ReferralReturnItemEvent::ACTOR_FORMAT, Corvid::ReferralReturnItem::RECORDER_FORMAT
+  end
+
+  test "a recorder that is not an opaque ASCII identifier is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      REFUSED_RECORDERS.each do |recorder|
+        item = Corvid::ReferralReturnItem.new(item_attrs(referral, recorded_by_identifier: recorder))
+        refute item.save, "recorder #{recorder.inspect} should be refused"
+        assert item.errors[:recorded_by_identifier].any?, "recorder #{recorder.inspect}: #{item.errors.full_messages.inspect}"
+      end
+      assert_equal 0, Corvid::ReferralReturnItem.count
+
+      ACCEPTED_RECORDERS.each do |recorder|
+        assert create_item(referral, recorded_by_identifier: recorder).persisted?, "recorder #{recorder.inspect}"
+      end
+    end
+  end
+
+  test "the database refuses a recorder that is not an opaque ASCII identifier" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      REFUSED_RECORDERS.each do |recorder|
+        assert_db_rejects do
+          Corvid::ReferralReturnItem.insert_all([ raw_item_row(referral, recorded_by_identifier: recorder) ])
+        end
+      end
+      assert_equal 0, Corvid::ReferralReturnItem.count
+
+      Corvid::ReferralReturnItem.insert_all(
+        ACCEPTED_RECORDERS.map { |recorder| raw_item_row(referral, recorded_by_identifier: recorder) }
+      )
+      assert_equal ACCEPTED_RECORDERS.size, Corvid::ReferralReturnItem.count
+    end
+  end
+
   test "an item needs a referral" do
     with_tenant(TENANT) do
       item = Corvid::ReferralReturnItem.new(item_attrs(nil))
@@ -207,6 +261,29 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
       assert_raises(ActiveRecord::ReadOnlyRecord) do
         Corvid::ReferralReturnItem.find(item.id).update_column(:source_channel, "portal")
       end
+      assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
+    end
+  end
+
+  test "a persisted item refuses delete and the row stays" do
+    with_tenant(TENANT) do
+      item = create_item(build_referral)
+      before = Corvid::ReferralReturnItem.find(item.id).attributes
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { item.delete }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItem.find(item.id).delete }
+      assert Corvid::ReferralReturnItem.exists?(item.id)
+      assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
+    end
+  end
+
+  test "a persisted item refuses touch, with and without attribute names" do
+    with_tenant(TENANT) do
+      item = create_item(build_referral)
+      before = Corvid::ReferralReturnItem.find(item.id).attributes
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItem.find(item.id).touch }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItem.find(item.id).touch(:created_at) }
       assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
     end
   end

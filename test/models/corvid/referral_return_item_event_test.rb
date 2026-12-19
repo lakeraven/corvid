@@ -12,7 +12,7 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
   FACILITY = "fac_1004"
   STAFF = "staff_1004_1"
   T0 = Time.utc(2026, 12, 1, 15, 0, 0)
-  DOC = "doc_fax_1004_model"
+  DOC = "dc_01JF1004000000000000000EVT"
 
   def build_referral(suffix = "a")
     kase = Corvid::Case.create!(patient_identifier: "pt_1004_#{suffix}", facility_identifier: FACILITY)
@@ -55,6 +55,31 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
       status: status, occurred_at: T0, actor_identifier: STAFF, source_document_token: nil,
       match_identifier_kinds: [], rejection_reason: nil, created_at: now, updated_at: now }
       .merge(evidence_for(status)).merge(overrides)
+  end
+
+  # A raw SQL insert of one event. Overrides are SQL fragments, so a value
+  # the Ruby type cast would refuse or alter ('infinity', a nested ARRAY)
+  # reaches the database as written.
+  def raw_sql_event(item, status, sql_overrides = {})
+    conn = ActiveRecord::Base.connection
+    values = {
+      tenant_identifier: conn.quote(TENANT), facility_identifier: conn.quote(FACILITY),
+      referral_return_item_id: item.id.to_s, status: conn.quote(status), occurred_at: conn.quote(T0),
+      actor_identifier: conn.quote(STAFF), source_document_token: "NULL",
+      match_identifier_kinds: "ARRAY[]::varchar[]", rejection_reason: "NULL", created_at: "NOW()", updated_at: "NOW()"
+    }
+    case status
+    when "received"
+      values[:source_document_token] = conn.quote(DOC)
+      values[:match_identifier_kinds] = "ARRAY['name','date_of_birth']::varchar[]"
+    when "rejected"
+      values[:rejection_reason] = conn.quote("illegible")
+    end
+    values.merge!(sql_overrides)
+    conn.execute(<<~SQL)
+      INSERT INTO corvid_referral_return_item_events (#{values.keys.join(', ')})
+      VALUES (#{values.values.join(', ')})
+    SQL
   end
 
   # -- constants and schema -------------------------------------------------
@@ -165,14 +190,24 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
     end
   end
 
-  test "the source document token format is an opaque prefixed token" do
-    assert_equal(/\A[a-z][a-z0-9]*_[A-Za-z0-9_]+\z/, Corvid::ReferralReturnItemEvent::TOKEN_FORMAT)
+  test "the source document token format is an ADR 0003 vault document token" do
+    assert_equal(/\Adc_[0-9A-HJKMNP-TV-Z]{26}\z/, Corvid::ReferralReturnItemEvent::TOKEN_FORMAT)
   end
 
-  REFUSED_TOKENS = [ "\u00A0", "\t", " doc_x", "fax for river morgan.pdf", "DOC_X", "doc_" ].freeze
-  ACCEPTED_TOKENS = %w[doc_fax_1004_a nt_01HK8C].freeze
+  REFUSED_TOKENS = [
+    "\u00A0", "\t", " doc_x", "fax for river morgan.pdf", "DOC_X", "doc_",
+    "doc_fax_1004_a",
+    "river_Morgan_19800101",
+    "mrn_00123456",
+    "pt_01HK8B7Z9XCQVG3F8N5K0R4MWB",
+    "dc_01hk8b7z9xcqvg3f8n5k0r4mwb",
+    "dc_01HK8B7Z9XCQVG3F8N5K0R4MWI",
+    "dc_01JF100400000000000000AAA",
+    "dc_01JF1004000000000000000AAA\n"
+  ].freeze
+  ACCEPTED_TOKENS = %w[dc_01JF1004000000000000000AAA dc_01HK8B7Z9XCQVG3F8N5K0R4MWE].freeze
 
-  test "received refuses a source document token that is not an opaque prefixed token" do
+  test "received refuses a source document token that is not a vault document token" do
     with_tenant(TENANT) do
       item = build_item
       REFUSED_TOKENS.each do |token|
@@ -194,6 +229,43 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
         event = build_event(item, "expected", actor_identifier: blank)
         refute event.save, "actor #{blank.inspect} should be refused"
         assert event.errors[:actor_identifier].any?
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  REFUSED_ACTORS = [ "\u200B", "\u2060", "\uFEFF", "\u00A0", "\u00AD", "\t", " staff_1", "staff 1" ].freeze
+  ACCEPTED_ACTORS = %w[staff_1004_1 pr_01HK8B7Z9XCQVG3F8N5K0R4MWC].freeze
+
+  test "the actor format is an opaque ASCII identifier" do
+    assert_equal(/\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z/, Corvid::ReferralReturnItemEvent::ACTOR_FORMAT)
+  end
+
+  test "an actor that is not an opaque ASCII identifier is refused" do
+    with_tenant(TENANT) do
+      item = build_item
+      REFUSED_ACTORS.each do |actor|
+        event = build_event(item, "expected", actor_identifier: actor)
+        refute event.save, "actor #{actor.inspect} should be refused"
+        assert event.errors[:actor_identifier].any?, "actor #{actor.inspect}: #{event.errors.full_messages.inspect}"
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+
+      ACCEPTED_ACTORS.each do |actor|
+        event = build_event(item, "expected", actor_identifier: actor)
+        assert event.save, "actor #{actor.inspect}: #{event.errors.full_messages.inspect}"
+      end
+    end
+  end
+
+  test "match_identifier_kinds nil is a validation error, not a database error" do
+    with_tenant(TENANT) do
+      item = build_item
+      %w[expected rejected].each do |status|
+        error = assert_raises(ActiveRecord::RecordInvalid, "#{status} with nil kinds") do
+          Corvid::ReferralReturnItemEvent.create!(event_attrs(item, status, match_identifier_kinds: nil))
+        end
+        assert error.record.errors[:match_identifier_kinds].any?, error.record.errors.full_messages.inspect
       end
       assert_equal 0, Corvid::ReferralReturnItemEvent.count
     end
@@ -324,7 +396,7 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
     end
   end
 
-  test "the database refuses a source document token that is not an opaque prefixed token" do
+  test "the database refuses a source document token that is not a vault document token" do
     with_tenant(TENANT) do
       item = build_item
       REFUSED_TOKENS.each do |token|
@@ -346,6 +418,52 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
       item = build_item
       assert_db_rejects do
         Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "expected", actor_identifier: "\t") ])
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses an actor that is not an opaque ASCII identifier" do
+    with_tenant(TENANT) do
+      item = build_item
+      REFUSED_ACTORS.each do |actor|
+        assert_db_rejects do
+          Corvid::ReferralReturnItemEvent.insert_all([ raw_row(item, "expected", actor_identifier: actor) ])
+        end
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+
+      Corvid::ReferralReturnItemEvent.insert_all(
+        ACCEPTED_ACTORS.map { |actor| raw_row(item, "expected", actor_identifier: actor) }
+      )
+      assert_equal ACCEPTED_ACTORS.size, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the raw SQL event helper writes a valid row (the SQL constraint tests are not vacuous)" do
+    with_tenant(TENANT) do
+      item = build_item
+      %w[expected received rejected].each { |status| raw_sql_event(item, status) }
+      raw_sql_event(item, "expected", occurred_at: "'2000-01-01 00:00:00'")
+      assert_equal 4, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses an occurred_at of infinity or before 2000-01-01" do
+    with_tenant(TENANT) do
+      item = build_item
+      [ "'infinity'", "'-infinity'", "'1999-12-31 23:59:59'", "'1900-01-01 00:00:00'" ].each do |value|
+        assert_db_rejects { raw_sql_event(item, "expected", occurred_at: value) }
+      end
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
+    end
+  end
+
+  test "the database refuses a multi-dimensional match_identifier_kinds" do
+    with_tenant(TENANT) do
+      item = build_item
+      assert_db_rejects do
+        raw_sql_event(item, "received", match_identifier_kinds: "ARRAY[['name','phone']]::varchar[]")
       end
       assert_equal 0, Corvid::ReferralReturnItemEvent.count
     end
@@ -428,6 +546,30 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
       assert_raises(ActiveRecord::ReadOnlyRecord) do
         Corvid::ReferralReturnItemEvent.find(event.id).update_column(:actor_identifier, "staff_1004_2")
       end
+      assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
+    end
+  end
+
+  test "a persisted event refuses delete and the row stays" do
+    with_tenant(TENANT) do
+      event = Corvid::ReferralReturnItemEvent.create!(event_attrs(build_item, "expected"))
+      before = Corvid::ReferralReturnItemEvent.find(event.id).attributes
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { event.delete }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).delete }
+      assert Corvid::ReferralReturnItemEvent.exists?(event.id)
+      assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
+    end
+  end
+
+  test "a persisted event refuses touch, with and without attribute names" do
+    with_tenant(TENANT) do
+      event = Corvid::ReferralReturnItemEvent.create!(event_attrs(build_item, "expected"))
+      before = Corvid::ReferralReturnItemEvent.find(event.id).attributes
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).touch }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).touch(:created_at) }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).touch(:occurred_at) }
       assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
     end
   end

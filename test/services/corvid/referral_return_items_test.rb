@@ -12,7 +12,8 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
   FACILITY = "fac_1004"
   STAFF = "staff_1004_1"
   T0 = Time.utc(2026, 12, 1, 15, 0, 0)
-  DOC = "doc_fax_1004_svc"
+  DOC = "dc_01JF1004000000000000000SVC"
+  OTHER_TENANT = "tnt_1004_other"
 
   STATUSES = %w[expected received accepted completed rejected].freeze
   ALLOWED = {
@@ -86,6 +87,23 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
     item
   end
 
+  # A raw SQL insert of a rejected event on the item under another tenant.
+  # The row meets every check constraint; only its tenant differs.
+  def insert_foreign_tenant_event(item, at:)
+    conn = ActiveRecord::Base.connection
+    conn.execute(<<~SQL)
+      INSERT INTO corvid_referral_return_item_events
+        (tenant_identifier, facility_identifier, referral_return_item_id, status, occurred_at,
+         actor_identifier, source_document_token, match_identifier_kinds, rejection_reason, created_at, updated_at)
+      VALUES (#{conn.quote(OTHER_TENANT)}, #{conn.quote(FACILITY)}, #{item.id}, 'rejected', #{conn.quote(at)},
+              #{conn.quote(STAFF)}, NULL, ARRAY[]::varchar[], 'illegible', NOW(), NOW())
+    SQL
+  end
+
+  def all_tenant_event_count(item)
+    Corvid::ReferralReturnItemEvent.unscoped.where(referral_return_item_id: item.id).count
+  end
+
   # -- record! --------------------------------------------------------------
 
   test "record! creates the item and its first event from the referral" do
@@ -138,7 +156,7 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
   test "record! refuses an unknown first status and writes nothing" do
     with_tenant(TENANT) do
       referral = build_referral
-      assert_raises(Corvid::ReferralReturnItems::InvalidTransition, ActiveRecord::RecordInvalid) do
+      assert_raises(Corvid::ReferralReturnItems::InvalidTransition) do
         record(referral, status: "arrived_by_phone")
       end
       assert_equal 0, Corvid::ReferralReturnItem.count
@@ -319,7 +337,7 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
   test "an event dated before the item's latest event is refused and nothing is written" do
     with_tenant(TENANT) do
       item = record(build_referral, status: "received", at: T0 + 1.hour)
-      assert_raises(ActiveRecord::RecordInvalid, Corvid::ReferralReturnItems::InvalidTransition) do
+      assert_raises(Corvid::ReferralReturnItems::InvalidTransition) do
         transition(item, "accepted", at: T0)
       end
       assert_equal 1, event_count
@@ -357,6 +375,49 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
 
       rejected = record(referral, status: "rejected")
       assert_nil Corvid::ReferralReturnItems.received_at(rejected)
+    end
+  end
+
+  test "received_at is nil once a received item is rejected" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "received", at: T0)
+      assert_equal T0, Corvid::ReferralReturnItems.received_at(item)
+
+      transition(item, "rejected", at: T0 + 1.minute, rejection_reason: "wrong_patient")
+      assert_equal "rejected", Corvid::ReferralReturnItems.status(item)
+      assert_nil Corvid::ReferralReturnItems.received_at(item)
+    end
+  end
+
+  test "received_at answers for an item that stands received, accepted or completed" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %w[received accepted completed].each do |state|
+        assert_equal T0, Corvid::ReferralReturnItems.received_at(item_in(referral, state)), state
+      end
+    end
+  end
+
+  # -- only a return item is answered for -----------------------------------
+
+  test "status, received_at and transition! refuse anything that is not a return item" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item = record(referral, status: "expected")
+      look_alike = Struct.new(:id).new(item.id)
+      before = event_count
+
+      [ look_alike, referral ].each do |other|
+        assert_raises(ArgumentError, "status(#{other.class})") { Corvid::ReferralReturnItems.status(other) }
+        assert_raises(ArgumentError, "received_at(#{other.class})") { Corvid::ReferralReturnItems.received_at(other) }
+        assert_raises(ArgumentError, "transition!(#{other.class})") do
+          Corvid::ReferralReturnItems.transition!(
+            other, to: "rejected", occurred_at: T0 + 1.minute, actor_identifier: STAFF, rejection_reason: "illegible"
+          )
+        end
+      end
+      assert_equal before, event_count
+      assert_equal "expected", Corvid::ReferralReturnItems.status(item)
     end
   end
 
@@ -410,6 +471,21 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
     with_tenant("tnt_1004_b") do
       assert_raises(ActiveRecord::RecordNotFound) { Corvid::ReferralReturnItems.status(item) }
       assert_raises(ActiveRecord::RecordNotFound) { Corvid::ReferralReturnItems.received_at(item) }
+    end
+  end
+
+  test "a trail holding an event under another tenant raises IndeterminateTrail and takes no append" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "received", at: T0)
+      insert_foreign_tenant_event(item, at: T0 + 1.minute)
+      assert_equal 2, all_tenant_event_count(item)
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.status(item) }
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.received_at(item) }
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) do
+        transition(item, "accepted", at: T0 + 2.minutes)
+      end
+      assert_equal 2, all_tenant_event_count(item)
     end
   end
 

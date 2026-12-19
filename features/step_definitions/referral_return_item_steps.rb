@@ -67,7 +67,7 @@ Given("the referral's fulfilment shows the visit was delivered") do
 end
 
 Given("a fax from {string} containing a lab order for {string}") do |_sender, _patient|
-  @fax_token = "doc_fax_1004_a"
+  @fax_token = "dc_01JF1004000000000000000FXA"
 end
 
 When("staff attach it to the referral and confirm the match by name and date of birth") do
@@ -87,11 +87,11 @@ Given(/^the referral's payer is (.+)$/) do |payer|
 end
 
 Given("a fax with a lab order for {string} is matched to the referral by two identifiers") do |_patient|
-  record_matched_fax("doc_fax_1004_b")
+  record_matched_fax("dc_01JF1004000000000000000FXB")
 end
 
 Given("the referral has a received order item") do
-  record_matched_fax("doc_fax_1004_c")
+  record_matched_fax("dc_01JF1004000000000000000FXC")
 end
 
 When("the clinic front desk, the referral API and the patient status view are asked whether the order arrived") do
@@ -138,7 +138,7 @@ Then("the referral API answers {string}") do |label|
 end
 
 Given("a fax from {string} that names {string} but carries no second identifier") do |_sender, _patient|
-  @fax_token = "doc_fax_1004_d"
+  @fax_token = "dc_01JF1004000000000000000FXD"
 end
 
 When("staff try to mark it received on the referral") do
@@ -169,7 +169,7 @@ Then("the referral API answers {string}, never {string}") do |expected_tail, for
 end
 
 Given("a fax whose order is for a different patient than the referral") do
-  @fax_token = "doc_fax_1004_e"
+  @fax_token = "dc_01JF1004000000000000000FXE"
 end
 
 When("staff reject it with reason {string}") do |phrase|
