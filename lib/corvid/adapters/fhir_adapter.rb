@@ -24,6 +24,8 @@ module Corvid
     # implementation. Vendor-specific adapters in corvid-adapters can
     # override store_text/fetch_text/dereference to use a real backend.
     class FhirAdapter < Base
+      claims_ports :ehr
+
       # Raised when a configured token_source yields a blank/non-string token.
       class TokenSourceError < StandardError; end
 
