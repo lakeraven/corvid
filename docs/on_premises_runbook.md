@@ -145,13 +145,17 @@ Reachability is not sign-on. Sign on once, by hand, before pointing corvid at th
    answered (XUS AV CODE over BMX, CIAVCXUS VIMINFO over CIA), `division` the DUZ(2) it
    bound, and `signon_user` the name VIMINFO answered. The test passes only when
    `authenticated?` is `true`, `duz` equals the expected DUZ, and `division[:ien]` and
-   `division[:station]` equal the expected division. Any other result fails the test,
-   including a `nil`, an error, a name that matches but a DUZ that does not, or no
+   `division[:station]` equal the expected division. Over CIA, `signon_user` must also
+   be the service account's name; skip that line with `BROKER=bmx`, where it raises
+   `NoMethodError`. Any other result fails the test, including a `nil`, an error from
+   `authenticated?`, `duz` or `division`, a name that matches but a DUZ that does not, or no
    expected value from the site to compare with: a value that cannot be compared is not
    a match. Do not call RPCs that read patient data during this test.
 5. If sign-on is refused, the console stops with an error before the prompt and says why
-   (bad codes, a disabled account, no division or none marked default). Fix it with the
-   site; do not retry in a loop, which can lock the account.
+   (bad codes, a disabled account, codes accepted but the account may not use the broker's
+   sign-on option; over CIA, a user with no division; over BMX, a user with several
+   divisions and none marked default). Fix it with the site; do not retry in a loop,
+   which can lock the account.
 6. Record the date, who ran it and the result (not the codes): `<SITE: onboarding record>`.
 
 ## Not yet written
