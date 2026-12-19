@@ -1,0 +1,13 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-community",
+  "version": "1.0.0",
+  "name": "IHSCommunity",
+  "title": "IHS Community Codes",
+  "status": "active",
+  "experimental": false,
+  "publisher": "Lakeraven",
+  "description": "IHS community codes. The codes are assigned by IHS and supplied by each site from its own table; Corvid ships no codes, and this CodeSystem defines the vocabulary only. Publishing this vocabulary decides nothing about eligibility.",
+  "caseSensitive": true,
+  "content": "not-present"
+}

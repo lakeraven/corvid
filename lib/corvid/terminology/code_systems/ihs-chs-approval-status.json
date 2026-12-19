@@ -1,0 +1,28 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-chs-approval-status",
+  "version": "1.0.0",
+  "name": "IHSCHSApprovalStatus",
+  "title": "IHS CHS Approval Status Codes",
+  "status": "active",
+  "experimental": false,
+  "publisher": "Lakeraven",
+  "description": "IHS CHS (now PRC) approval status codes, the values of the RPMS Referred Care Information System BMC REFERRAL (#90001) field 1112 CHS APPROVAL STATUS. Source: RCIS (BMC) v4.0 Technical Manual, January 2006, https://www.ihs.gov/rpms/packagedocs/BMC/bmc_040t.pdf (file 90001 field list; the referral type trigger sets the field to \"P\"), and RCIS (BMC) v4.0 User Manual, October 2006, https://www.ihs.gov/RPMS/PackageDocs/BMC/bmc_040u.pdf (\"You have the choice of Pending, Approved, or Denied\"; CHS Status Report choices P Pending, A Approved, D Denied). Publishing this vocabulary decides nothing about authorization.",
+  "caseSensitive": true,
+  "content": "complete",
+  "count": 3,
+  "concept": [
+    {
+      "code": "P",
+      "display": "PENDING"
+    },
+    {
+      "code": "A",
+      "display": "APPROVED"
+    },
+    {
+      "code": "D",
+      "display": "DENIED"
+    }
+  ]
+}

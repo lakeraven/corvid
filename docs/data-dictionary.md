@@ -55,6 +55,39 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 | tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_api_call_rollup_periods
+
+One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| complete | boolean | no |  | value | Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | Latest effective run time of a roll-up of the month; never moves backwards. |
+| source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the rolled-up month. |
+
+## corvid_api_call_rollups
+
+Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called. |
+| month | integer | no |  | value | Calendar month (1-12) of the counted month. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the calls were made under. |
+| total_calls | bigint | no |  | value | Number of calls in the month for this api and endpoint; set to the recount, never decreased. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the counted month. |
+
 ## corvid_asc_conversion_factors
 
 CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
@@ -725,6 +758,25 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_provider_credentials
+
+Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First day the enrollment covers. |
+| enrollment_status | character varying | no |  | code | Enrollment status with the payer (enrolled, pending, denied, terminated). |
+| expires_on | date | no |  | value | Last day the enrollment covers. |
+| npi | character varying | no |  | code | National Provider Identifier of the provider, ten digits. |
+| npi_verified_on | date | yes |  | value | Day the NPI was verified. Null means not verified; it is never read as verified. |
+| payer_identifier | character varying | no |  | identifier | Opaque identifier of the payer the provider is enrolled with. |
+| provider_identifier | character varying | no |  | identifier | Opaque identifier of the provider. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the credential belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_referral_contact_attempts

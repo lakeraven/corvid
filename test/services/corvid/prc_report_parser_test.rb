@@ -104,4 +104,58 @@ class Corvid::PrcReportParserTest < ActiveSupport::TestCase
     assert_equal 2, report.obligations.size
     assert_equal %w[OBL-2010-001 OBL-2010-002], report.obligations.map(&:obligation_id)
   end
+
+  # Strict YYYYMMDD contract (issue #354 gate): a field parses to a Date only
+  # when it is exactly 8 ASCII digits, a valid calendar date, and year >= 1900.
+  # Anything else parses to nil, so a garbled date can never pass as a real one.
+  STRICT_DATE_REJECTS = %w[XXXX0515 00000101 2025-1-1 20250515JUNK 18991231].freeze
+
+  def strict_date_export(raw)
+    <<~PRC
+      H^PRC_EXPORT^SEA^#{raw}^1
+      O^OBL-STRICT-0001^DFN900001^VEND90001^OFFICE_VISIT_EST^#{raw}^A^185.00^185.00^0.00^0.00^2025
+      P^OBL-STRICT-0001^PMT-STRICT-0001^#{raw}^CHKSTRICT1^185.00^STRICT_CLINIC
+      T^1^1^1^185.00^0.00
+    PRC
+  end
+
+  STRICT_DATE_REJECTS.each do |raw|
+    test "strict date: #{raw.inspect} parses to nil for export_date, service_date and paid_date" do
+      report = Corvid::PrcReportParser.parse(strict_date_export(raw))
+
+      assert_nil report.header.export_date, "H export_date from #{raw.inspect}"
+      assert_equal 1, report.obligations.size
+      assert_nil report.obligations.first.service_date, "O service_date from #{raw.inspect}"
+      assert_equal 1, report.payments.size
+      assert_nil report.payments.first.paid_date, "P paid_date from #{raw.inspect}"
+    end
+  end
+
+  test "strict date: blank and absent date fields parse to nil" do
+    blank = <<~PRC
+      H^PRC_EXPORT^SEA^^1
+      O^OBL-STRICT-0002^DFN900002^VEND90002^OFFICE_VISIT_EST^^A^185.00^185.00^0.00^0.00^2025
+      P^OBL-STRICT-0002^PMT-STRICT-0002^^CHKSTRICT2^185.00^STRICT_CLINIC
+    PRC
+    report = Corvid::PrcReportParser.parse(blank)
+    assert_nil report.header.export_date
+    assert_nil report.obligations.first.service_date
+    assert_nil report.payments.first.paid_date
+
+    absent = "H^PRC_EXPORT^SEA\nO^OBL-STRICT-0003^DFN900003^VEND90003^OFFICE_VISIT_EST\nP^OBL-STRICT-0003^PMT-STRICT-0003\n"
+    report = Corvid::PrcReportParser.parse(absent)
+    assert_nil report.header.export_date
+    assert_nil report.obligations.first.service_date
+    assert_nil report.payments.first.paid_date
+  end
+
+  { "20250515" => Date.new(2025, 5, 15), "19000101" => Date.new(1900, 1, 1) }.each do |raw, date|
+    test "strict date: #{raw.inspect} still parses to #{date.iso8601}" do
+      report = Corvid::PrcReportParser.parse(strict_date_export(raw))
+
+      assert_equal date, report.header.export_date
+      assert_equal date, report.obligations.first.service_date
+      assert_equal date, report.payments.first.paid_date
+    end
+  end
 end
