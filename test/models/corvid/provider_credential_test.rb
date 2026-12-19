@@ -278,6 +278,34 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
     end
   end
 
+  test "an npi or enrollment_status in an invalid or non-UTF-8 encoding or with a NUL byte is a validation error, never a raise" do
+    bad_values = {
+      npi: {
+        "invalid UTF-8" => "9000000015\xFF".dup.force_encoding(Encoding::UTF_8),
+        "UTF-16LE" => VALID_NPI.encode(Encoding::UTF_16LE),
+        "NUL byte" => "900000001\u00005"
+      },
+      enrollment_status: {
+        "invalid UTF-8" => "enrolled\xFF".dup.force_encoding(Encoding::UTF_8),
+        "UTF-16LE" => "enrolled".encode(Encoding::UTF_16LE),
+        "NUL byte" => "enrolled\u0000"
+      }
+    }
+    bad_values.each_value { |values| refute_predicate values.fetch("invalid UTF-8"), :valid_encoding? }
+    with_tenant(TENANT) do
+      bad_values.each do |attr, values|
+        values.each do |label, bad|
+          credential = build_credential(attr => bad)
+          valid, saved = save_without_raising(credential, "#{attr} #{label}")
+          refute valid, "#{attr} #{label} should be invalid"
+          refute saved, "#{attr} #{label} should not be saved"
+          assert credential.errors[attr].any?, "#{attr} #{label} should carry an error on #{attr}"
+        end
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
   # -- database constraints (bypass model validation) -----------------------
 
   test "the database accepts a valid raw row so constraint tests are not vacuous" do
@@ -441,6 +469,44 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
         end
       end
       assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "a date String in an invalid or non-UTF-8 encoding is a validation error, never a raise" do
+    bad_strings = {
+      "invalid UTF-8" => "2026-01-10\xFF".dup.force_encoding(Encoding::UTF_8),
+      "UTF-16LE" => "2026-01-10".encode(Encoding::UTF_16LE)
+    }
+    refute_predicate bad_strings.fetch("invalid UTF-8"), :valid_encoding?
+    with_tenant(TENANT) do
+      DATE_ATTRIBUTES.each do |attr|
+        bad_strings.each do |label, bad|
+          credential = build_credential(attr => bad)
+          valid, saved = save_without_raising(credential, "#{attr} #{label}")
+          refute valid, "#{attr} #{label} should be invalid"
+          refute saved, "#{attr} #{label} should not be saved"
+          assert credential.errors[attr].any?, "#{attr} #{label} should carry an error on #{attr}"
+        end
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
+  test "calendar_date is nil for a String in an invalid or non-UTF-8 encoding and still parses a UTF-8 ISO day" do
+    bad_strings = {
+      "invalid UTF-8" => "2026-01-10\xFF".dup.force_encoding(Encoding::UTF_8),
+      "UTF-16LE" => "2026-01-10".encode(Encoding::UTF_16LE),
+      "UTF-32BE" => "2026-01-10".encode(Encoding::UTF_32BE)
+    }
+    refute_predicate bad_strings.fetch("invalid UTF-8"), :valid_encoding?
+    assert_equal Date.new(2026, 1, 10), Corvid::ProviderCredential.calendar_date("2026-01-10")
+    bad_strings.each do |label, bad|
+      result = begin
+        Corvid::ProviderCredential.calendar_date(bad)
+      rescue StandardError => e
+        flunk "calendar_date #{label} raised #{e.class}"
+      end
+      assert_nil result, "calendar_date #{label} should be nil"
     end
   end
 
