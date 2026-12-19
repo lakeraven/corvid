@@ -55,11 +55,19 @@ stored in a host-side token store owned by the RPMS adapter.** That store is:
   entry point that mints (a referral ingest, for example) follows the same rules as these.
 - **scoped per tenant and facility.** Every entry is keyed by (tenant, facility), taken from
   `Corvid::TenantContext` (ADR 0002). A lookup never answers from another tenant's entries.
-  A lookup by DFN, and every mint, needs both tenant and facility; when either is missing it
-  is could not determine and nothing is minted. A lookup by token needs the tenant; it takes
-  the facility from the entry, and when the context names a different facility it is could
-  not determine. A missing or mismatched scope is reported as a scope failure, not as lost
-  data (Decision 5).
+  A lookup by DFN, and every patient-token mint, needs both tenant and facility; when either
+  is missing it is could not determine and nothing is minted. A lookup by token needs the
+  tenant; it takes the facility from the entry, and when the context names a different
+  facility it is could not determine. Text is stored under the tenant and, when the context
+  names one, the facility; reading it checks the same scope. A missing or mismatched scope is
+  a scope failure (Decision 5), not lost data.
+- **bound to one RPMS instance.** Every patient entry records the RPMS instance its DFN was
+  read from. A DFN means a patient only within that instance, so when the adapter is
+  connected to a different instance, or cannot confirm which instance it is connected to (a
+  demo pointed at a training system and then at the live one, or an RPMS restored or
+  renumbered), every entry for that (tenant, facility) is could not determine: no token
+  resolves to a DFN, and nothing is minted, until a person re-binds or rebuilds the map. How
+  an instance is identified is open (Open question 1).
 
 This is the vault of ADR 0003 for this topology. The map holds only the token and the
 (tenant, facility, DFN) it stands for. It holds no names, dates of birth or other
@@ -102,10 +110,16 @@ This ADR does not change ADR 0003's opaque, stable tokens.
   neither returns its own unrecorded token nor mints again. Both end with one token.
 - **Minting needs a store that can vouch for itself.** Mints, and the "no token exists"
   answer they depend on, come from the authoritative copy of the store, never a replica.
-  After the store is restored, re-initialised or re-pointed, it cannot vouch that it holds
-  every token already issued, so minting stops: a DFN-keyed miss is could not determine
-  until the store has been reconciled against the patient tokens Corvid holds. How the store
-  records that state is open (Open question 2).
+  Vouching is affirmative: the store can vouch only while it carries a marker, written by
+  the store itself and not restorable from a backup, that says it holds every token it has
+  issued for that (tenant, facility). An absent, unreadable or mismatched marker means it
+  cannot vouch, and so does any restore, re-initialisation or re-pointing. While it cannot
+  vouch, minting stops and a DFN-keyed miss is could not determine. Reconciling against
+  Corvid can only find the gaps (patient tokens Corvid holds that the store does not know);
+  Corvid holds no DFNs, so it cannot fill them. Minting stays stopped while any patient
+  token Corvid holds for that (tenant, facility) has no entry; filling a gap needs a source
+  outside Corvid (a newer backup of the store, or a person re-binding the token). The marker's
+  form and who reconciles are open (Open question 2).
 - **Text tokens** are random and opaque in the same way, scoped to the (tenant, facility) that
   stored them. `store_text` returns a token only after the store has acknowledged both the
   text and its token.
@@ -125,9 +139,13 @@ Absence of data is never verification. The RPMS adapter keeps "could not determi
 **Unavailable.** When the token store is unavailable (down, unreachable, timed out, or
 answering with an error), the RPMS adapter **answers could not determine**. It raises a
 sanitized adapter error (ADR 0003 Decision 11): `Corvid::AdapterError::Transient` for an
-outage that a retry may clear. The integrity and scope failures below raise a distinct
+outage that a retry may clear (a token-keyed miss read from a lagging replica is this kind,
+not an integrity failure). The integrity and scope failures below raise a distinct
 could-not-determine error that is not retried automatically and is not
-`Corvid::AdapterError::Permanent` (which means a rejected write); #910 defines it. Raising
+`Corvid::AdapterError::Permanent` (which means a rejected write). That class is added to
+public corvid's `Corvid::AdapterError` hierarchy, and engine code that retries every other
+error (for example `Corvid::ReferralStatusSyncJob`) treats it as terminal; both changes are
+#1123. Raising
 is the answer even where a port lets `nil` mean "unknown" (for example `search_patients`): it
 is the stricter form of the same answer, and it cannot be mistaken for a result. The adapter
 never answers an outage with a `PatientReference`, an empty list, `false`, a default value, or a freshly minted token.
@@ -139,6 +157,12 @@ lost data (restored from an older backup, re-initialised, or pointed at the wron
 **could not determine**: the adapter raises; it does not answer "no such patient" or "no such
 text". Only a lookup keyed by DFN, answered by a store that can vouch for itself
 (Decision 3), can find that no token exists yet.
+
+**Scope failures.** A lookup or mint without the tenant, a DFN lookup or patient mint without
+the facility, a token whose entry belongs to another facility than the one the context
+names, and an entry bound to an RPMS instance other than the connected one (Decision 1) are
+scope failures. They are could not determine and raise the same non-retried error, reported
+as a scope failure so that a context or connection mistake is not mistaken for lost data.
 
 **Partial answers.** A batch or search fails as a whole when any token or DFN in it could not
 be resolved: `dereference_many` does not drop an unresolved token from its result, and a
@@ -170,10 +194,12 @@ an integrity failure, reported as could not determine until the entry is repaire
 repairs it, and how, is Open question 4).
 
 **Engine callers.** The answer reaches a person only if callers keep it. Some engine readers
-today rescue any vault error to an empty value (`Corvid::FeeSchedule` tiers, which then
-price with no discount, and `Corvid::CommitteeReview`'s attendees, documents and
-conditions). Under this ADR those readers must surface could not determine instead; that
-change is #1123 and is needed before an RPMS-direct deployment relies on them.
+today rescue any vault error to an empty value or zero, for example `Corvid::FeeSchedule`
+tiers (which then price with no discount), `Corvid::CommitteeReview`'s attendees, documents
+and conditions, and `Corvid::CommitteeReviewSyncService`'s item counts. Under this ADR every
+rescue around an adapter call that turns could not determine into "none" must surface it
+instead. #1123 audits all of them, and is needed before an RPMS-direct deployment relies on
+them.
 
 ### 6. A standalone Vault service is a later option
 
@@ -189,9 +215,11 @@ same token semantics; moving the entries is a migration that keeps every existin
   viewed without the token store, reveals no PHI.
 - One named home for both stores means one place to secure, back up under PHI controls, and
   audit, instead of PHI spread between Corvid and an adapter's ad hoc tables.
-- Corvid's tables and the adapter contract do not change: the RPMS adapter satisfies the
-  same vault and patient contract as any other adapter, so the engine stays vault-blind. The
-  engine changes only where a reader turns a vault failure into "none" (#1123).
+- Corvid's tables do not change and the adapter contract gains no new operation: the RPMS
+  adapter satisfies the same vault and patient operations as any other adapter, so the
+  engine stays vault-blind. The engine changes in two places, both #1123: one new
+  could-not-determine error class that callers treat as terminal, and readers that turn a
+  vault failure into "none".
 - Tokens carry nothing derived from the DFN (only a mint time and random bits), and stable
   tokens keep today's rows valid.
 - The fail-closed rules in Decisions 3 and 5 stop a store outage, a failed mint, a race, a
@@ -206,7 +234,11 @@ same token semantics; moving the entries is a migration that keeps every existin
   RPMS-direct deployment. A store outage stops those operations (by design, Decision 5).
 - One unresolvable entry (a merged DFN, a lost token) fails every batch and search that
   includes it until the entry is repaired, so a single bad entry can take down a worklist.
-- After a restore, no new patient can be tokenized until the store is reconciled.
+- After a restore, no new patient can be tokenized until the store vouches for itself again,
+  and a token the restore lost stays could not determine until it is re-bound from outside
+  Corvid.
+- Re-pointing the adapter at another RPMS instance makes the existing map unusable until a
+  person re-binds or rebuilds it.
 - The same person at two facilities has two tokens, because the key is per facility. Linking
   them is not solved here.
 - Moving a deployment from RPMS-direct to another vault (Lakeraven EHR, Mode 3, a standalone
@@ -230,27 +262,30 @@ same token semantics; moving the entries is a migration that keeps every existin
 
 ## Open questions for the owner
 
-These do not change the Proposed decision above; they are points to settle before it is
-Accepted or before #910 depends on them.
+These are points to settle before the ADR is Accepted or before #910 depends on them. Most
+fill in a detail the decision leaves open. Some would amend a Decision if answered a certain
+way; each such question names the Decision it would amend.
 
 1. **Physical form of the store.** This ADR fixes the boundary (outside the Corvid database,
-   separate credentials, adapter-owned), not the technology. Is a separate Postgres database
-   on the host, readable only by the adapter's role, the expected default?
+   separate credentials, adapter-owned), not the technology. Is a separate database server
+   instance on the host, readable only by the adapter's role and not covered by the Corvid
+   cluster's backups or superusers, the expected default? How is the RPMS instance an entry
+   is bound to identified (Decision 1)?
 2. **Backup, encryption, restore and retention.** The store is PHI-bearing. Which backup
-   class, encryption at rest and retention rules apply? How does the store record that it
-   cannot vouch for itself after a restore (a generation marker, an operator flag), and who
-   reconciles it against Corvid's tokens? Does the purge on request that ADR 0003 Decision 12
-   describes need a matching purge of the case's text tokens in the store, and how is text
-   that was stored but never referenced by a Corvid row (a rolled-back transaction) found and
-   removed?
+   class, encryption at rest and retention rules apply? What form does the vouching marker
+   take (Decision 3), and who reconciles the store against Corvid's tokens and re-binds a lost
+   token? Does the purge on request that ADR 0003 Decision 12 describes need a matching purge
+   of the case's text tokens in the store, and how is text that was stored but never
+   referenced by a Corvid row (a rolled-back transaction) found and removed?
 3. **Mode 3.** Should the connector-side equivalent of this store live inside the customer
    network with the connector (consistent with ADR 0006 Decisions 3 and 5)? This ADR covers
    Mode 1 only.
 4. **Cross-facility identity and merges.** Is one token per (tenant, facility, DFN)
    acceptable for the pilot, with linking the same person across facilities left to a later
    decision? DFNs are numbered per RPMS database: where two facilities share one database,
-   should the key follow the database instead? When RPMS merges two patients, who repairs the
-   retired DFN's entry, and is its token re-pointed to the surviving DFN? May a user in one
+   should the key follow the database instead (would amend Decisions 1 and 3)? When RPMS
+   merges two patients, who repairs the retired DFN's entry, and may the surviving DFN then
+   carry two tokens (would amend Decision 3's one token per triple)? May a user in one
    facility of a tenant resolve a token minted at another (Decision 1 says no for now)?
 5. **Migration path.** When an RPMS-direct deployment moves to another vault, who owns
    exporting the map, and under what controls?
@@ -258,7 +293,8 @@ Accepted or before #910 depends on them.
    and payer tokens too. Do they live in this store under the same rules? Until settled,
    Decision 1 covers patient and text tokens only.
 7. **Per-entry answers in batches.** Should `dereference_many` gain a per-token
-   could-not-determine form, so one bad entry does not fail a whole list?
+   could-not-determine form, so one bad entry does not fail a whole list (would amend
+   Decision 5's whole-call failure)?
 
 ## References
 

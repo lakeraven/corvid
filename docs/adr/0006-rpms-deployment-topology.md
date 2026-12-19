@@ -103,6 +103,6 @@ PRC referrals at the RPMS boundary almost certainly carry PHI (patient identity 
 - ADR 0002 Architectural foundations
 - ADR 0003 PHI tokenization (the no-PHI-at-rest posture this ADR strengthens)
 - ADR 0005 Adapter dependency injection in services (the DI seam the router plugs into)
-- [ADR 0013](0013-rpms-direct-patient-token-map.md) Patient token map for an RPMS-direct deployment (where Mode 1 keeps the vault's stores; Proposed)
+- [ADR 0013](0013-rpms-direct-patient-token-map.md) Patient token map for an RPMS-direct deployment (where Mode 1 keeps the vault's stores)
 - `lib/corvid/adapters/base.rb` — adapter contract both topologies implement
 - rpms-rpc connection-pool design — consumes Decision 6's pool key

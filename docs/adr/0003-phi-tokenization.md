@@ -256,4 +256,4 @@ Tokenization reduces PHI at rest in corvid. Whether a corvid deployment requires
 - [ULID specification](https://github.com/ulid/spec)
 - ADR 0001 (id vs identifier naming)
 - ADR 0002 (architectural foundations)
-- [ADR 0013](0013-rpms-direct-patient-token-map.md) (where an RPMS-direct deployment keeps the patient token map and tokenized text; Proposed)
+- [ADR 0013](0013-rpms-direct-patient-token-map.md) (where an RPMS-direct deployment keeps the patient token map and tokenized text)
