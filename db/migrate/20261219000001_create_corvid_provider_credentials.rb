@@ -10,6 +10,12 @@
 # verified, never that it was. The database checks only that npi is ten
 # ASCII digits; the check digit is validated by the model and again when
 # the status is read, so a stored bad check digit is never credentialed.
+#
+# as_of_on may not be later than the day the row was written. created_at
+# is stored in UTC, so the check allows one day of slack past the UTC day
+# for application zones ahead of UTC. The model is stricter: a row whose
+# as_of_on is after its created_at day in the application zone is read as
+# :future_record and is never credentialed.
 class CreateCorvidProviderCredentials < ActiveRecord::Migration[8.1]
   ENROLLMENT_STATUSES = %w[enrolled pending denied terminated].freeze
 
@@ -50,6 +56,9 @@ class CreateCorvidProviderCredentials < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_provider_credentials,
       "as_of_on >= DATE '2000-01-01'",
       name: "corvid_provider_credentials_as_of_on_floor_check"
+    add_check_constraint :corvid_provider_credentials,
+      "as_of_on <= (created_at + INTERVAL '1 day')::date",
+      name: "corvid_provider_credentials_as_of_on_created_at_check"
     add_check_constraint :corvid_provider_credentials,
       "npi_verified_on IS NULL OR (npi_verified_on >= DATE '2000-01-01' AND npi_verified_on <= as_of_on)",
       name: "corvid_provider_credentials_npi_verified_on_range_check"

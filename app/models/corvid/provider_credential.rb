@@ -48,7 +48,8 @@ module Corvid
     # Whether a provider is credentialed with a payer on a day. reason is
     # the first check that failed, or :credentialed. A missing record, an
     # unverified NPI, an invalid NPI, or a current row whose as_of_on is
-    # after today (:future_record) is :could_not_determine; a known
+    # after today or after the day the row was written (:future_record) is
+    # :could_not_determine; a known
     # enrollment that does not cover the day is :not_credentialed.
     Status = ::Data.define(:reason)
 
@@ -97,8 +98,11 @@ module Corvid
     # proleptic-Gregorian Date). Anything else raises ArgumentError with a
     # fixed message that does not include the caller's value.
     #
-    # A current row with as_of_on after today is :future_record. An older
-    # row is not consulted in its place.
+    # A current row with as_of_on after today, or after the day it was
+    # written (created_at in the application zone), is :future_record. A
+    # row dated later than the day it was written was never valid, so it
+    # stays :future_record once that day arrives. An older row is not
+    # consulted in its place.
     #
     # The query ignores any relation, order, or unscoped block the caller
     # is in, and always reads the current tenant only.
@@ -154,7 +158,8 @@ module Corvid
 
       def reason_for(current, on)
         return :no_record if current.nil?
-        return :future_record if current.as_of_on > ::Date.current
+        return :future_record if current.as_of_on > ::Date.current ||
+                                 current.as_of_on > current.created_at.in_time_zone.to_date
         return :npi_invalid unless Npi.valid?(current.npi)
         return :npi_unverified if current.npi_verified_on.nil?
         return :npi_unverified if on < current.npi_verified_on

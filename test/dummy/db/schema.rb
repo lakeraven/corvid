@@ -684,6 +684,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "provider_identifier", "payer_identifier", "as_of_on"], name: "idx_corvid_provider_credentials_tenant_provider_payer_as_of"
+    t.check_constraint "as_of_on <= (created_at + 'P1D'::interval)::date", name: "corvid_provider_credentials_as_of_on_created_at_check"
     t.check_constraint "as_of_on >= '2000-01-01'::date", name: "corvid_provider_credentials_as_of_on_floor_check"
     t.check_constraint "btrim(payer_identifier::text) <> ''::text", name: "corvid_provider_credentials_payer_identifier_present_check"
     t.check_constraint "btrim(provider_identifier::text) <> ''::text", name: "corvid_provider_credentials_provider_identifier_present_check"
