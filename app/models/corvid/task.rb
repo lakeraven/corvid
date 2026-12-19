@@ -24,8 +24,8 @@ module Corvid
 
     before_save :set_completed_at, if: :status_changed_to_completed?
 
-    def assignee
-      Corvid.adapter.find_practitioner(assignee_identifier) if assignee_identifier.present?
+    def assignee(adapter: Corvid.adapter)
+      adapter.find_practitioner(assignee_identifier) if assignee_identifier.present?
     end
 
     def assign_to!(practitioner_identifier)

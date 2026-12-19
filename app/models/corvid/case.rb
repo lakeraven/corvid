@@ -30,11 +30,23 @@ module Corvid
     }
     scope :in_lifecycle, ->(status) { where(lifecycle_status: status) }
 
-    # Resolve patient via adapter. Returns a Corvid::PatientReference or nil.
-    # Per ADR 0003, the engine never persists patient PHI; this is in-memory
-    # only for the request duration.
-    def patient
-      @patient ||= Corvid.adapter.find_patient(patient_identifier)
+    # Resolve patient via the adapter (default Corvid.adapter). Returns a
+    # Corvid::PatientReference or nil. Memoized for the most recent adapter
+    # and identifier only; nil is not kept. Per ADR 0003, the engine never
+    # persists patient PHI; this is in-memory only for the request duration.
+    def patient(adapter: Corvid.adapter)
+      if @patient_memo_adapter.equal?(adapter) &&
+         @patient_memo_identifier == patient_identifier &&
+         !@patient_memo_result.nil?
+        return @patient_memo_result
+      end
+
+      resolved = adapter.find_patient(patient_identifier)
+      return resolved if resolved.nil?
+
+      @patient_memo_adapter = adapter
+      @patient_memo_identifier = patient_identifier
+      @patient_memo_result = resolved
     end
 
     # Display name, resolved through the adapter for the request duration only.
@@ -43,8 +55,8 @@ module Corvid
     # not a host elected to populate it. Without vault access this degrades to
     # a placeholder, which is the intended failure — a missing name is a
     # smaller problem than a name nobody meant to store.
-    def display_name
-      patient&.display_name.presence || "Unknown Patient"
+    def display_name(adapter: Corvid.adapter)
+      patient(adapter: adapter)&.display_name.presence || "Unknown Patient"
     end
 
     def program_case?
