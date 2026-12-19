@@ -1,0 +1,342 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# corvid#147 (slice 1): whether a provider is credentialed with a payer on a
+# day. Fails closed: a missing or unverified fact is "could not determine",
+# never credentialed. Synthetic 9-prefixed NPIs only.
+class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
+  TENANT = "tnt_147"
+  OTHER_TENANT = "tnt_147_other"
+  PROVIDER = "prov_147_s"
+  PAYER = "payer_147_s"
+  OTHER_PAYER = "payer_147_other"
+  VALID_NPI = "9000000015"
+  BAD_CHECK_DIGIT_NPI = "9000000016"
+  EFFECTIVE = Date.new(2026, 1, 1)
+  EXPIRES = Date.new(2026, 12, 31)
+  AS_OF = Date.new(2026, 1, 10)
+  ON = Date.new(2026, 6, 1)
+
+  REASONS = %i[credentialed no_record npi_unverified npi_invalid not_enrolled not_yet_effective expired].freeze
+  COULD_NOT_DETERMINE = %i[no_record npi_unverified npi_invalid].freeze
+  NOT_CREDENTIALED = %i[not_enrolled not_yet_effective expired].freeze
+
+  def record(**attrs)
+    Corvid::ProviderCredential.new(
+      {
+        provider_identifier: PROVIDER,
+        npi: VALID_NPI,
+        payer_identifier: PAYER,
+        enrollment_status: "enrolled",
+        npi_verified_on: AS_OF,
+        effective_on: EFFECTIVE,
+        expires_on: EXPIRES,
+        as_of_on: AS_OF
+      }.merge(attrs)
+    ).tap(&:save!)
+  end
+
+  def insert_raw(**attrs)
+    Corvid::ProviderCredential.insert_all([
+      {
+        tenant_identifier: TENANT,
+        provider_identifier: PROVIDER,
+        npi: VALID_NPI,
+        payer_identifier: PAYER,
+        enrollment_status: "enrolled",
+        npi_verified_on: AS_OF,
+        effective_on: EFFECTIVE,
+        expires_on: EXPIRES,
+        as_of_on: AS_OF
+      }.merge(attrs)
+    ])
+  end
+
+  def status(provider: PROVIDER, payer: PAYER, on: ON)
+    Corvid::ProviderCredential.status_for(provider_identifier: provider, payer_identifier: payer, on: on)
+  end
+
+  def assert_status(result, reason)
+    assert_kind_of Corvid::ProviderCredential::Status, result
+    assert_equal reason, result.reason
+    if reason == :credentialed
+      assert_equal true, result.credentialed?, "expected credentialed for #{reason}"
+      assert_equal :credentialed, result.determination
+    else
+      assert_equal false, result.credentialed?, "expected not credentialed for #{reason}"
+      expected = COULD_NOT_DETERMINE.include?(reason) ? :could_not_determine : :not_credentialed
+      assert_equal expected, result.determination, "determination for #{reason}"
+    end
+  end
+
+  # -- the credentialed case ------------------------------------------------
+
+  test "an enrolled verified in-window record with a valid npi is credentialed" do
+    with_tenant(TENANT) do
+      record
+      assert_status status, :credentialed
+    end
+  end
+
+  test "credentialed on effective_on and on expires_on, both ends inclusive" do
+    with_tenant(TENANT) do
+      record
+      assert_status status(on: EFFECTIVE), :credentialed
+      assert_status status(on: EXPIRES), :credentialed
+    end
+  end
+
+  test "a single-day window is credentialed on that day only" do
+    with_tenant(TENANT) do
+      day = Date.new(2026, 3, 15)
+      record(effective_on: day, expires_on: day)
+      assert_status status(on: day), :credentialed
+      assert_status status(on: day - 1), :not_yet_effective
+      assert_status status(on: day + 1), :expired
+    end
+  end
+
+  # -- absence of data: could not determine ---------------------------------
+
+  test "no record is could_not_determine, never credentialed" do
+    with_tenant(TENANT) do
+      assert_status status, :no_record
+    end
+  end
+
+  test "a record for the same provider with a different payer never credentials this payer" do
+    with_tenant(TENANT) do
+      record(payer_identifier: OTHER_PAYER)
+      assert_status status(payer: PAYER), :no_record
+      assert_status status(payer: OTHER_PAYER), :credentialed
+    end
+  end
+
+  test "a record for a different provider with this payer never credentials this provider" do
+    with_tenant(TENANT) do
+      record(provider_identifier: "prov_147_other")
+      assert_status status(provider: PROVIDER), :no_record
+    end
+  end
+
+  test "a terminated record with the other payer does not affect this payer" do
+    with_tenant(TENANT) do
+      record(payer_identifier: PAYER, as_of_on: Date.new(2026, 1, 10))
+      record(payer_identifier: OTHER_PAYER, enrollment_status: "terminated", as_of_on: Date.new(2026, 2, 10))
+      assert_status status(payer: PAYER), :credentialed
+      assert_status status(payer: OTHER_PAYER), :not_enrolled
+    end
+  end
+
+  test "another tenant's enrolled record is no_record here" do
+    with_tenant(OTHER_TENANT) { record }
+    with_tenant(TENANT) do
+      assert_status status, :no_record
+    end
+  end
+
+  test "an enrolled record with nil npi_verified_on is npi_unverified" do
+    with_tenant(TENANT) do
+      record(npi_verified_on: nil)
+      assert_status status, :npi_unverified
+    end
+  end
+
+  test "a stored npi that fails the check digit is npi_invalid and not credentialed" do
+    with_tenant(TENANT) do
+      insert_raw(npi: BAD_CHECK_DIGIT_NPI)
+      assert_equal 1, Corvid::ProviderCredential.count
+      assert_status status, :npi_invalid
+    end
+  end
+
+  # -- determined no ---------------------------------------------------------
+
+  test "pending denied and terminated records are not_enrolled" do
+    with_tenant(TENANT) do
+      %w[pending denied terminated].each_with_index do |state, i|
+        provider = "prov_147_ne_#{i}"
+        record(provider_identifier: provider, enrollment_status: state)
+        assert_status status(provider: provider), :not_enrolled
+      end
+    end
+  end
+
+  test "the day after expires_on is expired" do
+    with_tenant(TENANT) do
+      record
+      assert_status status(on: EXPIRES + 1), :expired
+      assert_status status(on: EXPIRES + 400), :expired
+    end
+  end
+
+  test "the day before effective_on is not_yet_effective" do
+    with_tenant(TENANT) do
+      record
+      assert_status status(on: EFFECTIVE - 1), :not_yet_effective
+    end
+  end
+
+  # -- current record --------------------------------------------------------
+
+  test "a later terminated record overrides an earlier enrolled record" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.new(2026, 1, 10))
+      record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :not_enrolled
+    end
+  end
+
+  test "the latest as_of_on wins regardless of insertion order" do
+    with_tenant(TENANT) do
+      record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
+      record(as_of_on: Date.new(2026, 1, 10))
+      assert_status status, :not_enrolled
+    end
+  end
+
+  test "a later enrolled record supersedes an earlier terminated record" do
+    with_tenant(TENANT) do
+      record(enrollment_status: "terminated", as_of_on: Date.new(2026, 1, 10))
+      record(as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :credentialed
+    end
+  end
+
+  test "a later unverified record is not rescued by an earlier verified one" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.new(2026, 1, 10))
+      record(npi_verified_on: nil, as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :npi_unverified
+    end
+  end
+
+  test "a later record with an invalid npi is not rescued by an earlier valid one" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.new(2026, 1, 10))
+      insert_raw(npi: BAD_CHECK_DIGIT_NPI, as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :npi_invalid
+    end
+  end
+
+  test "a later record with an earlier window is not rescued by an earlier record covering the day" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.new(2026, 1, 10))
+      record(effective_on: Date.new(2025, 1, 1), expires_on: Date.new(2025, 12, 31), as_of_on: Date.new(2026, 3, 1))
+      assert_status status, :expired
+    end
+  end
+
+  test "on an as_of_on tie the highest id wins" do
+    with_tenant(TENANT) do
+      tie = Date.new(2026, 2, 1)
+      first = record(as_of_on: tie)
+      second = record(enrollment_status: "terminated", as_of_on: tie)
+      assert_operator second.id, :>, first.id
+      assert_status status, :not_enrolled
+
+      other = "prov_147_tie_b"
+      a = record(provider_identifier: other, enrollment_status: "terminated", as_of_on: tie)
+      b = record(provider_identifier: other, as_of_on: tie)
+      assert_operator b.id, :>, a.id
+      assert_status status(provider: other), :credentialed
+    end
+  end
+
+  # -- reason and determination are closed sets ------------------------------
+
+  test "every reason maps to exactly one determination and only credentialed is credentialed" do
+    with_tenant(TENANT) do
+      scenarios = {
+        credentialed: -> { record(provider_identifier: "prov_147_m1") },
+        no_record: -> { },
+        npi_unverified: -> { record(provider_identifier: "prov_147_m3", npi_verified_on: nil) },
+        npi_invalid: -> { insert_raw(provider_identifier: "prov_147_m4", npi: BAD_CHECK_DIGIT_NPI) },
+        not_enrolled: -> { record(provider_identifier: "prov_147_m5", enrollment_status: "denied") },
+        not_yet_effective: -> { record(provider_identifier: "prov_147_m6", effective_on: ON + 1, expires_on: EXPIRES) },
+        expired: -> { record(provider_identifier: "prov_147_m7", effective_on: EFFECTIVE, expires_on: ON - 1) }
+      }
+      assert_equal REASONS.sort, scenarios.keys.sort
+      providers = {
+        credentialed: "prov_147_m1", no_record: "prov_147_m2", npi_unverified: "prov_147_m3",
+        npi_invalid: "prov_147_m4", not_enrolled: "prov_147_m5", not_yet_effective: "prov_147_m6",
+        expired: "prov_147_m7"
+      }
+      scenarios.each_value(&:call)
+      scenarios.each_key do |reason|
+        result = status(provider: providers.fetch(reason))
+        assert_instance_of Symbol, result.reason
+        assert_includes REASONS, result.reason
+        assert_includes %i[credentialed not_credentialed could_not_determine], result.determination
+        assert_status result, reason
+      end
+    end
+  end
+
+  # -- arguments fail closed -------------------------------------------------
+
+  test "on: that is not a Date raises ArgumentError" do
+    with_tenant(TENANT) do
+      record
+      [
+        nil,
+        "2026-06-01",
+        Time.utc(2026, 6, 1),
+        DateTime.new(2026, 6, 1),
+        Time.zone.local(2026, 6, 1),
+        20_260_601,
+        :today
+      ].each do |bad|
+        assert_raises(ArgumentError, "on: #{bad.class} should raise") { status(on: bad) }
+      end
+    end
+  end
+
+  test "provider_identifier and payer_identifier that are not non-blank Strings raise ArgumentError" do
+    with_tenant(TENANT) do
+      record
+      [ nil, "", "   ", 147, :prov_147_s, [ PROVIDER ] ].each do |bad|
+        assert_raises(ArgumentError, "provider #{bad.inspect} should raise") { status(provider: bad) }
+        assert_raises(ArgumentError, "payer #{bad.inspect} should raise") { status(payer: bad) }
+      end
+    end
+  end
+
+  test "the ArgumentError message does not echo the value passed" do
+    with_tenant(TENANT) do
+      err = assert_raises(ArgumentError) { status(on: "2026-06-01") }
+      refute_includes err.message, "2026-06-01"
+
+      err = assert_raises(ArgumentError) { status(on: Time.utc(2026, 6, 1, 7, 8, 9)) }
+      refute_includes err.message, "2026"
+      refute_includes err.message, "07:08:09"
+
+      err = assert_raises(ArgumentError) { status(provider: :prov_147_secret) }
+      refute_includes err.message, "prov_147_secret"
+
+      err = assert_raises(ArgumentError) { status(payer: 987_654_321) }
+      refute_includes err.message, "987654321"
+
+      err = assert_raises(ArgumentError) { status(payer: [ "payer_147_secret" ]) }
+      refute_includes err.message, "payer_147_secret"
+    end
+  end
+
+  test "the ArgumentError message is fixed, not built from the argument" do
+    with_tenant(TENANT) do
+      first = assert_raises(ArgumentError) { status(provider: :prov_147_x) }.message
+      second = assert_raises(ArgumentError) { status(provider: 12_345) }.message
+      assert_equal first, second
+    end
+  end
+
+  # -- tenant context ---------------------------------------------------------
+
+  test "without tenant context the query raises and never returns a status" do
+    with_tenant(TENANT) { record }
+    result = nil
+    assert_raises(Corvid::MissingTenantContextError) { result = status }
+    assert_nil result
+  end
+end
