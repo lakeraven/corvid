@@ -33,7 +33,7 @@ When("all required milestones are completed") do
 end
 
 When("I try to close the case") do
-  @case.close!
+  @case.close!(reason: "Synthetic closure reason")
   @case.update!(status: "closed")
 end
 

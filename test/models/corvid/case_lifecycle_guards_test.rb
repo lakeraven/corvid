@@ -22,7 +22,7 @@ class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
       kase = create_case
       Corvid::Case.unscoped.where(id: kase.id).delete_all
 
-      err = assert_raises(ActiveRecord::RecordInvalid) { kase.close! }
+      err = assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: "Synthetic closure reason") }
       assert_match(/could not be determined/, err.record.errors[:lifecycle_status].to_sentence)
       assert_equal "intake", kase.lifecycle_status
       assert_nil kase.closed_at
@@ -59,7 +59,8 @@ class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
       stale = Corvid::Case.find(kase.id)
       kase.update_columns(lifecycle_status: "closed", closed_at: nil)
 
-      assert_raises(ActiveRecord::RecordInvalid) { stale.update!(lifecycle_status: "closed") }
+      err = assert_raises(ActiveRecord::RecordInvalid) { stale.close!(reason: "Synthetic closure reason") }
+      assert err.record.errors[:lifecycle_status].any?
       assert_nil stale.closed_at
       assert_nil Corvid::Case.find(kase.id).closed_at
     end

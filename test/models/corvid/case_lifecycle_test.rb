@@ -13,6 +13,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
   TENANT = "tnt_lc_test"
   FROZEN_NOW = Time.utc(2026, 5, 4, 15, 30, 0)
   EARLIER = Time.utc(2026, 1, 2, 9, 0, 0)
+  REASON = "Synthetic closure reason"
 
   # -- Transition table -------------------------------------------------------
 
@@ -109,16 +110,23 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
 
   [
     %w[intake active_followup],
-    %w[intake closed],
-    %w[active_followup closure],
-    %w[active_followup closed],
-    %w[closure closed]
+    %w[active_followup closure]
   ].each do |from, to|
     test "update! #{from} -> #{to} succeeds" do
       with_tenant(TENANT) do
         kase = case_in(from)
         kase.update!(lifecycle_status: to)
         assert_equal to, kase.reload.lifecycle_status
+      end
+    end
+  end
+
+  %w[intake active_followup closure].each do |from|
+    test "close! with a reason #{from} -> closed succeeds" do
+      with_tenant(TENANT) do
+        kase = case_in(from)
+        kase.close!(reason: REASON)
+        assert_equal "closed", kase.reload.lifecycle_status
       end
     end
   end
@@ -187,7 +195,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       with_tenant(TENANT) do
         kase = case_in(from)
         travel_to FROZEN_NOW do
-          assert_equal true, kase.close!
+          assert_equal true, kase.close!(reason: REASON)
         end
         persisted = Corvid::Case.find(kase.id)
         assert_equal "closed", kase.lifecycle_status
@@ -200,10 +208,10 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
   test "close! on an already closed case raises and leaves closed_at unchanged" do
     with_tenant(TENANT) do
       kase = create_case
-      travel_to(EARLIER) { kase.close! }
+      travel_to(EARLIER) { kase.close!(reason: REASON) }
 
       travel_to FROZEN_NOW do
-        assert_raises(ActiveRecord::RecordInvalid) { kase.close! }
+        assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: REASON) }
       end
       persisted = Corvid::Case.find(kase.id)
       assert_equal "closed", persisted.lifecycle_status
@@ -217,11 +225,11 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       kase = create_case
       stale = Corvid::Case.find(kase.id)
-      travel_to(EARLIER) { kase.close! }
+      travel_to(EARLIER) { kase.close!(reason: REASON) }
 
       assert_equal "intake", stale.lifecycle_status
       travel_to FROZEN_NOW do
-        assert_raises(ActiveRecord::RecordInvalid) { stale.close! }
+        assert_raises(ActiveRecord::RecordInvalid) { stale.close!(reason: REASON) }
       end
       assert_equal EARLIER, Corvid::Case.find(kase.id).closed_at
     end
@@ -249,7 +257,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
         kase.activate!
         kase.begin_closure!
-        kase.close!
+        kase.close!(reason: REASON)
       end
       assert_equal 3, locks, "each transition should re-read the row FOR UPDATE"
     end
@@ -314,7 +322,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       assert_equal "active", Corvid::Case.find(kase.id).status
       kase.begin_closure!
       assert_equal "active", Corvid::Case.find(kase.id).status
-      kase.close!
+      kase.close!(reason: REASON)
       assert_equal "active", Corvid::Case.find(kase.id).status
       assert_equal "active", kase.status
     end
@@ -324,7 +332,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       kase = create_case
       kase.update!(status: "inactive")
-      kase.close!
+      kase.close!(reason: REASON)
       assert_equal "inactive", Corvid::Case.find(kase.id).status
     end
   end
@@ -335,7 +343,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       kase = create_case
       stale = Corvid::Case.find(kase.id)
-      travel_to(EARLIER) { kase.close! }
+      travel_to(EARLIER) { kase.close!(reason: REASON) }
 
       assert_equal "intake", stale.lifecycle_status
       travel_to FROZEN_NOW do
@@ -347,7 +355,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     end
   end
 
-  test "update! to closed on a stale instance succeeds when the persisted row is in closure" do
+  test "close! with a reason on a stale instance succeeds when the persisted row is in closure" do
     with_tenant(TENANT) do
       kase = create_case
       stale = Corvid::Case.find(kase.id)
@@ -355,7 +363,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       kase.begin_closure!
 
       assert_equal "intake", stale.lifecycle_status
-      stale.update!(lifecycle_status: "closed")
+      stale.close!(reason: REASON)
       assert_equal "closed", Corvid::Case.find(kase.id).lifecycle_status
     end
   end
@@ -395,10 +403,10 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
   test "a rejected close! on a closed case keeps the original closed_at in memory" do
     with_tenant(TENANT) do
       kase = create_case
-      travel_to(EARLIER) { kase.close! }
+      travel_to(EARLIER) { kase.close!(reason: REASON) }
 
       travel_to FROZEN_NOW do
-        assert_raises(ActiveRecord::RecordInvalid) { kase.close! }
+        assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: REASON) }
       end
       assert_equal EARLIER, kase.closed_at
     end
@@ -409,7 +417,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       kase = case_in("closure")
       assert_raises(ActiveRecord::RecordInvalid) { kase.activate! }
 
-      assert_equal true, kase.close!
+      assert_equal true, kase.close!(reason: REASON)
       assert_equal "closed", Corvid::Case.find(kase.id).lifecycle_status
     end
   end
@@ -422,25 +430,30 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     end
   end
 
-  # -- Round 2: closing via plain update! stamps closed_at (L4) ----------------
+  # -- Round 2: closing stamps closed_at (L4) ----------------------------------
 
-  test "update! to closed stamps closed_at with the current time when blank" do
+  test "close! with a reason stamps closed_at with the current time when blank" do
     with_tenant(TENANT) do
       kase = create_case
       travel_to FROZEN_NOW do
-        kase.update!(lifecycle_status: "closed")
+        kase.close!(reason: REASON)
       end
       assert_equal FROZEN_NOW, Corvid::Case.find(kase.id).closed_at
     end
   end
 
-  test "update! to closed keeps an explicitly given closed_at" do
+  test "update! to closed with an explicit closed_at but no reason is refused and stamps nothing" do
     with_tenant(TENANT) do
       kase = create_case
       travel_to FROZEN_NOW do
-        kase.update!(lifecycle_status: "closed", closed_at: EARLIER)
+        err = assert_raises(ActiveRecord::RecordInvalid) do
+          kase.update!(lifecycle_status: "closed", closed_at: EARLIER)
+        end
+        assert err.record.errors[:closure_reason].any?
       end
-      assert_equal EARLIER, Corvid::Case.find(kase.id).closed_at
+      persisted = Corvid::Case.find(kase.id)
+      assert_equal "intake", persisted.lifecycle_status
+      assert_nil persisted.closed_at
     end
   end
 
@@ -451,6 +464,125 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
       kase = create_case
       assert_equal true, kase.can_transition_lifecycle_to?(:closed)
       assert_equal false, kase.can_transition_lifecycle_to?(:archived)
+    end
+  end
+
+  # -- closure reason ---------------------------------------------------------
+  #
+  # Owner decision on #507: closing requires a reason. No column holds it yet,
+  # so the fail-closed reading is that a close without a non-blank reason is
+  # refused and the row is unchanged.
+
+  BLANK_REASONS = { "nil" => nil, "empty" => "", "whitespace" => "   " }.freeze
+  OPEN_STATES = %w[intake active_followup closure].freeze
+
+  OPEN_STATES.each do |from|
+    BLANK_REASONS.each do |label, blank|
+      test "close! with a #{label} reason from #{from} is refused and leaves the row and instance unchanged" do
+        with_tenant(TENANT) do
+          kase = case_in(from)
+          closed_at_before = kase.closed_at
+
+          err = travel_to FROZEN_NOW do
+            assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: blank) }
+          end
+          assert err.record.errors[:closure_reason].any?,
+                 "expected a closure_reason error, got #{err.record.errors.full_messages.inspect}"
+
+          persisted = Corvid::Case.find(kase.id)
+          assert_equal from, persisted.lifecycle_status
+          assert_equal closed_at_before, persisted.closed_at
+          assert_not kase.changed?, "unsaved changes left behind: #{kase.changed.inspect}"
+          assert_equal from, kase.lifecycle_status
+          assert_equal closed_at_before, kase.closed_at
+        end
+      end
+    end
+
+    test "close! with no reason keyword from #{from} raises ArgumentError and changes nothing" do
+      with_tenant(TENANT) do
+        kase = case_in(from)
+
+        assert_raises(ArgumentError) { kase.close! }
+
+        persisted = Corvid::Case.find(kase.id)
+        assert_equal from, persisted.lifecycle_status
+        assert_nil persisted.closed_at
+        assert_equal from, kase.lifecycle_status
+        assert_not kase.changed?, "unsaved changes left behind: #{kase.changed.inspect}"
+      end
+    end
+
+    test "update(lifecycle_status: closed) without a reason from #{from} returns false and leaves the row unchanged" do
+      with_tenant(TENANT) do
+        kase = case_in(from)
+
+        assert_equal false, kase.update(lifecycle_status: "closed")
+        assert kase.errors[:closure_reason].any?,
+               "expected a closure_reason error, got #{kase.errors.full_messages.inspect}"
+
+        persisted = Corvid::Case.find(kase.id)
+        assert_equal from, persisted.lifecycle_status
+        assert_nil persisted.closed_at
+      end
+    end
+
+    test "update!(lifecycle_status: closed) without a reason from #{from} raises and leaves the row unchanged" do
+      with_tenant(TENANT) do
+        kase = case_in(from)
+
+        err = assert_raises(ActiveRecord::RecordInvalid) { kase.update!(lifecycle_status: "closed") }
+        assert err.record.errors[:closure_reason].any?,
+               "expected a closure_reason error, got #{err.record.errors.full_messages.inspect}"
+
+        persisted = Corvid::Case.find(kase.id)
+        assert_equal from, persisted.lifecycle_status
+        assert_nil persisted.closed_at
+      end
+    end
+  end
+
+  BLANK_REASONS.each do |label, blank|
+    test "close! with a #{label} reason on an already closed case raises and leaves the row unchanged" do
+      with_tenant(TENANT) do
+        kase = create_case
+        kase.update_columns(lifecycle_status: "closed", closed_at: EARLIER)
+        kase.reload
+
+        travel_to FROZEN_NOW do
+          assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: blank) }
+        end
+        persisted = Corvid::Case.find(kase.id)
+        assert_equal "closed", persisted.lifecycle_status
+        assert_equal EARLIER, persisted.closed_at
+      end
+    end
+  end
+
+  test "activate! needs no reason and adds no closure_reason error" do
+    with_tenant(TENANT) do
+      kase = create_case
+      assert_equal true, kase.activate!
+      assert_empty kase.errors[:closure_reason]
+      assert_equal "active_followup", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  test "begin_closure! needs no reason and adds no closure_reason error" do
+    with_tenant(TENANT) do
+      kase = case_in("active_followup")
+      assert_equal true, kase.begin_closure!
+      assert_empty kase.errors[:closure_reason]
+      assert_equal "closure", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  test "non-closing updates of lifecycle_status need no reason" do
+    with_tenant(TENANT) do
+      kase = create_case
+      assert kase.update(lifecycle_status: "active_followup"), kase.errors.full_messages.to_sentence
+      assert kase.update(lifecycle_status: "closure"), kase.errors.full_messages.to_sentence
+      assert_equal "closure", Corvid::Case.find(kase.id).lifecycle_status
     end
   end
 
