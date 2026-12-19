@@ -6,6 +6,8 @@ require "test_helper"
 # day. Fails closed: a missing or unverified fact is "could not determine",
 # never credentialed. Synthetic 9-prefixed NPIs only.
 class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
+  include ActiveSupport::Testing::TimeHelpers
+
   TENANT = "tnt_147"
   OTHER_TENANT = "tnt_147_other"
   PROVIDER = "prov_147_s"
@@ -446,6 +448,79 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
       assert_equal fixed, err.message
       err = assert_raises(ArgumentError, "payer UTF-16LE should raise") { status(payer: PAYER.encode(Encoding::UTF_16LE)) }
       assert_equal fixed, err.message
+    end
+  end
+
+  # -- as_of_on later than the row's own created_at day (round 4) ---------------
+
+  # Models a row written before the created_at CHECK existed. The DDL rolls
+  # back with the test transaction.
+  def remove_created_at_checks
+    connection = Corvid::ProviderCredential.connection
+    table = Corvid::ProviderCredential.table_name
+    connection.check_constraints(table).select { |c| c.expression.include?("created_at") }.each do |check|
+      connection.remove_check_constraint(table, name: check.name)
+    end
+  end
+
+  test "a row whose as_of_on is after its own created_at day stays future_record and never falls back" do
+    with_tenant(TENANT) do
+      travel_to Time.zone.local(2026, 12, 19, 12)
+      remove_created_at_checks
+      insert_raw(as_of_on: Date.new(2027, 3, 1), effective_on: EFFECTIVE, expires_on: FAR_EXPIRES)
+
+      travel_to Time.zone.local(2027, 1, 15, 12)
+      record(enrollment_status: "terminated", as_of_on: Date.new(2027, 1, 15))
+      assert_equal 2, Corvid::ProviderCredential.count
+
+      travel_to Time.zone.local(2027, 1, 20, 12)
+      assert_status status(on: Date.new(2027, 1, 20)), :future_record
+
+      travel_to Time.zone.local(2027, 3, 2, 12)
+      assert_status status(on: Date.new(2027, 3, 2)), :future_record
+
+      travel_to Time.zone.local(2028, 3, 2, 12)
+      assert_status status(on: Date.new(2028, 3, 2)), :future_record
+    end
+  end
+
+  test "a row validly saved with as_of_on today is still credentialed the next day and a year later" do
+    with_tenant(TENANT) do
+      travel_to Time.zone.local(2026, 12, 19, 12)
+      record(as_of_on: Date.current, expires_on: FAR_EXPIRES)
+      late = "prov_147_late"
+      travel_to Time.zone.local(2026, 12, 19, 23, 59)
+      record(provider_identifier: late, as_of_on: Date.current, expires_on: FAR_EXPIRES)
+      assert_status status(on: Date.new(2026, 12, 19)), :credentialed
+      assert_status status(provider: late, on: Date.new(2026, 12, 19)), :credentialed
+
+      travel_to Time.zone.local(2026, 12, 20, 0, 1)
+      assert_status status(on: Date.new(2026, 12, 20)), :credentialed
+      assert_status status(provider: late, on: Date.new(2026, 12, 20)), :credentialed
+
+      travel_to Time.zone.local(2027, 12, 19, 12)
+      assert_status status(on: Date.new(2027, 12, 19)), :credentialed
+      assert_status status(provider: late, on: Date.new(2027, 12, 19)), :credentialed
+    end
+  end
+
+  test "a row saved with as_of_on today in a zone ahead of or behind UTC is not flagged" do
+    { "Pacific/Auckland" => 8, "Pacific/Honolulu" => 23 }.each_with_index do |(zone, hour), i|
+      Time.use_zone(zone) do
+        with_tenant(TENANT) do
+          provider = "prov_147_zone_#{i}"
+          travel_to Time.zone.local(2026, 12, 19, hour)
+          record(provider_identifier: provider, as_of_on: Date.current, expires_on: FAR_EXPIRES)
+          assert_status status(provider: provider, on: Date.new(2026, 12, 19)), :credentialed
+
+          travel_to Time.zone.local(2026, 12, 20, hour)
+          assert_status status(provider: provider, on: Date.new(2026, 12, 20)), :credentialed
+
+          travel_to Time.zone.local(2027, 12, 19, hour)
+          assert_status status(provider: provider, on: Date.new(2027, 12, 19)), :credentialed
+          travel_back
+        end
+      end
     end
   end
 

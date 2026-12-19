@@ -493,6 +493,20 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects as_of_on more than one day after created_at and accepts one day of slack" do
+    created = Time.utc(2026, 12, 19, 12)
+    stamped = { created_at: created, updated_at: created }
+    with_tenant(TENANT) do
+      [ Date.new(2026, 12, 22), Date.new(2026, 12, 21) ].each do |late|
+        assert_db_rejects { Corvid::ProviderCredential.insert_all([ raw_row(as_of_on: late, **stamped) ]) }
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+      Corvid::ProviderCredential.insert_all([ raw_row(as_of_on: Date.new(2026, 12, 20), **stamped) ])
+      assert_equal 1, Corvid::ProviderCredential.count
+      assert_equal created, Corvid::ProviderCredential.first.created_at
+    end
+  end
+
   # -- append-only ----------------------------------------------------------
 
   test "a recorded credential cannot be updated" do
