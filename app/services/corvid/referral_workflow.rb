@@ -8,9 +8,18 @@ module Corvid
   # fire! and can_fire? both raise ArgumentError when the event is invalid:
   # not a Symbol or String, or not one of the PrcReferral events (EVENTS).
   #
-  # For a known event, fire! raises AASM::InvalidTransition when the event
-  # is refused in the current state or its guard fails. can_fire? returns
-  # true or false instead; false means the event is refused now.
+  # For a known event, fire! raises AASM::InvalidTransition when the event is
+  # refused in the current state or its guard fails. It returns false without
+  # raising when the record fails to save (whiny_persistence is false), so
+  # callers must check its return value.
+  #
+  # can_fire? runs the guards but not the event callbacks, so it never
+  # re-verifies stale alternate-resource checks with the payer. false means
+  # the event is refused, or cannot be decided until fire! re-verifies those
+  # checks. true does not promise fire! succeeds: callbacks can still refuse
+  # or raise (approve_management without pending_approval_by raises
+  # ArgumentError). Guards and callbacks can also raise other errors, such as
+  # a failed adapter lookup or a Money currency mismatch.
   class ReferralWorkflow
     EVENTS = Corvid::PrcReferral.aasm.events.map(&:name).freeze
 
