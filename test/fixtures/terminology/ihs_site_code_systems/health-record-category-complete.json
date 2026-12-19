@@ -1,0 +1,17 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-health-record-category",
+  "version": "example-site-2026.1",
+  "name": "ExampleSiteHealthRecordCategory",
+  "title": "Example Site Health Record Category Codes",
+  "status": "active",
+  "experimental": true,
+  "publisher": "Example Site",
+  "description": "Synthetic health record category table for tests. Not a real IHS list.",
+  "caseSensitive": true,
+  "content": "complete",
+  "concept": [
+    { "code": "EX01", "display": "Example Record Category One" },
+    { "code": "EX02", "display": "Example Record Category Two" }
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-beneficiary-classification",
+  "version": "1.0.0",
+  "name": "IHSBeneficiaryClassification",
+  "title": "IHS Classification (Beneficiary) Codes",
+  "status": "active",
+  "experimental": false,
+  "publisher": "Lakeraven",
+  "description": "IHS Classification (Beneficiary) codes, the values of the RPMS BENEFICIARY file (#9999999.25) that PATIENT/IHS (#9000001) field 1111 points to. Source: IHS Standard Code Book table \"Classification (Beneficiary)\" (31 codes), https://www.ihs.gov/scb/standard-code-book-tables/classification-beneficiary/ . Displays for codes 11-21, 32 and 33 are the table text as transcribed in upper case in the openrpms routine reconciliation/shared/SEEDBEN.m (lakeraven/openrpms commit 66923c8d1e0a499aa93fc249f864ca58877f8b83), which also quotes the table text of codes 22-24 and 27-31. Publishing this vocabulary decides nothing about eligibility.",
+  "caseSensitive": true,
+  "content": "complete",
+  "count": 31,
+  "concept": [
+    {
+      "code": "01",
+      "display": "Indian or Alaskan Native"
+    },
+    {
+      "code": "02",
+      "display": "PHS Field Employees"
+    },
+    {
+      "code": "03",
+      "display": "PHS Commissioned Officer"
+    },
+    {
+      "code": "04",
+      "display": "PHS Commissioned Officer Dependent"
+    },
+    {
+      "code": "05",
+      "display": "BEC Beneficiary"
+    },
+    {
+      "code": "06",
+      "display": "Non-Indian (Emergency Case)"
+    },
+    {
+      "code": "07",
+      "display": "VISTA"
+    },
+    {
+      "code": "08",
+      "display": "Other"
+    },
+    {
+      "code": "09",
+      "display": "Military"
+    },
+    {
+      "code": "10",
+      "display": "Retired"
+    },
+    {
+      "code": "11",
+      "display": "FEDERAL EMPLOYEE (NON-PHS)"
+    },
+    {
+      "code": "12",
+      "display": "COAST GUARD"
+    },
+    {
+      "code": "13",
+      "display": "COAST GUARD DEPENDENTS"
+    },
+    {
+      "code": "14",
+      "display": "AMERICAN SEAMEN"
+    },
+    {
+      "code": "15",
+      "display": "FOREIGN SEAMEN"
+    },
+    {
+      "code": "16",
+      "display": "IMMIGRATION DETAINEE"
+    },
+    {
+      "code": "17",
+      "display": "NATIONAL GUARD"
+    },
+    {
+      "code": "18",
+      "display": "NON-INDIAN ELECTIVE"
+    },
+    {
+      "code": "19",
+      "display": "NOAA PERSONNEL"
+    },
+    {
+      "code": "20",
+      "display": "NOAA PERSONNEL DEPENDENT"
+    },
+    {
+      "code": "21",
+      "display": "SPECIAL DUTY"
+    },
+    {
+      "code": "22",
+      "display": "Alaska Handicapped Children's Program Applicants"
+    },
+    {
+      "code": "23",
+      "display": "Military Active Duty Personnel Dependents"
+    },
+    {
+      "code": "24",
+      "display": "Military Retired Personnel Dependents"
+    },
+    {
+      "code": "27",
+      "display": "U. S. Coast Guard Retired Personnel"
+    },
+    {
+      "code": "28",
+      "display": "U. S. Coast Guard Retired Personnel Dependents"
+    },
+    {
+      "code": "29",
+      "display": "U. S. Military Academy Candidates"
+    },
+    {
+      "code": "30",
+      "display": "U. S. PHS Retired Commissioned Officers"
+    },
+    {
+      "code": "31",
+      "display": "U. S. PHS Retired Commissioned Officers Dependents"
+    },
+    {
+      "code": "32",
+      "display": "NON-INDIAN DEPENDENT"
+    },
+    {
+      "code": "33",
+      "display": "NON-INDIAN (FEE CHARGED)"
+    }
+  ]
+}

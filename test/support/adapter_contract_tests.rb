@@ -205,7 +205,7 @@ module AdapterContractTests
   }.freeze
 
   def self.included(base)
-    base_methods = Corvid::Adapters::Base.public_instance_methods(false).sort
+    base_methods = Corvid::Adapters::Base.port_operations.sort
 
     base.class_eval do
       include AdapterContractTests::Assertions
@@ -285,7 +285,7 @@ module AdapterContractTests
     def validate_contract_unsupported!
       return if @contract_unsupported_validated
 
-      base_methods = Corvid::Adapters::Base.public_instance_methods(false)
+      base_methods = Corvid::Adapters::Base.port_operations
       unsupported = contract_unsupported
       assert unsupported.is_a?(Hash), "contract_unsupported must be a Hash"
 
@@ -302,7 +302,7 @@ module AdapterContractTests
     def validate_contract_fail_closed_stubs!
       return if @contract_fail_closed_stubs_validated
 
-      base_methods = Corvid::Adapters::Base.public_instance_methods(false)
+      base_methods = Corvid::Adapters::Base.port_operations
       stubs = contract_fail_closed_stubs
       unsupported = contract_unsupported
       assert stubs.is_a?(Hash), "contract_fail_closed_stubs must be a Hash"
@@ -323,7 +323,7 @@ module AdapterContractTests
     def validate_contract_declined_list_read_failed_search!
       return if @contract_declined_list_read_failed_search_validated
 
-      base_methods = Corvid::Adapters::Base.public_instance_methods(false)
+      base_methods = Corvid::Adapters::Base.port_operations
       declined = contract_declined_list_read_failed_search
       assert declined.is_a?(Hash), "contract_declined_list_read_failed_search must be a Hash"
 

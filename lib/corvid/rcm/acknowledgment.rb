@@ -18,6 +18,10 @@ module Corvid
     # Treating a rejection as a denial is the classic way a book of business
     # silently ages out past timely filing: the claim is sitting in an appeals
     # queue that has nothing to appeal, while the filing clock runs.
+    #
+    # A payer-level 277CA can arrive hours or days after the clearinghouse has
+    # already accepted the claim. That later answer is still a REJECTION: the
+    # claim was never adjudicated, and the response is still fix-and-resubmit.
 
     # One intake edit. On a 999 this is the IK3/IK4 segment pair; on a 277CA it
     # is the STC status composite. Both collapse to the same shape: a code, a
@@ -36,21 +40,45 @@ module Corvid
 
     # The response to a claim submission — 999 and/or 277CA collapsed into one
     # answer to "did this claim get in the door?".
+    #
+    # `raw_reference` is an optional handle for the transport's own copy of
+    # this acknowledgment (a file name, a vendor message id). It defaults to
+    # nil so existing callers keep working. It is not a patient identifier.
+    #
+    # `edits` is stored as a frozen copy of the given list, so the caller's
+    # array and this acknowledgment do not share a list either side can clear.
+    # The identity strings (`claim_identifier`, `trace_number`,
+    # `transaction_set`, `raw_reference`) are stored the same way: a frozen
+    # copy, so a caller changing its own String cannot rewrite what was
+    # recorded. `received_at` is included: a Time is stored as a frozen copy.
+    # Nobody holding the acknowledgment can change any of these. The caller's
+    # own String or Time is never frozen. Any other value (such as nil)
+    # passes through unchanged.
     Acknowledgment = Data.define(
       :claim_identifier,
       :trace_number,
       :outcome,
       :transaction_set,
       :received_at,
-      :edits
+      :edits,
+      :raw_reference
     ) do
       def initialize(claim_identifier:, trace_number:, outcome:,
-                     transaction_set: "277CA", received_at: nil, edits: [])
+                     transaction_set: "277CA", received_at: nil, edits: [],
+                     raw_reference: nil)
         unless ACKNOWLEDGMENT_OUTCOMES.include?(outcome)
           raise ArgumentError, "unknown acknowledgment outcome #{outcome.inspect}"
         end
 
-        super
+        super(
+          claim_identifier: owned_string(claim_identifier),
+          trace_number: owned_string(trace_number),
+          outcome: outcome,
+          transaction_set: owned_string(transaction_set),
+          received_at: received_at.is_a?(Time) ? received_at.dup.freeze : received_at,
+          edits: Array(edits).dup.freeze,
+          raw_reference: owned_string(raw_reference)
+        )
       end
 
       def accepted?
@@ -75,6 +103,12 @@ module Corvid
 
       def reasons
         Array(edits).map(&:to_s)
+      end
+
+      private
+
+      def owned_string(value)
+        value.is_a?(String) ? value.dup.freeze : value
       end
     end
   end
