@@ -20,6 +20,8 @@ module Corvid
     # (store_text, fetch_text, dereference, dereference_many) so engine
     # tests exercise the same token round-trip behavior production uses.
     class MockAdapter < Base
+      claims_ports :ehr, :vault, :clearinghouse, :payments, :budget
+
       # Token prefix per kind, used by store_text and dereference.
       TOKEN_PREFIXES = {
         note: "nt",

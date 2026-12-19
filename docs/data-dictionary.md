@@ -55,6 +55,39 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 | tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_api_call_rollup_periods
+
+One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| complete | boolean | no |  | value | Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | Latest effective run time of a roll-up of the month; never moves backwards. |
+| source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the rolled-up month. |
+
+## corvid_api_call_rollups
+
+Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called. |
+| month | integer | no |  | value | Calendar month (1-12) of the counted month. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the calls were made under. |
+| total_calls | bigint | no |  | value | Number of calls in the month for this api and endpoint; set to the recount, never decreased. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the counted month. |
+
 ## corvid_asc_conversion_factors
 
 CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
@@ -502,6 +535,22 @@ Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means
 | recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the row. |
 | source_note | character varying | no |  | value | Short citation of where the figure came from. Omitted from period summaries. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_medicaid_renewals
+
+Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the renewal belongs to. Null when the member is not assigned to a facility. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the member the renewal is about. |
+| renewal_due_on | date | yes |  | value | Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due. |
+| source | character varying | no |  | code | Where the date came from (eligibility_response, state_case_data, staff_entry). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_npi_ccn_crosswalks

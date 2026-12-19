@@ -113,4 +113,28 @@ module Corvid
       super(reasons: reasons.map { |reason| reason.dup.freeze }.freeze, **rest)
     end
   end
+
+  # Computed in memory, never persisted.
+  SnfQualifyingStay = Data.define(
+    :status,
+    :inpatient_days,
+    :days_since_discharge,
+    :reasons
+  ) do
+    def initialize(reasons:, **rest)
+      super(reasons: reasons.map { |reason| reason.dup.freeze }.freeze, **rest)
+    end
+  end
+
+  # Computed in memory, never persisted.
+  SnfBenefitDay = Data.define(
+    :status,
+    :day_number,
+    :phase,
+    :reasons
+  ) do
+    def initialize(reasons:, **rest)
+      super(reasons: reasons.map { |reason| reason.dup.freeze }.freeze, **rest)
+    end
+  end
 end

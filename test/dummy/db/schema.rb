@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -58,6 +58,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.index ["tenant_identifier", "api_name", "called_at", "patient_identifier"], name: "idx_corvid_api_calls_tenant_api_time_patient"
     t.index ["tenant_identifier", "api_name", "endpoint", "called_at"], name: "idx_corvid_api_calls_tenant_api_endpoint_time"
     t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_logs_api_name_check"
+  end
+
+  create_table "corvid_api_call_rollup_periods", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.boolean "complete", default: false, null: false
+    t.bigint "source_calls", null: false
+    t.datetime "rolled_up_at", null: false
+    t.string "time_zone", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "year", "month"], name: "idx_corvid_api_call_rollup_periods_key", unique: true
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollup_periods_month_check"
+    t.check_constraint "source_calls >= 0", name: "corvid_api_call_rollup_periods_source_calls_check"
+  end
+
+  create_table "corvid_api_call_rollups", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "api_name", null: false
+    t.string "endpoint", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.bigint "total_calls", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "api_name", "endpoint", "year", "month"], name: "idx_corvid_api_call_rollups_key", unique: true
+    t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_rollups_api_name_check"
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollups_month_check"
+    t.check_constraint "total_calls >= 0", name: "corvid_api_call_rollups_total_calls_check"
   end
 
   create_table "corvid_asc_conversion_factors", force: :cascade do |t|
@@ -478,6 +508,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_000002) do
     t.check_constraint "cost_type::text <> 'lease_105l'::text OR facility_identifier IS NOT NULL AND btrim(facility_identifier::text) <> ''::text", name: "corvid_isdeaa_cost_entries_lease_facility_check"
     t.check_constraint "cost_type::text = ANY (ARRAY['csc'::character varying, 'lease_105l'::character varying]::text[])", name: "corvid_isdeaa_cost_entries_cost_type_check"
     t.check_constraint "period_end >= period_start", name: "corvid_isdeaa_cost_entries_period_order_check"
+  end
+
+  create_table "corvid_medicaid_renewals", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "patient_identifier", null: false
+    t.date "renewal_due_on"
+    t.string "source", null: false
+    t.date "as_of_on", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "patient_identifier", "as_of_on"], name: "idx_corvid_medicaid_renewals_tenant_patient_as_of"
+    t.index ["tenant_identifier", "renewal_due_on"], name: "idx_corvid_medicaid_renewals_tenant_renewal_due"
+    t.check_constraint "as_of_on >= '2000-01-01'::date", name: "corvid_medicaid_renewals_as_of_on_check"
+    t.check_constraint "btrim(patient_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_patient_identifier_present_check"
+    t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_facility_identifier_present_check"
+    t.check_constraint "renewal_due_on IS NULL OR renewal_due_on >= '2000-01-01'::date AND renewal_due_on <= (as_of_on + 'P2Y'::interval)::date", name: "corvid_medicaid_renewals_renewal_due_on_check"
+    t.check_constraint "source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_medicaid_renewals_source_check"
   end
 
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
