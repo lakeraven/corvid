@@ -37,6 +37,7 @@ class CreateCorvidApiCallRollups < ActiveRecord::Migration[8.1]
       t.boolean :complete, null: false, default: false
       t.bigint :source_calls, null: false
       t.datetime :rolled_up_at, null: false
+      t.string :time_zone, null: false
       t.timestamps
     end
 

@@ -14,5 +14,6 @@ module Corvid
     validates :complete, inclusion: { in: [ true, false ] }
     validates :source_calls, presence: true, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
     validates :rolled_up_at, presence: true
+    validates :time_zone, presence: true
   end
 end

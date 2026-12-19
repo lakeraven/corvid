@@ -65,6 +65,7 @@ corvid_api_call_rollup_periods:
     complete: Whether the month had ended when it was last rolled up; false for a partial month.
     source_calls: Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals.
     rolled_up_at: When the month was last rolled up.
+    time_zone: Time zone identifier the month was bounded in; every period for a tenant uses the same zone.
     created_at: Row creation time.
     updated_at: Row last-update time.
 

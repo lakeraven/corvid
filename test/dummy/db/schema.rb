@@ -67,6 +67,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000001) do
     t.boolean "complete", default: false, null: false
     t.bigint "source_calls", null: false
     t.datetime "rolled_up_at", null: false
+    t.string "time_zone", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "year", "month"], name: "idx_corvid_api_call_rollup_periods_key", unique: true

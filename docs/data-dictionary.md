@@ -68,6 +68,7 @@ One row per tenant-month that has been rolled up from corvid_api_call_logs; no r
 | rolled_up_at | timestamp(6) without time zone | no |  | value | When the month was last rolled up. |
 | source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period for a tenant uses the same zone. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | year | integer | no |  | value | Calendar year of the rolled-up month. |
 
