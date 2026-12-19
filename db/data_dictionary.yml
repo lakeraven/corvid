@@ -757,6 +757,27 @@ corvid_referral_contact_attempts:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_referral_follow_up_requests:
+  description: Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; the code lists are vaulted and only their tokens are kept.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the request belongs to.
+    facility_identifier: Facility the request belongs to, copied from the referral.
+    prc_referral_id: The PRC referral the request is made against.
+    requesting_provider_identifier: Opaque identifier of the treating provider making the request.
+    entered_by_identifier: Opaque identifier of the staff member who entered the request.
+    source:
+      description: How the request arrived (staff_entry).
+      code: true
+    urgency:
+      description: Requested urgency (routine, urgent, asap, stat).
+      code: true
+    service_codes_token: Vault token for the recommended CPT or HCPCS service codes.
+    diagnosis_codes_token: Vault token for the ICD-10-CM diagnosis codes supporting the request.
+    submitted_at: When the provider submitted the request.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_fulfilment_reports:
   description: Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
   columns:
