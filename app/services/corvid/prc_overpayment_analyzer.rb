@@ -40,6 +40,27 @@ module Corvid
   #   - Result#rate_source values: :real (PFS / IPPS / OPPS with real
   #     CMS data) or :stub (IPPS / OPPS fallback when real data isn't
   #     loaded for the year)
+  #   - Result#wage_area, Result#wage_area_basis, and
+  #     Result#facility_cbsa are set only when OPPS or ASC was priced
+  #     by OppsRateProvider or AscRateProvider. PFS, IPPS, and in-code
+  #     stub fallbacks leave them nil. The facility CBSA is resolved
+  #     and recorded on facility_cbsa. Pricing stays at NATIONAL: that
+  #     CBSA is not passed to the providers. Applying a CBSA wage index
+  #     waits on a decision about the labor-related share. The
+  #     providers currently multiply the whole payment by the wage
+  #     index. IPPS stays on the NATIONAL wage row.
+  #     wage_area is the locality the provider applied.
+  #     :national_cbsa_not_applied — applied NATIONAL, and a CBSA resolved.
+  #     :national_no_cbsa — applied NATIONAL, ZIP well formed, no
+  #     crosswalk row for that fiscal year.
+  #     :national_no_zip — applied NATIONAL, ZIP nil, blank, or malformed.
+  #     :no_wage_index — no wage row was loaded, so wage index 1.0 was
+  #     applied and wage_area is nil. When a CBSA resolved, the note
+  #     records it as resolved and not applied.
+  #     Any other applied locality raises UnexpectedWageArea. That path
+  #     is unreachable while lookups are NATIONAL and is the fail-closed
+  #     guard. The same fact is appended to notes, which reanalyze
+  #     persists. recovery_confidence and rate_source are unchanged.
   #   - Summary exposes total_overpayment_known (sum where confidence is
   #     :clear) and total_overpayment_stub_estimate (sum where confidence
   #     is :stub_estimate). total_medicare_equivalent intentionally
@@ -54,6 +75,11 @@ module Corvid
     # packet's methodology.json can attribute each recoverable dollar
     # to a specific CMS release. Nil for in-code stub fallback or
     # exception paths (no source release to attribute).
+    #
+    # wage_area, wage_area_basis, and facility_cbsa follow the module
+    # contract above. They are set for OPPS and ASC results from the
+    # real providers and stay nil on every other path. facility_cbsa
+    # is the resolved CBSA or nil. wage_area is the locality applied.
     Result = Struct.new(
       :obligation_id, :patient_dfn, :vendor_id,
       :procedure_code, :hcpcs, :drg, :apc, :procedure_description,
@@ -63,6 +89,7 @@ module Corvid
       :payment_system, :rate_source, :recovery_confidence,
       :rate_source_release,
       :notes,
+      :wage_area, :wage_area_basis, :facility_cbsa,
       keyword_init: true
     )
 
@@ -76,6 +103,11 @@ module Corvid
       :results,
       keyword_init: true
     )
+
+    # OPPS/ASC applied a wage-row locality other than NATIONAL. Nil (no
+    # row loaded) is classified, not raised. Raising fails closed.
+    # Unreachable while the analyzer asks the providers for NATIONAL.
+    class UnexpectedWageArea < StandardError; end
 
     # Recovery confidence levels.
     #   :clear                  — Medicare equivalent from real CMS data; overpayment is final
@@ -254,6 +286,15 @@ module Corvid
         # our Addendum AA data isn't loaded for that year), fall
         # through to the OPPS path as a conservative default rather
         # than dropping straight to the stub provider.
+        #
+        # Wage area (#372): resolve the facility CBSA once and record
+        # it. Pass wage_area (nil), which both providers normalize to
+        # NATIONAL. The CBSA must not reach the providers. Applying a
+        # CBSA wage index waits on the labor-related share: the
+        # providers multiply the whole payment by the wage index.
+        cbsa = Corvid::PrcFacilityDictionary.cbsa_for(
+          zip: facility.zip, on: obligation.service_date
+        )
         is_asc = Corvid::AscFacility.applies?(
           vendor_id: obligation.vendor_id, on: obligation.service_date
         )
@@ -265,6 +306,11 @@ module Corvid
 
         if asc_lookup
           stub_derived = asc_lookup.release_label.to_s.start_with?("stub")
+          notes = stub_derived ?
+            "Ambulatory surgical center (HCPCS #{proc_info.hcpcs}). Priced via " \
+            "stub-derived ASC canonical CSV (release=#{asc_lookup.release_label})." :
+            "Ambulatory surgical center (HCPCS #{proc_info.hcpcs}). " \
+            "Priced via real CMS ASC Final Rule (release=#{asc_lookup.release_label})."
           return Result.new(
             base_fields(obligation, proc_info, facility).merge(
               medicare_equivalent: asc_lookup.rate,
@@ -272,13 +318,11 @@ module Corvid
               payment_system: :asc,
               rate_source: stub_derived ? :stub : :real,
               recovery_confidence: stub_derived ? :stub_estimate : :clear,
-              rate_source_release: asc_lookup.release_label.presence,
-              notes: stub_derived ?
-                "Ambulatory surgical center (HCPCS #{proc_info.hcpcs}). Priced via " \
-                "stub-derived ASC canonical CSV (release=#{asc_lookup.release_label})." :
-                "Ambulatory surgical center (HCPCS #{proc_info.hcpcs}). " \
-                "Priced via real CMS ASC Final Rule (release=#{asc_lookup.release_label})."
-            )
+              rate_source_release: asc_lookup.release_label.presence
+            ).merge(outpatient_wage_area(
+              notes, cbsa: cbsa, lookup: asc_lookup, facility: facility,
+              service_date: obligation.service_date
+            ))
           )
         end
 
@@ -290,6 +334,11 @@ module Corvid
 
         if lookup
           stub_derived = lookup.release_label.to_s.start_with?("stub")
+          notes = stub_derived ?
+            "Hospital outpatient (APC #{proc_info.apc}). Priced via " \
+            "stub-derived OPPS canonical CSV (release=#{lookup.release_label})." :
+            "Hospital outpatient (APC #{proc_info.apc}). " \
+            "Priced via real CMS OPPS Final Rule (release=#{lookup.release_label})."
           Result.new(
             base_fields(obligation, proc_info, facility).merge(
               medicare_equivalent: lookup.rate,
@@ -297,13 +346,11 @@ module Corvid
               payment_system: :opps,
               rate_source: stub_derived ? :stub : :real,
               recovery_confidence: stub_derived ? :stub_estimate : :clear,
-              rate_source_release: lookup.release_label.presence,
-              notes: stub_derived ?
-                "Hospital outpatient (APC #{proc_info.apc}). Priced via " \
-                "stub-derived OPPS canonical CSV (release=#{lookup.release_label})." :
-                "Hospital outpatient (APC #{proc_info.apc}). " \
-                "Priced via real CMS OPPS Final Rule (release=#{lookup.release_label})."
-            )
+              rate_source_release: lookup.release_label.presence
+            ).merge(outpatient_wage_area(
+              notes, cbsa: cbsa, lookup: lookup, facility: facility,
+              service_date: obligation.service_date
+            ))
           )
         else
           stub_rate = Corvid::OppsStubRateProvider.rate_for(
@@ -374,15 +421,97 @@ module Corvid
         )
       end
 
-      # The IPPS/OPPS/ASC providers key their wage index by CMS wage
-      # area (5-digit CBSA or 2-digit rural-state code), not by the PFS
-      # locality the facility dictionary carries, and the two code
-      # systems overlap (PFS "02" Seattle vs. wage area "02" rural
-      # Alaska). Until a facility resolves to a real CBSA (#372), price
-      # institutional claims at the NATIONAL wage row (nil normalizes to
-      # NATIONAL) rather than at a wage area that merely shares digits.
+      # Nil normalizes to NATIONAL inside the IPPS, OPPS, and ASC
+      # providers. All three price on that row. PFS locality codes
+      # overlap wage-area codes (PFS "02" Seattle vs. wage area "02"
+      # rural Alaska), so this never returns the dictionary locality.
+      # OPPS and ASC resolve the facility CBSA and record it; they pass
+      # this nil, not the CBSA (#372). Applying a CBSA wage index waits
+      # on the labor-related share. Those providers multiply the whole
+      # payment by the wage index.
       def wage_area(_facility)
         nil
+      end
+
+      # Fields for an OPPS or ASC result priced by the real provider.
+      # wage_area is the locality the provider applied. facility_cbsa
+      # is the resolved CBSA, which was not passed to the provider.
+      def outpatient_wage_area(notes, cbsa:, lookup:, facility:, service_date:)
+        classified = classify_outpatient_wage_area(
+          cbsa: cbsa, applied: lookup.wage_area, zip: facility.zip, service_date: service_date
+        )
+        {
+          wage_area: lookup.wage_area,
+          wage_area_basis: classified[:wage_area_basis],
+          facility_cbsa: cbsa,
+          notes: append_wage_area_note(notes, classified[:note])
+        }
+      end
+
+      # Classify the wage row the provider applied. Lookups are asked
+      # for NATIONAL, so any other locality is a defect.
+      def classify_outpatient_wage_area(cbsa:, applied:, zip:, service_date:)
+        fy = federal_fiscal_year(service_date)
+        return no_wage_index_classification(cbsa, fy) if applied.nil?
+
+        national = IppsHospitalRate::NATIONAL_LOCALITY
+        return national_cbsa_not_applied_classification(zip, cbsa, fy) if applied == national && cbsa
+        return national_no_cbsa_classification(zip, fy) if applied == national && well_formed_facility_zip?(zip)
+        return national_no_zip_classification if applied == national
+
+        raise UnexpectedWageArea, unexpected_wage_area_message(applied, cbsa, national, fy)
+      end
+
+      def no_wage_index_classification(cbsa, fy)
+        resolved = cbsa ? " (facility CBSA #{cbsa} resolved, not applied)" : ""
+        {
+          wage_area_basis: :no_wage_index,
+          note: "[wage area: none - no wage index loaded for FY #{fy}; wage index 1.0 applied#{resolved}]"
+        }
+      end
+
+      def national_cbsa_not_applied_classification(zip, cbsa, fy)
+        {
+          wage_area_basis: :national_cbsa_not_applied,
+          note: "[wage area: NATIONAL - facility ZIP #{zip} resolves to CBSA #{cbsa} for FY #{fy}; " \
+                "CBSA wage index not applied pending the OPPS/ASC labor-share decision]"
+        }
+      end
+
+      def national_no_cbsa_classification(zip, fy)
+        {
+          wage_area_basis: :national_no_cbsa,
+          note: "[wage area: NATIONAL fallback - facility ZIP #{zip} has no CBSA crosswalk row for FY #{fy}]"
+        }
+      end
+
+      def national_no_zip_classification
+        {
+          wage_area_basis: :national_no_zip,
+          note: "[wage area: NATIONAL fallback - facility ZIP missing or malformed; CBSA not resolvable]"
+        }
+      end
+
+      def well_formed_facility_zip?(zip)
+        Corvid::PrcFacilityDictionary.well_formed_zip?(zip)
+      end
+
+      def unexpected_wage_area_message(applied, cbsa, national, fy)
+        "wage row locality #{applied.inspect} is not #{national} " \
+          "(facility CBSA #{cbsa.inspect}) for FY #{fy}"
+      end
+
+      # FY starts October 1, the same year cbsa_for and the IPPS wage
+      # index use.
+      def federal_fiscal_year(date)
+        date.month >= 10 ? date.year + 1 : date.year
+      end
+
+      def append_wage_area_note(notes, note)
+        existing = notes.to_s
+        return note if existing.empty?
+
+        "#{existing} #{note}"
       end
 
       def base_fields(obligation, proc_info, facility)

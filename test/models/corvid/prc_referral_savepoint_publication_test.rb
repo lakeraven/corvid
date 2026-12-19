@@ -7,6 +7,8 @@ require "test_helper"
 # inner savepoint rolls the decision back.
 module Corvid
   class PrcReferralSavepointPublicationTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
     # Non-transactional so host outer commits and after_all_transactions_commit run
     # for real; transactional tests keep everything on one connection transaction and
     # mask savepoint versus commit boundaries.
@@ -42,6 +44,7 @@ module Corvid
         end
 
         refute referral.reload.authorized?
+        perform_enqueued_jobs
         assert_empty authorized_ehr_syncs(ehr_updates),
           "savepoint rollback must not publish authorization to EHR, got #{ehr_updates.inspect}"
         assert_empty provenance_target_ids,
@@ -102,6 +105,7 @@ module Corvid
         end
 
         assert referral.reload.authorized?
+        perform_enqueued_jobs
         syncs = authorized_ehr_syncs(ehr_updates)
         assert_equal 1, syncs.size,
           "expected exactly one authorized EHR sync after successful host save, got #{ehr_updates.inspect}"
@@ -139,6 +143,7 @@ module Corvid
       Corvid::AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
       Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
       case_ids = Corvid::PrcReferral.unscoped.where(id: ids).pluck(:case_id)
+      Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
       Corvid::PrcReferral.unscoped.where(id: ids).delete_all
       Corvid::Case.unscoped.where(id: case_ids).delete_all
       @created_referral_ids = []

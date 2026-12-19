@@ -199,6 +199,36 @@ class Corvid::ConfigurationTest < Minitest::Test
     refute_includes inspected, "test-snapshot-key-0001"
   end
 
+  def test_configuration_serialization_omits_policy_template_override_content
+    Corvid.configure do |c|
+      c.policy_template_overrides = {
+        "tenant-a" => {
+          "citation_blocks" => {
+            "prc_authorization_expiry" => {
+              "version" => 1,
+              "status" => "filled",
+              "cfr_sections" => [ "42 CFR 136.TEST" ],
+              "retrieved_on" => "2026-12-01",
+              "text" => "SYNTHETIC CITATION TEXT FOR TESTS"
+            }
+          }
+        }
+      }
+    end
+
+    config = Corvid.configuration
+    leak_targets = [
+      config.inspect,
+      config.as_json.to_s,
+      config.to_json,
+      config.to_yaml
+    ]
+    leak_targets.each do |serialized|
+      refute_includes serialized, "SYNTHETIC CITATION TEXT FOR TESTS"
+      refute_includes serialized, "tenant-a"
+    end
+  end
+
   def test_configuration_as_json_to_json_and_to_yaml_never_reveal_snapshot_key_material
     key = "test-snapshot-key-0001-xxxxxxxxxxxxxxxx"
     Corvid.configure do |c|

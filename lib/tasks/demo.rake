@@ -62,6 +62,8 @@ namespace :demo do
           .where(prc_referral_id: old_case.prc_referrals.select(:id))
           .pluck(:id)
         Corvid::ReferralFulfilmentReport.where(id: report_ids).delete_all if report_ids.any?
+        # Rebuilding a demo tenant is the one legitimate reason to discard them.
+        Corvid::ReferralStatusSync.where(prc_referral_id: old_case.prc_referrals.select(:id)).delete_all
         old_case.destroy!
       end
 

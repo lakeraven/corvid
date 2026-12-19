@@ -20,7 +20,10 @@ module Corvid
   module AscRateProvider
     SOURCE = :asc_real
 
-    Lookup = Struct.new(:rate, :release_label, keyword_init: true)
+    # wage_area is the locality of the IppsHospitalRate row actually
+    # applied, or nil when no wage row was loaded and wage index 1.0
+    # was used (#372). Rate math and release_label are unchanged.
+    Lookup = Struct.new(:rate, :release_label, :wage_area, keyword_init: true)
 
     class << self
       def rate_for(hcpcs_code:, locality: nil, date: nil)
@@ -47,7 +50,7 @@ module Corvid
         label = [ rate_row.release_label, cf_row.release_label, wage_row&.release_label ]
                   .compact.find { |l| l.to_s.start_with?("stub") } ||
                 rate_row.release_label.presence || cf_row.release_label.presence
-        Lookup.new(rate: rate, release_label: label)
+        Lookup.new(rate: rate, release_label: label, wage_area: wage_row&.locality)
       end
 
       def source

@@ -343,6 +343,33 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
     assert_nil asc_release_label
   end
 
+  # Lookup#wage_area (#372): locality of the IppsHospitalRate row actually applied.
+
+  test "lookup_for sets wage_area to the CBSA when that wage row is used" do
+    Corvid::IppsHospitalRate.create!(
+      fiscal_year: @cy, locality: "13740", base_rate: 6_752.61, wage_index: 0.8961
+    )
+    lookup = Corvid::AscRateProvider.lookup_for(
+      hcpcs_code: "0102T", locality: "13740", date: Date.new(2026, 6, 15)
+    )
+    assert_equal "13740", lookup.wage_area
+  end
+
+  test "lookup_for sets wage_area to NATIONAL when CBSA-specific wage row is missing" do
+    lookup = Corvid::AscRateProvider.lookup_for(
+      hcpcs_code: "0102T", locality: "13740", date: Date.new(2026, 6, 15)
+    )
+    assert_equal "NATIONAL", lookup.wage_area
+  end
+
+  test "lookup_for sets wage_area to nil when no IPPS wage row is loaded" do
+    Corvid::IppsHospitalRate.unscoped.delete_all
+    lookup = Corvid::AscRateProvider.lookup_for(
+      hcpcs_code: "0102T", locality: "NATIONAL", date: Date.new(2026, 6, 15)
+    )
+    assert_nil lookup.wage_area
+  end
+
   private
 
   def relabel_asc(hcpcs:, factor:)

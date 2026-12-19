@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "corvid/version"
+require "corvid/adapter_error"
 require "corvid/value_objects"
 require "corvid/tenant_context"
 require "corvid/configuration"
+require "corvid/terminology"
 require "corvid/snapshot_fingerprint"
 require "corvid/program_registry"
 require "corvid/state_medicaid_rules"
@@ -12,6 +14,7 @@ require "corvid/adapters/base"
 require "corvid/adapters/mock_adapter"
 require "corvid/adapters/fhir_adapter"
 require "corvid/auth/backend_services_client"
+require "corvid/permissions"
 require "corvid/rcm"
 require "corvid/data_dictionary"
 

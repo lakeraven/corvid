@@ -1,0 +1,24 @@
+# Citation text is a decision for a person and must be quoted from the eCFR, never paraphrased.
+key: authorization_expired_notice
+current_version: 1
+versions:
+  1:
+    citation_block: prc_authorization_expiry
+    required_fields:
+      - notice_date
+      - recipient_name
+      - authorization_number
+      - expiration_date
+      - program_contact
+    body: |
+      NOTICE: PURCHASED/REFERRED CARE AUTHORIZATION EXPIRED
+
+      Date: {{notice_date}}
+      To: {{recipient_name}}
+      Authorization number: {{authorization_number}}
+
+      The authorization listed above expired on {{expiration_date}}. It does not
+      authorize services received after that date. To ask about a new
+      authorization, contact {{program_contact}}.
+
+      {{citation_block}}

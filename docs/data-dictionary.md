@@ -55,6 +55,39 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 | tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_api_call_rollup_periods
+
+One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| complete | boolean | no |  | value | Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | Latest effective run time of a roll-up of the month; never moves backwards. |
+| source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the rolled-up month. |
+
+## corvid_api_call_rollups
+
+Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called. |
+| month | integer | no |  | value | Calendar month (1-12) of the counted month. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the calls were made under. |
+| total_calls | bigint | no |  | value | Number of calls in the month for this api and endpoint; set to the recount, never decreased. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the counted month. |
+
 ## corvid_asc_conversion_factors
 
 CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
@@ -484,6 +517,42 @@ CMS IPPS hospital base rate and wage index by federal fiscal year and locality.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | wage_index | numeric(8,4) | no |  | value | Wage index applied with the base rate. |
 
+## corvid_isdeaa_cost_entries
+
+Append-only CSC and 105(l) lease cost rows in integer cents. A null amount means the figure is unknown. A correction must name an entry of the same tenant and cost type. Rows are tracked and reported only.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | yes |  | value | Cost amount in integer cents; null when the amount is unknown. |
+| corrects_entry_id | bigint | yes |  | identifier | The earlier entry this row corrects, when it is a correction. The database requires the same tenant and cost type; null skips that check. Each entry is corrected at most once. |
+| cost_type | character varying | no |  | code | Which cost is recorded (csc, lease_105l). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the cost applies to. Required for a lease_105l row; optional for csc. |
+| period_end | date | no |  | value | Last day of the cost period, on or after period_start. |
+| period_start | date | no |  | value | First day of the cost period. |
+| program_identifier | character varying | yes |  | identifier | Program the cost applies to. Required for a csc row; optional for lease_105l. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the row. |
+| source_note | character varying | no |  | value | Short citation of where the figure came from. Omitted from period summaries. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the entry belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_medicaid_renewals
+
+Append-only Medicaid renewal or redetermination date per member. A null renewal_due_on means the date is unknown, never that the member is not due.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the renewal belongs to. Null when the member is not assigned to a facility. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the member the renewal is about. |
+| renewal_due_on | date | yes |  | value | Date the Medicaid renewal is due. Null means the date is unknown, not that the member is not due. |
+| source | character varying | no |  | code | Where the date came from (eligibility_response, state_case_data, staff_entry). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
@@ -707,6 +776,28 @@ Append-only external reports of whether a PRC referral's care was delivered; the
 | reported_at | timestamp(6) without time zone | no |  | value | When the report was made. |
 | source | character varying | no |  | code | Who reported (receiving_specialist, patient, staff, other). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the report belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_referral_status_syncs
+
+Durable outbox of EHR referral-status syncs; one row per referral and terminal status, written when the transition commits and sent by a job.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| attempts | integer | no |  | value | Remote calls made for this row. This count is the job's retry budget. |
+| chs_approval_status | character varying | no |  | code | CHS approval code sent to the EHR (A, D, or P). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| dead_lettered_at | timestamp(6) without time zone | yes |  | value | When the row stopped retrying. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| idempotency_key | character varying | no |  | value | Deterministic key prc_referral:<id>:chs_status:<target_status>. The unique index is the only guard. |
+| last_error_class | character varying | yes |  | value | Ruby class name of the last failed attempt. Exception messages are not stored. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this sync belongs to. |
+| referral_identifier | character varying | no |  | identifier | Opaque EHR referral token the job updates. |
+| state | character varying | no |  | code | Outbox state (pending, synced, superseded, dead_lettered). |
+| synced_at | timestamp(6) without time zone | yes |  | value | When the adapter returned exactly true. |
+| target_status | character varying | no |  | code | Referral status to publish (authorized, denied, deferred). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_tasks

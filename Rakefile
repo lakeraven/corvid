@@ -18,6 +18,7 @@ Rake::TestTask.new(:test_models) do |t|
   t.libs << "lib"
   t.test_files = FileList[
     "test/models/**/*_test.rb",
+    "test/jobs/**/*_test.rb",
     "test/services/**/*_test.rb",
     "test/controllers/**/*_test.rb",
     "test/rulesets/**/*_test.rb",
