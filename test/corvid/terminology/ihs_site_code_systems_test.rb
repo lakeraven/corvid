@@ -21,6 +21,7 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     "\u2800", "\uFFFC", "\u0301", "\u0000", "\u001B", "\u007F", "\u3164 \u200B"
   ].freeze
   INVISIBLE_LOOKUP_CODES = [ "\u3164", "\u2800", "\u0000", "\u034F", "\uFFFC", "\u0301", "\u3164 \u200B" ].freeze
+  NOT_VISIBLE = [ "\u{E000}", "\uF8FF", "\u{10FFFD}", "\u0378", "\uFFFF", "\uFFFE", "\u{E000}\uFFFF" ].freeze
   FIXTURES = File.expand_path("../../fixtures/terminology/ihs_site_code_systems", __dir__)
 
   EXPECTED = {
@@ -905,6 +906,160 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     end
   end
 
+  # --- site_table: identity hashes and container subclasses --------------
+
+  test "site_table refuses a compare_by_identity Hash anywhere with exactly ArgumentError" do
+    modifier = [ { "url" => "https://example.org/fhir/StructureDefinition/modifier", "valueBoolean" => true } ]
+    cases = {
+      "top level" => -> { identity_hash(fixture("service-unit-complete.json")) },
+      "top level with modifierExtension" => lambda {
+        identity_hash(fixture("service-unit-complete.json")).tap { |r| r["modifierExtension".dup] = deep_dup(modifier) }
+      },
+      "concept" => lambda {
+        fixture("service-unit-complete.json").tap { |r| r["concept"][0] = identity_hash(r["concept"][0]) }
+      },
+      "concept with modifierExtension" => lambda {
+        fixture("service-unit-complete.json").tap do |r|
+          r["concept"][0] = identity_hash(r["concept"][0]).tap { |c| c["modifierExtension".dup] = deep_dup(modifier) }
+        end
+      },
+      "extension" => lambda {
+        fixture("service-unit-complete.json").tap do |r|
+          r["extension"] = [ identity_hash({ "url" => "https://example.org/ext", "valueString" => "Example" }) ]
+        end
+      },
+      "extension with modifierExtension" => lambda {
+        fixture("service-unit-complete.json").tap do |r|
+          r["extension"] = [ identity_hash({ "url" => "https://example.org/ext" })
+                               .tap { |e| e["modifierExtension".dup] = deep_dup(modifier) } ]
+        end
+      }
+    }
+    cases.each do |label, build|
+      error = assert_raises(ArgumentError, label) { site.site_table(build.call) }
+      assert_equal ArgumentError, error.class, label
+    end
+  end
+
+  test "site_table refuses a Hash or Array subclass anywhere, even one whose key? lies" do
+    hash_class = Class.new(Hash) { def key?(_key) = false }
+    array_class = Class.new(Array)
+    modifier = [ { "url" => "https://example.org/fhir/StructureDefinition/modifier", "valueBoolean" => true } ]
+    lying = ->(source) { hash_class.new.merge!(source).tap { |h| h["modifierExtension"] = deep_dup(modifier) } }
+
+    cases = {
+      "Hash subclass as the whole resource" => -> { lying.call(fixture("service-unit-complete.json")) },
+      "plain Hash subclass as the whole resource" => -> { hash_class.new.merge!(fixture("service-unit-complete.json")) },
+      "Hash subclass as a concept" => lambda {
+        fixture("service-unit-complete.json").tap { |r| r["concept"][0] = lying.call(r["concept"][0]) }
+      },
+      "Hash subclass as an extension" => lambda {
+        fixture("service-unit-complete.json").tap { |r| r["extension"] = [ lying.call({ "url" => "https://example.org/ext" }) ] }
+      },
+      "Array subclass as the whole resource" => -> { array_class.new([ fixture("service-unit-complete.json") ]) },
+      "Array subclass as the concept list" => lambda {
+        fixture("service-unit-complete.json").tap { |r| r["concept"] = array_class.new(r["concept"]) }
+      },
+      "Array subclass as the extension list" => lambda {
+        fixture("service-unit-complete.json").tap do |r|
+          r["extension"] = array_class.new([ { "url" => "https://example.org/ext", "valueBoolean" => true } ])
+        end
+      }
+    }
+    cases.each do |label, build|
+      error = assert_raises(ArgumentError, label) { site.site_table(build.call) }
+      assert_equal ArgumentError, error.class, label
+    end
+  end
+
+  test "site_table accepts a Hash with a default value or default proc when its keys are fine" do
+    with_default = ->(source) { Hash.new("active").merge!(source) }
+    with_proc = ->(source) { Hash.new { |_hash, key| "Example #{key}" }.merge!(source) }
+
+    [ with_default, with_proc ].each_with_index do |wrap, index|
+      top = wrap.call(fixture("service-unit-complete.json"))
+      assert site.site_table(top).lookup("EX01").found?, "top level #{index}"
+
+      resource = fixture("service-unit-complete.json")
+      resource["concept"][0] = wrap.call(resource["concept"][0])
+      assert_equal "Example Service Unit One", site.site_table(resource).lookup("EX01").display, "concept #{index}"
+    end
+  end
+
+  # --- site_table: visible is an allowlist -------------------------------
+
+  test "site_table refuses a display or version made only of private-use, unassigned or noncharacter code points" do
+    NOT_VISIBLE.each do |text|
+      assert_refused("display #{text.inspect}") { |r| r["concept"][1]["display"] = text }
+      assert_refused("version #{text.inspect}") { |r| r["version"] = text }
+    end
+  end
+
+  test "site_table refuses a code containing a private-use, unassigned or noncharacter code point" do
+    [ "EX01\uFFFF", "EX01\u{E000}", "\uFFFF", "EX01\uFFFE", "EX01\uF8FF", "EX01\u{10FFFD}", "EX01\u0378" ].each do |code|
+      assert_refused(code.inspect) { |r| r["concept"][0]["code"] = code }
+    end
+  end
+
+  test "lookup of a code made only of private-use, unassigned or noncharacter code points is missing_code" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    NOT_VISIBLE.each do |code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :missing_code, code.inspect
+      SITE_URLS.each do |url|
+        assert_not_found site.lookup(url, code), :missing_code, "#{url} #{code.inspect}"
+      end
+    end
+  end
+
+  test "site_table accepts ordinary text in displays and codes" do
+    displays = [
+      "Example Cl\u00EDnica", "Example \u8A3A\u7642\u6240", "Example \u2600\uFE0F Unit",
+      "Example \u2014 Unit (Two)", "Example \u00DCnit"
+    ]
+    displays.each do |display|
+      resource = fixture("service-unit-complete.json")
+      resource["concept"][1]["display"] = display
+      assert_equal display, site.site_table(resource).lookup("EX02").display, display.inspect
+    end
+
+    [ "EX-01", "EX.01", "EX_01", "\u00C9X01" ].each do |code|
+      resource = fixture("service-unit-complete.json")
+      resource["concept"][0]["code"] = code
+      assert_equal "Example Service Unit One", site.site_table(resource).lookup(code).display, code.inspect
+    end
+  end
+
+  test "site_table refuses a code with an internal single space" do
+    assert_refused("EX 01") { |r| r["concept"][0]["code"] = "EX 01" }
+  end
+
+  # --- lookup of a BasicObject -------------------------------------------
+
+  test "lookup of a BasicObject code or system is not found and never raises" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    assert_site_not_found table.lookup(BasicObject.new), SERVICE_UNIT_URL, :unknown_code, "table BasicObject code"
+    SITE_URLS.each do |url|
+      assert_not_found site.lookup(url, BasicObject.new), :concepts_not_present, "#{url} BasicObject code"
+    end
+    assert_not_found site.lookup(BasicObject.new, "EX01"), :unknown_system, "BasicObject system"
+  end
+
+  # --- refusal messages --------------------------------------------------
+
+  test "a refused display names the real reason" do
+    reasons = {
+      /NFC/ => "Example Service Unit Caf" + "e\u0301",
+      /control/ => "Example\u0000Service Unit",
+      /visible/ => "\u200B"
+    }
+    reasons.each do |pattern, display|
+      resource = fixture("service-unit-complete.json")
+      resource["concept"][1]["display"] = display
+      error = assert_raises(ArgumentError, display.inspect) { site.site_table(resource) }
+      assert_match pattern, error.message, display.inspect
+    end
+  end
+
   # --- isolation ---------------------------------------------------------
 
   test "loading a site table does not change the shipped definitions" do
@@ -948,6 +1103,10 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
 
   def deep_dup(value)
     Marshal.load(Marshal.dump(value))
+  end
+
+  def identity_hash(source)
+    source.each_with_object({}.compare_by_identity) { |(key, value), hash| hash[key.dup] = value }
   end
 
   def bad_strings
