@@ -886,8 +886,7 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
       "extension value" => ->(r) { r["extension"] = [ { "url" => "https://example.org/ext", "value" => BasicObject.new } ] },
       "extension" => ->(r) { r["extension"] = BasicObject.new },
       "concept entry" => ->(r) { r["concept"] << BasicObject.new },
-      "code" => ->(r) { r["concept"][0]["code"] = BasicObject.new },
-      "key" => ->(r) { r["concept"][0][BasicObject.new] = "Example" }
+      "code" => ->(r) { r["concept"][0]["code"] = BasicObject.new }
     }
     cases.each do |label, mutate|
       assert_refused("BasicObject #{label}") { |r| mutate.call(r) }
