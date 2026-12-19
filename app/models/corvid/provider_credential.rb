@@ -16,6 +16,15 @@ module Corvid
   # provider_identifier, payer_identifier, and npi are read before the
   # string column casts them. A number, a symbol, an array, a blank, or a
   # padded value is a validation error rather than coerced.
+  #
+  # Dates fail closed. Each date accepts a Date on the default reform
+  # (Date::ITALY) with no fractional day, or an ISO-8601 calendar date
+  # (YYYY-MM-DD) that Date.valid_civil? accepts. A Time, a DateTime, a
+  # Julian or proleptic-Gregorian Date, a locale date, an impossible day,
+  # or any other value is a validation error rather than stored as a blank
+  # or a guess. as_of_on must fall on 2000-01-01 or later and not after
+  # today. An npi_verified_on, when present, has the same floor and may not
+  # be after as_of_on.
   class ProviderCredential < ::ActiveRecord::Base
     self.table_name = "corvid_provider_credentials"
 
@@ -23,6 +32,17 @@ module Corvid
 
     # Same set as corvid_provider_credentials_enrollment_status_check.
     ENROLLMENT_STATUSES = %w[enrolled pending denied terminated].freeze
+
+    DATE_ATTRIBUTES = %i[npi_verified_on effective_on expires_on as_of_on].freeze
+
+    # The earliest as_of_on or npi_verified_on accepted. An earlier value is
+    # a mistyped or mis-parsed date, not a fact this system records.
+    EARLIEST_ON = ::Date.new(2000, 1, 1).freeze
+
+    # The only string form accepted for a date. Other forms, such as
+    # 03/04/2026, are ambiguous, and an impossible day such as 30 February
+    # must not roll forward into a real date.
+    ISO_DATE = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\z/
 
     # Whether a provider is credentialed with a payer on a day. reason is
     # the first check that failed, or :credentialed. A missing record, an
@@ -55,6 +75,9 @@ module Corvid
     validates :enrollment_status, inclusion: { in: ENROLLMENT_STATUSES }
     validate :identifiers_are_trimmed_strings
     validate :npi_is_valid
+    validate :dates_parseable
+    validate :as_of_on_in_range
+    validate :npi_verified_on_in_range
     validate :expires_on_not_before_effective_on
 
     before_update { throw(:abort) }
@@ -64,31 +87,61 @@ module Corvid
     # read from the current row in the current tenant. Not wired into
     # referral routing in this slice.
     #
-    # The identifiers must be non-blank Strings and on must be a Date (not
-    # a DateTime or Time). Anything else raises ArgumentError with a fixed
-    # message that does not include the caller's value.
+    # The identifiers must be non-blank Strings in a valid encoding without
+    # a NUL byte, and on must be a Date (not a DateTime or Time). Anything
+    # else raises ArgumentError with a fixed message that does not include
+    # the caller's value.
+    #
+    # The query ignores any relation, order, or unscoped block the caller
+    # is in, and always reads the current tenant only.
     def self.status_for(provider_identifier:, payer_identifier:, on:)
       unless non_blank_string?(provider_identifier) && non_blank_string?(payer_identifier) &&
              on.instance_of?(::Date)
         raise ArgumentError, "provider_identifier and payer_identifier must be non-blank Strings and on must be a Date"
       end
 
-      current = where(provider_identifier: provider_identifier, payer_identifier: payer_identifier)
-                .order(as_of_on: :desc, id: :desc).first
+      current = unscoped.where(tenant_identifier: Corvid::TenantContext.require_tenant!)
+                        .where(provider_identifier: provider_identifier, payer_identifier: payer_identifier)
+                        .reorder(as_of_on: :desc, id: :desc).first
       Status.new(reason: reason_for(current, on))
+    end
+
+    # A Date on the default reform (Date::ITALY) with no fractional day,
+    # or a real ISO calendar date. A Julian or proleptic-Gregorian Date,
+    # a Date with a fractional day, a DateTime, or anything else is nil
+    # so callers refuse it instead of guessing.
+    def self.calendar_date(value)
+      return value if value.instance_of?(::Date) && value.start == ::Date::ITALY && value.day_fraction.zero?
+      return iso_calendar_date(value) if value.is_a?(::String)
+
+      nil
     end
 
     class << self
       private
 
       def non_blank_string?(value)
-        value.instance_of?(::String) && !value.strip.empty?
+        value.instance_of?(::String) && value.valid_encoding? && !value.include?("\u0000") &&
+          !value.strip.empty?
+      end
+
+      def iso_calendar_date(value)
+        match = ISO_DATE.match(value)
+        return if match.nil?
+
+        year = match[:year].to_i
+        month = match[:month].to_i
+        day = match[:day].to_i
+        return unless ::Date.valid_civil?(year, month, day)
+
+        ::Date.new(year, month, day)
       end
 
       def reason_for(current, on)
         return :no_record if current.nil?
         return :npi_invalid unless Npi.valid?(current.npi)
         return :npi_unverified if current.npi_verified_on.nil?
+        return :npi_unverified if on < current.npi_verified_on
         return :not_enrolled unless current.enrollment_status == "enrolled"
         return :not_yet_effective if on < current.effective_on
         return :expired if on > current.expires_on
@@ -116,10 +169,48 @@ module Corvid
       errors.add(:npi, "is not a valid NPI")
     end
 
+    def dates_parseable
+      DATE_ATTRIBUTES.each do |attribute|
+        next if public_send(:"#{attribute}_before_type_cast").nil? || accepted_on(attribute)
+
+        errors.add(attribute, "is not a valid date")
+      end
+    end
+
+    def as_of_on_in_range
+      date = accepted_on(:as_of_on)
+      return if date.nil?
+
+      errors.add(:as_of_on, "cannot be in the future") if date > ::Date.current
+      errors.add(:as_of_on, "is before 2000-01-01") if date < EARLIEST_ON
+    end
+
+    def npi_verified_on_in_range
+      verified = accepted_on(:npi_verified_on)
+      return if verified.nil?
+
+      errors.add(:npi_verified_on, "is before 2000-01-01") if verified < EARLIEST_ON
+      as_of = accepted_on(:as_of_on)
+      return if as_of.nil? || verified <= as_of
+
+      errors.add(:npi_verified_on, "must be on or before as_of_on")
+    end
+
     def expires_on_not_before_effective_on
-      return if effective_on.nil? || expires_on.nil? || expires_on >= effective_on
+      effective = accepted_on(:effective_on)
+      expires = accepted_on(:expires_on)
+      return if effective.nil? || expires.nil? || expires >= effective
 
       errors.add(:expires_on, "must be on or after effective_on")
+    end
+
+    # The raw value, when it is a calendar date the column will store as
+    # that same day. A cast that disagrees with the raw value is refused.
+    def accepted_on(attribute)
+      parsed = self.class.calendar_date(public_send(:"#{attribute}_before_type_cast"))
+      return if parsed.nil?
+
+      parsed if public_send(attribute) == parsed
     end
   end
 end

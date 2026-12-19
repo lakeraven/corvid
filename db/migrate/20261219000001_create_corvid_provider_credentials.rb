@@ -47,5 +47,15 @@ class CreateCorvidProviderCredentials < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_provider_credentials,
       "btrim(payer_identifier) <> ''",
       name: "corvid_provider_credentials_payer_identifier_present_check"
+    add_check_constraint :corvid_provider_credentials,
+      "as_of_on >= DATE '2000-01-01'",
+      name: "corvid_provider_credentials_as_of_on_floor_check"
+    add_check_constraint :corvid_provider_credentials,
+      "npi_verified_on IS NULL OR (npi_verified_on >= DATE '2000-01-01' AND npi_verified_on <= as_of_on)",
+      name: "corvid_provider_credentials_npi_verified_on_range_check"
+    add_check_constraint :corvid_provider_credentials,
+      "isfinite(effective_on) AND isfinite(expires_on) AND isfinite(as_of_on) " \
+      "AND (npi_verified_on IS NULL OR isfinite(npi_verified_on))",
+      name: "corvid_provider_credentials_dates_finite_check"
   end
 end

@@ -684,11 +684,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "provider_identifier", "payer_identifier", "as_of_on"], name: "idx_corvid_provider_credentials_tenant_provider_payer_as_of"
+    t.check_constraint "as_of_on >= '2000-01-01'::date", name: "corvid_provider_credentials_as_of_on_floor_check"
     t.check_constraint "btrim(payer_identifier::text) <> ''::text", name: "corvid_provider_credentials_payer_identifier_present_check"
     t.check_constraint "btrim(provider_identifier::text) <> ''::text", name: "corvid_provider_credentials_provider_identifier_present_check"
     t.check_constraint "enrollment_status::text = ANY (ARRAY['enrolled'::character varying, 'pending'::character varying, 'denied'::character varying, 'terminated'::character varying]::text[])", name: "corvid_provider_credentials_enrollment_status_check"
     t.check_constraint "expires_on >= effective_on", name: "corvid_provider_credentials_window_check"
+    t.check_constraint "isfinite(effective_on) AND isfinite(expires_on) AND isfinite(as_of_on) AND (npi_verified_on IS NULL OR isfinite(npi_verified_on))", name: "corvid_provider_credentials_dates_finite_check"
     t.check_constraint "npi::text ~ '^[0-9]{10}$'::text", name: "corvid_provider_credentials_npi_format_check"
+    t.check_constraint "npi_verified_on IS NULL OR npi_verified_on >= '2000-01-01'::date AND npi_verified_on <= as_of_on", name: "corvid_provider_credentials_npi_verified_on_range_check"
   end
 
   create_table "corvid_referral_contact_attempts", force: :cascade do |t|
