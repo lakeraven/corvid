@@ -596,7 +596,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     "integer 0" => 0,
     "true" => true,
     "symbol :closed" => :closed,
-    "array of a string" => ["Synthetic"],
+    "array of a string" => [ "Synthetic" ],
     "plain object" => Object.new
   }.freeze
 
