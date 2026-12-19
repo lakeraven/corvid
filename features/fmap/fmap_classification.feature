@@ -29,6 +29,16 @@ Feature: FMAP classification (rules-as-data, by date of service)
     And the missing evidence includes "evidence_refs"
 
   Scenario: A claimed determination is immutable and corrections append
-    When an encounter at "fac_uio_example" with date of service "2022-06-01" is classified and referenced by claim "clm_example_1"
+    When an encounter at "fac_uio_example" with date of service "2022-06-01" is classified and referenced by claim "CLM_01HK8B7Z9XCQVG3F8N5K0R4MWF"
     Then editing the determination is rejected as immutable
     And superseding it appends a correction linked from the original
+
+  Scenario: Evidence named by anything but a vault token is refused and nothing is stored
+    When an encounter at "fac_uio_example" with date of service "2022-06-01" is classified with the evidence reference "attestation:tok_example_aian"
+    Then the classification is refused without repeating "attestation:tok_example_aian"
+    And no FMAP determination is stored
+
+  Scenario: A claim named by anything but an opaque identifier is refused and nothing is stored
+    When an encounter at "fac_uio_example" with date of service "2022-06-01" is classified and referenced by the refused claim "clm_example_1"
+    Then the classification is refused without repeating "clm_example_1"
+    And no FMAP determination is stored

@@ -19,6 +19,9 @@ module Corvid
     # a chain has exactly one current row.
     class AlreadySupersededError < StandardError; end
 
+    # The keys of an evidence_refs entry, and no others.
+    EVIDENCE_ENTRY_KEYS = %w[ref supports].freeze
+
     # What a correction carries forward from the row it replaces.
     CARRIED_FIELDS = %w[
       encounter_identifier person_identifier facility_identifier date_of_service jurisdiction
@@ -61,6 +64,14 @@ module Corvid
     validates :authority_type, inclusion: { in: FacilityAuthority::AUTHORITY_TYPES }, allow_nil: true
     validates :coverage_group, inclusion: { in: FmapClassificationService::COVERAGE_GROUPS }, allow_nil: true
     validates :determination_reason, inclusion: { in: FmapClassificationService::REASONS }, allow_nil: true
+    # Opaque identifiers only (ADR 0001, ADR 0003): a vault token or the
+    # engine's CLM_<ULID>. Nil means unclaimed; a blank string is refused,
+    # not read as nil. Same shape as
+    # corvid_fmap_determinations_claim_identifier_check.
+    validate :claim_identifier_is_opaque
+    # Every write, every category: each entry is a typed vault-token ref.
+    # Same shape as corvid_fmap_determinations_evidence_refs_check.
+    validate :evidence_refs_are_tokens
     validate :immutable_once_claimed
     validate :supersession_is_final
     # Checked when the decided fields are written, not when only the
@@ -82,7 +93,7 @@ module Corvid
     scope :for_encounter, ->(identifier) { where(encounter_identifier: identifier) }
 
     def claimed?
-      claim_reference.present?
+      claim_identifier.present?
     end
 
     def misclassification_gap?
@@ -258,15 +269,53 @@ module Corvid
       errors.add(:missing_evidence, "must be a list drawn from the evidence vocabulary")
     end
 
+    # Keyed on the stored identifier, so clearing or repointing it is a
+    # change like any other. The message never names the identifier or the
+    # value written.
     def immutable_once_claimed
-      return unless persisted? && claim_reference_was.present?
+      return unless persisted? && claim_identifier_was.present?
       illegal = changes.keys - %w[superseded_by_id updated_at]
       return if illegal.empty?
       errors.add(
         :base,
-        "determination is immutable once referenced by a claim " \
-        "(#{claim_reference_was}); corrections must append via supersede_with!"
+        "determination is immutable once referenced by a claim; corrections must append via supersede_with!"
       )
+    end
+
+    def claim_identifier_is_opaque
+      return if claim_identifier.nil? || OpaqueToken.claim_identifier?(claim_identifier)
+
+      errors.add(:claim_identifier, "must be a vault token or an engine claim identifier (CLM_ and a ULID)")
+    end
+
+    # Both the value as assigned and the value that will be written. The json
+    # type casts through JSON, which would turn a Symbol ref into a String
+    # token, so a non-String assignment is checked as given as well. Keys
+    # may be Strings or Symbols; values must be Strings. The message never
+    # repeats a value.
+    def evidence_refs_are_tokens
+      assigned = evidence_refs_before_type_cast
+      candidates = [ evidence_refs ]
+      candidates << assigned unless assigned.is_a?(String)
+      return if candidates.all? { |refs| evidence_list_valid?(refs) }
+
+      errors.add(:evidence_refs,
+                 "must be a list of { supports, ref } entries, each supporting " \
+                 "#{FmapRule::CALLER_EVIDENCE_KINDS.join(' or ')} and naming a vault token")
+    end
+
+    def evidence_list_valid?(refs)
+      refs.is_a?(Array) && refs.all? { |entry| evidence_entry_valid?(entry) }
+    end
+
+    def evidence_entry_valid?(entry)
+      return false unless entry.is_a?(Hash) && entry.size == EVIDENCE_ENTRY_KEYS.size
+      return false unless entry.keys.all? { |key| key.is_a?(String) || key.is_a?(Symbol) }
+      return false unless entry.keys.map(&:to_s).sort == EVIDENCE_ENTRY_KEYS
+
+      supports = entry.key?("supports") ? entry["supports"] : entry[:supports]
+      ref = entry.key?("ref") ? entry["ref"] : entry[:ref]
+      supports.is_a?(String) && FmapRule::CALLER_EVIDENCE_KINDS.include?(supports) && OpaqueToken.vault_token?(ref)
     end
   end
 end

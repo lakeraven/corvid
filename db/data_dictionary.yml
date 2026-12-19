@@ -415,7 +415,7 @@ corvid_fmap_determinations:
     category:
       description: FMAP category determined, or undetermined when no rule applied.
       code: true
-    claim_reference: Reference of the claim built from this determination; once set the row is immutable.
+    claim_identifier: Opaque identifier of the claim built from this determination (a vault token or the engine's CLM_ claim id, never free text); once set the row is immutable.
     coverage_group:
       description: Medicaid coverage group the classification used (expansion_adult, waiver_adult, other, unknown).
       code: true
@@ -426,7 +426,7 @@ corvid_fmap_determinations:
       code: true
     determined_at: When the classification was made.
     encounter_identifier: Opaque encounter token.
-    evidence_refs: JSON array of evidence entries (what each supports and a vault reference).
+    evidence_refs: JSON array of evidence entries, each exactly what it supports (a caller evidence kind) and a vault token; no free text.
     facility_identifier: Facility of the encounter, when known.
     fmap_percent: Federal match percent applied; null when undetermined.
     jurisdiction:
@@ -707,7 +707,6 @@ corvid_prc_referrals:
     status:
       description: Workflow state (draft through authorized, denied, deferred or cancelled).
       code: true
-    current_activity: Short label of the current workflow activity.
     authorization_number: Authorization number cached from the EHR.
     medical_priority: Medical priority level cached from the EHR.
     priority_system:
@@ -736,6 +735,10 @@ corvid_prc_referrals:
     management_rejected_at: When management rejected the referral.
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
+    current_activity_code:
+      description: Current workflow activity as a code (submitted_via_fhir_pas, assigned_to_reviewer); null when none. The display text is derived from it, never stored.
+      code: true
+    reviewer_identifier: Practitioner vault token (pr_) of the assigned reviewer; set only with assigned_to_reviewer.
 
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.

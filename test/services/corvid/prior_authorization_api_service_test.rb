@@ -36,6 +36,23 @@ class Corvid::PriorAuthorizationApiServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # Issue #705: the activity is a constrained code, never free text.
+  test "submit_from_claim records the submitted_via_fhir_pas activity code and no reviewer" do
+    with_tenant(TENANT) do
+      Corvid::TenantContext.current_facility_identifier = FACILITY
+      Corvid::PriorAuthorizationApiService.submit_from_claim(build_fhir_claim)
+
+      referral = Corvid::PrcReferral.order(created_at: :desc).first
+      assert_equal "submitted_via_fhir_pas", referral.current_activity_code
+      assert_nil referral.reviewer_identifier
+      assert_equal "Submitted via FHIR PAS", referral.current_activity
+      refute_includes Corvid::PrcReferral.column_names, "current_activity",
+                      "the display text is derived from the code, not stored"
+    ensure
+      Corvid::TenantContext.reset!
+    end
+  end
+
   test "submit_from_claim scopes case lookup by facility" do
     with_tenant(TENANT) do
       Corvid::TenantContext.current_facility_identifier = "fac_a"
