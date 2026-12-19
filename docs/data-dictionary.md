@@ -709,6 +709,25 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_provider_credentials
+
+Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First day the enrollment covers. |
+| enrollment_status | character varying | no |  | code | Enrollment status with the payer (enrolled, pending, denied, terminated). |
+| expires_on | date | no |  | value | Last day the enrollment covers. |
+| npi | character varying | no |  | code | National Provider Identifier of the provider, ten digits. |
+| npi_verified_on | date | yes |  | value | Day the NPI was verified. Null means not verified; it is never read as verified. |
+| payer_identifier | character varying | no |  | identifier | Opaque identifier of the payer the provider is enrolled with. |
+| provider_identifier | character varying | no |  | identifier | Opaque identifier of the provider. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the credential belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_contact_attempts
 
 Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
