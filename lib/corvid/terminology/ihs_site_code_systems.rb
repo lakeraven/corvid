@@ -26,21 +26,34 @@ module Corvid
       MAX_DEPTH = 100
       JSON_SCALARS = [ Integer, Float, String, TrueClass, FalseClass, NilClass ].freeze
       TEXT_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
-      BLANK = /\A[\p{White_Space}\p{Cf}]*\z/
-      PADDED = /\A[\p{White_Space}\p{Cf}]|[\p{White_Space}\p{Cf}]\z/
+      INVISIBLE = /[\p{White_Space}\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/
+      VISIBLE = /[^\p{White_Space}\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFFC\p{M}]/
+      CONTROL = /\p{Cc}/
       private_constant :DIRECTORY, :FILES, :SITE_CONTENT, :MAX_DEPTH, :JSON_SCALARS,
-                       :TEXT_ENCODINGS, :BLANK, :PADDED
+                       :TEXT_ENCODINGS, :INVISIBLE, :VISIBLE, :CONTROL
 
       LookupResult = IhsCodeSystems::LookupResult
 
-      # True for a valid UTF-8 or US-ASCII String; only these are read as text.
+      # True for a valid UTF-8 or US-ASCII String (not a subclass); only these
+      # are read as text.
       def self.text?(value)
-        value.is_a?(String) && TEXT_ENCODINGS.include?(value.encoding) && value.valid_encoding?
+        value.instance_of?(String) && TEXT_ENCODINGS.include?(value.encoding) && value.valid_encoding?
       end
 
-      # True for nil, or text made only of Unicode whitespace or format characters.
+      # True for nil, or text with no visible character.
       def self.blank_code?(code)
-        code.nil? || (text?(code) && BLANK.match?(code))
+        code.nil? || (text?(code) && !VISIBLE.match?(code))
+      end
+
+      # True for NFC text with no control character and at least one visible
+      # character that is not a combining mark.
+      def self.present_text?(value)
+        text?(value) && value.unicode_normalized?(:nfc) && !CONTROL.match?(value) && VISIBLE.match?(value)
+      end
+
+      # True for present text in which every character is visible.
+      def self.present_code?(value)
+        present_text?(value) && !INVISIBLE.match?(value)
       end
 
       # A site-supplied table for one of the site URLs. A code not in the
@@ -138,7 +151,7 @@ module Corvid
         # flat, active, complete or fragment table for one of the site URLs.
         # The argument is never frozen or mutated.
         def validated_copy(resource)
-          refuse!("is not a Hash") unless resource.is_a?(Hash)
+          refuse!("is not a Hash") unless Hash === resource
 
           assert_json_value!(resource, 0, Set.new)
           copy = deep_freeze(deep_copy(resource))
@@ -149,27 +162,40 @@ module Corvid
 
         private
 
-        def assert_json_value!(value, depth, seen)
+        # +ancestors+ holds the containers on the current path only, so a
+        # container reused outside its own subtree is not a cycle.
+        def assert_json_value!(value, depth, ancestors)
           refuse!("nests deeper than #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
-          case value
-          when Hash, Array then assert_json_container!(value, depth, seen)
-          when String then refuse!("has a string that is not valid UTF-8") unless text?(value)
-          when Float then refuse!("has a non-finite number") unless value.finite?
-          else refuse!("has a non-JSON value: #{value.class}") unless JSON_SCALARS.any? { |type| value.is_a?(type) }
+          if Hash === value || Array === value
+            assert_json_container!(value, depth, ancestors)
+          else
+            assert_json_scalar!(value)
           end
         end
 
-        def assert_json_container!(container, depth, seen)
-          refuse!("is self-referential") unless seen.add?(container.object_id)
+        def assert_json_container!(container, depth, ancestors)
+          refuse!("is self-referential") unless ancestors.add?(container.object_id)
 
-          if container.is_a?(Hash)
-            container.each_key { |key| refuse!("has a non-String key") unless key.is_a?(String) }
-            container.each_key { |key| assert_json_value!(key, depth + 1, seen) }
-            container.each_value { |nested| assert_json_value!(nested, depth + 1, seen) }
+          if Hash === container
+            assert_json_hash!(container, depth, ancestors)
           else
-            container.each { |nested| assert_json_value!(nested, depth + 1, seen) }
+            container.each { |nested| assert_json_value!(nested, depth + 1, ancestors) }
           end
+          ancestors.delete(container.object_id)
+        end
+
+        def assert_json_hash!(hash, depth, ancestors)
+          hash.each_key { |key| refuse!("has a non-String key") unless Object === key && key.instance_of?(String) }
+          hash.each_key { |key| assert_json_value!(key, depth + 1, ancestors) }
+          refuse!("has a modifierExtension") if hash.key?("modifierExtension")
+          hash.each_value { |nested| assert_json_value!(nested, depth + 1, ancestors) }
+        end
+
+        def assert_json_scalar!(value)
+          refuse!("has a non-JSON value") unless Object === value && JSON_SCALARS.any? { |type| value.instance_of?(type) }
+          refuse!("has a string that is not valid UTF-8") if value.instance_of?(String) && !text?(value)
+          refuse!("has a non-finite number") if value.instance_of?(Float) && !value.finite?
         end
 
         def assert_site_header!(resource)
@@ -177,9 +203,17 @@ module Corvid
           refuse!("url is not a site url: #{resource['url'].inspect}") unless known_system?(resource["url"])
           refuse!("status is not active") unless resource["status"] == "active"
           refuse!("version is blank") unless present_text?(resource["version"])
+          assert_site_flags!(resource)
           return if SITE_CONTENT.include?(resource["content"])
 
           refuse!("content is not complete or fragment: #{resource['content'].inspect}")
+        end
+
+        def assert_site_flags!(resource)
+          if resource.key?("caseSensitive") && !resource["caseSensitive"].equal?(true)
+            refuse!("caseSensitive is not true: #{resource['caseSensitive'].inspect}")
+          end
+          refuse!("supplements another code system") if resource.key?("supplements")
         end
 
         def assert_site_concepts!(resource)
@@ -196,8 +230,7 @@ module Corvid
           refuse!("concept is not a Hash") unless concept.is_a?(Hash)
 
           code = concept["code"]
-          refuse!("code is blank") unless present_text?(code)
-          refuse!("code has surrounding whitespace: #{code.inspect}") if PADDED.match?(code)
+          refuse!("code is blank or has an invisible character: #{code.inspect}") unless present_code?(code)
           refuse!("display is blank: #{code}") unless present_text?(concept["display"])
           refuse!("concept is nested: #{code}") if concept.key?("concept")
           refuse!("concept has properties: #{code}") if concept.key?("property")
@@ -205,17 +238,16 @@ module Corvid
 
         def assert_site_count!(resource, size)
           return unless resource.key?("count")
-          return if resource["count"].is_a?(Integer) && resource["count"] == size
 
-          refuse!("count is not #{size}: #{resource['count'].inspect}")
+          count = resource["count"]
+          complete = resource["content"] == "complete"
+          return if count.instance_of?(Integer) && (complete ? count == size : count >= size)
+
+          refuse!("count is not #{complete ? '' : 'at least '}#{size}: #{count.inspect}")
         end
 
         def refuse!(problem)
           raise ArgumentError, "site table #{problem}"
-        end
-
-        def present_text?(value)
-          text?(value) && !BLANK.match?(value)
         end
 
         def assert_unregistered!(registry, code_system)
