@@ -2,6 +2,7 @@
 
 require "bigdecimal"
 require "date"
+require_relative "npi"
 
 module Corvid
   module Rcm
@@ -27,7 +28,7 @@ module Corvid
 
       # Identifiers are judged as written, not after stripping whatever is not a
       # digit: "abc1299999999" is not an NPI, however its digits check out.
-      NPI_FORMAT = /\A\d{10}\z/
+      NPI_FORMAT = Npi::FORMAT
       # A 9-digit EIN, optionally written with its conventional hyphen.
       TAX_ID_FORMAT = /\A(\d{9}|\d{2}-\d{7})\z/
 
@@ -43,22 +44,10 @@ module Corvid
         [ { line_sequence: line_sequence, values: values } ]
       end
 
-      # NPI check digit: Luhn over the 80840 prefix plus the first nine digits.
+      # NPI check digit: Luhn over the 80840 prefix plus the first nine digits,
+      # on the value with surrounding whitespace stripped (see Corvid::Rcm::Npi).
       def npi_check_digit_valid?(npi)
-        body = npi.to_s.strip
-        return false unless body.match?(NPI_FORMAT)
-
-        sum = 0
-        ("80840#{body[0, 9]}").chars.map(&:to_i).reverse.each_with_index do |digit, index|
-          if index.even?
-            doubled = digit * 2
-            doubled -= 9 if doubled > 9
-            sum += doubled
-          else
-            sum += digit
-          end
-        end
-        ((10 - (sum % 10)) % 10) == body[9].to_i
+        Npi.valid?(npi.to_s.strip)
       end
 
       def minutes_phrase(minutes)
