@@ -16,6 +16,15 @@ module Corvid
   # uses the Corvid.adapter global directly rather than per-instance
   # injection, since there's no per-call adapter swap requirement here.
   class ReferralFulfilment
+    # Current return-item statuses that count as the item having arrived.
+    RETURN_ITEM_RECEIVED_STATUSES = %w[received accepted completed].freeze
+
+    ReturnItemReceipt = Data.define(:label, :received_at) do
+      def received?
+        label == "received"
+      end
+    end
+
     class << self
       # Record one external report. Each call appends a row; it never
       # overwrites or merges with a prior report — the full reporting
@@ -68,7 +77,38 @@ module Corvid
         end
       end
 
+      # corvid#1004: the orders and documents the outside provider sent back
+      # for the referral, oldest first. Return items never move #status.
+      def return_items(referral)
+        tenant_referral(referral).return_items.order(:id).to_a
+      end
+
+      # The one answer to "did the outside provider's <kind> arrive?" for
+      # every asker. "received" only when an item of that kind currently
+      # stands at received, accepted or completed, at the earliest such
+      # received time; "expected, not received" when one is expected;
+      # otherwise "not received". The referral is re-loaded through the
+      # tenant default scope, so another tenant's referral raises
+      # RecordNotFound (could not determine) rather than answering
+      # "not received" (determined no).
+      def return_item_receipt(referral, kind:)
+        items = return_items(referral).select { |item| item.kind == kind }
+        statuses = items.to_h { |item| [ item, Corvid::ReferralReturnItems.status(item) ] }
+
+        received_times = statuses.filter_map do |item, status|
+          Corvid::ReferralReturnItems.received_at(item) if RETURN_ITEM_RECEIVED_STATUSES.include?(status)
+        end
+        return ReturnItemReceipt.new(label: "received", received_at: received_times.min) if received_times.any?
+        return ReturnItemReceipt.new(label: "expected, not received", received_at: nil) if statuses.value?("expected")
+
+        ReturnItemReceipt.new(label: "not received", received_at: nil)
+      end
+
       private
+
+      def tenant_referral(referral)
+        referral.class.find(referral.id)
+      end
 
       def store_detail(referral, detail)
         return nil if detail.blank?

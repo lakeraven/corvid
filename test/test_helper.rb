@@ -43,6 +43,8 @@ def clean_corvid_tables!
   # Before referrals: the fulfilment trail's foreign key restricts, so a report
   # left behind by an interrupted run would fail the next setup on the FK
   # rather than being cleaned up. features/support/env.rb orders it the same way.
+  Corvid::ReferralReturnItemEvent.unscoped.delete_all
+  Corvid::ReferralReturnItem.unscoped.delete_all
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all

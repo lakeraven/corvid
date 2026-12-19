@@ -27,6 +27,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Return items on a referral (#1004). `corvid_referral_return_items` records
+  each order, consult note or result an outside provider sends back (kind,
+  source channel, recorder; codes only), and the append-only
+  `corvid_referral_return_item_events` trail holds its status (expected,
+  received, accepted, completed, rejected). `Corvid::ReferralReturnItems`
+  is the only writer: `record!` and `transition!` enforce the allowed
+  transitions and write atomically. Received needs a source document token
+  and at least two distinct identifier kinds a person matched (kinds only,
+  never values); a rejected document carries a reason and is not attached.
+  The database enforces the same rules. `Corvid::ReferralFulfilment.return_items`
+  and `return_item_receipt(referral, kind:)` give one answer ("received",
+  "expected, not received" or "not received") to every asker; another
+  tenant's referral raises rather than answering "not received". No PRC
+  state, eligibility or authorization is read, and fulfilment status is
+  unchanged.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

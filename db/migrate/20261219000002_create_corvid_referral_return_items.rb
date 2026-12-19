@@ -1,0 +1,106 @@
+# frozen_string_literal: true
+
+# corvid#1004: return items on a referral, each order or document the outside
+# provider sends back for it, and the append-only status trail of each item.
+# Codes and tokens only (ADR 0003): the source document is an opaque token and
+# only the KINDS of identifier a person matched are stored, never their values.
+# The evidence rules per status are check constraints, so a raw insert that
+# skips the model is refused too.
+class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
+  KINDS = %w[order consult_note result].freeze
+  SOURCE_CHANNELS = %w[fax portal fhir staff_entry].freeze
+  REFERRAL_TYPES = %w[Corvid::PrcReferral].freeze
+  STATUSES = %w[expected received accepted completed rejected].freeze
+  REJECTION_REASONS = %w[wrong_patient illegible needs_resend].freeze
+  IDENTIFIER_KINDS = %w[name date_of_birth medical_record_number address phone].freeze
+
+  def change
+    create_table :corvid_referral_return_items do |t|
+      t.string :tenant_identifier, null: false
+      t.string :facility_identifier
+      t.string :referral_type, null: false
+      t.bigint :referral_id, null: false
+      t.string :kind, null: false
+      t.string :source_channel, null: false
+      t.string :recorded_by_identifier, null: false
+
+      t.timestamps
+    end
+
+    add_index :corvid_referral_return_items,
+              [ :tenant_identifier, :referral_type, :referral_id ],
+              name: "idx_corvid_return_items_tenant_referral"
+
+    add_check_constraint :corvid_referral_return_items,
+      "kind IN (#{quoted(KINDS)})",
+      name: "corvid_return_items_kind_check"
+    add_check_constraint :corvid_referral_return_items,
+      "source_channel IN (#{quoted(SOURCE_CHANNELS)})",
+      name: "corvid_return_items_source_channel_check"
+    add_check_constraint :corvid_referral_return_items,
+      "referral_type IN (#{quoted(REFERRAL_TYPES)})",
+      name: "corvid_return_items_referral_type_check"
+    add_check_constraint :corvid_referral_return_items,
+      "btrim(recorded_by_identifier) <> ''",
+      name: "corvid_return_items_recorded_by_present_check"
+
+    create_table :corvid_referral_return_item_events do |t|
+      t.string :tenant_identifier, null: false
+      t.string :facility_identifier
+      t.references :referral_return_item, null: false, index: false,
+                    foreign_key: { to_table: :corvid_referral_return_items }
+      t.string :status, null: false
+      t.datetime :occurred_at, null: false
+      t.string :actor_identifier, null: false
+      t.string :source_document_token
+      t.string :match_identifier_kinds, array: true, null: false, default: []
+      t.string :rejection_reason
+
+      t.timestamps
+    end
+
+    add_index :corvid_referral_return_item_events,
+              [ :referral_return_item_id, :id ],
+              name: "idx_corvid_return_item_events_item_id"
+
+    add_check_constraint :corvid_referral_return_item_events,
+      "status IN (#{quoted(STATUSES)})",
+      name: "corvid_return_item_events_status_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      "rejection_reason IS NULL OR rejection_reason IN (#{quoted(REJECTION_REASONS)})",
+      name: "corvid_return_item_events_rejection_reason_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      "btrim(actor_identifier) <> ''",
+      name: "corvid_return_item_events_actor_present_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      evidence_rule,
+      name: "corvid_return_item_events_evidence_check"
+  end
+
+  private
+
+  def quoted(values)
+    values.map { |s| "'#{s}'" }.join(",")
+  end
+
+  def evidence_rule
+    <<~SQL.squish
+      CASE status
+        WHEN 'received' THEN
+          source_document_token IS NOT NULL
+          AND btrim(source_document_token) <> ''
+          AND cardinality(match_identifier_kinds) >= 2
+          AND match_identifier_kinds <@ ARRAY[#{quoted(IDENTIFIER_KINDS)}]::varchar[]
+          AND rejection_reason IS NULL
+        WHEN 'rejected' THEN
+          rejection_reason IS NOT NULL
+          AND source_document_token IS NULL
+          AND cardinality(match_identifier_kinds) = 0
+        ELSE
+          source_document_token IS NULL
+          AND rejection_reason IS NULL
+          AND cardinality(match_identifier_kinds) = 0
+      END
+    SQL
+  end
+end
