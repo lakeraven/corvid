@@ -107,6 +107,18 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
     end
   end
 
+  test "a recorder that is blank including Unicode whitespace is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      [ "\u00A0", "\u3000", "\t\n" ].each do |blank|
+        item = Corvid::ReferralReturnItem.new(item_attrs(referral, recorded_by_identifier: blank))
+        refute item.save, "recorder #{blank.inspect} should be refused"
+        assert item.errors[:recorded_by_identifier].any?
+      end
+      assert_equal 0, Corvid::ReferralReturnItem.count
+    end
+  end
+
   test "an item needs a referral" do
     with_tenant(TENANT) do
       item = Corvid::ReferralReturnItem.new(item_attrs(nil))
@@ -182,6 +194,19 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
 
       assert_equal false, item.update(kind: "result")
       assert_equal false, Corvid::ReferralReturnItem.find(item.id).destroy
+      assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
+    end
+  end
+
+  test "a persisted item refuses update_columns and update_column" do
+    with_tenant(TENANT) do
+      item = create_item(build_referral)
+      before = Corvid::ReferralReturnItem.find(item.id).attributes
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) { item.update_columns(kind: "result") }
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        Corvid::ReferralReturnItem.find(item.id).update_column(:source_channel, "portal")
+      end
       assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
     end
   end

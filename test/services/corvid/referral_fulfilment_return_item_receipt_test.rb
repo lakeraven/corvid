@@ -164,7 +164,7 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
     end
   end
 
-  test "another tenant's received item never answers received" do
+  test "another tenant's referral raises RecordNotFound rather than answering" do
     referral_a = nil
     with_tenant("tnt_1004_a") do
       referral_a = build_referral("iso")
@@ -173,13 +173,73 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
     end
 
     with_tenant("tnt_1004_b") do
-      answer =
-        begin
-          receipt(referral_a)
-        rescue ActiveRecord::ActiveRecordError, Corvid::MissingTenantContextError
-          nil
-        end
-      refute answer&.received?, "a cross-tenant lookup must not answer received"
+      assert_raises(ActiveRecord::RecordNotFound) { receipt(referral_a) }
+    end
+  end
+
+  # -- kind -----------------------------------------------------------------
+
+  test "a kind outside the return item kinds raises ArgumentError" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      record(referral, status: "received")
+      [ "orders", nil, "" ].each do |kind|
+        assert_raises(ArgumentError, "kind #{kind.inspect} should be refused") { receipt(referral, kind: kind) }
+      end
+    end
+  end
+
+  test "the Symbol :order answers exactly as \"order\" does" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      record(referral, status: "received", at: T0 + 5.minutes)
+      by_symbol = receipt(referral, kind: :order)
+      by_string = receipt(referral, kind: "order")
+      assert by_symbol.received?
+      assert_equal T0 + 5.minutes, by_symbol.received_at
+      assert_equal by_string, by_symbol
+    end
+  end
+
+  # -- indeterminate trails -------------------------------------------------
+
+  def item_with_raw_trail(referral, statuses)
+    item = Corvid::ReferralReturnItem.create!(
+      referral: referral, facility_identifier: FACILITY, kind: "order", source_channel: "fax",
+      recorded_by_identifier: STAFF
+    )
+    now = Time.current
+    rows = statuses.each_with_index.map do |status, i|
+      { tenant_identifier: TENANT, facility_identifier: FACILITY, referral_return_item_id: item.id,
+        status: status, occurred_at: T0 + i.minutes, actor_identifier: STAFF, source_document_token: nil,
+        match_identifier_kinds: [], rejection_reason: nil, created_at: now, updated_at: now }
+        .merge(evidence_for(status))
+    end
+    Corvid::ReferralReturnItemEvent.insert_all(rows) if rows.any?
+    item
+  end
+
+  {
+    "expected then accepted, never received" => %w[expected accepted],
+    "received, rejected, then accepted" => %w[received rejected accepted],
+    "no events at all" => []
+  }.each do |label, trail|
+    test "an order with #{label} raises IndeterminateTrail rather than answering" do
+      with_tenant(TENANT) do
+        referral = build_referral
+        item_with_raw_trail(referral, trail)
+        assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { receipt(referral, kind: "order") }
+      end
+    end
+  end
+
+  test "a legal trail written raw still answers" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item_with_raw_trail(referral, %w[expected received accepted])
+      answer = receipt(referral, kind: "order")
+      assert answer.received?
+      assert_equal T0 + 1.minute, answer.received_at
     end
   end
 

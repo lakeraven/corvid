@@ -68,6 +68,24 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
     Corvid::ReferralReturnItemEvent.count
   end
 
+  # An item and a raw event trail written straight to the table, bypassing
+  # the service's transition rules (each row still meets the check constraints).
+  def item_with_raw_trail(referral, statuses)
+    item = Corvid::ReferralReturnItem.create!(
+      referral: referral, facility_identifier: FACILITY, kind: "order", source_channel: "fax",
+      recorded_by_identifier: STAFF
+    )
+    now = Time.current
+    rows = statuses.each_with_index.map do |status, i|
+      { tenant_identifier: TENANT, facility_identifier: FACILITY, referral_return_item_id: item.id,
+        status: status, occurred_at: T0 + i.minutes, actor_identifier: STAFF, source_document_token: nil,
+        match_identifier_kinds: [], rejection_reason: nil, created_at: now, updated_at: now }
+        .merge(evidence_for(status))
+    end
+    Corvid::ReferralReturnItemEvent.insert_all(rows) if rows.any?
+    item
+  end
+
   # -- record! --------------------------------------------------------------
 
   test "record! creates the item and its first event from the referral" do
@@ -125,6 +143,71 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
       end
       assert_equal 0, Corvid::ReferralReturnItem.count
       assert_equal 0, event_count
+    end
+  end
+
+  [ :accepted, :completed, "arrived_by_phone", "RECEIVED", "", nil ].each do |first|
+    test "record! refuses #{first.inspect} as the first status with InvalidTransition and writes nothing" do
+      with_tenant(TENANT) do
+        referral = build_referral
+        assert_raises(Corvid::ReferralReturnItems::InvalidTransition) { record(referral, status: first) }
+        assert_equal 0, Corvid::ReferralReturnItem.count
+        assert_equal 0, event_count
+      end
+    end
+  end
+
+  test "record! takes the Symbol :received with evidence like \"received\"" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: :received, **evidence_for("received"))
+      assert_equal "received", Corvid::ReferralReturnItems.status(item)
+      assert_equal T0, Corvid::ReferralReturnItems.received_at(item)
+    end
+  end
+
+  test "transition! to an unknown status raises InvalidTransition without echoing the value" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "expected")
+      error = assert_raises(Corvid::ReferralReturnItems::InvalidTransition) do
+        transition(item, "SYNTHETIC,PATIENT 1970-01-01", at: T0 + 1.minute)
+      end
+      refute_includes error.message, "SYNTHETIC"
+      refute_includes error.message, "1970"
+      assert_equal 1, event_count
+      assert_equal "expected", Corvid::ReferralReturnItems.status(item)
+    end
+  end
+
+  test "record! with an occurred_at before the floor raises RecordInvalid and writes nothing" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_raises(ActiveRecord::RecordInvalid) { record(referral, status: "expected", at: Time.utc(1900, 1, 1)) }
+      assert_equal 0, Corvid::ReferralReturnItem.count
+      assert_equal 0, event_count
+    end
+  end
+
+  test "transition! to rejected with nil match kinds treats nil as no kinds" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "expected")
+      event = Corvid::ReferralReturnItems.transition!(
+        item, to: "rejected", occurred_at: T0 + 1.minute, actor_identifier: STAFF,
+              rejection_reason: "illegible", match_identifier_kinds: nil
+      )
+      assert event.persisted?
+      assert_equal [], event.reload.match_identifier_kinds
+      assert_equal "rejected", Corvid::ReferralReturnItems.status(item)
+    end
+  end
+
+  test "transition! works on an item re-loaded from the database" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "expected")
+      fresh = Corvid::ReferralReturnItem.find(item.id)
+      transition(fresh, "received", at: T0 + 1.minute)
+      transition(Corvid::ReferralReturnItem.find(item.id), "accepted", at: T0 + 2.minutes)
+      assert_equal "accepted", Corvid::ReferralReturnItems.status(item)
+      assert_equal 3, event_count
     end
   end
 
@@ -274,6 +357,59 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
 
       rejected = record(referral, status: "rejected")
       assert_nil Corvid::ReferralReturnItems.received_at(rejected)
+    end
+  end
+
+  # -- indeterminate trails -------------------------------------------------
+
+  test "IndeterminateTrail is a StandardError" do
+    assert_operator Corvid::ReferralReturnItems::IndeterminateTrail, :<, StandardError
+  end
+
+  {
+    "expected then accepted, never received" => %w[expected accepted],
+    "received, rejected, then accepted" => %w[received rejected accepted],
+    "no events at all" => []
+  }.each do |label, trail|
+    test "status raises IndeterminateTrail for an item with #{label}" do
+      with_tenant(TENANT) do
+        item = item_with_raw_trail(build_referral, trail)
+        assert_equal trail, item.reload.events.map(&:status)
+        assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.status(item) }
+      end
+    end
+  end
+
+  test "status still answers for a legal trail written raw" do
+    with_tenant(TENANT) do
+      item = item_with_raw_trail(build_referral, %w[expected received accepted completed])
+      assert_equal "completed", Corvid::ReferralReturnItems.status(item)
+    end
+  end
+
+  # -- tenant isolation -----------------------------------------------------
+
+  test "transition! on another tenant's item raises RecordNotFound and writes nothing" do
+    item = nil
+    with_tenant("tnt_1004_a") { item = record(build_referral("xt"), status: "expected") }
+
+    with_tenant("tnt_1004_b") do
+      assert_raises(ActiveRecord::RecordNotFound) { transition(item, "received", at: T0 + 1.minute) }
+      assert_equal 0, event_count
+    end
+    with_tenant("tnt_1004_a") do
+      assert_equal 1, event_count
+      assert_equal "expected", Corvid::ReferralReturnItems.status(item)
+    end
+  end
+
+  test "status and received_at on another tenant's item raise RecordNotFound" do
+    item = nil
+    with_tenant("tnt_1004_a") { item = record(build_referral("xt"), status: "received") }
+
+    with_tenant("tnt_1004_b") do
+      assert_raises(ActiveRecord::RecordNotFound) { Corvid::ReferralReturnItems.status(item) }
+      assert_raises(ActiveRecord::RecordNotFound) { Corvid::ReferralReturnItems.received_at(item) }
     end
   end
 
