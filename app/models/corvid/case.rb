@@ -32,7 +32,8 @@ module Corvid
 
     # Resolve patient via the adapter (default Corvid.adapter). Returns a
     # Corvid::PatientReference or nil. The memo holds only the most recent
-    # successful lookup (same adapter and identifier); any lookup that reaches
+    # successful lookup (same adapter and a frozen copy of the identifier, so
+    # in-place mutation of the attribute misses the memo); any lookup that reaches
     # the adapter replaces it, or clears it on nil or an exception. Per ADR
     # 0003, the engine never persists patient PHI; this is in-memory only for
     # the request duration.
@@ -51,7 +52,7 @@ module Corvid
       return resolved if resolved.nil?
 
       @patient_memo_adapter = adapter
-      @patient_memo_identifier = patient_identifier
+      @patient_memo_identifier = patient_identifier.dup.freeze
       @patient_memo_result = resolved
     end
 
