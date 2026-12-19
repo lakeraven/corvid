@@ -1,0 +1,32 @@
+{
+  "resourceType": "CodeSystem",
+  "url": "https://lakeraven.com/fhir/CodeSystem/ihs-service-eligibility",
+  "version": "1.0.0",
+  "name": "IHSServiceEligibility",
+  "title": "IHS Service Eligibility Codes",
+  "status": "active",
+  "experimental": false,
+  "publisher": "Lakeraven",
+  "description": "IHS service eligibility codes, the values of the RPMS PATIENT/IHS (#9000001) field 1112 ELIGIBILITY STATUS. Source: IHS OIT Standard Code Set table \"Service Eligibility Codes\" (4 records), https://www.ihs.gov/scb/oit-standard-code-set-tables/service-eligibility-codes/ . Publishing this vocabulary decides nothing about eligibility.",
+  "caseSensitive": true,
+  "content": "complete",
+  "count": 4,
+  "concept": [
+    {
+      "code": "C",
+      "display": "CHS & Direct"
+    },
+    {
+      "code": "D",
+      "display": "Direct Only"
+    },
+    {
+      "code": "I",
+      "display": "Ineligible"
+    },
+    {
+      "code": "P",
+      "display": "Pending Verification"
+    }
+  ]
+}
