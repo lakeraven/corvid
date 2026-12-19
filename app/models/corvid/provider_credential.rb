@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_record/connection_adapters/postgresql_adapter"
+
 module Corvid
   # One recorded credentialing fact for a provider with a payer (corvid#147).
   # Codes and opaque tokens only: the provider and payer identifiers, the
@@ -16,7 +18,10 @@ module Corvid
   # provider_identifier, payer_identifier, and npi are read before the
   # string column casts them. A number, a symbol, an array, a blank, or a
   # padded value is a validation error rather than coerced, as is an
-  # identifier that is not valid UTF-8 or that contains a NUL byte.
+  # identifier that is not valid UTF-8 or that contains a NUL byte. An npi,
+  # an enrollment_status, or a date String with an invalid byte sequence
+  # or in an encoding that is not ASCII-compatible is a validation error
+  # too, never a raise.
   #
   # Dates fail closed. Each date accepts a Date on the default reform
   # (Date::ITALY) with no fractional day, or an ISO-8601 calendar date
@@ -44,6 +49,21 @@ module Corvid
     # 03/04/2026, are ambiguous, and an impossible day such as 30 February
     # must not roll forward into a real date.
     ISO_DATE = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\z/
+
+    # The adapter's date type, except that a String with an invalid byte
+    # sequence or in an encoding that is not ASCII-compatible casts to nil.
+    # The adapter's cast runs a regex on a String, and Active Record reads
+    # the cast outside validation (for example when a failed save rolls
+    # back), so such a String must not reach it.
+    class DateType < ::ActiveRecord::ConnectionAdapters::PostgreSQL::OID::Date
+      def cast_value(value)
+        return if value.is_a?(::String) && !ProviderCredential.send(:ascii_text?, value)
+
+        super
+      end
+    end
+
+    DATE_ATTRIBUTES.each { |name| attribute name, DateType.new }
 
     # Whether a provider is credentialed with a payer on a day. reason is
     # the first check that failed, or :credentialed. A missing record, an
@@ -74,11 +94,14 @@ module Corvid
       end
     end
 
-    # The identifiers are not in this presence check: blank? raises on an
-    # invalid byte sequence, so identifiers_are_trimmed_strings owns them.
-    validates :npi, :enrollment_status, :effective_on, :expires_on, :as_of_on, presence: true
-    validates :enrollment_status, inclusion: { in: ENROLLMENT_STATUSES }
+    # This class uses no presence check: blank? runs a regex, which raises
+    # on an invalid byte sequence or an encoding that is not
+    # ASCII-compatible. identifiers_are_trimmed_strings, codes_are_present,
+    # and dates_parseable check the encoding first and own presence
+    # instead.
     validate :identifiers_are_trimmed_strings
+    validate :codes_are_present
+    validates :enrollment_status, inclusion: { in: ENROLLMENT_STATUSES }, if: -> { self.class.send(:ascii_text?, enrollment_status) }
     validate :npi_is_valid
     validate :dates_parseable
     validate :as_of_on_in_range
@@ -144,7 +167,19 @@ module Corvid
         !stripped.empty? && (!trimmed || value == stripped)
       end
 
+      # A String in an ASCII-compatible encoding with a valid byte sequence.
+      # An NPI, an enrollment status, and an ISO date are ASCII by
+      # definition, so US-ASCII (as Integer#to_s and Date#to_s return) and
+      # UTF-8 are both accepted; the opaque identifiers keep the stricter
+      # UTF-8 rule above. Checked before any regex, blank?, or include? so
+      # none of them can raise.
+      def ascii_text?(value)
+        value.is_a?(::String) && value.encoding.ascii_compatible? && value.valid_encoding?
+      end
+
       def iso_calendar_date(value)
+        return unless ascii_text?(value)
+
         match = ISO_DATE.match(value)
         return if match.nil?
 
@@ -182,6 +217,21 @@ module Corvid
       end
     end
 
+    # Reads the cast value, as a presence check would, but refuses a String
+    # that blank? cannot safely read.
+    def codes_are_present
+      %i[npi enrollment_status].each do |attribute|
+        value = public_send(attribute)
+        if value.nil?
+          errors.add(attribute, :blank)
+        elsif !self.class.send(:ascii_text?, value)
+          errors.add(attribute, "must be a String in an ASCII-compatible encoding with a valid byte sequence")
+        elsif value.blank?
+          errors.add(attribute, :blank)
+        end
+      end
+    end
+
     def npi_is_valid
       raw = npi_before_type_cast
       return if raw.nil? || Npi.valid?(raw)
@@ -189,11 +239,16 @@ module Corvid
       errors.add(:npi, "is not a valid NPI")
     end
 
+    # Presence reads the raw value, so a String that DateType casts to nil
+    # is not a valid date rather than missing. A nil npi_verified_on means
+    # not verified; any other nil date is missing.
     def dates_parseable
       DATE_ATTRIBUTES.each do |attribute|
-        next if public_send(:"#{attribute}_before_type_cast").nil? || accepted_on(attribute)
-
-        errors.add(attribute, "is not a valid date")
+        if public_send(:"#{attribute}_before_type_cast").nil?
+          errors.add(attribute, :blank) unless attribute == :npi_verified_on
+        elsif accepted_on(attribute).nil?
+          errors.add(attribute, "is not a valid date")
+        end
       end
     end
 
