@@ -59,7 +59,7 @@ class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
       stale = Corvid::Case.find(kase.id)
       kase.update_columns(lifecycle_status: "closed", closed_at: nil)
 
-      err = assert_raises(ActiveRecord::RecordInvalid) { stale.close!(reason: "Synthetic closure reason") }
+      err = assert_raises(ActiveRecord::RecordInvalid) { stale.update!(lifecycle_status: "closed") }
       assert err.record.errors[:lifecycle_status].any?
       assert_nil stale.closed_at
       assert_nil Corvid::Case.find(kase.id).closed_at

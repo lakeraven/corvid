@@ -587,6 +587,99 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
     end
   end
 
+  # A reason must be a String with at least one visible character. Anything
+  # else carries no content and is refused.
+  CONTENTLESS_REASONS = {
+    "zero-width space" => "\u200B",
+    "byte order mark" => "\uFEFF",
+    "no-break space and space" => "\u00A0 ",
+    "integer 0" => 0,
+    "true" => true,
+    "symbol :closed" => :closed,
+    "array of a string" => ["Synthetic"],
+    "plain object" => Object.new
+  }.freeze
+
+  OPEN_STATES.each do |from|
+    CONTENTLESS_REASONS.each do |label, reason|
+      test "close! with a #{label} reason from #{from} is refused and leaves the row and instance unchanged" do
+        with_tenant(TENANT) do
+          kase = case_in(from)
+
+          err = travel_to FROZEN_NOW do
+            assert_raises(ActiveRecord::RecordInvalid) { kase.close!(reason: reason) }
+          end
+          assert err.record.errors[:closure_reason].any?,
+                 "expected a closure_reason error, got #{err.record.errors.full_messages.inspect}"
+
+          persisted = Corvid::Case.find(kase.id)
+          assert_equal from, persisted.lifecycle_status
+          assert_nil persisted.closed_at
+          assert_not kase.changed?, "unsaved changes left behind: #{kase.changed.inspect}"
+          assert_equal from, kase.lifecycle_status
+          assert_nil kase.closed_at
+        end
+      end
+    end
+  end
+
+  # -- custom validation contexts ----------------------------------------------
+  #
+  # A host may save with its own validation context. The lifecycle rules must
+  # hold under any context, not only :create and :update.
+
+  test "save(context: :host_review) cannot close an open case without a reason" do
+    with_tenant(TENANT) do
+      kase = create_case
+      kase.lifecycle_status = "closed"
+
+      assert_equal false, kase.save(context: :host_review)
+      assert kase.errors[:closure_reason].any?,
+             "expected a closure_reason error, got #{kase.errors.full_messages.inspect}"
+
+      persisted = Corvid::Case.find(kase.id)
+      assert_equal "intake", persisted.lifecycle_status
+      assert_nil persisted.closed_at
+    end
+  end
+
+  test "save(context: :host_review) cannot take an illegal edge out of closed" do
+    with_tenant(TENANT) do
+      kase = case_in("closed")
+      kase.lifecycle_status = "intake"
+
+      assert_equal false, kase.save(context: :host_review)
+      assert kase.errors[:lifecycle_status].any?,
+             "expected a lifecycle_status error, got #{kase.errors.full_messages.inspect}"
+      assert_equal "closed", Corvid::Case.find(kase.id).lifecycle_status
+    end
+  end
+
+  test "save(context: :host_review) cannot create a case directly in closed" do
+    with_tenant(TENANT) do
+      kase = Corvid::Case.new(
+        patient_identifier: "pt_lc_ctx_new", facility_identifier: "fac_test", lifecycle_status: "closed"
+      )
+
+      assert_equal false, kase.save(context: :host_review)
+      assert_not kase.persisted?
+      assert kase.errors[:lifecycle_status].any?,
+             "expected a lifecycle_status error, got #{kase.errors.full_messages.inspect}"
+      assert_equal 0, Corvid::Case.where(patient_identifier: "pt_lc_ctx_new").count
+    end
+  end
+
+  test "valid?(:host_review) is false for a case set to closed without a reason" do
+    with_tenant(TENANT) do
+      kase = create_case
+      kase.lifecycle_status = "closed"
+
+      assert_equal false, kase.valid?(:host_review)
+      assert kase.errors[:closure_reason].any?,
+             "expected a closure_reason error, got #{kase.errors.full_messages.inspect}"
+    end
+  end
+
   private
 
   def create_case
