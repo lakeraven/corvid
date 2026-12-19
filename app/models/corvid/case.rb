@@ -33,6 +33,12 @@ module Corvid
     #   closed          -> (terminal)
     #
     # Fail closed: a current value missing from this table allows nothing.
+    #
+    # Closing requires a reason (owner decision on #507). Any save that moves
+    # lifecycle_status to closed, through close! or a plain update, is invalid
+    # without a non-blank reason given to close!. The reason is not yet stored:
+    # it lives in memory for that one save only, and where it should be kept
+    # is an open owner question.
     LIFECYCLE_TRANSITIONS = {
       "intake" => %w[active_followup closed].freeze,
       "active_followup" => %w[closure closed].freeze,
@@ -44,6 +50,7 @@ module Corvid
     validates :lifecycle_status, inclusion: { in: LIFECYCLE_STATUSES }
     validate :lifecycle_starts_in_intake, on: :create
     validate :lifecycle_transition_allowed, on: :update
+    validate :closure_reason_given, on: :update
 
     before_validation :stamp_intake_at, on: :create
     before_update :stamp_closed_at
@@ -102,8 +109,17 @@ module Corvid
 
     # intake | active_followup | closure -> closed, stamping closed_at.
     # Raises on an already closed case and leaves closed_at as it was.
-    def close!
+    #
+    # +reason+ is required: a nil, empty or whitespace-only reason is refused
+    # with ActiveRecord::RecordInvalid naming :closure_reason, and the row and
+    # instance are left as they were. The reason is checked for this save only
+    # and is not stored anywhere yet; it is cleared whether the save succeeds
+    # or fails, so a later save cannot reuse it.
+    def close!(reason:)
+      @closure_reason = reason
       transition_lifecycle!("closed", closed_at: Time.current)
+    ensure
+      @closure_reason = nil
     end
 
     private
@@ -192,6 +208,14 @@ module Corvid
       return if LIFECYCLE_TRANSITIONS.fetch(from, []).include?(lifecycle_status)
 
       errors.add(:lifecycle_status, "cannot move from #{from.inspect} to #{lifecycle_status.inspect}")
+    end
+
+    # Only close! supplies a reason, so closing through any other save fails.
+    def closure_reason_given
+      return unless lifecycle_status_changed? && lifecycle_closed?
+      return if @closure_reason.present?
+
+      errors.add(:closure_reason, "is required to close a case")
     end
 
     def persisted_lifecycle_status_for_update
