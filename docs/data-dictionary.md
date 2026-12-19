@@ -340,6 +340,19 @@ The seven PRC eligibility documentation items for one referral, each with when i
 | tenant_identifier | character varying | no |  | identifier | Tenant the checklist belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_external_provider_profiles
+
+One external provider (an outside specialist) per row, mapped from a federated OIDC identity (issuer and subject together, compared exactly). A principal separate from staff and patients; holds no names and grants no access by itself.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| identity_issuer | character varying | no |  | value | Identifier of the identity provider that signed the identity (its https issuer URL). Matched exactly together with identity_subject. |
+| identity_subject | character varying | no |  | value | Opaque identifier the issuer assigned to the provider. Matched exactly, and only together with identity_issuer. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the profile belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_facility_authorities
 
 The effective-dated billing authority a facility holds (IHS direct, 638 contract or compact, UIO, FQHC), used by FMAP classification.

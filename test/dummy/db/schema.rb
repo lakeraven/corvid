@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -318,6 +318,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "updated_at", null: false
     t.index ["prc_referral_id"], name: "idx_corvid_elig_checklists_referral_unique", unique: true
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_corvid_elig_checklists_tenant_facility"
+  end
+
+  create_table "corvid_external_provider_profiles", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "identity_issuer", null: false
+    t.string "identity_subject", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "identity_issuer", "identity_subject"], name: "idx_corvid_external_provider_profiles_identity", unique: true
+    t.check_constraint "btrim(identity_issuer::text) <> ''::text", name: "corvid_ext_provider_profiles_identity_issuer_present_check"
+    t.check_constraint "btrim(identity_subject::text) <> ''::text", name: "corvid_ext_provider_profiles_identity_subject_present_check"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_ext_provider_profiles_tenant_identifier_present_check"
+    t.check_constraint "identity_issuer::text ~~ 'https://%'::text", name: "corvid_ext_provider_profiles_identity_issuer_https_check"
   end
 
   create_table "corvid_facility_authorities", force: :cascade do |t|
