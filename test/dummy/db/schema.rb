@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -68,7 +68,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.string "release_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["calendar_year", "locality"], name: "idx_corvid_asc_conversion_factors_cy_locality", unique: true
+    t.date "effective_date"
+    t.date "end_date"
+    t.index ["calendar_year", "locality", "effective_date"], name: "idx_corvid_asc_conversion_factors_cy_locality_effective", unique: true, nulls_not_distinct: true
   end
 
   create_table "corvid_asc_facilities", force: :cascade do |t|
@@ -529,7 +531,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.string "release_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["calendar_year", "locality"], name: "idx_corvid_opps_conversion_factors_cy_locality", unique: true
+    t.date "effective_date"
+    t.date "end_date"
+    t.index ["calendar_year", "locality", "effective_date"], name: "idx_corvid_opps_conversion_factors_cy_locality_effective", unique: true, nulls_not_distinct: true
   end
 
   create_table "corvid_payments", force: :cascade do |t|

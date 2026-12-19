@@ -9,7 +9,8 @@ module Corvid
   #
   # Two file shapes:
   #   APC weights:         `apc_code,relative_weight[,description]`
-  #   Conversion factors:  `locality,conversion_factor,wage_index`
+  #   Conversion factors:  `locality,conversion_factor,wage_index[,effective_date,end_date]`
+  #                        (optional ISO dates, #352; see ConversionFactorPeriodColumns)
   module CmsOppsParser
     APC_HEADERS = %w[apc_code relative_weight].freeze
     CF_HEADERS = %w[locality conversion_factor wage_index].freeze
@@ -33,19 +34,24 @@ module Corvid
       end
 
       def parse_conversion_factors(io_or_string, calendar_year:, release_label: nil)
-        rows = read_csv(io_or_string, required_headers: CF_HEADERS)
+        rows = ConversionFactorPeriodColumns.rows(io_or_string, required_headers: CF_HEADERS,
+                                                         error_class: MalformedFileError)
         rows.filter_map do |row|
+          # Skip only a fully blank row. A row with dates but no locality,
+          # CF or wage fails on the blank CF below rather than vanishing.
+          next if row.values.all? { |cell| cell.to_s.strip.empty? }
+
           locality = row["locality"].to_s.strip
           cf_raw = row["conversion_factor"]
           wage_raw = row["wage_index"]
-          next if locality.empty? && cf_raw.to_s.strip.empty? && wage_raw.to_s.strip.empty?
           {
             calendar_year: calendar_year,
             locality: locality,
             conversion_factor: parse_decimal(cf_raw, column: "conversion_factor", row: row),
             wage_index: parse_decimal(wage_raw, column: "wage_index", row: row),
             release_label: release_label
-          }
+          }.merge(ConversionFactorPeriodColumns.parse(row, calendar_year: calendar_year,
+                                                      error_class: MalformedFileError))
         end
       end
 

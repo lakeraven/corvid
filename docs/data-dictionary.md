@@ -65,6 +65,8 @@ CMS ASC conversion factor and wage index by calendar year and locality; referenc
 | calendar_year | integer | no |  | value | Calendar year the factor applies to. |
 | conversion_factor | numeric(12,4) | no |  | value | ASC conversion factor in dollars per unit of payment weight. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | yes |  | value | First day the factor applies, inside calendar_year; null means January 1. |
+| end_date | date | yes |  | value | Last day the factor applies, inside calendar_year; null means December 31. |
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
@@ -559,6 +561,8 @@ CMS OPPS conversion factor and wage index by calendar year and locality.
 | calendar_year | integer | no |  | value | Calendar year the factor applies to. |
 | conversion_factor | numeric(12,4) | no |  | value | OPPS conversion factor in dollars per unit of relative weight. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_date | date | yes |  | value | First day the factor applies, inside calendar_year; null means January 1. |
+| end_date | date | yes |  | value | Last day the factor applies, inside calendar_year; null means December 31. |
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |

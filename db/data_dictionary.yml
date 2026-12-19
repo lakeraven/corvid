@@ -65,6 +65,8 @@ corvid_asc_conversion_factors:
       code: true
     conversion_factor: ASC conversion factor in dollars per unit of payment weight.
     wage_index: Wage index applied with the conversion factor.
+    effective_date: First day the factor applies, inside calendar_year; null means January 1.
+    end_date: Last day the factor applies, inside calendar_year; null means December 31.
     release_label: Label of the CMS release the row was loaded from.
     created_at: Row creation time.
     updated_at: Row last-update time.
@@ -578,6 +580,8 @@ corvid_opps_conversion_factors:
       code: true
     conversion_factor: OPPS conversion factor in dollars per unit of relative weight.
     wage_index: Wage index applied with the conversion factor.
+    effective_date: First day the factor applies, inside calendar_year; null means January 1.
+    end_date: Last day the factor applies, inside calendar_year; null means December 31.
     release_label: Label of the CMS release the row was loaded from.
     created_at: Row creation time.
     updated_at: Row last-update time.

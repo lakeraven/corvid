@@ -79,6 +79,60 @@ NATIONAL,91.4150,1.0000
 The leading `#`-comment line is the `release_label` marker — read by
 `CmsOppsParser` and stripped before parsing.
 
+### Mid-year conversion-factor periods (#352)
+
+The conversion-factor file takes two optional columns,
+`effective_date` and `end_date` (ISO `YYYY-MM-DD`), for a year in which
+CMS changed the factor part-way through:
+
+```csv
+# release_label: synthetic_example
+locality,conversion_factor,wage_index,effective_date,end_date
+NATIONAL,50.0000,1.0000,2026-01-01,2026-06-30
+NATIONAL,40.0000,1.0000,2026-07-01,2026-12-31
+```
+
+(Synthetic figures.) A blank or absent `effective_date` means January 1
+of the calendar year; a blank or absent `end_date` means December 31.
+A row with both blank is a whole-year row, which is what every file
+without the columns produces, and those files load and price exactly
+as before. `CmsOppsParser` raises `MalformedFileError` on a date that
+is not `YYYY-MM-DD`, a date outside the calendar year, or an `end_date`
+before its `effective_date`. Headers are checked strictly: after
+stripping surrounding whitespace, every column must be one of
+`locality`, `conversion_factor`, `wage_index`, `effective_date`,
+`end_date` (case-sensitive, none repeated), and every data row must
+have exactly as many cells as the header row. Only a fully blank row is
+skipped; a row with a date but no locality, conversion factor or wage
+index fails the file. A misspelt date column such as
+`Effective_Date` or `start_date` fails the file rather than silently
+loading a whole-year row. The database rejects two rows with the
+same `(calendar_year, locality, effective_date)`, two whole-year rows
+included, so an import that repeats a period fails instead of keeping
+one of them.
+
+Resolution (`OppsConversionFactor.resolve(calendar_year:, locality:, on:)`):
+
+1. Pick the locality. The requested locality is used when it has any
+   row for the year; NATIONAL only when it has none.
+2. Pick the period. Exactly one of that locality's rows must cover the
+   service date.
+3. No row for the year at the locality or NATIONAL is `:not_loaded`;
+   `OppsRateProvider` returns nil and the analyzer uses the stub
+   estimate, as before (also when the APC weight row is missing).
+4. A gap (no row covers the date) or an overlap (two rows cover it) is
+   `:unresolved`, which means *could not price*. It never borrows
+   NATIONAL, the year's other value, or the stub. The period is
+   resolved before the APC code and weight row are checked, so this
+   holds even when either is missing. A row whose own dates leave its
+   calendar year (possible only through a bulk insert) covers no date. A `Time` service date is taken as its
+   calendar date. `OppsRateProvider`
+   returns a `Lookup` with a nil `rate` and `unpriced_reason`
+   `:conversion_factor_period_unresolved`, and the analyzer reports the
+   claim at `:no_rate_for_year` with no Medicare-equivalent amount and
+   a note that the conversion factor could not be determined for that
+   date.
+
 ## Per-year normalization recipe
 
 ```bash
@@ -186,7 +240,7 @@ By dollar volume in tribal PRC obligations:
 
 Notes on CFs:
 - All CFs are the full-update / OQR-compliant figure published in each year's Final Rule preamble.
-- CY 2010 had a mid-year change ($67.406 first half, $67.241 second half — payment-update legislation). Stored value is the first-half figure as the canonical annual snapshot; mid-year handling is a future enhancement.
+- CY 2010: the loaded row is a single whole-year row at $67.4060. The effective-period mechanism (#352) now lets a year carry more than one factor, but the CY 2010 row has not been split. Published sources (Federal Register, Aug 3, 2010; CMS Transmittals 711 and 728) describe the revised $67.241 factor as effective January 1, 2010, not as a second-half value, so how to split or replace the CY 2010 row is pending a human decision on #352.
 - 340B-recouped CF variant is not stored; covered by deferred adjudication-adjustments issue #321.
 
 Notes on APC counts:

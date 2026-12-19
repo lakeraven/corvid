@@ -36,7 +36,7 @@ namespace :cms do
 
       ActiveRecord::Base.transaction do
         Corvid::OppsConversionFactor.where(calendar_year: year).delete_all
-        Corvid::OppsConversionFactor.insert_all(rows.map { |r| r.merge(created_at: Time.current, updated_at: Time.current) }) if rows.any?
+        Corvid::OppsConversionFactor.insert_all!(rows.map { |r| r.merge(created_at: Time.current, updated_at: Time.current) }) if rows.any?
       end
 
       puts "Imported #{rows.size} conversion factors for CY #{year} (label=#{label}, replaced full year snapshot)"
@@ -71,7 +71,7 @@ namespace :cms do
         Corvid::OppsApcWeight.where(calendar_year: year).delete_all
         Corvid::OppsApcWeight.insert_all(apc_rows.map { |r| r.merge(created_at: Time.current, updated_at: Time.current) }) if apc_rows.any?
         Corvid::OppsConversionFactor.where(calendar_year: year).delete_all
-        Corvid::OppsConversionFactor.insert_all(cf_rows.map { |r| r.merge(created_at: Time.current, updated_at: Time.current) }) if cf_rows.any?
+        Corvid::OppsConversionFactor.insert_all!(cf_rows.map { |r| r.merge(created_at: Time.current, updated_at: Time.current) }) if cf_rows.any?
       end
 
       puts "Fetched CY #{year} from cms-fee-schedules-v1: #{apc_rows.size} APC weights (label=#{apc_label}), #{cf_rows.size} conversion factors (label=#{cf_label})"
