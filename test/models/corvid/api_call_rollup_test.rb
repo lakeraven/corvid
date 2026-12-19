@@ -17,7 +17,8 @@ module Corvid
     end
 
     def period_attrs(**overrides)
-      { tenant_identifier: TENANT, year: 2025, month: 3, complete: true, source_calls: 1, rolled_up_at: Time.zone.local(2025, 4, 1) }
+      { tenant_identifier: TENANT, year: 2025, month: 3, complete: true, source_calls: 1, rolled_up_at: Time.zone.local(2025, 4, 1),
+        time_zone: "Etc/UTC" }
         .merge(overrides)
     end
 
@@ -118,6 +119,26 @@ module Corvid
         assert_raises(ActiveRecord::RecordNotUnique) do
           in_savepoint { Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs(complete: false) ]) }
         end
+      end
+    end
+
+    test "period without time_zone is rejected by the database" do
+      with_tenant(TENANT) do
+        assert_raises(ActiveRecord::NotNullViolation) do
+          in_savepoint { Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs(time_zone: nil) ]) }
+        end
+        attrs = period_attrs.except(:time_zone)
+        assert_raises(ActiveRecord::NotNullViolation) do
+          in_savepoint { Corvid::ApiCallRollupPeriod.insert_all!([ attrs ]) }
+        end
+      end
+      assert_equal 0, Corvid::ApiCallRollupPeriod.unscoped.count
+    end
+
+    test "period stores its time_zone" do
+      with_tenant(TENANT) do
+        Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs(time_zone: "America/New_York") ])
+        assert_equal "America/New_York", Corvid::ApiCallRollupPeriod.first.time_zone
       end
     end
 

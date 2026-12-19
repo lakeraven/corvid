@@ -168,13 +168,188 @@ module Corvid
       assert_equal false, period.complete
     end
 
-    test "a run exactly at the month end writes complete: true" do
+    test "a run at the month end plus the settle period writes complete: true" do
+      seed_month!
+
+      result = roll_up!(now: month_end + Corvid::ApiCallRollupService::SETTLE_PERIOD)
+
+      assert_equal true, result.complete
+      assert_equal true, period.complete
+    end
+
+    test "a run one second before the settle period has passed is still partial" do
+      seed_month!
+
+      result = roll_up!(now: month_end + Corvid::ApiCallRollupService::SETTLE_PERIOD - 1.second)
+
+      assert_equal false, result.complete
+      assert_equal false, period.complete
+    end
+
+    test "a run exactly at the month end is still partial inside the settle period" do
       seed_month!
 
       result = roll_up!(now: month_end)
 
+      assert_equal false, result.complete
+      assert_equal false, period.complete
+    end
+
+    test "SETTLE_PERIOD is one day" do
+      assert_equal 1.day, Corvid::ApiCallRollupService::SETTLE_PERIOD
+    end
+
+    test "a caller-supplied future now never marks an open month complete" do
+      travel_to Time.zone.local(2026, 3, 15, 12) do
+        log!(TENANT, at: Time.zone.local(2026, 3, 10, 9))
+
+        result = roll_up!(year: 2026, month: 3, now: Time.zone.local(2026, 5, 1))
+
+        assert_equal :rolled_up, result.status
+        assert_equal false, result.complete
+        p = period(year: 2026, month: 3)
+        assert_equal false, p.complete
+        assert_equal Time.current, p.rolled_up_at, "rolled_up_at must be the effective now, not the future now"
+      end
+    end
+
+    test "a future now past the settle period is capped at the current time" do
+      travel_to Time.zone.local(2026, 4, 1, 12) do
+        log!(TENANT, at: Time.zone.local(2026, 3, 10, 9))
+
+        result = roll_up!(year: 2026, month: 3, now: Time.zone.local(2026, 6, 1))
+
+        assert_equal false, result.complete, "2026-04-01 12:00 is inside the settle period for March"
+      end
+    end
+
+    # --- completeness never regresses ------------------------------------
+
+    test "a complete period stays complete and keeps rolled_up_at after an earlier-now run" do
+      seed_month!
+      roll_up!(now: after_month)
+      assert_equal true, period.complete
+      stamped = period.rolled_up_at
+
+      result = roll_up!(now: mid_month)
+
       assert_equal true, result.complete
       assert_equal true, period.complete
+      assert_equal stamped, period.rolled_up_at
+      assert_equal 6, period.source_calls
+    end
+
+    test "a late backdated row after a complete run is counted on re-run and the period stays complete" do
+      seed_month!
+      roll_up!(now: after_month)
+
+      log!(TENANT, api: "pas", endpoint: "submit", at: Time.zone.local(YEAR, MONTH, 20))
+      later = after_month + 1.day
+      result = roll_up!(now: later)
+
+      assert_equal :rolled_up, result.status
+      assert_equal 7, result.source_calls
+      assert_equal true, result.complete
+      assert_equal 7, period.source_calls
+      assert_equal true, period.complete
+      assert_equal later, period.rolled_up_at
+      assert_equal 4, rollup_tuples.find { |(a, e, _)| a == "pas" && e == "submit" }.last
+    end
+
+    test "a late backdated row with an earlier now is still counted and the period stays complete" do
+      seed_month!
+      roll_up!(now: after_month)
+      stamped = period.rolled_up_at
+
+      log!(TENANT, api: "pas", endpoint: "read", at: Time.zone.local(YEAR, MONTH, 21))
+      result = roll_up!(now: mid_month)
+
+      assert_equal 7, result.source_calls
+      assert_equal 7, period.source_calls
+      assert_equal true, period.complete
+      assert_equal stamped, period.rolled_up_at
+    end
+
+    # --- time zone ----------------------------------------------------------
+
+    test "ZoneMismatch is an error class" do
+      assert_operator Corvid::ApiCallRollupService::ZoneMismatch, :<, StandardError
+    end
+
+    test "the period records the time zone identifier it was rolled up in" do
+      seed_month!
+
+      roll_up!
+
+      assert_equal Time.zone.tzinfo.identifier, period.time_zone
+      assert_equal "Etc/UTC", period.time_zone
+    end
+
+    test "a roll-up under a named zone records that zone's tzinfo identifier" do
+      Time.use_zone("Eastern Time (US & Canada)") do
+        seed_month!
+        roll_up!
+      end
+
+      assert_equal "America/New_York", period.time_zone
+    end
+
+    test "a re-run in a different zone raises ZoneMismatch and changes nothing" do
+      seed_month!
+      roll_up!(now: mid_month)
+      log!(TENANT, api: "pas", endpoint: "submit", at: Time.zone.local(YEAR, MONTH, 20))
+      rollups_before = rollup_snapshot
+      periods_before = period_snapshot
+
+      Time.use_zone("Eastern Time (US & Canada)") do
+        assert_raises(Corvid::ApiCallRollupService::ZoneMismatch) { roll_up! }
+      end
+
+      assert_equal rollups_before, rollup_snapshot
+      assert_equal periods_before, period_snapshot
+    end
+
+    test "a run for a different month in a different zone raises ZoneMismatch and writes nothing" do
+      seed_month!
+      roll_up!
+      log!(TENANT, at: Time.zone.local(YEAR, MONTH + 1, 10, 9))
+      rollups_before = rollup_snapshot
+      periods_before = period_snapshot
+
+      Time.use_zone("Eastern Time (US & Canada)") do
+        assert_raises(Corvid::ApiCallRollupService::ZoneMismatch) { roll_up!(month: MONTH + 1) }
+      end
+
+      assert_equal rollups_before, rollup_snapshot
+      assert_equal periods_before, period_snapshot
+      assert_nil period(month: MONTH + 1)
+    end
+
+    test "a re-run in the same zone is unaffected" do
+      Time.use_zone("Eastern Time (US & Canada)") do
+        seed_month!
+        roll_up!(now: mid_month)
+        log!(TENANT, at: Time.zone.local(YEAR, MONTH, 20))
+
+        result = roll_up!
+
+        assert_equal 7, result.source_calls
+      end
+      assert_equal "America/New_York", period.time_zone
+    end
+
+    test "another tenant's zone does not affect this tenant" do
+      Time.use_zone("Eastern Time (US & Canada)") do
+        log!(OTHER_TENANT)
+        roll_up!(OTHER_TENANT)
+      end
+      seed_month!
+
+      result = roll_up!(TENANT)
+
+      assert_equal 6, result.source_calls
+      assert_equal "Etc/UTC", period(TENANT).time_zone
+      assert_equal "America/New_York", period(OTHER_TENANT).time_zone
     end
 
     test "a run one second before the month end is still partial" do
@@ -254,6 +429,8 @@ module Corvid
       result = roll_up!
 
       assert_equal :no_source_rows, result.status
+      assert_nil result.complete, "a month with no source rows must not report completeness"
+      assert_nil result.source_calls, "a month with no source rows must not report a count"
       assert_equal 0, all_rollup_rows
       assert_nil period
     end
@@ -262,6 +439,8 @@ module Corvid
       result = roll_up!(now: mid_month)
 
       assert_equal :no_source_rows, result.status
+      assert_nil result.complete
+      assert_nil result.source_calls
       assert_equal 0, all_rollup_rows
     end
 
@@ -271,6 +450,8 @@ module Corvid
       result = roll_up!
 
       assert_equal :no_source_rows, result.status
+      assert_nil result.complete
+      assert_nil result.source_calls
       assert_equal 0, all_rollup_rows
     end
 
@@ -379,6 +560,52 @@ module Corvid
       assert_equal 0, all_rollup_rows
     end
 
+    test "zero-padded month strings are parsed as decimal" do
+      log!(TENANT, at: Time.zone.local(YEAR, 8, 10, 9))
+      log!(TENANT, at: Time.zone.local(YEAR, 10, 10, 9))
+      2.times { log!(TENANT, at: Time.zone.local(YEAR, 10, 11, 9)) }
+      later = Time.zone.local(YEAR + 1, 1, 2)
+
+      august = roll_up!(month: "08", now: later)
+      october = roll_up!(month: "010", now: later)
+
+      assert_equal 1, august.source_calls
+      assert_equal 1, period(month: 8).source_calls
+      assert_equal 3, october.source_calls
+      assert_equal 3, period(month: 10).source_calls
+      assert_equal 3, Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: "010")[:total_calls]
+    end
+
+    test "a zero-padded year string is parsed as decimal" do
+      seed_month!
+
+      result = roll_up!(year: "0#{YEAR}")
+
+      assert_equal :rolled_up, result.status
+      assert_equal 6, result.source_calls
+      assert_equal 6, period.source_calls
+    end
+
+    test "hex, underscored and word month strings raise ArgumentError and write nothing" do
+      log!(TENANT, at: Time.zone.local(YEAR, 12, 10, 9))
+      later = Time.zone.local(YEAR + 1, 6, 1)
+
+      [ "0x0c", "1_2", "march" ].each do |bad|
+        assert_raises(ArgumentError, "month #{bad.inspect}") { roll_up!(month: bad, now: later) }
+      end
+      assert_raises(ArgumentError) { roll_up!(year: "0x7e9", month: 12, now: later) }
+      assert_raises(ArgumentError) { roll_up!(year: "2_025", month: 12, now: later) }
+      assert_equal 0, all_rollup_rows
+    end
+
+    test "monthly rejects hex and underscored month strings" do
+      [ "0x03", "0_3" ].each do |bad|
+        assert_raises(ArgumentError, "month #{bad.inspect}") do
+          Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: bad)
+        end
+      end
+    end
+
     test "a month starting after now raises ArgumentError and writes nothing" do
       seed_month!
       assert_raises(ArgumentError) { roll_up!(now: month_start - 1.second) }
@@ -482,6 +709,34 @@ module Corvid
       assert_equal({}, report[:calls_by_endpoint])
     end
 
+    test "monthly with an unknown api raises ArgumentError" do
+      seed_month!
+      roll_up!
+
+      [ "bogus", "PAS", "" ].each do |bad|
+        assert_raises(ArgumentError, "api #{bad.inspect}") do
+          Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH, api: bad)
+        end
+      end
+    end
+
+    test "monthly with an unknown api raises ArgumentError even when the month was never rolled up" do
+      assert_raises(ArgumentError) do
+        Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH, api: "bogus")
+      end
+    end
+
+    test "monthly total_calls always equals the sum of calls_by_endpoint" do
+      seed_month!
+      log!(TENANT, api: "provider_access", endpoint: "read")
+      roll_up!(now: mid_month)
+
+      [ nil, *Corvid::ApiCallLog::API_NAMES ].each do |api|
+        report = Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: MONTH, api: api)
+        assert_equal report[:calls_by_endpoint].values.sum, report[:total_calls], "api #{api.inspect}"
+      end
+    end
+
     test "monthly only reads the requested tenant and month" do
       seed_month!
       log!(TENANT, at: Time.zone.local(YEAR, MONTH + 1, 3))
@@ -508,7 +763,7 @@ module Corvid
 
     test "complete monthly totals for a year add up to annual_report total_calls" do
       (1..12).each { |m| (m % 3 + 1).times { log!(TENANT, at: Time.zone.local(YEAR, m, 7)) } }
-      (1..12).each { |m| roll_up!(month: m, now: Time.zone.local(YEAR + 1, 1, 1)) }
+      (1..12).each { |m| roll_up!(month: m, now: Time.zone.local(YEAR + 1, 1, 2)) }
 
       monthly_sum = (1..12).sum do |m|
         Corvid::ApiCallRollupService.monthly(tenant: TENANT, year: YEAR, month: m)[:total_calls]
