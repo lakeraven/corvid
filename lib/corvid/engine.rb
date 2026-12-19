@@ -43,5 +43,14 @@ module Corvid
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
       end
     end
+
+    # corvid#963: coverage confirmation looks a referral up by the PRC
+    # authorization number an outside facility supplies. Keep that number
+    # out of SQL bind logs. Union, as above, so a repeated hook adds nothing.
+    initializer "corvid.authorization_number_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[authorization_number]
+      end
+    end
   end
 end

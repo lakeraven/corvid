@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -266,6 +266,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["prc_referral_id"], name: "index_corvid_committee_reviews_on_prc_referral_id"
     t.index ["tenant_identifier", "decision"], name: "idx_on_tenant_identifier_decision_51d5d49df2"
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
+  end
+
+  create_table "corvid_coverage_confirmations", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "requested_by_identifier", null: false
+    t.string "requesting_organization_identifier", null: false
+    t.string "lookup_method", null: false
+    t.string "service_code"
+    t.date "service_date"
+    t.string "answer", null: false
+    t.string "reason", null: false
+    t.bigint "prc_referral_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_coverage_confirmations_on_prc_referral_id"
+    t.index ["tenant_identifier", "created_at"], name: "idx_corvid_coverage_confirmations_tenant_created"
+    t.check_constraint "answer::text = ANY (ARRAY['covered'::character varying, 'pending'::character varying, 'not_covered'::character varying, 'could_not_determine'::character varying]::text[])", name: "corvid_coverage_confirmations_answer_check"
+    t.check_constraint "lookup_method::text = ANY (ARRAY['authorization_number'::character varying, 'patient_and_date_of_birth'::character varying, 'unspecified'::character varying]::text[])", name: "corvid_coverage_confirmations_lookup_method_check"
+    t.check_constraint "reason::text = ANY (ARRAY['authorized'::character varying, 'in_review'::character varying, 'denied'::character varying, 'deferred'::character varying, 'incomplete_request'::character varying, 'no_record'::character varying, 'ambiguous_match'::character varying, 'lookup_failed'::character varying, 'no_matching_service'::character varying, 'contradictory'::character varying, 'incomplete_authorization'::character varying, 'not_in_review'::character varying]::text[])", name: "corvid_coverage_confirmations_reason_check"
+    t.check_constraint "requested_by_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requested_by_shape_check"
+    t.check_constraint "requesting_organization_identifier::text ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'::text", name: "corvid_coverage_confirmations_requesting_org_shape_check"
+    t.check_constraint "service_code IS NULL OR service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_coverage_confirmations_service_code_shape_check"
+    t.check_constraint "service_date IS NULL OR service_date >= '1900-01-01'::date AND service_date <= '2199-12-31'::date", name: "corvid_coverage_confirmations_service_date_range_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -633,6 +657,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["tenant_identifier", "payment_id"], name: "idx_corvid_prc_payments_tenant_pmt", unique: true
   end
 
+  create_table "corvid_prc_referral_service_lines", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "service_code", null: false
+    t.date "service_from", null: false
+    t.date "service_through", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_prc_referral_service_lines_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_prc_service_lines_tenant_referral"
+    t.index ["tenant_identifier", "service_code"], name: "idx_corvid_prc_service_lines_tenant_service_code"
+    t.check_constraint "service_from >= '1900-01-01'::date AND service_from <= '2199-12-31'::date AND service_through >= '1900-01-01'::date AND service_through <= '2199-12-31'::date", name: "corvid_prc_service_lines_date_range_check"
+    t.check_constraint "service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_prc_service_lines_service_code_shape_check"
+    t.check_constraint "service_through >= service_from", name: "corvid_prc_service_lines_span_check"
+  end
+
   create_table "corvid_prc_referrals", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -789,6 +830,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_cases", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_coverage_confirmations", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"
@@ -797,6 +839,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
+  add_foreign_key "corvid_prc_referral_service_lines", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"

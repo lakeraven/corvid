@@ -294,6 +294,32 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_coverage_confirmations:
+  description: Append-only audit row for each PRC coverage confirmation answered to an outside facility; holds no patient name, date of birth, patient identifier or authorization number.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the confirmation was answered in.
+    facility_identifier: Facility the confirming service was scoped to, when set.
+    requested_by_identifier: Opaque identifier of the person at the outside facility who asked; a check constraint limits it to identifier characters (letters, digits, underscore, dot, colon, hyphen), at most 64.
+    requesting_organization_identifier: Opaque identifier of the outside organization that asked; same identifier-shape check constraint as requested_by_identifier.
+    lookup_method:
+      description: How the referral was looked up (authorization_number, patient_and_date_of_birth, unspecified).
+      code: true
+    service_code:
+      description: Service code asked about, stripped and upper-cased; null when none was given or it was not code-shaped (a check constraint allows upper-case letters, digits, dots and hyphens, at most 16).
+      code: true
+    service_date: Planned service date asked about; null when none was given as a date or it fell outside 1900-01-01..2199-12-31 (a check constraint allows only that range or null).
+    answer:
+      description: The answer given (covered, pending, not_covered, could_not_determine).
+      code: true
+    reason:
+      description: Reason code for the answer, from the closed set in CoverageConfirmation::REASONS.
+      code: true
+      adr_0003_exception: A reason code, not free text; written only by CoverageConfirmationService, and both the model and a database check constraint restrict it to the fixed set in CoverageConfirmation::REASONS.
+    prc_referral_id: The PRC referral that determined the answer, only when exactly one did.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:
@@ -693,6 +719,21 @@ corvid_prc_payments:
       description: ISO 4217 currency of the amount.
       code: true
     vendor_name: Vendor name from the export.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_prc_referral_service_lines:
+  description: Service and inclusive date span that a PRC referral asks for or authorizes; coverage confirmation matches planned services against these rows.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the line belongs to; must match its referral's tenant.
+    facility_identifier: Facility the line belongs to, when set.
+    prc_referral_id: The PRC referral the line belongs to.
+    service_code:
+      description: Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank.
+      code: true
+    service_from: First day of the span, inclusive; a check constraint keeps it within 1900-01-01..2199-12-31.
+    service_through: Last day of the span, inclusive; never before service_from, and a check constraint keeps it within 1900-01-01..2199-12-31.
     created_at: Row creation time.
     updated_at: Row last-update time.
 
