@@ -55,6 +55,34 @@ corvid_api_call_logs:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_api_call_rollup_periods:
+  description: One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the rolled-up calls were made under.
+    year: Calendar year of the rolled-up month.
+    month: Calendar month (1-12) of the rolled-up month.
+    complete: Whether the month had ended when it was last rolled up; false for a partial month.
+    source_calls: Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals.
+    rolled_up_at: When the month was last rolled up.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_api_call_rollups:
+  description: Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the calls were made under.
+    api_name:
+      description: Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer).
+      code: true
+    endpoint: API endpoint path that was called.
+    year: Calendar year of the counted month.
+    month: Calendar month (1-12) of the counted month.
+    total_calls: Number of calls in the month for this api and endpoint; set to the recount, never decreased.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_asc_conversion_factors:
   description: CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
   columns:

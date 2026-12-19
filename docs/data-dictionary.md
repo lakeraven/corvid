@@ -55,6 +55,38 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 | tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_api_call_rollup_periods
+
+One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| complete | boolean | no |  | value | Whether the month had ended when it was last rolled up; false for a partial month. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | When the month was last rolled up. |
+| source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the rolled-up month. |
+
+## corvid_api_call_rollups
+
+Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called. |
+| month | integer | no |  | value | Calendar month (1-12) of the counted month. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the calls were made under. |
+| total_calls | bigint | no |  | value | Number of calls in the month for this api and endpoint; set to the recount, never decreased. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the counted month. |
+
 ## corvid_asc_conversion_factors
 
 CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.

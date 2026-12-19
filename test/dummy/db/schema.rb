@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -58,6 +58,35 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.index ["tenant_identifier", "api_name", "called_at", "patient_identifier"], name: "idx_corvid_api_calls_tenant_api_time_patient"
     t.index ["tenant_identifier", "api_name", "endpoint", "called_at"], name: "idx_corvid_api_calls_tenant_api_endpoint_time"
     t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_logs_api_name_check"
+  end
+
+  create_table "corvid_api_call_rollup_periods", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.boolean "complete", default: false, null: false
+    t.bigint "source_calls", null: false
+    t.datetime "rolled_up_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "year", "month"], name: "idx_corvid_api_call_rollup_periods_key", unique: true
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollup_periods_month_check"
+    t.check_constraint "source_calls >= 0", name: "corvid_api_call_rollup_periods_source_calls_check"
+  end
+
+  create_table "corvid_api_call_rollups", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "api_name", null: false
+    t.string "endpoint", null: false
+    t.integer "year", null: false
+    t.integer "month", null: false
+    t.bigint "total_calls", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "api_name", "endpoint", "year", "month"], name: "idx_corvid_api_call_rollups_key", unique: true
+    t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_rollups_api_name_check"
+    t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollups_month_check"
+    t.check_constraint "total_calls >= 0", name: "corvid_api_call_rollups_total_calls_check"
   end
 
   create_table "corvid_asc_conversion_factors", force: :cascade do |t|
