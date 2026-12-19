@@ -530,6 +530,94 @@ class Corvid::CaseTest < ActiveSupport::TestCase
     end
   end
 
+  # -- patient(adapter:) memo cleared by nil lookups (review thread, #264) ---
+
+  class ProgrammablePatientAdapter
+    attr_reader :calls
+
+    def initialize(answers = {})
+      @answers = answers.dup
+      @calls = []
+    end
+
+    def answer(patient_identifier, value)
+      @answers[patient_identifier] = value
+    end
+
+    def find_patient(patient_identifier)
+      @calls << [ :find_patient, patient_identifier ]
+      @answers[patient_identifier]
+    end
+  end
+
+  test "nil lookup clears the patient memo (A -> B nil -> A re-queries)" do
+    ref_a = Corvid::PatientReference.new(
+      identifier: "pt_memo_a", display_name: "SYN,MEMO A", dob: nil, sex: nil, ssn_last4: nil
+    )
+    ref_a2 = Corvid::PatientReference.new(
+      identifier: "pt_memo_a", display_name: "SYN,MEMO A2", dob: nil, sex: nil, ssn_last4: nil
+    )
+    source = ProgrammablePatientAdapter.new("pt_memo_a" => ref_a, "pt_memo_b" => nil)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_memo_a")
+        assert_equal ref_a, kase.patient(adapter: source)
+
+        kase.patient_identifier = "pt_memo_b"
+        assert_nil kase.patient(adapter: source)
+
+        source.answer("pt_memo_a", ref_a2)
+        kase.patient_identifier = "pt_memo_a"
+        result = kase.patient(adapter: source)
+
+        assert_equal [
+          [ :find_patient, "pt_memo_a" ],
+          [ :find_patient, "pt_memo_b" ],
+          [ :find_patient, "pt_memo_a" ]
+        ], source.calls,
+                     "a nil lookup must clear the memo, so returning to pt_memo_a queries the adapter again"
+        assert_equal ref_a2, result,
+                     "a nil lookup must clear the memo; the stale pt_memo_a reference must not come back"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "nil lookup for the same identifier drops the memoized patient" do
+    ref_a = Corvid::PatientReference.new(
+      identifier: "pt_memo_same", display_name: "SYN,SAME A", dob: nil, sex: nil, ssn_last4: nil
+    )
+    ref_a2 = Corvid::PatientReference.new(
+      identifier: "pt_memo_same", display_name: "SYN,SAME A2", dob: nil, sex: nil, ssn_last4: nil
+    )
+    adapter_a = ProgrammablePatientAdapter.new("pt_memo_same" => ref_a)
+    adapter_b = ProgrammablePatientAdapter.new("pt_memo_same" => nil)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: "pt_memo_same")
+        assert_equal ref_a, kase.patient(adapter: adapter_a)
+        assert_nil kase.patient(adapter: adapter_b)
+
+        adapter_a.answer("pt_memo_same", ref_a2)
+        result = kase.patient(adapter: adapter_a)
+
+        assert_equal 2, adapter_a.calls.size,
+                     "a nil lookup must clear the memo, so adapter A is queried again"
+        assert_equal ref_a2, result,
+                     "a nil lookup must clear the memo; adapter A's stale reference must not come back"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
   def poison_global_adapter
     Object.new.tap do |o|
       def o.method_missing(name, *_a, **_kw)
