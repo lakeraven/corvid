@@ -6,7 +6,8 @@ module Corvid
   # recorded it. Codes only, so the table adds no free-text PHI surface.
   #
   # The item's status lives in its append-only event trail
-  # (Corvid::ReferralReturnItemEvent); the row itself is immutable. Items and
+  # (Corvid::ReferralReturnItemEvent); the row itself is immutable: update,
+  # destroy and update_columns are refused once it is persisted. Items and
   # events are written only through Corvid::ReferralReturnItems.
   #
   # The referral is polymorphic so an item attaches to any known referral
@@ -34,10 +35,19 @@ module Corvid
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
 
+    def update_columns(attributes)
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} rows are append-only" if persisted?
+
+      super
+    end
+
     private
 
+    # Blank includes any Unicode whitespace (U+00A0, U+3000).
     def recorded_by_identifier_not_blank
-      errors.add(:recorded_by_identifier, :blank) if recorded_by_identifier.to_s.strip.empty?
+      return unless recorded_by_identifier.nil? || recorded_by_identifier.to_s.match?(/\A[[:space:]]*\z/)
+
+      errors.add(:recorded_by_identifier, :blank)
     end
 
     def referral_in_same_tenant

@@ -90,8 +90,14 @@ module Corvid
       # otherwise "not received". The referral is re-loaded through the
       # tenant default scope, so another tenant's referral raises
       # RecordNotFound (could not determine) rather than answering
-      # "not received" (determined no).
+      # "not received" (determined no). A kind outside
+      # ReferralReturnItem::KINDS raises ArgumentError, and an item whose
+      # trail is empty or out of order raises
+      # ReferralReturnItems::IndeterminateTrail; neither is answered.
       def return_item_receipt(referral, kind:)
+        kind = kind.to_s if kind.is_a?(Symbol)
+        raise ArgumentError, "kind is not a return item kind" unless Corvid::ReferralReturnItem::KINDS.include?(kind)
+
         items = return_items(referral).select { |item| item.kind == kind }
         statuses = items.to_h { |item| [ item, Corvid::ReferralReturnItems.status(item) ] }
 

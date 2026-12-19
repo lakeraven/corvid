@@ -4,8 +4,10 @@
 # provider sends back for it, and the append-only status trail of each item.
 # Codes and tokens only (ADR 0003): the source document is an opaque token and
 # only the KINDS of identifier a person matched are stored, never their values.
-# The evidence rules per status are check constraints, so a raw insert that
-# skips the model is refused too.
+# The evidence rules per event (distinct known identifier kinds, token shape,
+# a non-blank actor) are check constraints, so a raw insert that skips the
+# model is refused too. The order of events is not enforced here; the read
+# side refuses an empty or out-of-order trail.
 class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
   KINDS = %w[order consult_note result].freeze
   SOURCE_CHANNELS = %w[fax portal fhir staff_entry].freeze
@@ -41,7 +43,7 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       "referral_type IN (#{quoted(REFERRAL_TYPES)})",
       name: "corvid_return_items_referral_type_check"
     add_check_constraint :corvid_referral_return_items,
-      "btrim(recorded_by_identifier) <> ''",
+      "recorded_by_identifier ~ '[^[:space:]]'",
       name: "corvid_return_items_recorded_by_present_check"
 
     create_table :corvid_referral_return_item_events do |t|
@@ -70,7 +72,7 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       "rejection_reason IS NULL OR rejection_reason IN (#{quoted(REJECTION_REASONS)})",
       name: "corvid_return_item_events_rejection_reason_check"
     add_check_constraint :corvid_referral_return_item_events,
-      "btrim(actor_identifier) <> ''",
+      "actor_identifier ~ '[^[:space:]]'",
       name: "corvid_return_item_events_actor_present_check"
     add_check_constraint :corvid_referral_return_item_events,
       evidence_rule,
@@ -83,13 +85,21 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
     values.map { |s| "'#{s}'" }.join(",")
   end
 
+  # Together with the <@ allowlist, the sum counts DISTINCT known kinds, so a
+  # repeated kind does not count twice. No function or trigger, so the Ruby
+  # schema dump keeps it. The database checks each event's evidence, not
+  # the order of events.
+  def distinct_kinds_count
+    IDENTIFIER_KINDS.map { |k| "(CASE WHEN '#{k}' = ANY(match_identifier_kinds) THEN 1 ELSE 0 END)" }.join(" + ")
+  end
+
   def evidence_rule
     <<~SQL.squish
       CASE status
         WHEN 'received' THEN
           source_document_token IS NOT NULL
-          AND btrim(source_document_token) <> ''
-          AND cardinality(match_identifier_kinds) >= 2
+          AND source_document_token ~ '^[a-z][a-z0-9]*_[A-Za-z0-9_]+$'
+          AND (#{distinct_kinds_count}) >= 2
           AND match_identifier_kinds <@ ARRAY[#{quoted(IDENTIFIER_KINDS)}]::varchar[]
           AND rejection_reason IS NULL
         WHEN 'rejected' THEN

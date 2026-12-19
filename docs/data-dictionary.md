@@ -780,7 +780,7 @@ Append-only external reports of whether a PRC referral's care was delivered; the
 
 ## corvid_referral_return_item_events
 
-Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two identifier kinds.
+Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two distinct identifier kinds. The database checks each event's evidence but not the order of events; the read side refuses an empty or out-of-order trail.
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -792,7 +792,7 @@ Append-only status trail of a referral return item; the latest event by id is th
 | occurred_at | timestamp(6) without time zone | no |  | value | When the step happened, as recorded by staff. |
 | referral_return_item_id | bigint | no | corvid_referral_return_items.id | identifier | The return item this event belongs to. |
 | rejection_reason | character varying | yes |  | code | Why the document was rejected (wrong_patient, illegible, needs_resend); set only on rejected. |
-| source_document_token | character varying | yes |  | token | Opaque token for the attached source document; set only on received. |
+| source_document_token | character varying | yes |  | token | Opaque prefixed token (such as doc_...) for the attached source document; set only on received. |
 | status | character varying | no |  | code | Item status from this event on (expected, received, accepted, completed, rejected). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the event belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |

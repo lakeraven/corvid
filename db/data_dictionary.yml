@@ -805,7 +805,7 @@ corvid_referral_fulfilment_reports:
     updated_at: Row last-update time.
 
 corvid_referral_return_item_events:
-  description: Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two identifier kinds.
+  description: Append-only status trail of a referral return item; the latest event by id is the item's status, and received needs an attached document matched on two distinct identifier kinds. The database checks each event's evidence but not the order of events; the read side refuses an empty or out-of-order trail.
   columns:
     id: Primary key.
     tenant_identifier: Tenant the event belongs to.
@@ -816,7 +816,7 @@ corvid_referral_return_item_events:
       code: true
     occurred_at: When the step happened, as recorded by staff.
     actor_identifier: Opaque identifier of the staff member who recorded the step.
-    source_document_token: Opaque token for the attached source document; set only on received.
+    source_document_token: Opaque prefixed token (such as doc_...) for the attached source document; set only on received.
     match_identifier_kinds:
       description: Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. At least two distinct kinds on received, empty otherwise.
       code: true

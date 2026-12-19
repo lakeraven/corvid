@@ -8,12 +8,22 @@ module Corvid
   # event's validations) and write atomically: any failure writes nothing.
   # Keyword arguments are explicit, so an identifier VALUE passed by mistake
   # (patient_name:, date_of_birth:) raises ArgumentError instead of being
-  # stored or ignored (ADR 0003).
+  # stored or ignored (ADR 0003). A status outside the known lists raises
+  # InvalidTransition without echoing the value passed.
+  #
+  # The database enforces the evidence on each event but not the order of
+  # events, so the read side checks the whole trail: an item with no events,
+  # a first status outside FIRST_STATUSES or a step outside TRANSITIONS
+  # raises IndeterminateTrail (could not determine) rather than answering.
+  # transition! refuses to append to such a trail too. Items are re-found
+  # through the tenant default scope, so another tenant's item raises
+  # RecordNotFound.
   #
   # Nothing here reads or needs PRC eligibility, authorization or status, and
   # recording a return item never changes the referral's fulfilment.
   class ReferralReturnItems
     class InvalidTransition < StandardError; end
+    class IndeterminateTrail < StandardError; end
 
     FIRST_STATUSES = %w[expected received rejected].freeze
 
@@ -28,9 +38,12 @@ module Corvid
     class << self
       def record!(referral, kind:, source_channel:, status:, occurred_at:, actor_identifier:,
                   source_document_token: nil, match_identifier_kinds: [], rejection_reason: nil)
-        if ReferralReturnItemEvent::STATUSES.include?(status) && !FIRST_STATUSES.include?(status)
-          raise InvalidTransition, "a return item cannot start as #{status}"
+        status = status.to_s
+        unless FIRST_STATUSES.include?(status)
+          raise InvalidTransition, "a return item must start as one of #{FIRST_STATUSES.join(', ')}"
         end
+
+        match_identifier_kinds = Array(match_identifier_kinds)
 
         ReferralReturnItem.transaction do
           item = ReferralReturnItem.create!(
@@ -55,20 +68,21 @@ module Corvid
 
       def transition!(item, to:, occurred_at:, actor_identifier:,
                       source_document_token: nil, match_identifier_kinds: [], rejection_reason: nil)
+        to = to.to_s
+        raise InvalidTransition, "the target is not a return item status" unless ReferralReturnItemEvent::STATUSES.include?(to)
+
+        match_identifier_kinds = Array(match_identifier_kinds)
+
         ReferralReturnItem.transaction do
           # The item row is immutable, so the lock serialises appends without
-          # any UPDATE following it. The latest event is read after the lock.
-          item.lock!
-          latest = latest_event(item)
-          from = latest&.status
-          unless TRANSITIONS.fetch(from, []).include?(to)
-            raise InvalidTransition, "a return item cannot move from #{from || 'no status'} to #{to}"
-          end
-          if occurred_at && occurred_at < latest.occurred_at
-            raise InvalidTransition, "occurred_at is earlier than the item's latest event"
+          # any UPDATE following it. The trail is read after the lock.
+          item = ReferralReturnItem.lock.find(item.id)
+          latest = legal_trail(item).last
+          unless TRANSITIONS.fetch(latest.status).include?(to)
+            raise InvalidTransition, "a return item cannot move from #{latest.status} to #{to}"
           end
 
-          ReferralReturnItemEvent.create!(
+          event = ReferralReturnItemEvent.new(
             referral_return_item: item,
             facility_identifier: item.facility_identifier,
             status: to,
@@ -78,23 +92,47 @@ module Corvid
             match_identifier_kinds: match_identifier_kinds,
             rejection_reason: rejection_reason
           )
+          if event.occurred_at_time? && event.occurred_at < latest.occurred_at
+            raise InvalidTransition, "occurred_at is earlier than the item's latest event"
+          end
+
+          event.save!
+          event
         end
       end
 
-      # The latest event's status by id; nil only for an item with no event,
-      # which record! never leaves behind.
+      # The latest event's status, only for a legal trail.
       def status(item)
-        latest_event(item)&.status
+        legal_trail(ReferralReturnItem.find(item.id)).last.status
       end
 
+      # When the item was received, or nil if its legal trail has no
+      # received event.
       def received_at(item)
-        ReferralReturnItemEvent.where(referral_return_item_id: item.id, status: "received").order(:id).first&.occurred_at
+        legal_trail(ReferralReturnItem.find(item.id)).find { |event| event.status == "received" }&.occurred_at
       end
 
       private
 
-      def latest_event(item)
-        ReferralReturnItemEvent.where(referral_return_item_id: item.id).order(id: :desc).first
+      # The item's events by id, raising IndeterminateTrail unless they start
+      # in FIRST_STATUSES and every step is in TRANSITIONS. Messages carry
+      # ids and status codes only.
+      def legal_trail(item)
+        events = ReferralReturnItemEvent.where(referral_return_item_id: item.id).order(:id).to_a
+        raise IndeterminateTrail, "return item #{item.id} has no events" if events.empty?
+
+        first = events.first
+        unless FIRST_STATUSES.include?(first.status)
+          raise IndeterminateTrail, "return item #{item.id} starts at #{first.status} (event #{first.id})"
+        end
+
+        events.each_cons(2) do |from, to|
+          next if TRANSITIONS.fetch(from.status, []).include?(to.status)
+
+          raise IndeterminateTrail,
+                "return item #{item.id} moves from #{from.status} (event #{from.id}) to #{to.status} (event #{to.id})"
+        end
+        events
       end
     end
   end
