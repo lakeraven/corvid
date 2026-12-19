@@ -129,11 +129,29 @@ Reachability is not sign-on. Sign on once, by hand, before pointing corvid at th
    (`bin/console` in rpms-rpc; it reads `BROKER`, `BROKER_HOST`, `BROKER_PORT`,
    `RPMS_ACCESS` and `RPMS_VERIFY` from the environment). Load the codes from the secret
    manager into the environment of that one command, so they never reach shell history.
-4. A successful sign-on reports the signed-on user. Check it is the service account and
-   that the bound division is the expected one. Do not call RPCs that read patient data
-   during this test.
-5. If sign-on is refused, the console says why (bad codes, a disabled account, a division
-   to choose). Fix it with the site; do not retry in a loop, which can lock the account.
+4. The console does not print who signed on: its banner shows only the broker, host and
+   port. Before the test, get from the site the service account's DUZ (its NEW PERSON
+   number) and the division it should act in (the INSTITUTION number and station number):
+   `<SITE: expected DUZ and division>`. At the prompt, print what the broker bound:
+
+   ```
+   client.authenticated?   # => true
+   client.duz              # the signed-on DUZ, as a string, e.g. "<SITE: DUZ>"
+   client.division         # => { ien: <SITE: institution>, name: "...", station: "<SITE: station>", ... }
+   client.signon_user      # CIA only: the NEW PERSON name; BROKER=bmx has no such method
+   ```
+
+   These are rpms-rpc's own records of the sign-on: `duz` is the DUZ the broker
+   answered (XUS AV CODE over BMX, CIAVCXUS VIMINFO over CIA), `division` the DUZ(2) it
+   bound, and `signon_user` the name VIMINFO answered. The test passes only when
+   `authenticated?` is `true`, `duz` equals the expected DUZ, and `division[:ien]` and
+   `division[:station]` equal the expected division. Any other result fails the test,
+   including a `nil`, an error, a name that matches but a DUZ that does not, or no
+   expected value from the site to compare with: a value that cannot be compared is not
+   a match. Do not call RPCs that read patient data during this test.
+5. If sign-on is refused, the console stops with an error before the prompt and says why
+   (bad codes, a disabled account, no division or none marked default). Fix it with the
+   site; do not retry in a loop, which can lock the account.
 6. Record the date, who ran it and the result (not the codes): `<SITE: onboarding record>`.
 
 ## Not yet written
