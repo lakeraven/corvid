@@ -582,6 +582,24 @@ corvid_opps_conversion_factors:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_opps_tribal_drug_addons:
+  description: CMS OPPS Addendum Q add-on payment for drugs furnished by IHS and tribal hospitals, by calendar year, HCPCS and facility class; national reference data loaded only from a checksum-verified source file.
+  columns:
+    id: Primary key.
+    calendar_year: Calendar year the add-on applies to (2000 to 2100); every row of the source file must carry this year.
+    hcpcs_code:
+      description: HCPCS code of the drug (five uppercase letters or digits).
+      code: true
+    facility_class:
+      description: Facility class the add-on applies to (ihs or tribal).
+      code: true
+    addon_payment: Add-on payment in dollars; always greater than zero.
+    release_label: Label of the CMS release the row was loaded from.
+    source_url: HTTPS URL of the published file the row was loaded from.
+    source_checksum_sha256: Lowercase hex SHA-256 of the source file bytes.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_payments:
   description: A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
   columns:
