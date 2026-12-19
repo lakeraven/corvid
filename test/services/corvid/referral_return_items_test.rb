@@ -448,6 +448,81 @@ class Corvid::ReferralReturnItemsTest < ActiveSupport::TestCase
     end
   end
 
+  # -- time order on read ---------------------------------------------------
+
+  # An item whose events are created directly, each [status, occurred_at],
+  # bypassing transition!'s time check (each row is individually valid).
+  def item_with_timed_trail(referral, steps)
+    item = Corvid::ReferralReturnItem.create!(
+      referral: referral, facility_identifier: FACILITY, kind: "order", source_channel: "fax",
+      recorded_by_identifier: STAFF
+    )
+    steps.each do |status, at|
+      Corvid::ReferralReturnItemEvent.create!(
+        { referral_return_item_id: item.id, facility_identifier: FACILITY, status: status, occurred_at: at,
+          actor_identifier: STAFF }.merge(evidence_for(status))
+      )
+    end
+    item
+  end
+
+  test "a trail with a step dated earlier than the step before it raises IndeterminateTrail on read" do
+    with_tenant(TENANT) do
+      item = item_with_timed_trail(build_referral, [ [ "expected", T0 ], [ "received", T0 - 30.days ] ])
+      assert_equal %w[expected received], item.reload.events.map(&:status)
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.status(item) }
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.received_at(item) }
+    end
+  end
+
+  test "a backwards-dated trail written raw raises IndeterminateTrail on read" do
+    with_tenant(TENANT) do
+      item = item_with_raw_trail(build_referral, %w[expected])
+      now = Time.current
+      Corvid::ReferralReturnItemEvent.insert_all([
+        { tenant_identifier: TENANT, facility_identifier: FACILITY, referral_return_item_id: item.id,
+          status: "received", occurred_at: T0 - 30.days, actor_identifier: STAFF, rejection_reason: nil,
+          created_at: now, updated_at: now }.merge(evidence_for("received"))
+      ])
+      assert_equal %w[expected received], item.reload.events.map(&:status)
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.status(item) }
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralReturnItems.received_at(item) }
+    end
+  end
+
+  test "steps at equal times remain a legal trail" do
+    with_tenant(TENANT) do
+      item = item_with_timed_trail(build_referral, [ [ "expected", T0 ], [ "received", T0 ], [ "accepted", T0 ] ])
+      assert_equal "accepted", Corvid::ReferralReturnItems.status(item)
+      assert_equal T0, Corvid::ReferralReturnItems.received_at(item)
+    end
+  end
+
+  # -- invalid encoding -----------------------------------------------------
+
+  test "record! with an actor in invalid UTF-8 raises RecordInvalid and writes nothing" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      actor = "staff\xFF".dup.force_encoding("UTF-8")
+      refute actor.valid_encoding?
+      assert_raises(ActiveRecord::RecordInvalid) { record(referral, status: "expected", actor: actor) }
+      assert_equal 0, Corvid::ReferralReturnItem.count
+      assert_equal 0, event_count
+    end
+  end
+
+  test "transition! with an actor in invalid UTF-8 raises RecordInvalid and the item stays expected" do
+    with_tenant(TENANT) do
+      item = record(build_referral, status: "expected")
+      actor = "staff\xFF".dup.force_encoding("UTF-8")
+      assert_raises(ActiveRecord::RecordInvalid) { transition(item, "rejected", at: T0 + 1.minute, actor: actor) }
+      assert_equal 1, event_count
+      assert_equal "expected", Corvid::ReferralReturnItems.status(item)
+    end
+  end
+
   # -- tenant isolation -----------------------------------------------------
 
   test "transition! on another tenant's item raises RecordNotFound and writes nothing" do

@@ -288,6 +288,73 @@ class Corvid::ReferralReturnItemTest < ActiveSupport::TestCase
     end
   end
 
+  test "a persisted item refuses increment! and decrement! and the row is unchanged" do
+    with_tenant(TENANT) do
+      item = create_item(build_referral)
+      before = Corvid::ReferralReturnItem.find(item.id).attributes
+
+      %i[increment! decrement!].each do |method|
+        assert_raises(ActiveRecord::ReadOnlyRecord, method.to_s) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            Corvid::ReferralReturnItem.find(item.id).public_send(method, :referral_id)
+          end
+        end
+      end
+      assert_equal before, Corvid::ReferralReturnItem.find(item.id).attributes
+    end
+  end
+
+  # -- referral foreign key -------------------------------------------------
+
+  test "the database refuses an item whose referral_id names no referral" do
+    with_tenant(TENANT) do
+      missing_id = Corvid::PrcReferral.unscoped.maximum(:id).to_i + 1_000_000
+      conn = ActiveRecord::Base.connection
+      assert_raises(ActiveRecord::InvalidForeignKey) do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          conn.execute(<<~SQL)
+            INSERT INTO corvid_referral_return_items
+              (tenant_identifier, facility_identifier, referral_type, referral_id, kind, source_channel,
+               recorded_by_identifier, created_at, updated_at)
+            VALUES (#{conn.quote(TENANT)}, #{conn.quote(FACILITY)}, 'Corvid::PrcReferral', #{missing_id}, 'order', 'fax',
+                    #{conn.quote(STAFF)}, NOW(), NOW())
+          SQL
+        end
+      end
+      assert_equal 0, Corvid::ReferralReturnItem.unscoped.where(referral_id: missing_id).count
+    end
+  end
+
+  test "the database refuses to delete a referral that has a return item" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      create_item(referral)
+      assert_raises(ActiveRecord::InvalidForeignKey) do
+        ActiveRecord::Base.transaction(requires_new: true) { referral.delete }
+      end
+      assert Corvid::PrcReferral.exists?(referral.id)
+      assert_equal 1, Corvid::ReferralReturnItem.where(referral_id: referral.id).count
+    end
+  end
+
+  # -- invalid encoding -----------------------------------------------------
+
+  test "a recorder with invalid UTF-8 is a validation error, not an ArgumentError" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      recorder = "staff\xFF".dup.force_encoding("UTF-8")
+      refute recorder.valid_encoding?
+
+      item = Corvid::ReferralReturnItem.new(item_attrs(referral, recorded_by_identifier: recorder))
+      refute item.valid?
+      assert item.errors[:recorded_by_identifier].any?, item.errors.full_messages.inspect
+
+      error = assert_raises(ActiveRecord::RecordInvalid) { create_item(referral, recorded_by_identifier: recorder) }
+      assert error.record.errors[:recorded_by_identifier].any?
+      assert_equal 0, Corvid::ReferralReturnItem.count
+    end
+  end
+
   # -- tenant isolation -----------------------------------------------------
 
   test "another tenant's items are invisible" do

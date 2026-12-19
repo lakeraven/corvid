@@ -266,6 +266,78 @@ class Corvid::ReferralFulfilmentReturnItemReceiptTest < ActiveSupport::TestCase
     end
   end
 
+  # A raw SQL insert of an item on the referral, stored under another tenant,
+  # with a valid received event under that tenant. Each row meets every check
+  # constraint; only the tenant differs from the referral's.
+  def insert_foreign_tenant_item(referral, kind:)
+    conn = ActiveRecord::Base.connection
+    item_id = conn.select_value(<<~SQL)
+      INSERT INTO corvid_referral_return_items
+        (tenant_identifier, facility_identifier, referral_type, referral_id, kind, source_channel,
+         recorded_by_identifier, created_at, updated_at)
+      VALUES (#{conn.quote('tnt_1004_other')}, #{conn.quote(FACILITY)}, 'Corvid::PrcReferral', #{referral.id},
+              #{conn.quote(kind)}, 'fax', #{conn.quote(STAFF)}, NOW(), NOW())
+      RETURNING id
+    SQL
+    conn.execute(<<~SQL)
+      INSERT INTO corvid_referral_return_item_events
+        (tenant_identifier, facility_identifier, referral_return_item_id, status, occurred_at,
+         actor_identifier, source_document_token, match_identifier_kinds, rejection_reason, created_at, updated_at)
+      VALUES (#{conn.quote('tnt_1004_other')}, #{conn.quote(FACILITY)}, #{item_id}, 'received', #{conn.quote(T0)},
+              #{conn.quote(STAFF)}, #{conn.quote('dc_01JF1004000000000000000FTN')},
+              ARRAY['name','date_of_birth']::varchar[], NULL, NOW(), NOW())
+    SQL
+    item_id
+  end
+
+  test "an item on the referral under another tenant makes return_items raise IndeterminateTrail" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      record(referral, status: "expected", kind: "result")
+      insert_foreign_tenant_item(referral, kind: "order")
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { Corvid::ReferralFulfilment.return_items(referral) }
+    end
+  end
+
+  test "an item on the referral under another tenant makes return_item_receipt raise IndeterminateTrail" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      insert_foreign_tenant_item(referral, kind: "consult_note")
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { receipt(referral, kind: "consult_note") }
+    end
+  end
+
+  test "an order whose trail steps back in time raises IndeterminateTrail rather than answering" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item = record(referral, status: "expected", at: T0)
+      Corvid::ReferralReturnItemEvent.create!(
+        { referral_return_item_id: item.id, facility_identifier: FACILITY, status: "received",
+          occurred_at: T0 - 30.days, actor_identifier: STAFF }.merge(evidence_for("received"))
+      )
+      assert_equal %w[expected received], item.reload.events.map(&:status)
+
+      assert_raises(Corvid::ReferralReturnItems::IndeterminateTrail) { receipt(referral, kind: "order") }
+    end
+  end
+
+  test "an order whose steps share one time still answers" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      item = record(referral, status: "expected", at: T0)
+      transition(item, "received", at: T0)
+      answer = receipt(referral, kind: "order")
+      assert answer.received?
+      assert_equal T0, answer.received_at
+    end
+  end
+
+  test "the received statuses are the service's own list, not a copy" do
+    assert_same Corvid::ReferralReturnItems::RECEIVED_STATUSES, Corvid::ReferralFulfilment::RETURN_ITEM_RECEIVED_STATUSES
+  end
+
   test "a legal trail written raw still answers" do
     with_tenant(TENANT) do
       referral = build_referral

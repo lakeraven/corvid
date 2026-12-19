@@ -190,8 +190,10 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
     end
   end
 
+  # A ULID's first character is 0-7: 26 base32 characters hold 130 bits and a
+  # ULID is 128, so a first character of 8 or above is out of range.
   test "the source document token format is an ADR 0003 vault document token" do
-    assert_equal(/\Adc_[0-9A-HJKMNP-TV-Z]{26}\z/, Corvid::ReferralReturnItemEvent::TOKEN_FORMAT)
+    assert_equal(/\Adc_[0-7][0-9A-HJKMNP-TV-Z]{25}\z/, Corvid::ReferralReturnItemEvent::TOKEN_FORMAT)
   end
 
   REFUSED_TOKENS = [
@@ -203,7 +205,9 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
     "dc_01hk8b7z9xcqvg3f8n5k0r4mwb",
     "dc_01HK8B7Z9XCQVG3F8N5K0R4MWI",
     "dc_01JF100400000000000000AAA",
-    "dc_01JF1004000000000000000AAA\n"
+    "dc_01JF1004000000000000000AAA\n",
+    "dc_ZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+    "dc_81JF1004000000000000000AAA"
   ].freeze
   ACCEPTED_TOKENS = %w[dc_01JF1004000000000000000AAA dc_01HK8B7Z9XCQVG3F8N5K0R4MWE].freeze
 
@@ -571,6 +575,42 @@ class Corvid::ReferralReturnItemEventTest < ActiveSupport::TestCase
       assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).touch(:created_at) }
       assert_raises(ActiveRecord::ReadOnlyRecord) { Corvid::ReferralReturnItemEvent.find(event.id).touch(:occurred_at) }
       assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
+    end
+  end
+
+  test "a persisted event refuses increment! and decrement! and the row is unchanged" do
+    with_tenant(TENANT) do
+      event = Corvid::ReferralReturnItemEvent.create!(event_attrs(build_item, "expected"))
+      before = Corvid::ReferralReturnItemEvent.find(event.id).attributes
+
+      %i[increment! decrement!].each do |method|
+        assert_raises(ActiveRecord::ReadOnlyRecord, method.to_s) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            Corvid::ReferralReturnItemEvent.find(event.id).public_send(method, :referral_return_item_id)
+          end
+        end
+      end
+      assert_equal before, Corvid::ReferralReturnItemEvent.find(event.id).attributes
+    end
+  end
+
+  # -- invalid encoding -----------------------------------------------------
+
+  test "an actor with invalid UTF-8 is a validation error, not an ArgumentError" do
+    with_tenant(TENANT) do
+      item = build_item
+      actor = "staff\xFF".dup.force_encoding("UTF-8")
+      refute actor.valid_encoding?
+
+      event = build_event(item, "expected", actor_identifier: actor)
+      refute event.valid?
+      assert event.errors[:actor_identifier].any?, event.errors.full_messages.inspect
+
+      error = assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::ReferralReturnItemEvent.create!(event_attrs(item, "expected", actor_identifier: actor))
+      end
+      assert error.record.errors[:actor_identifier].any?
+      assert_equal 0, Corvid::ReferralReturnItemEvent.count
     end
   end
 
