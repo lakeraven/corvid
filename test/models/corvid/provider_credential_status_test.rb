@@ -18,9 +18,12 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
   AS_OF = Date.new(2026, 1, 10)
   VERIFIED = Date.new(2025, 12, 1)
   ON = Date.new(2026, 6, 1)
+  FAR_EXPIRES = Date.new(2099, 12, 31)
 
-  REASONS = %i[credentialed no_record npi_unverified npi_invalid not_enrolled not_yet_effective expired].freeze
-  COULD_NOT_DETERMINE = %i[no_record npi_unverified npi_invalid].freeze
+  REASONS = %i[
+    credentialed no_record future_record npi_unverified npi_invalid not_enrolled not_yet_effective expired
+  ].freeze
+  COULD_NOT_DETERMINE = %i[no_record future_record npi_unverified npi_invalid].freeze
   NOT_CREDENTIALED = %i[not_enrolled not_yet_effective expired].freeze
 
   def record(**attrs)
@@ -256,13 +259,16 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
         npi_invalid: -> { insert_raw(provider_identifier: "prov_147_m4", npi: BAD_CHECK_DIGIT_NPI) },
         not_enrolled: -> { record(provider_identifier: "prov_147_m5", enrollment_status: "denied") },
         not_yet_effective: -> { record(provider_identifier: "prov_147_m6", effective_on: ON + 1, expires_on: EXPIRES) },
-        expired: -> { record(provider_identifier: "prov_147_m7", effective_on: EFFECTIVE, expires_on: ON - 1) }
+        expired: -> { record(provider_identifier: "prov_147_m7", effective_on: EFFECTIVE, expires_on: ON - 1) },
+        future_record: -> {
+          insert_raw(provider_identifier: "prov_147_m8", as_of_on: Date.current + 3650, expires_on: FAR_EXPIRES)
+        }
       }
       assert_equal REASONS.sort, scenarios.keys.sort
       providers = {
         credentialed: "prov_147_m1", no_record: "prov_147_m2", npi_unverified: "prov_147_m3",
         npi_invalid: "prov_147_m4", not_enrolled: "prov_147_m5", not_yet_effective: "prov_147_m6",
-        expired: "prov_147_m7"
+        expired: "prov_147_m7", future_record: "prov_147_m8"
       }
       scenarios.each_value(&:call)
       scenarios.each_key do |reason|
@@ -370,6 +376,76 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
       assert_status status(on: EFFECTIVE), :npi_unverified
       assert_status status(on: verified), :credentialed
       assert_status status(on: verified + 1), :credentialed
+    end
+  end
+
+  # -- rows written past validations, and on: forms (round 3) -------------------
+
+  def insert_future(**attrs)
+    insert_raw(as_of_on: Date.current + 3650, expires_on: FAR_EXPIRES, **attrs)
+  end
+
+  test "a raw future as_of_on row cannot hide a later validly saved termination" do
+    with_tenant(TENANT) do
+      insert_future
+      record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
+      assert_equal 2, Corvid::ProviderCredential.count
+      assert_status status, :future_record
+    end
+  end
+
+  test "a raw future current row is future_record and does not fall back to an older credentialed row" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.new(2026, 1, 10))
+      assert_status status, :credentialed
+      insert_future(enrollment_status: "terminated")
+      assert_status status, :future_record
+      assert_status status(on: EFFECTIVE), :future_record
+    end
+  end
+
+  test "future_record is checked after no_record and before every other reason" do
+    with_tenant(TENANT) do
+      insert_future(npi: BAD_CHECK_DIGIT_NPI, npi_verified_on: nil, enrollment_status: "denied",
+                    effective_on: Date.new(2030, 1, 1))
+      assert_status status, :future_record
+      assert_status status(provider: "prov_147_absent"), :no_record
+    end
+  end
+
+  test "a current row with as_of_on today is not a future_record" do
+    with_tenant(TENANT) do
+      record(as_of_on: Date.current, expires_on: FAR_EXPIRES)
+      assert_status status, :credentialed
+    end
+  end
+
+  test "on: a Julian, proleptic-Gregorian, or fractional-day Date raises the fixed ArgumentError" do
+    with_tenant(TENANT) do
+      record
+      fixed = assert_raises(ArgumentError) { status(provider: 12_345) }.message
+      {
+        "Julian" => Date.new(2026, 2, 20, Date::JULIAN),
+        "proleptic Gregorian" => Date.new(2026, 6, 1, Date::GREGORIAN),
+        "fractional day" => Date.new(2026, 6, 1) + Rational(1, 2)
+      }.each do |label, bad|
+        assert_instance_of Date, bad
+        err = assert_raises(ArgumentError, "on: #{label} should raise") { status(on: bad) }
+        assert_equal fixed, err.message, "on: #{label} message"
+      end
+    end
+  end
+
+  test "an identifier in a non-UTF-8 encoding raises the fixed ArgumentError" do
+    with_tenant(TENANT) do
+      record
+      fixed = assert_raises(ArgumentError) { status(provider: 12_345) }.message
+      utf16 = PROVIDER.encode(Encoding::UTF_16LE)
+      assert_predicate utf16, :valid_encoding?
+      err = assert_raises(ArgumentError, "provider UTF-16LE should raise") { status(provider: utf16) }
+      assert_equal fixed, err.message
+      err = assert_raises(ArgumentError, "payer UTF-16LE should raise") { status(payer: PAYER.encode(Encoding::UTF_16LE)) }
+      assert_equal fixed, err.message
     end
   end
 

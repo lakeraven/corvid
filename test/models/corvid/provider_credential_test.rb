@@ -256,6 +256,28 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
     end
   end
 
+  test "an identifier in an invalid or non-UTF-8 encoding or with a NUL byte is a validation error, never a raise" do
+    bad_identifiers = {
+      "invalid UTF-8" => "prov_147_enc\xFF".dup.force_encoding(Encoding::UTF_8),
+      "UTF-16LE" => "prov_147_enc".encode(Encoding::UTF_16LE),
+      "binary" => "prov_147_enc\xFF".b,
+      "NUL byte" => "prov_147_enc\u0000x"
+    }
+    refute_predicate bad_identifiers.fetch("invalid UTF-8"), :valid_encoding?
+    with_tenant(TENANT) do
+      %i[provider_identifier payer_identifier].each do |attr|
+        bad_identifiers.each do |label, bad|
+          credential = build_credential(attr => bad)
+          valid, saved = save_without_raising(credential, "#{attr} #{label}")
+          refute valid, "#{attr} #{label} should be invalid"
+          refute saved, "#{attr} #{label} should not be saved"
+          assert credential.errors[attr].any?, "#{attr} #{label} should carry an error on #{attr}"
+        end
+      end
+      assert_equal 0, Corvid::ProviderCredential.count
+    end
+  end
+
   # -- database constraints (bypass model validation) -----------------------
 
   test "the database accepts a valid raw row so constraint tests are not vacuous" do
