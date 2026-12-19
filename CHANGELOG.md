@@ -33,13 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `corvid_referral_return_item_events` trail holds its status (expected,
   received, accepted, completed, rejected). `Corvid::ReferralReturnItems`
   is the only writer: `record!` and `transition!` enforce the allowed
-  transitions and write atomically. Received needs an opaque prefixed source
-  document token and at least two distinct identifier kinds a person matched
-  (kinds only, never values); a rejected document carries a reason and is not
-  attached. The database enforces each event's evidence (distinct known
-  kinds, token shape, a non-blank actor) but not the order of events; the
-  read side raises `IndeterminateTrail` for an empty or out-of-order trail
-  rather than answering. `Corvid::ReferralFulfilment.return_items`
+  transitions and write atomically. Received needs a vault document token
+  (`dc_` plus a ULID) and at least two distinct identifier kinds a person
+  matched (kinds only, never values); a rejected document carries a reason
+  and is not attached. Actors and recorders are opaque ASCII identifiers.
+  Persisted items and events refuse update, destroy, `update_columns`,
+  `delete` and `touch`. The database enforces each event's evidence
+  (distinct known kinds in a one-dimensional list, token shape, actor and
+  recorder shape, a finite `occurred_at` from 2000 on) but not the order of
+  events; the read side raises `IndeterminateTrail` for an empty or
+  out-of-order trail, or one holding an event under another tenant, rather
+  than answering. `received_at` is nil unless the item currently stands
+  received, accepted or completed. `Corvid::ReferralFulfilment.return_items`
   and `return_item_receipt(referral, kind:)` give one answer ("received",
   "expected, not received" or "not received") to every asker; another
   tenant's referral raises rather than answering "not received", and an

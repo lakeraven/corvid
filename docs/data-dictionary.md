@@ -785,14 +785,14 @@ Append-only status trail of a referral return item; the latest event by id is th
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
-| actor_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the step. |
+| actor_identifier | character varying | no |  | identifier | Opaque ASCII identifier of the staff member who recorded the step (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens). |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility copied from the return item, when set. |
-| match_identifier_kinds | character varying[] | no |  | code | Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. At least two distinct kinds on received, empty otherwise. |
-| occurred_at | timestamp(6) without time zone | no |  | value | When the step happened, as recorded by staff. |
+| match_identifier_kinds | character varying[] | no |  | code | Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. A one-dimensional list; at least two distinct kinds on received, empty otherwise. |
+| occurred_at | timestamp(6) without time zone | no |  | value | When the step happened, as recorded by staff; finite and no earlier than 2000-01-01. |
 | referral_return_item_id | bigint | no | corvid_referral_return_items.id | identifier | The return item this event belongs to. |
 | rejection_reason | character varying | yes |  | code | Why the document was rejected (wrong_patient, illegible, needs_resend); set only on rejected. |
-| source_document_token | character varying | yes |  | token | Opaque prefixed token (such as doc_...) for the attached source document; set only on received. |
+| source_document_token | character varying | yes |  | token | Vault document token (dc_ followed by a 26-character ULID) for the attached source document; set only on received. |
 | status | character varying | no |  | code | Item status from this event on (expected, received, accepted, completed, rejected). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the event belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
@@ -807,7 +807,7 @@ Immutable orders and documents an outside provider sends back for a referral, co
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
 | kind | character varying | no |  | code | What came back (order, consult_note, result). |
-| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the item. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque ASCII identifier of the staff member who recorded the item (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens). |
 | referral_id | bigint | no |  | identifier | The referral the item belongs to. |
 | referral_type | character varying | no |  | code | Class of the referral the item belongs to (Corvid::PrcReferral). |
 | source_channel | character varying | no |  | code | How it came in (fax, portal, fhir, staff_entry). |

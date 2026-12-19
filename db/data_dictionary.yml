@@ -814,11 +814,11 @@ corvid_referral_return_item_events:
     status:
       description: Item status from this event on (expected, received, accepted, completed, rejected).
       code: true
-    occurred_at: When the step happened, as recorded by staff.
-    actor_identifier: Opaque identifier of the staff member who recorded the step.
-    source_document_token: Opaque prefixed token (such as doc_...) for the attached source document; set only on received.
+    occurred_at: When the step happened, as recorded by staff; finite and no earlier than 2000-01-01.
+    actor_identifier: Opaque ASCII identifier of the staff member who recorded the step (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens).
+    source_document_token: Vault document token (dc_ followed by a 26-character ULID) for the attached source document; set only on received.
     match_identifier_kinds:
-      description: Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. At least two distinct kinds on received, empty otherwise.
+      description: Kinds of identifier a person matched to the referral (name, date_of_birth, medical_record_number, address, phone); kinds only, never values. A one-dimensional list; at least two distinct kinds on received, empty otherwise.
       code: true
     rejection_reason:
       description: Why the document was rejected (wrong_patient, illegible, needs_resend); set only on rejected.
@@ -842,7 +842,7 @@ corvid_referral_return_items:
     source_channel:
       description: How it came in (fax, portal, fhir, staff_entry).
       code: true
-    recorded_by_identifier: Opaque identifier of the staff member who recorded the item.
+    recorded_by_identifier: Opaque ASCII identifier of the staff member who recorded the item (an ASCII letter or digit, then up to 127 more ASCII letters, digits, underscores, periods, colons or hyphens).
     created_at: Row creation time.
     updated_at: Row last-update time.
 

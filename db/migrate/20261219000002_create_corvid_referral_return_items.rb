@@ -2,11 +2,12 @@
 
 # corvid#1004: return items on a referral, each order or document the outside
 # provider sends back for it, and the append-only status trail of each item.
-# Codes and tokens only (ADR 0003): the source document is an opaque token and
-# only the KINDS of identifier a person matched are stored, never their values.
-# The evidence rules per event (distinct known identifier kinds, token shape,
-# a non-blank actor) are check constraints, so a raw insert that skips the
-# model is refused too. The order of events is not enforced here; the read
+# Codes and tokens only (ADR 0003): the source document is a vault document
+# token (dc_ plus a ULID) and only the KINDS of identifier a person matched are
+# stored, never their values. The evidence rules per event (distinct known
+# identifier kinds, token shape, an opaque ASCII actor, a finite occurred_at
+# from 2000 on, a one-dimensional kinds array) are check constraints, so a raw
+# insert that skips the model is refused too. The order of events is not enforced here; the read
 # side refuses an empty or out-of-order trail.
 class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
   KINDS = %w[order consult_note result].freeze
@@ -15,6 +16,9 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
   STATUSES = %w[expected received accepted completed rejected].freeze
   REJECTION_REASONS = %w[wrong_patient illegible needs_resend].freeze
   IDENTIFIER_KINDS = %w[name date_of_birth medical_record_number address phone].freeze
+  # An opaque ASCII actor or recorder identifier. The trailing - in the
+  # bracket expression is literal.
+  OPAQUE_IDENTIFIER = "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
 
   def change
     create_table :corvid_referral_return_items do |t|
@@ -43,8 +47,8 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       "referral_type IN (#{quoted(REFERRAL_TYPES)})",
       name: "corvid_return_items_referral_type_check"
     add_check_constraint :corvid_referral_return_items,
-      "recorded_by_identifier ~ '[^[:space:]]'",
-      name: "corvid_return_items_recorded_by_present_check"
+      "recorded_by_identifier ~ '#{OPAQUE_IDENTIFIER}'",
+      name: "corvid_return_items_recorded_by_format_check"
 
     create_table :corvid_referral_return_item_events do |t|
       t.string :tenant_identifier, null: false
@@ -72,8 +76,14 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       "rejection_reason IS NULL OR rejection_reason IN (#{quoted(REJECTION_REASONS)})",
       name: "corvid_return_item_events_rejection_reason_check"
     add_check_constraint :corvid_referral_return_item_events,
-      "actor_identifier ~ '[^[:space:]]'",
-      name: "corvid_return_item_events_actor_present_check"
+      "actor_identifier ~ '#{OPAQUE_IDENTIFIER}'",
+      name: "corvid_return_item_events_actor_format_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      "occurred_at >= '2000-01-01 00:00:00' AND isfinite(occurred_at)",
+      name: "corvid_return_item_events_occurred_at_range_check"
+    add_check_constraint :corvid_referral_return_item_events,
+      "array_ndims(match_identifier_kinds) IS NULL OR array_ndims(match_identifier_kinds) = 1",
+      name: "corvid_return_item_events_match_kinds_ndims_check"
     add_check_constraint :corvid_referral_return_item_events,
       evidence_rule,
       name: "corvid_return_item_events_evidence_check"
@@ -98,7 +108,7 @@ class CreateCorvidReferralReturnItems < ActiveRecord::Migration[8.1]
       CASE status
         WHEN 'received' THEN
           source_document_token IS NOT NULL
-          AND source_document_token ~ '^[a-z][a-z0-9]*_[A-Za-z0-9_]+$'
+          AND source_document_token ~ '^dc_[0-9A-HJKMNP-TV-Z]{26}$'
           AND (#{distinct_kinds_count}) >= 2
           AND match_identifier_kinds <@ ARRAY[#{quoted(IDENTIFIER_KINDS)}]::varchar[]
           AND rejection_reason IS NULL

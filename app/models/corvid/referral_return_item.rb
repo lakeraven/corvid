@@ -7,8 +7,10 @@ module Corvid
   #
   # The item's status lives in its append-only event trail
   # (Corvid::ReferralReturnItemEvent); the row itself is immutable: update,
-  # destroy and update_columns are refused once it is persisted. Items and
-  # events are written only through Corvid::ReferralReturnItems.
+  # destroy, update_columns, delete and touch are refused once it is
+  # persisted. Items and events are written only through
+  # Corvid::ReferralReturnItems. The recorder is an opaque ASCII identifier
+  # (RECORDER_FORMAT).
   #
   # The referral is polymorphic so an item attaches to any known referral
   # class; no PRC state, eligibility or authorization is read or required.
@@ -22,6 +24,10 @@ module Corvid
     SOURCE_CHANNELS = %w[fax portal fhir staff_entry].freeze
     REFERRAL_TYPES = %w[Corvid::PrcReferral].freeze
 
+    # Same as ReferralReturnItemEvent::ACTOR_FORMAT and the
+    # corvid_return_items_recorded_by_format_check constraint.
+    RECORDER_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z/
+
     belongs_to :referral, polymorphic: true
     has_many :events, -> { order(:id) }, foreign_key: :referral_return_item_id, inverse_of: :referral_return_item,
                                          dependent: :restrict_with_error, class_name: "Corvid::ReferralReturnItemEvent"
@@ -29,25 +35,45 @@ module Corvid
     validates :kind, inclusion: { in: KINDS }
     validates :source_channel, inclusion: { in: SOURCE_CHANNELS }
     validates :referral_type, inclusion: { in: REFERRAL_TYPES }
-    validate :recorded_by_identifier_not_blank
+    validate :recorded_by_identifier_format
     validate :referral_in_same_tenant
 
     before_update { throw(:abort) }
     before_destroy { throw(:abort) }
 
     def update_columns(attributes)
-      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} rows are append-only" if persisted?
+      refuse_if_persisted!
+
+      super
+    end
+
+    def delete
+      refuse_if_persisted!
+
+      super
+    end
+
+    def touch(*names, time: nil)
+      refuse_if_persisted!
 
       super
     end
 
     private
 
-    # Blank includes any Unicode whitespace (U+00A0, U+3000).
-    def recorded_by_identifier_not_blank
-      return unless recorded_by_identifier.nil? || recorded_by_identifier.to_s.match?(/\A[[:space:]]*\z/)
+    def refuse_if_persisted!
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} rows are append-only" if persisted?
+    end
 
-      errors.add(:recorded_by_identifier, :blank)
+    # The raw value must be a String: the cast would turn an Integer into a
+    # matching one.
+    def recorded_by_identifier_format
+      raw = recorded_by_identifier_before_type_cast
+      if raw.nil?
+        errors.add(:recorded_by_identifier, :blank)
+      elsif !raw.is_a?(::String) || !raw.match?(RECORDER_FORMAT)
+        errors.add(:recorded_by_identifier, "must be an opaque ASCII identifier")
+      end
     end
 
     def referral_in_same_tenant

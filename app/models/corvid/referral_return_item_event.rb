@@ -3,15 +3,16 @@
 module Corvid
   # corvid#1004: one step in a return item's status history. Append-only:
   # the item's current status is its latest event by id, never an edit, and
-  # update, destroy and update_columns are refused once a row is persisted.
+  # update, destroy, update_columns, delete and touch are refused once a row
+  # is persisted.
   #
-  # "received" needs evidence: an attached source document (an opaque
-  # prefixed token, ADR 0003) and at least two distinct identifier KINDS a
+  # "received" needs evidence: an attached source document (a vault
+  # document token, ADR 0003) and at least two distinct identifier KINDS a
   # person matched to the referral. Only the kinds are stored, never the
   # identifier values. A rejected document is not attached, so it carries a
   # reason and no token or match kinds; the other statuses carry no evidence
-  # at all. The same per-event rules (distinct known kinds, token shape, a
-  # non-blank actor) are check constraints on the table. The database does
+  # at all. The same per-event rules (distinct known kinds, token shape, an
+  # opaque ASCII actor) are check constraints on the table. The database does
   # not enforce the order of events; Corvid::ReferralReturnItems refuses to
   # answer for, or append to, a trail out of order (IndeterminateTrail).
   #
@@ -33,10 +34,17 @@ module Corvid
     # as received.
     MINIMUM_MATCH_KINDS = 2
 
-    # The shape of an opaque source document token: a lowercase prefix, an
-    # underscore, then token characters. Same as the evidence check
-    # constraint, so a file name or free text is refused.
-    TOKEN_FORMAT = /\A[a-z][a-z0-9]*_[A-Za-z0-9_]+\z/
+    # The shape of a vault document token (ADR 0003): dc_ then a ULID in
+    # Crockford base32 (uppercase, no I, L, O or U). Same as the evidence
+    # check constraint, so a file name, free text or another kind of token
+    # is refused.
+    TOKEN_FORMAT = /\Adc_[0-9A-HJKMNP-TV-Z]{26}\z/
+
+    # The shape of an actor: an opaque ASCII identifier of up to 128
+    # characters starting with a letter or digit. Same as the
+    # corvid_return_item_events_actor_format_check constraint, so whitespace,
+    # invisible characters and free text are refused.
+    ACTOR_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z/
 
     # How far ahead of the server clock occurred_at may be, to allow for skew
     # between the recording device and the server.
@@ -64,7 +72,8 @@ module Corvid
 
     validates :status, inclusion: { in: STATUSES }
     validates :occurred_at, presence: true
-    validate :actor_identifier_not_blank
+    validate :actor_identifier_format
+    validate :match_identifier_kinds_array
     validate :occurred_at_zoned_time
     validate :occurred_at_in_plausible_range
     validate :evidence_matches_status
@@ -74,7 +83,19 @@ module Corvid
     before_destroy { throw(:abort) }
 
     def update_columns(attributes)
-      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} rows are append-only" if persisted?
+      refuse_if_persisted!
+
+      super
+    end
+
+    def delete
+      refuse_if_persisted!
+
+      super
+    end
+
+    def touch(*names, time: nil)
+      refuse_if_persisted!
 
       super
     end
@@ -85,8 +106,24 @@ module Corvid
 
     private
 
-    def actor_identifier_not_blank
-      errors.add(:actor_identifier, :blank) if actor_identifier.nil? || actor_identifier.to_s.match?(BLANK)
+    def refuse_if_persisted!
+      raise ActiveRecord::ReadOnlyRecord, "#{self.class.name} rows are append-only" if persisted?
+    end
+
+    # The raw value must be a String: the cast would turn an Integer into a
+    # matching one.
+    def actor_identifier_format
+      raw = actor_identifier_before_type_cast
+      if raw.nil?
+        errors.add(:actor_identifier, :blank)
+      elsif !raw.is_a?(::String) || !raw.match?(ACTOR_FORMAT)
+        errors.add(:actor_identifier, "must be an opaque ASCII identifier")
+      end
+    end
+
+    # nil would reach the NOT NULL column as a database error.
+    def match_identifier_kinds_array
+      errors.add(:match_identifier_kinds, "must be a list") unless match_identifier_kinds.is_a?(::Array)
     end
 
     # nil is left to the presence check.
@@ -138,7 +175,7 @@ module Corvid
       if token.nil? || token.to_s.match?(BLANK)
         errors.add(:source_document_token, :blank)
       elsif !token.to_s.match?(TOKEN_FORMAT)
-        errors.add(:source_document_token, "must be an opaque prefixed token")
+        errors.add(:source_document_token, "must be a vault document token")
       end
       kinds = Array(match_identifier_kinds)
       unless kinds.all? { |k| IDENTIFIER_KINDS.include?(k) } && kinds.uniq.size >= MINIMUM_MATCH_KINDS

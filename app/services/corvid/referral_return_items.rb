@@ -13,11 +13,12 @@ module Corvid
   #
   # The database enforces the evidence on each event but not the order of
   # events, so the read side checks the whole trail: an item with no events,
-  # a first status outside FIRST_STATUSES or a step outside TRANSITIONS
-  # raises IndeterminateTrail (could not determine) rather than answering.
-  # transition! refuses to append to such a trail too. Items are re-found
-  # through the tenant default scope, so another tenant's item raises
-  # RecordNotFound.
+  # an event under another tenant than the item, a first status outside
+  # FIRST_STATUSES or a step outside TRANSITIONS raises IndeterminateTrail
+  # (could not determine) rather than answering. transition! refuses to
+  # append to such a trail too. Items are re-found through the tenant default
+  # scope, so another tenant's item raises RecordNotFound, and anything that
+  # is not a ReferralReturnItem raises ArgumentError.
   #
   # Nothing here reads or needs PRC eligibility, authorization or status, and
   # recording a return item never changes the referral's fulfilment.
@@ -26,6 +27,9 @@ module Corvid
     class IndeterminateTrail < StandardError; end
 
     FIRST_STATUSES = %w[expected received rejected].freeze
+
+    # Current statuses at which the item counts as having arrived.
+    RECEIVED_STATUSES = %w[received accepted completed].freeze
 
     TRANSITIONS = {
       "expected" => %w[received rejected],
@@ -68,6 +72,7 @@ module Corvid
 
       def transition!(item, to:, occurred_at:, actor_identifier:,
                       source_document_token: nil, match_identifier_kinds: [], rejection_reason: nil)
+        require_return_item!(item)
         to = to.to_s
         raise InvalidTransition, "the target is not a return item status" unless ReferralReturnItemEvent::STATUSES.include?(to)
 
@@ -103,23 +108,46 @@ module Corvid
 
       # The latest event's status, only for a legal trail.
       def status(item)
-        legal_trail(ReferralReturnItem.find(item.id)).last.status
+        receipt_facts(item).first
       end
 
-      # When the item was received, or nil if its legal trail has no
-      # received event.
+      # When the item was received, or nil unless it currently stands in
+      # RECEIVED_STATUSES (a received item later rejected is nil).
       def received_at(item)
-        legal_trail(ReferralReturnItem.find(item.id)).find { |event| event.status == "received" }&.occurred_at
+        receipt_facts(item).last
+      end
+
+      # [status, received_at] from one read of the item's legal trail, so the
+      # two answers always describe the same trail.
+      def receipt_facts(item)
+        require_return_item!(item)
+        events = legal_trail(ReferralReturnItem.find(item.id))
+        current = events.last.status
+        received_at =
+          if RECEIVED_STATUSES.include?(current)
+            events.find { |event| event.status == "received" }&.occurred_at
+          end
+        [ current, received_at ]
       end
 
       private
 
-      # The item's events by id, raising IndeterminateTrail unless they start
-      # in FIRST_STATUSES and every step is in TRANSITIONS. Messages carry
-      # ids and status codes only.
+      def require_return_item!(item)
+        raise ArgumentError, "not a return item" unless item.is_a?(ReferralReturnItem)
+      end
+
+      # The item's events by id, across tenants so a stray row cannot hide,
+      # raising IndeterminateTrail if any event is under another tenant than
+      # the item, or unless they start in FIRST_STATUSES and every step is in
+      # TRANSITIONS. Messages carry ids and status codes only.
       def legal_trail(item)
-        events = ReferralReturnItemEvent.where(referral_return_item_id: item.id).order(:id).to_a
+        events = ReferralReturnItemEvent.unscoped.where(referral_return_item_id: item.id).order(:id).to_a
         raise IndeterminateTrail, "return item #{item.id} has no events" if events.empty?
+
+        foreign = events.find { |event| event.tenant_identifier != item.tenant_identifier }
+        if foreign
+          raise IndeterminateTrail, "return item #{item.id} has event #{foreign.id} under another tenant"
+        end
 
         first = events.first
         unless FIRST_STATUSES.include?(first.status)

@@ -92,20 +92,21 @@ module Corvid
       # RecordNotFound (could not determine) rather than answering
       # "not received" (determined no). A kind outside
       # ReferralReturnItem::KINDS raises ArgumentError, and an item whose
-      # trail is empty or out of order raises
-      # ReferralReturnItems::IndeterminateTrail; neither is answered.
+      # trail is empty, out of order or holds an event under another tenant
+      # raises ReferralReturnItems::IndeterminateTrail; neither is answered.
+      # Each item's status and receipt time come from one read of its trail.
       def return_item_receipt(referral, kind:)
         kind = kind.to_s if kind.is_a?(Symbol)
         raise ArgumentError, "kind is not a return item kind" unless Corvid::ReferralReturnItem::KINDS.include?(kind)
 
         items = return_items(referral).select { |item| item.kind == kind }
-        statuses = items.to_h { |item| [ item, Corvid::ReferralReturnItems.status(item) ] }
+        facts = items.map { |item| Corvid::ReferralReturnItems.receipt_facts(item) }
 
-        received_times = statuses.filter_map do |item, status|
-          Corvid::ReferralReturnItems.received_at(item) if RETURN_ITEM_RECEIVED_STATUSES.include?(status)
+        received_times = facts.filter_map do |status, received_at|
+          received_at if RETURN_ITEM_RECEIVED_STATUSES.include?(status)
         end
         return ReturnItemReceipt.new(label: "received", received_at: received_times.min) if received_times.any?
-        return ReturnItemReceipt.new(label: "expected, not received", received_at: nil) if statuses.value?("expected")
+        return ReturnItemReceipt.new(label: "expected, not received", received_at: nil) if facts.any? { |status, _| status == "expected" }
 
         ReturnItemReceipt.new(label: "not received", received_at: nil)
       end
