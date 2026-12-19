@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "set"
 
 module Corvid
   module Terminology
@@ -26,34 +25,71 @@ module Corvid
       MAX_DEPTH = 100
       JSON_SCALARS = [ Integer, Float, String, TrueClass, FalseClass, NilClass ].freeze
       TEXT_ENCODINGS = [ Encoding::UTF_8, Encoding::US_ASCII ].freeze
-      INVISIBLE = /[\p{White_Space}\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/
-      VISIBLE = /[^\p{White_Space}\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFFC\p{M}]/
+      VISIBLE = /[[\p{L}\p{N}\p{P}\p{S}]&&[^\p{Default_Ignorable_Code_Point}\u2800\uFFFC\u{1D159}]]/
+      CODE = /\A(?:#{VISIBLE}[[\p{M}]&&[^\p{Default_Ignorable_Code_Point}]]*)+\z/
       CONTROL = /\p{Cc}/
-      private_constant :DIRECTORY, :FILES, :SITE_CONTENT, :MAX_DEPTH, :JSON_SCALARS,
-                       :TEXT_ENCODINGS, :INVISIBLE, :VISIBLE, :CONTROL
+      # Bound once so a value cannot override how it is classified or walked.
+      CLASS_OF = Kernel.instance_method(:class)
+      STRING_ENCODING = String.instance_method(:encoding)
+      STRING_VALID = String.instance_method(:valid_encoding?)
+      HASH_EACH = Hash.instance_method(:each_pair)
+      HASH_KEY = Hash.instance_method(:key?)
+      HASH_IDENTITY = Hash.instance_method(:compare_by_identity?)
+      ARRAY_EACH = Array.instance_method(:each)
+      private_constant :DIRECTORY, :FILES, :SITE_CONTENT, :MAX_DEPTH, :JSON_SCALARS, :TEXT_ENCODINGS,
+                       :VISIBLE, :CODE, :CONTROL, :CLASS_OF, :STRING_ENCODING, :STRING_VALID,
+                       :HASH_EACH, :HASH_KEY, :HASH_IDENTITY, :ARRAY_EACH
 
       LookupResult = IhsCodeSystems::LookupResult
+
+      # The real class of +value+, whatever +value+ defines.
+      def self.class_of(value)
+        CLASS_OF.bind_call(value)
+      end
 
       # True for a valid UTF-8 or US-ASCII String (not a subclass); only these
       # are read as text.
       def self.text?(value)
-        value.instance_of?(String) && TEXT_ENCODINGS.include?(value.encoding) && value.valid_encoding?
+        String.equal?(class_of(value)) && TEXT_ENCODINGS.include?(STRING_ENCODING.bind_call(value)) &&
+          STRING_VALID.bind_call(value)
       end
 
       # True for nil, or text with no visible character.
       def self.blank_code?(code)
-        code.nil? || (text?(code) && !VISIBLE.match?(code))
+        NilClass === code || (text?(code) && !VISIBLE.match?(code))
       end
 
-      # True for NFC text with no control character and at least one visible
-      # character that is not a combining mark.
+      # Why +value+ is not present text (NFC, no control character, at least
+      # one visible character), or nil when it is.
+      def self.text_problem(value)
+        return "is not text" unless text?(value)
+        return "is not NFC" unless value.unicode_normalized?(:nfc)
+        return "has a control character" if CONTROL.match?(value)
+
+        "has no visible character" unless VISIBLE.match?(value)
+      end
+
+      # Why +value+ is not a code (present text in which every character is
+      # visible or a combining mark following one), or nil when it is.
+      def self.code_problem(value)
+        problem = text_problem(value)
+        return problem if problem
+
+        "has an invisible character" unless CODE.match?(value)
+      end
+
+      # +value+ as a LookupResult can hold it: anything outside Object (such
+      # as a BasicObject) is recorded as nil, keeping the result's reason.
+      def self.echo(value)
+        value if Object === value
+      end
+
       def self.present_text?(value)
-        text?(value) && value.unicode_normalized?(:nfc) && !CONTROL.match?(value) && VISIBLE.match?(value)
+        text_problem(value).nil?
       end
 
-      # True for present text in which every character is visible.
       def self.present_code?(value)
-        present_text?(value) && !INVISIBLE.match?(value)
+        code_problem(value).nil?
       end
 
       # A site-supplied table for one of the site URLs. A code not in the
@@ -102,7 +138,7 @@ module Corvid
         private
 
         def missed(code, reason)
-          LookupResult.new(system: url, code: code, reason: reason)
+          LookupResult.new(system: url, code: IhsSiteCodeSystems.echo(code), reason: reason)
         end
       end
 
@@ -151,10 +187,11 @@ module Corvid
         # flat, active, complete or fragment table for one of the site URLs.
         # The argument is never frozen or mutated.
         def validated_copy(resource)
-          refuse!("is not a Hash") unless Hash === resource
+          refuse!("is not a Hash") unless Hash.equal?(class_of(resource))
 
-          assert_json_value!(resource, 0, Set.new)
+          assert_json_tree!(resource)
           copy = deep_freeze(deep_copy(resource))
+          assert_json_tree!(copy)
           assert_site_header!(copy)
           assert_site_concepts!(copy)
           copy
@@ -162,47 +199,59 @@ module Corvid
 
         private
 
-        # +ancestors+ holds the containers on the current path only, so a
-        # container reused outside its own subtree is not a cycle.
+        def assert_json_tree!(value)
+          assert_json_value!(value, 0, {}.compare_by_identity)
+        end
+
+        # Only plain Hash and Array containers and exact scalar classes are
+        # accepted. +ancestors+ holds the containers on the current path only,
+        # so a container reused outside its own subtree is not a cycle.
         def assert_json_value!(value, depth, ancestors)
           refuse!("nests deeper than #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
-          if Hash === value || Array === value
-            assert_json_container!(value, depth, ancestors)
+          klass = class_of(value)
+          if Hash.equal?(klass) || Array.equal?(klass)
+            assert_json_container!(value, klass, depth, ancestors)
           else
-            assert_json_scalar!(value)
+            assert_json_scalar!(value, klass)
           end
         end
 
-        def assert_json_container!(container, depth, ancestors)
-          refuse!("is self-referential") unless ancestors.add?(container.object_id)
+        def assert_json_container!(container, klass, depth, ancestors)
+          refuse!("is self-referential") if ancestors.key?(container)
 
-          if Hash === container
+          ancestors[container] = true
+          if Hash.equal?(klass)
             assert_json_hash!(container, depth, ancestors)
           else
-            container.each { |nested| assert_json_value!(nested, depth + 1, ancestors) }
+            ARRAY_EACH.bind_call(container) { |nested| assert_json_value!(nested, depth + 1, ancestors) }
           end
-          ancestors.delete(container.object_id)
+          ancestors.delete(container)
         end
 
         def assert_json_hash!(hash, depth, ancestors)
-          hash.each_key { |key| refuse!("has a non-String key") unless Object === key && key.instance_of?(String) }
-          hash.each_key { |key| assert_json_value!(key, depth + 1, ancestors) }
-          refuse!("has a modifierExtension") if hash.key?("modifierExtension")
-          hash.each_value { |nested| assert_json_value!(nested, depth + 1, ancestors) }
+          refuse!("has a compare_by_identity Hash") if HASH_IDENTITY.bind_call(hash)
+
+          HASH_EACH.bind_call(hash) do |key, _nested|
+            refuse!("has a non-String key") unless String.equal?(class_of(key))
+            assert_json_value!(key, depth + 1, ancestors)
+          end
+          refuse!("has a modifierExtension") if HASH_KEY.bind_call(hash, "modifierExtension")
+          HASH_EACH.bind_call(hash) { |_key, nested| assert_json_value!(nested, depth + 1, ancestors) }
         end
 
-        def assert_json_scalar!(value)
-          refuse!("has a non-JSON value") unless Object === value && JSON_SCALARS.any? { |type| value.instance_of?(type) }
-          refuse!("has a string that is not valid UTF-8") if value.instance_of?(String) && !text?(value)
-          refuse!("has a non-finite number") if value.instance_of?(Float) && !value.finite?
+        def assert_json_scalar!(value, klass)
+          refuse!("has a non-JSON value") unless JSON_SCALARS.any? { |type| type.equal?(klass) }
+          refuse!("has a string that is not valid UTF-8") if String.equal?(klass) && !text?(value)
+          refuse!("has a non-finite number") if Float.equal?(klass) && !value.finite?
         end
 
         def assert_site_header!(resource)
           refuse!("resourceType is not CodeSystem") unless resource["resourceType"] == "CodeSystem"
           refuse!("url is not a site url: #{resource['url'].inspect}") unless known_system?(resource["url"])
           refuse!("status is not active") unless resource["status"] == "active"
-          refuse!("version is blank") unless present_text?(resource["version"])
+          version_problem = text_problem(resource["version"])
+          refuse!("version #{version_problem}") if version_problem
           assert_site_flags!(resource)
           return if SITE_CONTENT.include?(resource["content"])
 
@@ -230,8 +279,10 @@ module Corvid
           refuse!("concept is not a Hash") unless concept.is_a?(Hash)
 
           code = concept["code"]
-          refuse!("code is blank or has an invisible character: #{code.inspect}") unless present_code?(code)
-          refuse!("display is blank: #{code}") unless present_text?(concept["display"])
+          code_problem = code_problem(code)
+          refuse!("code #{code_problem}: #{code.inspect}") if code_problem
+          display_problem = text_problem(concept["display"])
+          refuse!("display #{display_problem}: #{code}") if display_problem
           refuse!("concept is nested: #{code}") if concept.key?("concept")
           refuse!("concept has properties: #{code}") if concept.key?("property")
         end
@@ -259,11 +310,11 @@ module Corvid
         end
 
         def known_system?(system)
-          system.is_a?(String) && FILES.key?(system)
+          String === system && FILES.key?(system)
         end
 
         def missed(system, code, reason)
-          LookupResult.new(system: system, code: code, reason: reason)
+          LookupResult.new(system: echo(system), code: echo(code), reason: reason)
         end
 
         def parsed
@@ -280,12 +331,18 @@ module Corvid
           value.freeze
         end
 
+        # Builds plain Hash, Array and String objects; +value+ has already been
+        # walked, so it holds nothing else.
         def deep_copy(value)
-          case value
-          when Hash then value.to_h { |key, nested| [ deep_copy(key), deep_copy(nested) ] }
-          when Array then value.map { |nested| deep_copy(nested) }
-          when String then value.dup
-          else value
+          klass = class_of(value)
+          if Hash.equal?(klass)
+            {}.tap { |copy| HASH_EACH.bind_call(value) { |key, nested| copy[deep_copy(key)] = deep_copy(nested) } }
+          elsif Array.equal?(klass)
+            [].tap { |copy| ARRAY_EACH.bind_call(value) { |nested| copy << deep_copy(nested) } }
+          elsif String.equal?(klass)
+            String.new(value)
+          else
+            value
           end
         end
       end
