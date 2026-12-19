@@ -664,6 +664,33 @@ class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
     assert site.site_table(fixture("service-unit-complete.json")).lookup("EX01").found?
   end
 
+  test "every public SiteTable class method validates its resource" do
+    table_class = Corvid::Terminology::IhsSiteCodeSystems::SiteTable
+    builders = table_class.singleton_methods(false).select { |name| table_class.respond_to?(name) }
+    invalid = {
+      "other url" => ->(r) { r["url"] = "https://example.org/fhir/CodeSystem/other" },
+      "content not-present" => ->(r) { r["content"] = "not-present" },
+      "concept property" => ->(r) { r["concept"][0]["property"] = [ { "code" => "status", "valueCode" => "retired" } ] },
+      "status retired" => ->(r) { r["status"] = "retired" },
+      "NBSP display" => ->(r) { r["concept"][1]["display"] = "\u00A0" }
+    }
+
+    assert site.site_table(fixture("service-unit-complete.json")).lookup("EX01").found?
+    builders.each do |name|
+      invalid.each do |label, mutate|
+        resource = fixture("service-unit-complete.json")
+        mutate.call(resource)
+        built = nil
+        assert_raises(ArgumentError, "SiteTable.#{name} with #{label}") { built = table_class.public_send(name, resource) }
+        assert_nil built, "SiteTable.#{name} with #{label} returned a table"
+      end
+
+      table = table_class.public_send(name, fixture("service-unit-complete.json"))
+      assert_kind_of table_class, table, "SiteTable.#{name} with a valid resource"
+      assert table.lookup("EX01").found?, "SiteTable.#{name} lookup EX01"
+    end
+  end
+
   # --- lookup of invalid or Unicode-blank codes --------------------------
 
   test "site table lookup of an invalid or non-UTF-8 code is unknown_code and never raises" do
