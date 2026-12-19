@@ -530,7 +530,7 @@ class Corvid::CaseTest < ActiveSupport::TestCase
     end
   end
 
-  # -- patient(adapter:) memo cleared by nil lookups (review thread, #264) ---
+  # -- patient(adapter:) memo cleared by nil or failed lookups and identifier changes (review thread, #264)
 
   class ProgrammablePatientAdapter
     attr_reader :calls
@@ -660,6 +660,38 @@ class Corvid::CaseTest < ActiveSupport::TestCase
                      "a nil lookup must clear the memo, so adapter A is queried again"
         assert_equal ref_a2, result,
                      "a nil lookup must clear the memo; adapter A's stale reference must not come back"
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  class SnapshotIdentifierEchoPatientAdapter < IdentifierEchoPatientAdapter
+    def find_patient(patient_identifier)
+      super(patient_identifier.dup)
+    end
+  end
+
+  test "in-place mutation of patient_identifier re-resolves the patient" do
+    echo = SnapshotIdentifierEchoPatientAdapter.new
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TEST_TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: +"pt_memo_inplace")
+        assert_equal "pt_memo_inplace", kase.patient(adapter: echo).identifier
+
+        kase.patient_identifier << "_x"
+        result = kase.patient(adapter: echo)
+
+        assert_equal "pt_memo_inplace_x", result.identifier,
+                     "an in-place identifier change must not return the patient memoized for the old identifier"
+        assert_equal [
+          [ :find_patient, "pt_memo_inplace" ],
+          [ :find_patient, "pt_memo_inplace_x" ]
+        ], echo.calls,
+                     "an in-place identifier change must invalidate the memo and call find_patient again"
       end
     ensure
       Corvid.configure { |c| c.adapter = previous }
