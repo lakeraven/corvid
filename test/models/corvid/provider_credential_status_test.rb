@@ -263,6 +263,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
         not_yet_effective: -> { record(provider_identifier: "prov_147_m6", effective_on: ON + 1, expires_on: EXPIRES) },
         expired: -> { record(provider_identifier: "prov_147_m7", effective_on: EFFECTIVE, expires_on: ON - 1) },
         future_record: -> {
+          remove_created_at_checks
           insert_raw(provider_identifier: "prov_147_m8", as_of_on: Date.current + 3650, expires_on: FAR_EXPIRES)
         }
       }
@@ -389,6 +390,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
 
   test "a raw future as_of_on row cannot hide a later validly saved termination" do
     with_tenant(TENANT) do
+      remove_created_at_checks
       insert_future
       record(enrollment_status: "terminated", as_of_on: Date.new(2026, 3, 1))
       assert_equal 2, Corvid::ProviderCredential.count
@@ -400,6 +402,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       record(as_of_on: Date.new(2026, 1, 10))
       assert_status status, :credentialed
+      remove_created_at_checks
       insert_future(enrollment_status: "terminated")
       assert_status status, :future_record
       assert_status status(on: EFFECTIVE), :future_record
@@ -408,6 +411,7 @@ class Corvid::ProviderCredentialStatusTest < ActiveSupport::TestCase
 
   test "future_record is checked after no_record and before every other reason" do
     with_tenant(TENANT) do
+      remove_created_at_checks
       insert_future(npi: BAD_CHECK_DIGIT_NPI, npi_verified_on: nil, enrollment_status: "denied",
                     effective_on: Date.new(2030, 1, 1))
       assert_status status, :future_record
