@@ -35,7 +35,7 @@ module Corvid
       with_tenant(TENANT) do
         Corvid::ApiCallRollup.insert_all!([ rollup_attrs ])
         assert_raises(ActiveRecord::RecordNotUnique) do
-          Corvid::ApiCallRollup.insert_all!([ rollup_attrs(total_calls: 5) ])
+          in_savepoint { Corvid::ApiCallRollup.insert_all!([ rollup_attrs(total_calls: 5) ]) }
         end
       end
     end
@@ -58,7 +58,7 @@ module Corvid
       with_tenant(TENANT) do
         [ 0, 13 ].each do |bad|
           assert_raises(ActiveRecord::StatementInvalid, "month #{bad}") do
-            Corvid::ApiCallRollup.insert_all!([ rollup_attrs(month: bad) ])
+            in_savepoint { Corvid::ApiCallRollup.insert_all!([ rollup_attrs(month: bad) ]) }
           end
         end
       end
@@ -69,7 +69,7 @@ module Corvid
       with_tenant(TENANT) do
         Corvid::ApiCallRollup.insert_all!([ rollup_attrs ])
         row = Corvid::ApiCallRollup.first
-        assert_raises(ActiveRecord::StatementInvalid) { row.update_columns(month: 13) }
+        assert_raises(ActiveRecord::StatementInvalid) { in_savepoint { row.update_columns(month: 13) } }
         assert_equal 3, row.reload.month
       end
     end
@@ -77,11 +77,11 @@ module Corvid
     test "negative total_calls is rejected by the database" do
       with_tenant(TENANT) do
         assert_raises(ActiveRecord::StatementInvalid) do
-          Corvid::ApiCallRollup.insert_all!([ rollup_attrs(total_calls: -1) ])
+          in_savepoint { Corvid::ApiCallRollup.insert_all!([ rollup_attrs(total_calls: -1) ]) }
         end
         Corvid::ApiCallRollup.insert_all!([ rollup_attrs ])
         row = Corvid::ApiCallRollup.first
-        assert_raises(ActiveRecord::StatementInvalid) { row.update_columns(total_calls: -1) }
+        assert_raises(ActiveRecord::StatementInvalid) { in_savepoint { row.update_columns(total_calls: -1) } }
         assert_equal 1, row.reload.total_calls
       end
     end
@@ -89,10 +89,10 @@ module Corvid
     test "save rejects month out of range and negative total_calls" do
       with_tenant(TENANT) do
         assert_raises(ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid) do
-          Corvid::ApiCallRollup.create!(rollup_attrs(month: 13))
+          in_savepoint { Corvid::ApiCallRollup.create!(rollup_attrs(month: 13)) }
         end
         assert_raises(ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid) do
-          Corvid::ApiCallRollup.create!(rollup_attrs(total_calls: -1))
+          in_savepoint { Corvid::ApiCallRollup.create!(rollup_attrs(total_calls: -1)) }
         end
       end
       assert_equal 0, Corvid::ApiCallRollup.unscoped.count
@@ -116,7 +116,7 @@ module Corvid
       with_tenant(TENANT) do
         Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs ])
         assert_raises(ActiveRecord::RecordNotUnique) do
-          Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs(complete: false) ])
+          in_savepoint { Corvid::ApiCallRollupPeriod.insert_all!([ period_attrs(complete: false) ]) }
         end
       end
     end
@@ -127,5 +127,9 @@ module Corvid
         assert_equal 3_000_000_000, Corvid::ApiCallRollupPeriod.first.source_calls
       end
     end
+
+    private
+
+    def in_savepoint(&block) = ActiveRecord::Base.transaction(requires_new: true, &block)
   end
 end
