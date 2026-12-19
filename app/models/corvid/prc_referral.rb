@@ -279,9 +279,14 @@ module Corvid
       @pending_approval_by
     end
 
+    # Raises ArgumentError when the approver is nil or blank after strip, so
+    # management approval is never recorded with an empty approver.
     def pending_approval_by!
-      @pending_approval_by or raise ArgumentError,
-        "pending_approval_by must be set before approve_management!"
+      if @pending_approval_by.nil? || @pending_approval_by.to_s.strip.empty?
+        raise ArgumentError, "pending_approval_by must be set before approve_management!"
+      end
+
+      @pending_approval_by
     end
 
     def checklist_items_except_approval_complete?
@@ -289,18 +294,22 @@ module Corvid
     end
 
     # Dual control: the approving manager must not be the person who
-    # submitted the referral. When no submitter was recorded (legacy /
-    # system-submitted referrals) the check is a no-op.
+    # submitted the referral.
+    # - Approver nil (not set yet, e.g. rendering available transitions):
+    #   offered; firing still raises via pending_approval_by! in
+    #   record_management_approval.
+    # - Approver set but blank after strip: refused, submitter or not.
+    # - No submitter recorded (legacy / system-submitted referrals): no-op.
+    # - Otherwise refused when the stripped approver equals the stripped
+    #   submitter.
     def approver_distinct_from_submitter?
-      return true if submitted_by_identifier.blank?
-      # During the permitted-events check (e.g. rendering available
-      # transitions) the approver isn't known yet — offer the transition and
-      # enforce dual control when it actually fires, once the caller has set
-      # pending_approval_by. Firing without it still raises via
-      # pending_approval_by! in record_management_approval.
-      return true if pending_approval_by.blank?
+      return true if pending_approval_by.nil?
 
-      pending_approval_by != submitted_by_identifier
+      approver = pending_approval_by.to_s.strip
+      return false if approver.empty?
+      return true if submitted_by_identifier.blank?
+
+      approver != submitted_by_identifier.to_s.strip
     end
 
     def management_approved?
