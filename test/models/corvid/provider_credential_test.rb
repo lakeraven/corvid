@@ -190,8 +190,7 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
   end
 
   test "a credential without tenant context is not saved" do
-    credential = build_credential
-    assert refused? { credential.save }
+    assert_raises(Corvid::MissingTenantContextError) { build_credential.save }
     assert_equal 0, Corvid::ProviderCredential.unscoped.count
   end
 
