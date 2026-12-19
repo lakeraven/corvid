@@ -15,7 +15,8 @@ module Corvid
   #
   # provider_identifier, payer_identifier, and npi are read before the
   # string column casts them. A number, a symbol, an array, a blank, or a
-  # padded value is a validation error rather than coerced.
+  # padded value is a validation error rather than coerced, as is an
+  # identifier that is not valid UTF-8 or that contains a NUL byte.
   #
   # Dates fail closed. Each date accepts a Date on the default reform
   # (Date::ITALY) with no fractional day, or an ISO-8601 calendar date
@@ -46,7 +47,8 @@ module Corvid
 
     # Whether a provider is credentialed with a payer on a day. reason is
     # the first check that failed, or :credentialed. A missing record, an
-    # unverified NPI, or an invalid NPI is :could_not_determine; a known
+    # unverified NPI, an invalid NPI, or a current row whose as_of_on is
+    # after today (:future_record) is :could_not_determine; a known
     # enrollment that does not cover the day is :not_credentialed.
     Status = ::Data.define(:reason)
 
@@ -54,6 +56,7 @@ module Corvid
       DETERMINATIONS = {
         credentialed: :credentialed,
         no_record: :could_not_determine,
+        future_record: :could_not_determine,
         npi_unverified: :could_not_determine,
         npi_invalid: :could_not_determine,
         not_enrolled: :not_credentialed,
@@ -70,8 +73,9 @@ module Corvid
       end
     end
 
-    validates :provider_identifier, :npi, :payer_identifier, :enrollment_status,
-              :effective_on, :expires_on, :as_of_on, presence: true
+    # The identifiers are not in this presence check: blank? raises on an
+    # invalid byte sequence, so identifiers_are_trimmed_strings owns them.
+    validates :npi, :enrollment_status, :effective_on, :expires_on, :as_of_on, presence: true
     validates :enrollment_status, inclusion: { in: ENROLLMENT_STATUSES }
     validate :identifiers_are_trimmed_strings
     validate :npi_is_valid
@@ -87,16 +91,20 @@ module Corvid
     # read from the current row in the current tenant. Not wired into
     # referral routing in this slice.
     #
-    # The identifiers must be non-blank Strings in a valid encoding without
-    # a NUL byte, and on must be a Date (not a DateTime or Time). Anything
-    # else raises ArgumentError with a fixed message that does not include
-    # the caller's value.
+    # The identifiers must be non-blank UTF-8 Strings in a valid encoding
+    # without a NUL byte, and on must be a Date on the default reform with
+    # no fractional day (not a DateTime, a Time, or a Julian or
+    # proleptic-Gregorian Date). Anything else raises ArgumentError with a
+    # fixed message that does not include the caller's value.
+    #
+    # A current row with as_of_on after today is :future_record. An older
+    # row is not consulted in its place.
     #
     # The query ignores any relation, order, or unscoped block the caller
     # is in, and always reads the current tenant only.
     def self.status_for(provider_identifier:, payer_identifier:, on:)
-      unless non_blank_string?(provider_identifier) && non_blank_string?(payer_identifier) &&
-             on.instance_of?(::Date)
+      unless acceptable_identifier?(provider_identifier) && acceptable_identifier?(payer_identifier) &&
+             on.instance_of?(::Date) && calendar_date(on) == on
         raise ArgumentError, "provider_identifier and payer_identifier must be non-blank Strings and on must be a Date"
       end
 
@@ -120,9 +128,16 @@ module Corvid
     class << self
       private
 
-      def non_blank_string?(value)
-        value.instance_of?(::String) && value.valid_encoding? && !value.include?("\u0000") &&
-          !value.strip.empty?
+      # A non-blank UTF-8 String in a valid encoding without a NUL byte, and
+      # when trimmed is set, equal to its own strip. The encoding is checked
+      # before strip or include? so no value can raise here.
+      def acceptable_identifier?(value, trimmed: false)
+        return false unless value.instance_of?(::String)
+        return false unless value.encoding == ::Encoding::UTF_8 && value.valid_encoding?
+        return false if value.include?("\u0000")
+
+        stripped = value.strip
+        !stripped.empty? && (!trimmed || value == stripped)
       end
 
       def iso_calendar_date(value)
@@ -139,6 +154,7 @@ module Corvid
 
       def reason_for(current, on)
         return :no_record if current.nil?
+        return :future_record if current.as_of_on > ::Date.current
         return :npi_invalid unless Npi.valid?(current.npi)
         return :npi_unverified if current.npi_verified_on.nil?
         return :npi_unverified if on < current.npi_verified_on
@@ -155,10 +171,9 @@ module Corvid
     def identifiers_are_trimmed_strings
       %i[provider_identifier payer_identifier].each do |attribute|
         raw = public_send(:"#{attribute}_before_type_cast")
-        next if raw.nil?
-        next if raw.instance_of?(::String) && !raw.strip.empty? && raw == raw.strip
+        next if self.class.send(:acceptable_identifier?, raw, trimmed: true)
 
-        errors.add(attribute, "must be a non-blank String without padding")
+        errors.add(attribute, "must be a non-blank UTF-8 String without padding or a NUL byte")
       end
     end
 
