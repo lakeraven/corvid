@@ -503,6 +503,29 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "sync_and_apply! returns blocked when authorize guard fails at fire time" do
+    with_tenant(TENANT) do
+      review = create_approved_review_in_committee_review
+      exhaust_alternate_resources!(review.prc_referral)
+      exhaustion_calls = 0
+      review.prc_referral.define_singleton_method(:alternate_resources_exhausted?) do
+        exhaustion_calls += 1
+        exhaustion_calls <= 2
+      end
+      fake = RecordingAdapter.new
+
+      result = Corvid::CommitteeReviewSyncService.sync_and_apply!(review, adapter: fake)
+
+      refute fake.committee_decision_synced?
+      refute result[:success]
+      assert result[:blocked]
+      assert result[:blockers].present?
+      refute result[:backend_synced]
+      refute result[:referral_updated]
+      assert_equal "committee_review", review.prc_referral.reload.status
+    end
+  end
+
   test "sync_decision returns blocked when referral cannot authorize for state" do
     with_tenant(TENANT) do
       review = create_approved_review_in_committee_review

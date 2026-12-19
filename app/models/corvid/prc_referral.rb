@@ -64,9 +64,11 @@ module Corvid
         .where(corvid_cases: { patient_identifier: patient_identifier })
     }
 
-    # whiny_persistence pinned: aasm 6 flipped its default to true, which would
+    # Both flags are pinned. whiny_transitions: a refused event raises
+    # AASM::InvalidTransition, so a referral never silently fails to advance.
+    # whiny_persistence: aasm 6 flipped its default to true, which would
     # make a bang event on an invalid record raise instead of returning false.
-    aasm column: :status, whiny_transitions: false, whiny_persistence: false do
+    aasm column: :status, whiny_transitions: true, whiny_persistence: false do
       state :draft, initial: true
       state :submitted, :eligibility_review, :management_approval, :alternate_resource_review
       state :priority_assignment, :committee_review, :exception_review
@@ -117,20 +119,39 @@ module Corvid
       end
 
       # Re-verify in the event callback, not the guard. Guards are pure and
-      # may_? would otherwise hit the payer on every check. AASM still runs
-      # that callback when no transition leaves the current state, so each
+      # may_? would otherwise hit the payer on every check. AASM runs the
+      # callback even when no transition leaves the current state, so each
       # callback checks from-states (ignoring guards) before any payer call.
-      event :verify_alternate_resources, before: :reverify_before_verify_alternate_resources do
+      #
+      # A bang fire refreshes in before_transaction, outside the transaction
+      # AASM wraps the event in, and marks that event so before does not
+      # refresh again. A refusal rolls AASM's transaction back. The
+      # re-verification evidence is kept only when no enclosing caller
+      # transaction is rolled back. after_transaction runs in an ensure and
+      # always clears the mark, so the next fire re-verifies. A raise inside
+      # before_transaction clears the mark there too: that callback sits
+      # outside the ensure. A non-bang fire never sets the mark. Only before
+      # runs, once, and the guard runs after that refresh.
+      event :verify_alternate_resources,
+            before_transaction: -> { mark_and_reverify(:verify_alternate_resources) },
+            before: -> { reverify_unless_marked(:verify_alternate_resources) },
+            after_transaction: -> { clear_reverification_mark(:verify_alternate_resources) } do
         transitions from: :alternate_resource_review, to: :priority_assignment,
                     guard: :alternate_resources_exhausted?
       end
 
-      event :complete_priority_assignment, before: :reverify_before_complete_priority_assignment do
+      event :complete_priority_assignment,
+            before_transaction: -> { mark_and_reverify(:complete_priority_assignment) },
+            before: -> { reverify_unless_marked(:complete_priority_assignment) },
+            after_transaction: -> { clear_reverification_mark(:complete_priority_assignment) } do
         transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
         transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
       end
 
-      event :authorize, before: :reverify_before_authorize do
+      event :authorize,
+            before_transaction: -> { mark_and_reverify(:authorize) },
+            before: -> { reverify_unless_marked(:authorize) },
+            after_transaction: -> { clear_reverification_mark(:authorize) } do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
                     guard: :alternate_resources_exhausted?
       end
@@ -706,16 +727,53 @@ module Corvid
       check.exhausted_or_unavailable? && !check.current_for?(Date.current, as_of: Time.current)
     end
 
-    def reverify_before_verify_alternate_resources
-      reverify_for_event(:verify_alternate_resources)
+    # Bang fires only. Marks the event, then refreshes once. before skips
+    # when the mark is set. A non-bang fire never calls this, and the bang
+    # check refuses to mark if it does. A raise here drops the mark:
+    # before_transaction is outside the ensure that runs after_transaction.
+    # finished stays nil on that early return, so the ensure does not
+    # treat "never marked" as "marked, then failed".
+    def mark_and_reverify(event_name)
+      return reverify_for_event(event_name) unless bang_firing?
+
+      finished = false
+      mark_reverification_fire(event_name)
+      reverify_for_event(event_name)
+      finished = true
+      true
+    ensure
+      unmark_reverification_fire(event_name) if finished == false
     end
 
-    def reverify_before_complete_priority_assignment
-      reverify_for_event(:complete_priority_assignment)
+    # The before callback. Skips when this fire's bang refresh already
+    # ran. Does not mark, so a non-bang fire cannot leak a skip into the
+    # next one: after_transaction does not run for it.
+    def reverify_unless_marked(event_name)
+      return true if reverification_fire_marked?(event_name)
+
+      reverify_for_event(event_name)
     end
 
-    def reverify_before_authorize
-      reverify_for_event(:authorize)
+    # AASM calls this from the ensure around a bang fire, success or not.
+    def clear_reverification_mark(event_name)
+      unmark_reverification_fire(event_name)
+      true
+    end
+
+    def bang_firing?
+      aasm.current_event.to_s.end_with?("!")
+    end
+
+    def mark_reverification_fire(event_name)
+      (@reverification_fires ||= {})[event_name] = true
+    end
+
+    def reverification_fire_marked?(event_name)
+      @reverification_fires&.[](event_name) == true
+    end
+
+    def unmark_reverification_fire(event_name)
+      @reverification_fires&.delete(event_name)
     end
 
     def reverify_for_event(event_name)
