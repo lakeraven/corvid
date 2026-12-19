@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -318,6 +318,44 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
     t.datetime "updated_at", null: false
     t.index ["prc_referral_id"], name: "idx_corvid_elig_checklists_referral_unique", unique: true
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_corvid_elig_checklists_tenant_facility"
+  end
+
+  create_table "corvid_extraction_candidates", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "document_kind", null: false
+    t.string "document_token", null: false
+    t.string "field", null: false
+    t.string "value_token", null: false
+    t.integer "source_page"
+    t.integer "span_start"
+    t.integer "span_end"
+    t.decimal "confidence", precision: 5, scale: 4
+    t.string "extractor_version", null: false
+    t.string "status", null: false
+    t.string "reviewed_by_identifier"
+    t.datetime "reviewed_at"
+    t.string "corrected_value_token"
+    t.string "rejection_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_extraction_candidates_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id", "document_token", "field"], name: "idx_corvid_extraction_cand_one_per_field", unique: true
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_extraction_cand_tenant_referral"
+    t.check_constraint "corrected_value_token IS NULL OR btrim(corrected_value_token::text) <> ''::text", name: "corvid_extraction_cand_corrected_token_check"
+    t.check_constraint "confidence IS NULL OR confidence >= 0::numeric AND confidence <= 1::numeric", name: "corvid_extraction_cand_confidence_check"
+    t.check_constraint "btrim(document_token::text) <> ''::text", name: "corvid_extraction_cand_document_token_check"
+    t.check_constraint "document_kind::text = ANY (ARRAY['prc_authorization'::character varying, 'invoice'::character varying]::text[])", name: "corvid_extraction_cand_document_kind_check"
+    t.check_constraint "btrim(extractor_version::text) <> ''::text", name: "corvid_extraction_cand_extractor_version_check"
+    t.check_constraint "(document_kind::text = 'prc_authorization'::text AND (field::text = ANY (ARRAY['authorization_number'::character varying, 'service_from_on'::character varying, 'service_to_on'::character varying, 'authorized_amount'::character varying, 'vendor_identifier'::character varying]::text[]))) OR (document_kind::text = 'invoice'::text AND (field::text = ANY (ARRAY['invoice_number'::character varying, 'authorization_number'::character varying, 'service_from_on'::character varying, 'service_to_on'::character varying, 'billed_amount'::character varying, 'vendor_identifier'::character varying]::text[])))", name: "corvid_extraction_cand_field_kind_check"
+    t.check_constraint "rejection_reason IS NULL OR (rejection_reason::text = ANY (ARRAY['wrong_value'::character varying, 'not_in_document'::character varying, 'illegible'::character varying, 'wrong_document'::character varying]::text[]))", name: "corvid_extraction_cand_rejection_reason_check"
+    t.check_constraint "(status::text = 'pending'::text AND reviewed_by_identifier IS NULL AND reviewed_at IS NULL AND corrected_value_token IS NULL AND rejection_reason IS NULL) OR (status::text = 'accepted'::text AND reviewed_by_identifier IS NOT NULL AND reviewed_at IS NOT NULL AND corrected_value_token IS NULL AND rejection_reason IS NULL) OR (status::text = 'corrected'::text AND reviewed_by_identifier IS NOT NULL AND reviewed_at IS NOT NULL AND corrected_value_token IS NOT NULL AND rejection_reason IS NULL) OR (status::text = 'rejected'::text AND reviewed_by_identifier IS NOT NULL AND reviewed_at IS NOT NULL AND corrected_value_token IS NULL AND rejection_reason IS NOT NULL)", name: "corvid_extraction_cand_review_check"
+    t.check_constraint "reviewed_by_identifier IS NULL OR btrim(reviewed_by_identifier::text) <> ''::text", name: "corvid_extraction_cand_reviewer_check"
+    t.check_constraint "source_page IS NULL OR source_page >= 1", name: "corvid_extraction_cand_source_page_check"
+    t.check_constraint "(span_start IS NULL AND span_end IS NULL) OR (span_start IS NOT NULL AND span_end IS NOT NULL AND span_start >= 0 AND span_start < span_end)", name: "corvid_extraction_cand_span_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'accepted'::character varying, 'corrected'::character varying, 'rejected'::character varying]::text[])", name: "corvid_extraction_cand_status_check"
+    t.check_constraint "btrim(value_token::text) <> ''::text", name: "corvid_extraction_cand_value_token_check"
   end
 
   create_table "corvid_facility_authorities", force: :cascade do |t|
@@ -790,6 +828,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000001) do
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_extraction_candidates", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
