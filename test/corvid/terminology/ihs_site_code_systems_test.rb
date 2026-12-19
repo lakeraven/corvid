@@ -1,0 +1,593 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class Corvid::Terminology::IhsSiteCodeSystemsTest < ActiveSupport::TestCase
+  SERVICE_UNIT_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-service-unit"
+  COMMUNITY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-community"
+  HEALTH_RECORD_CATEGORY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-health-record-category"
+  SITE_URLS = [ SERVICE_UNIT_URL, COMMUNITY_URL, HEALTH_RECORD_CATEGORY_URL ].freeze
+
+  IHS_ELIGIBILITY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-service-eligibility"
+  IHS_BENEFICIARY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-beneficiary-classification"
+  AUTHORIZATION_STATUS_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-chs-approval-status"
+  MEDICAL_PRIORITY_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-prc-medical-priority"
+  OTHER_SLICE_URLS = [ IHS_ELIGIBILITY_URL, IHS_BENEFICIARY_URL, AUTHORIZATION_STATUS_URL, MEDICAL_PRIORITY_URL ].freeze
+
+  STATUS_PROPERTY_CODES = %w[status inactive].freeze
+  FIXTURES = File.expand_path("../../fixtures/terminology/ihs_site_code_systems", __dir__)
+
+  EXPECTED = {
+    SERVICE_UNIT_URL => { name: "IHSServiceUnit", title: "IHS Service Unit Codes" },
+    COMMUNITY_URL => { name: "IHSCommunity", title: "IHS Community Codes" },
+    HEALTH_RECORD_CATEGORY_URL => { name: "IHSHealthRecordCategory", title: "IHS Health Record Category Codes" }
+  }.freeze
+
+  COMPLETE_FIXTURES = {
+    SERVICE_UNIT_URL => [ "service-unit-complete.json",
+                          [ [ "EX01", "Example Service Unit One" ], [ "EX02", "Example Service Unit Two" ] ] ],
+    COMMUNITY_URL => [ "community-complete.json",
+                       [ [ "EX01", "Example Community One" ], [ "EX02", "Example Community Two" ] ] ],
+    HEALTH_RECORD_CATEGORY_URL => [ "health-record-category-complete.json",
+                                    [ [ "EX01", "Example Record Category One" ], [ "EX02", "Example Record Category Two" ] ] ]
+  }.freeze
+  FRAGMENT_FIXTURE = "service-unit-fragment.json"
+
+  INVALID_SYSTEMS = [
+    nil, "", "  ",
+    "https://lakeraven.com/fhir/CodeSystem/unknown",
+    SERVICE_UNIT_URL.upcase, COMMUNITY_URL.upcase, HEALTH_RECORD_CATEGORY_URL.upcase,
+    "#{SERVICE_UNIT_URL}|1.0.0", "#{COMMUNITY_URL}|1.0.0", "#{HEALTH_RECORD_CATEGORY_URL}|1.0.0",
+    " #{SERVICE_UNIT_URL}", "#{COMMUNITY_URL} ",
+    *OTHER_SLICE_URLS,
+    "http://snomed.info/sct",
+    :ihs_service_unit
+  ].freeze
+
+  def site
+    Corvid::Terminology::IhsSiteCodeSystems
+  end
+
+  teardown do
+    Corvid.reset_configuration!
+  end
+
+  # --- constants and shipped resources -----------------------------------
+
+  test "url constants are the published canonical urls" do
+    assert_equal SERVICE_UNIT_URL, site::SERVICE_UNIT_URL
+    assert_equal COMMUNITY_URL, site::COMMUNITY_URL
+    assert_equal HEALTH_RECORD_CATEGORY_URL, site::HEALTH_RECORD_CATEGORY_URL
+  end
+
+  test "resources returns service unit, community and health record category, in that order" do
+    resources = site.resources
+    assert_equal SITE_URLS, resources.map { |r| r["url"] }
+    resources.each { |r| assert_kind_of Hash, r }
+  end
+
+  test "each shipped resource carries the required CodeSystem metadata" do
+    EXPECTED.each do |url, expected|
+      resource = site.resource(url)
+      refute_nil resource, url
+      assert_equal "CodeSystem", resource["resourceType"]
+      assert_equal url, resource["url"]
+      assert_equal "1.0.0", resource["version"]
+      assert_equal expected[:name], resource["name"]
+      assert_equal expected[:title], resource["title"]
+      assert_equal "active", resource["status"]
+      assert_equal false, resource["experimental"]
+      assert_equal true, resource["caseSensitive"]
+      assert_kind_of String, resource["publisher"]
+      refute_empty resource["publisher"].strip
+      assert_kind_of String, resource["description"]
+      refute_empty resource["description"].strip
+      assert_includes resource["description"], "site", url
+    end
+  end
+
+  test "each shipped resource is definition-only: content not-present, no concept, no count" do
+    SITE_URLS.each do |url|
+      resource = site.resource(url)
+      assert_equal "not-present", resource["content"], url
+      refute resource.key?("concept"), "#{url} must not ship concepts"
+      refute resource.key?("count"), "#{url} must not ship a count"
+    end
+  end
+
+  test "no shipped resource declares a status or inactive property" do
+    SITE_URLS.each do |url|
+      declared = Array(site.resource(url)["property"]).select { |p| STATUS_PROPERTY_CODES.include?(p["code"]) }
+      assert_empty declared, url
+    end
+  end
+
+  # --- fresh copies ------------------------------------------------------
+
+  test "resources returns fresh copies on each call" do
+    first = site.resources
+    first[0]["url"] = "mutated"
+    first[1]["concept"] = [ { "code" => "EX99", "display" => "Injected" } ]
+    first[2]["content"] = "complete"
+    first[2]["count"] = 1
+    first.clear
+
+    again = site.resources
+    assert_equal SITE_URLS, again.map { |r| r["url"] }
+    again.each do |resource|
+      assert_equal "not-present", resource["content"]
+      refute resource.key?("concept")
+      refute resource.key?("count")
+    end
+  end
+
+  test "resource returns a fresh copy on each call" do
+    first = site.resource(COMMUNITY_URL)
+    first["version"] = "9.9.9"
+    first["content"] = "complete"
+    first["concept"] = [ { "code" => "EX99", "display" => "Injected" } ]
+    first["description"] = "mutated"
+
+    again = site.resource(COMMUNITY_URL)
+    assert_equal "1.0.0", again["version"]
+    assert_equal "not-present", again["content"]
+    refute again.key?("concept")
+    assert_includes again["description"], "site"
+    refute site.resources[1].key?("concept")
+  end
+
+  test "resource returns nil for any other url" do
+    INVALID_SYSTEMS.each do |url|
+      assert_nil site.resource(url), url.inspect
+    end
+  end
+
+  test "slice 1 and slice 2 modules do not publish the site urls" do
+    site.resources.map { |r| r["url"] }.each do |url|
+      assert_nil Corvid::Terminology::IhsCodeSystems.resource(url), url
+      assert_nil Corvid::Terminology::PrcCodeSystems.resource(url), url
+    end
+  end
+
+  # --- CodeSystem objects ------------------------------------------------
+
+  test "code_systems builds incomplete CodeSystems with no concepts" do
+    systems = site.code_systems
+    assert_equal SITE_URLS, systems.map(&:url)
+    systems.each do |system|
+      assert_kind_of Corvid::Terminology::CodeSystem, system
+      assert_equal "1.0.0", system.version
+      assert_equal "not-present", system.content
+      refute system.complete?, system.url
+      assert_empty system.all_concepts, system.url
+      assert_nil system.concept("EX01"), system.url
+    end
+  end
+
+  # --- registry ----------------------------------------------------------
+
+  test "register adds all three systems to the given registry and returns it" do
+    registry = Corvid::Terminology::Registry.new
+    assert_same registry, site.register(registry)
+
+    SITE_URLS.each do |url|
+      resolved = registry.resolve(url, "1.0.0")
+      assert_equal url, resolved.url
+      refute resolved.complete?, url
+      assert_empty resolved.all_concepts, url
+    end
+  end
+
+  test "register is atomic when any one of the three is already registered" do
+    SITE_URLS.each_with_index do |url, index|
+      registry = Corvid::Terminology::Registry.new
+      registry.register(site.code_systems[index])
+
+      error = assert_raises(ArgumentError, url) { site.register(registry) }
+      assert_includes error.message, url
+      (SITE_URLS - [ url ]).each { |other| assert_unknown_system(registry, other) }
+    end
+  end
+
+  test "register twice raises and leaves the registry as it was" do
+    registry = site.register(Corvid::Terminology::Registry.new)
+    assert_raises(ArgumentError) { site.register(registry) }
+    SITE_URLS.each { |url| assert_equal url, registry.resolve(url).url }
+  end
+
+  test "site, IHS and PRC code systems register side by side in one registry" do
+    registry = Corvid::Terminology::Registry.new
+    Corvid::Terminology::IhsCodeSystems.register(registry)
+    Corvid::Terminology::PrcCodeSystems.register(registry)
+    assert_same registry, site.register(registry)
+
+    assert_equal "CHS & Direct", registry.resolve(IHS_ELIGIBILITY_URL).concept("C").display
+    assert_equal "Indian or Alaskan Native", registry.resolve(IHS_BENEFICIARY_URL).concept("01").display
+    assert_equal "DENIED", registry.resolve(AUTHORIZATION_STATUS_URL).concept("D").display
+    assert_equal "ELECTIVE (Priority 3): Justifiable", registry.resolve(MEDICAL_PRIORITY_URL).concept("3").display
+    SITE_URLS.each { |url| assert_equal url, registry.resolve(url).url }
+  end
+
+  test "register does not touch the default configuration registry" do
+    Corvid.reset_configuration!
+    site.register(Corvid::Terminology::Registry.new)
+    assert_default_registry_lacks_site_systems
+  end
+
+  test "loading the engine leaves the default registry without the site systems" do
+    Corvid.reset_configuration!
+    registry = Corvid.configuration.terminology_registry
+    site.code_systems.each { |system| assert_unknown_system(registry, system.url) }
+  end
+
+  test "expanding a whole shipped system fails closed because it has no concepts" do
+    registry = site.register(Corvid::Terminology::Registry.new)
+    expander = Corvid::Terminology::Expander.new(registry: registry)
+    SITE_URLS.each do |url|
+      error = assert_raises(Corvid::Terminology::ExpansionError, url) do
+        expander.expand(whole_system_value_set(url))
+      end
+      assert_equal :incomplete_code_system, error.reason, url
+    end
+  end
+
+  # --- lookup against the shipped definitions ----------------------------
+
+  test "lookup in an unknown, nil, blank, versioned or other-slice system is unknown_system" do
+    INVALID_SYSTEMS.each do |system|
+      [ "EX01", nil, "", 1 ].each do |code|
+        assert_not_found site.lookup(system, code), :unknown_system, "#{system.inspect} #{code.inspect}"
+      end
+    end
+  end
+
+  test "lookup of a missing code in a shipped system is missing_code" do
+    SITE_URLS.each do |url|
+      [ nil, "", " ", "\t\n" ].each do |code|
+        assert_not_found site.lookup(url, code), :missing_code, "#{url} #{code.inspect}"
+      end
+    end
+  end
+
+  test "lookup of any other code in a shipped system is concepts_not_present" do
+    codes = [ "EX01", "EX02", "X", " EX01", "ex01", 1, 1.0, :EX01, [ "EX01" ], { "code" => "EX01" } ]
+    SITE_URLS.each do |url|
+      codes.each do |code|
+        result = site.lookup(url, code)
+        assert_not_found result, :concepts_not_present, "#{url} #{code.inspect}"
+        assert_equal url, result.system
+      end
+    end
+  end
+
+  test "shipped lookup never returns determined_no" do
+    cases = SITE_URLS.product([ "EX01", nil, "", 1 ]) + [ [ nil, "EX01" ], [ IHS_ELIGIBILITY_URL, "C" ] ]
+    cases.each do |system, code|
+      refute_equal :determined_no, site.lookup(system, code).determination, "#{system.inspect} #{code.inspect}"
+    end
+  end
+
+  # --- site_table: acceptance --------------------------------------------
+
+  test "site_table accepts a synthetic complete table for each url" do
+    COMPLETE_FIXTURES.each do |url, (filename, _concepts)|
+      table = site.site_table(fixture(filename))
+      assert_kind_of Corvid::Terminology::IhsSiteCodeSystems::SiteTable, table
+      assert_equal url, table.url
+      assert_equal "example-site-2026.1", table.version
+      assert_equal "complete", table.content
+      assert table.complete?, url
+    end
+  end
+
+  test "site_table accepts a synthetic fragment table, which is not complete" do
+    table = site.site_table(fixture(FRAGMENT_FIXTURE))
+    assert_equal SERVICE_UNIT_URL, table.url
+    assert_equal "example-site-2026.1-fragment", table.version
+    assert_equal "fragment", table.content
+    refute table.complete?
+  end
+
+  test "site_table accepts a deeply frozen resource" do
+    table = site.site_table(deep_freeze(fixture("community-complete.json")))
+    assert table.lookup("EX01").found?
+  end
+
+  test "site table code_system has the table url, version and concepts" do
+    COMPLETE_FIXTURES.each do |url, (filename, concepts)|
+      system = site.site_table(fixture(filename)).code_system
+      assert_kind_of Corvid::Terminology::CodeSystem, system
+      assert_equal url, system.url
+      assert_equal "example-site-2026.1", system.version
+      assert system.complete?, url
+      assert_equal concepts, system.all_concepts.map { |c| [ c.code, c.display ] }
+    end
+  end
+
+  test "site table code_system registers and expands" do
+    table = site.site_table(fixture("health-record-category-complete.json"))
+    registry = Corvid::Terminology::Registry.new
+    registry.register(table.code_system)
+
+    resolved = registry.resolve(HEALTH_RECORD_CATEGORY_URL, "example-site-2026.1")
+    assert_equal "Example Record Category One", resolved.concept("EX01").display
+    expansion = Corvid::Terminology::Expander.new(registry: registry)
+                                             .expand(whole_system_value_set(HEALTH_RECORD_CATEGORY_URL))
+                                             .fetch("expansion")
+    assert_equal 2, expansion.fetch("total")
+  end
+
+  test "fixtures use synthetic codes and displays only" do
+    (COMPLETE_FIXTURES.values.map(&:first) + [ FRAGMENT_FIXTURE ]).each do |filename|
+      table = site.site_table(fixture(filename))
+      assert_equal fixture(filename).fetch("concept").size, table.code_system.all_concepts.size, filename
+      fixture(filename).fetch("concept").each do |concept|
+        assert_match(/\AEX\d+\z/, concept["code"], filename)
+        assert concept["display"].start_with?("Example "), "#{filename} #{concept['display']}"
+      end
+    end
+  end
+
+  # --- site_table: rejection ---------------------------------------------
+
+  test "site_table rejects anything that is not a Hash" do
+    [ nil, "", "{}", [], [ fixture("service-unit-complete.json") ], 1, :code_system ].each do |value|
+      assert_raises(ArgumentError, value.inspect) { site.site_table(value) }
+    end
+  end
+
+  test "site_table rejects a Hash with symbol keys" do
+    symbolized = fixture("service-unit-complete.json").transform_keys(&:to_sym)
+    assert_raises(ArgumentError) { site.site_table(symbolized) }
+  end
+
+  test "site_table rejects a wrong or missing resourceType" do
+    [ nil, "", "ValueSet", "codesystem", "CODESYSTEM", " CodeSystem", :CodeSystem ].each do |type|
+      assert_rejected(type.inspect) { |r| r["resourceType"] = type }
+    end
+    assert_rejected("no resourceType") { |r| r.delete("resourceType") }
+  end
+
+  test "site_table rejects any url other than the three site urls" do
+    INVALID_SYSTEMS.each do |url|
+      assert_rejected(url.inspect) { |r| r["url"] = url }
+    end
+    assert_rejected("no url") { |r| r.delete("url") }
+  end
+
+  test "site_table rejects a missing, blank or non-String version" do
+    [ nil, "", "   ", 1, 1.0, :v1, [ "1" ] ].each do |version|
+      assert_rejected(version.inspect) { |r| r["version"] = version }
+    end
+    assert_rejected("no version") { |r| r.delete("version") }
+  end
+
+  test "site_table rejects content other than complete or fragment" do
+    [ nil, "", "not-present", "example", "supplement", "Complete", "complete ", :complete ].each do |content|
+      assert_rejected(content.inspect) { |r| r["content"] = content }
+    end
+    assert_rejected("no content") { |r| r.delete("content") }
+  end
+
+  test "site_table rejects the shipped definition-only resource" do
+    SITE_URLS.each do |url|
+      assert_raises(ArgumentError, url) { site.site_table(site.resource(url)) }
+    end
+  end
+
+  test "site_table rejects a missing, empty or non-Array concept list" do
+    [ nil, [], {}, "EX01", { "code" => "EX01", "display" => "Example Service Unit One" } ].each do |concepts|
+      assert_rejected(concepts.inspect) { |r| r["concept"] = concepts }
+    end
+    assert_rejected("no concept") { |r| r.delete("concept") }
+  end
+
+  test "site_table rejects a concept entry that is not a Hash" do
+    [ nil, "EX01", [ "EX01", "Example Service Unit One" ], 1 ].each do |entry|
+      assert_rejected(entry.inspect) { |r| r["concept"] << entry }
+    end
+  end
+
+  test "site_table rejects a missing, blank or non-String code" do
+    [ nil, "", "  ", "\t", 1, :EX03, [ "EX03" ] ].each do |code|
+      assert_rejected(code.inspect) { |r| r["concept"][0]["code"] = code }
+    end
+    assert_rejected("no code") { |r| r["concept"][0].delete("code") }
+  end
+
+  test "site_table rejects a missing, blank or non-String display" do
+    [ nil, "", "  ", "\n", 1, :Example, [ "Example" ] ].each do |display|
+      assert_rejected(display.inspect) { |r| r["concept"][1]["display"] = display }
+    end
+    assert_rejected("no display") { |r| r["concept"][1].delete("display") }
+  end
+
+  test "site_table rejects duplicate codes" do
+    assert_rejected("duplicate") do |r|
+      r["concept"] << { "code" => "EX01", "display" => "Example Service Unit Again" }
+    end
+  end
+
+  test "site_table rejects nested concepts" do
+    assert_rejected("nested") do |r|
+      r["concept"][0]["concept"] = [ { "code" => "EX03", "display" => "Example Nested Service Unit" } ]
+    end
+    assert_rejected("empty nested") { |r| r["concept"][0]["concept"] = [] }
+  end
+
+  test "a rejected site table leaves its argument unchanged" do
+    resource = fixture("service-unit-complete.json")
+    resource["concept"] << { "code" => "EX01", "display" => "Example Service Unit Again" }
+    before = Marshal.load(Marshal.dump(resource))
+    assert_raises(ArgumentError) { site.site_table(resource) }
+    assert_equal before, resource
+  end
+
+  # --- site_table: copy on load ------------------------------------------
+
+  test "site_table never mutates its argument" do
+    resource = fixture("service-unit-complete.json")
+    before = Marshal.load(Marshal.dump(resource))
+    table = site.site_table(resource)
+    table.lookup("EX01")
+    table.code_system
+    assert_equal before, resource
+  end
+
+  test "later mutation of the argument never changes the table" do
+    resource = fixture("service-unit-complete.json")
+    table = site.site_table(resource)
+
+    resource["url"] = COMMUNITY_URL
+    resource["version"] = "mutated"
+    resource["content"] = "fragment"
+    resource["concept"][0]["display"] = "Mutated display"
+    resource["concept"][0]["code"] = "EX09"
+    resource["concept"] << { "code" => "EX03", "display" => "Example Injected" }
+
+    assert_equal SERVICE_UNIT_URL, table.url
+    assert_equal "example-site-2026.1", table.version
+    assert table.complete?
+    assert_equal "Example Service Unit One", table.lookup("EX01").display
+    assert_site_not_found table.lookup("EX03"), SERVICE_UNIT_URL, :unknown_code, "EX03"
+    assert_site_not_found table.lookup("EX09"), SERVICE_UNIT_URL, :unknown_code, "EX09"
+    assert_equal %w[EX01 EX02], table.code_system.all_concepts.map(&:code)
+    assert_equal "Example Service Unit One", table.code_system.concept("EX01").display
+  end
+
+  # --- SiteTable#lookup --------------------------------------------------
+
+  test "site table lookup of every code in the table is found with its display" do
+    COMPLETE_FIXTURES.each do |url, (filename, concepts)|
+      table = site.site_table(fixture(filename))
+      concepts.each do |code, display|
+        result = table.lookup(code)
+        assert result.found?, "#{url} #{code}"
+        assert_equal url, result.system
+        assert_equal code, result.code
+        assert_equal display, result.display
+        assert_nil result.reason
+        assert_equal :found, result.determination
+      end
+    end
+  end
+
+  test "site table lookup of a missing code is missing_code" do
+    table = site.site_table(fixture("community-complete.json"))
+    [ nil, "", " ", "\t\n" ].each do |code|
+      assert_site_not_found table.lookup(code), COMMUNITY_URL, :missing_code, code.inspect
+    end
+  end
+
+  test "site table lookup of any other code is unknown_code and never coerced" do
+    table = site.site_table(fixture("service-unit-complete.json"))
+    codes = [
+      "EX03", "EX1", " EX01", "EX01 ", "ex01", "Ex01", "Example Service Unit One",
+      :EX01, 1, 1.0, [ "EX01" ], { "code" => "EX01" }
+    ]
+    codes.each do |code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :unknown_code, code.inspect
+    end
+  end
+
+  test "site tables for different urls keep their own displays" do
+    community = site.site_table(fixture("community-complete.json"))
+    service_unit = site.site_table(fixture("service-unit-complete.json"))
+    assert_equal "Example Community One", community.lookup("EX01").display
+    assert_equal "Example Service Unit One", service_unit.lookup("EX01").display
+  end
+
+  test "a fragment table finds its codes and cannot determine the rest" do
+    table = site.site_table(fixture(FRAGMENT_FIXTURE))
+    found = table.lookup("EX01")
+    assert found.found?
+    assert_equal "Example Service Unit One", found.display
+    assert_equal :found, found.determination
+
+    [ "EX02", "EX99" ].each do |code|
+      assert_site_not_found table.lookup(code), SERVICE_UNIT_URL, :unknown_code, code
+    end
+    assert_site_not_found table.lookup(nil), SERVICE_UNIT_URL, :missing_code, "nil"
+  end
+
+  test "site table lookup never returns determined_no" do
+    tables = [ site.site_table(fixture("service-unit-complete.json")), site.site_table(fixture(FRAGMENT_FIXTURE)) ]
+    tables.each do |table|
+      [ "EX01", "EX02", "EX99", nil, "", 1, :EX01 ].each do |code|
+        refute_equal :determined_no, table.lookup(code).determination, "#{table.content} #{code.inspect}"
+      end
+    end
+  end
+
+  # --- isolation ---------------------------------------------------------
+
+  test "loading a site table does not change the shipped definitions" do
+    site.site_table(fixture("service-unit-complete.json"))
+
+    refute site.resource(SERVICE_UNIT_URL).key?("concept")
+    assert_equal "not-present", site.resource(SERVICE_UNIT_URL)["content"]
+    assert_not_found site.lookup(SERVICE_UNIT_URL, "EX01"), :concepts_not_present, "shipped EX01"
+    assert_empty site.code_systems.first.all_concepts
+  end
+
+  test "slice 1 and slice 2 lookups are unaffected and do not know the site urls" do
+    site.site_table(fixture("service-unit-complete.json"))
+
+    assert_equal "CHS & Direct", Corvid::Terminology::IhsCodeSystems.lookup(IHS_ELIGIBILITY_URL, "C").display
+    assert_equal "APPROVED", Corvid::Terminology::PrcCodeSystems.lookup(AUTHORIZATION_STATUS_URL, "A").display
+    SITE_URLS.each do |url|
+      assert_not_found Corvid::Terminology::IhsCodeSystems.lookup(url, "EX01"), :unknown_system, url
+      assert_not_found Corvid::Terminology::PrcCodeSystems.lookup(url, "EX01"), :unknown_system, url
+    end
+  end
+
+  private
+
+  def fixture(filename)
+    JSON.parse(File.read(File.join(FIXTURES, filename)))
+  end
+
+  def assert_rejected(label)
+    resource = fixture("service-unit-complete.json")
+    yield resource
+    assert_raises(ArgumentError, label) { site.site_table(resource) }
+  end
+
+  def whole_system_value_set(url)
+    { "resourceType" => "ValueSet", "compose" => { "include" => [ { "system" => url } ] } }
+  end
+
+  def deep_freeze(value)
+    case value
+    when Hash then value.each_value { |nested| deep_freeze(nested) }
+    when Array then value.each { |nested| deep_freeze(nested) }
+    end
+    value.freeze
+  end
+
+  def assert_not_found(result, reason, label)
+    assert_kind_of Corvid::Terminology::IhsCodeSystems::LookupResult, result
+    refute result.found?, "expected not found for #{label}"
+    assert_nil result.display, "display must be nil for #{label}"
+    assert_equal reason, result.reason, "reason for #{label}"
+    assert_equal :could_not_determine, result.determination, "determination for #{label}"
+  end
+
+  def assert_site_not_found(result, url, reason, label)
+    refute result.found?, "expected not found for #{label}"
+    assert_equal url, result.system, "system for #{label}"
+    assert_nil result.display, "display must be nil for #{label}"
+    assert_equal reason, result.reason, "reason for #{label}"
+    assert_equal :could_not_determine, result.determination, "determination for #{label}"
+  end
+
+  def assert_unknown_system(registry, url)
+    error = assert_raises(Corvid::Terminology::ExpansionError, url) { registry.resolve(url) }
+    assert_equal :unknown_code_system, error.reason, url
+  end
+
+  def assert_default_registry_lacks_site_systems
+    registry = Corvid.configuration.terminology_registry
+    SITE_URLS.each { |url| assert_unknown_system(registry, url) }
+  end
+end
