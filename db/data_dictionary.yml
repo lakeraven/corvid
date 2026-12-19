@@ -294,6 +294,26 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_coverage_sponsorships:
+  description: Who sponsors the premium of one coverage, one row per tenant and coverage. A null premium is unknown, never zero; a null paid-through day is could not determine, never paid and never lapsed.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the sponsorship belongs to.
+    facility_identifier: Facility the sponsorship belongs to. Null when the member is not assigned to a facility.
+    patient_identifier: Opaque identifier of the member the coverage belongs to.
+    coverage_identifier: Opaque identifier of the coverage; unique per tenant.
+    sponsor_type:
+      description: Who sponsors the premium (tribal, self, employer, federal).
+      code: true
+    sponsoring_organization_identifier: Opaque identifier of the sponsoring organization. Required when tribal, null when self, null when unknown for employer or federal.
+    premium_amount_cents: Premium in integer cents, 0 to 5,000,000. Null means the amount is unknown, not zero.
+    currency_iso:
+      description: ISO 4217 currency of the premium.
+      code: true
+    premium_paid_through: Last day the premium is paid through. Null means could not determine, not lapsed.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:

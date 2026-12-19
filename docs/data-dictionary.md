@@ -286,6 +286,25 @@ A PRC committee review of a referral, with its decision and amounts; rationale a
 | tenant_identifier | character varying | no |  | identifier | Tenant the review belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_coverage_sponsorships
+
+Who sponsors the premium of one coverage, one row per tenant and coverage. A null premium is unknown, never zero; a null paid-through day is could not determine, never paid and never lapsed.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| coverage_identifier | character varying | no |  | identifier | Opaque identifier of the coverage; unique per tenant. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the premium. |
+| facility_identifier | character varying | yes |  | identifier | Facility the sponsorship belongs to. Null when the member is not assigned to a facility. |
+| patient_identifier | character varying | no |  | identifier | Opaque identifier of the member the coverage belongs to. |
+| premium_amount_cents | integer | yes |  | value | Premium in integer cents, 0 to 5,000,000. Null means the amount is unknown, not zero. |
+| premium_paid_through | date | yes |  | value | Last day the premium is paid through. Null means could not determine, not lapsed. |
+| sponsor_type | character varying | no |  | code | Who sponsors the premium (tribal, self, employer, federal). |
+| sponsoring_organization_identifier | character varying | yes |  | identifier | Opaque identifier of the sponsoring organization. Required when tribal, null when self, null when unknown for employer or federal. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the sponsorship belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
