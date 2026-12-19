@@ -5,8 +5,12 @@ module Corvid
   # on the AASM machine for this slice (issue #225 later slices move audit
   # and side effects here).
   #
-  # fire! raises AASM::InvalidTransition when the event is refused.
-  # can_fire? never raises; it only reports whether the event is allowed.
+  # fire! and can_fire? both raise ArgumentError when the event is invalid:
+  # not a Symbol or String, or not one of the PrcReferral events (EVENTS).
+  #
+  # For a known event, fire! raises AASM::InvalidTransition when the event
+  # is refused in the current state or its guard fails. can_fire? returns
+  # true or false instead; false means the event is refused now.
   class ReferralWorkflow
     EVENTS = Corvid::PrcReferral.aasm.events.map(&:name).freeze
 
