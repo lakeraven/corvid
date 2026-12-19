@@ -9,9 +9,9 @@ module Corvid
   # not a Symbol or String, or not one of the PrcReferral events (EVENTS).
   #
   # fire! raises AASM::InvalidTransition when a known event is refused. A
-  # refusal does not by itself mean the system determined no: an
-  # alternate-resource re-verification that fails or cannot be read also
-  # ends in a refusal. fire! returns false when the record fails to save;
+  # refusal does not by itself mean the system determined no: a refusal
+  # can also follow an alternate-resource re-verification that fails or
+  # cannot be read. fire! returns false when the record fails to save;
   # writes that callbacks made before the save are kept.
   #
   # can_fire? evaluates guards only and never runs callbacks, so it never
