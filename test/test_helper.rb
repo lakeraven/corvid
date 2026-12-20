@@ -54,6 +54,10 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end
+  # corvid#963: service lines reference referrals, so they go before them.
+  if Corvid.const_defined?(:PrcReferralServiceLine, false)
+    Corvid::PrcReferralServiceLine.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all

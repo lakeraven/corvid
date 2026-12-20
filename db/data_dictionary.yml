@@ -742,6 +742,21 @@ corvid_prc_payments:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_prc_referral_service_lines:
+  description: Service and inclusive date span that a PRC referral asks for or authorizes; coverage confirmation matches planned services against these rows.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the line belongs to; never blank, and a composite foreign key with prc_referral_id requires it to match its referral's tenant.
+    facility_identifier: Facility the line belongs to, when set.
+    prc_referral_id: The PRC referral the line belongs to.
+    service_code:
+      description: Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank.
+      code: true
+    service_from: First day of the span, inclusive; a check constraint keeps it within 1900-01-01..2199-12-31.
+    service_through: Last day of the span, inclusive; never before service_from, and a check constraint keeps it within 1900-01-01..2199-12-31.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_prc_referrals:
   description: The PRC authorization workflow for a service request that lives in the EHR; reasons and rationales are vault tokens.
   columns:
