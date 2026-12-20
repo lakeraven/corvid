@@ -18,7 +18,7 @@ class Corvid::PolicyTemplates::TenantOverrideShapeTest < ActiveSupport::TestCase
       c.policy_template_overrides = {
         TENANT_A => {
           "templates" => {
-            BAD_TEMPLATE_OVERRIDE_KEY => shipped_key_template_override_payload(
+            BAD_TEMPLATE_OVERRIDE_KEY => template_override_payload_with_body(
               body: "OVERRIDE BODY MUST NOT APPEAR {{citation_block}}"
             )
           }.merge(extra_templates),
@@ -155,7 +155,7 @@ class Corvid::PolicyTemplates::TenantOverrideShapeTest < ActiveSupport::TestCase
     }
   end
 
-  def shipped_key_template_override_payload(body:)
+  def template_override_payload_with_body(body:)
     {
       "version" => 1,
       "body" => body,
