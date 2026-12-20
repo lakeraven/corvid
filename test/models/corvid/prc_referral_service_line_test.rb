@@ -19,6 +19,12 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
   FIRST_DAY = Date.new(1900, 1, 1)
   LAST_DAY = Date.new(2199, 12, 31)
 
+  NON_ASCII_COMPATIBLE_ENCODINGS = %w[
+    UTF-16LE UTF-16BE UTF-32LE UTF-32BE UTF-16 UTF-32 ISO-2022-JP IBM037
+  ].freeze
+  # Non-ASCII text whose Unicode case folding would yield a valid ASCII code.
+  FOLDS_TO_ASCII = [ "\u017Fvc963", "\u0131cd10", "a\u00DF" ].freeze
+
   def referral(tenant: TENANT)
     make_service_line_referral(tenant, facility: FACILITY)
   end
@@ -223,7 +229,7 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
     assert Corvid::PrcReferralServiceLine.service_code?("SVC963")
 
     ref = referral
-    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |encoding|
+    NON_ASCII_COMPATIBLE_ENCODINGS.each do |encoding|
       code = "SVC963".encode(encoding)
       assert code.valid_encoding?, "#{encoding} fixture should be validly encoded"
 
@@ -239,13 +245,38 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
 
   test "a service line with a non-ASCII-compatible service code is not saved" do
     ref = referral
-    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |encoding|
+    NON_ASCII_COMPATIBLE_ENCODINGS.each do |encoding|
       with_tenant(TENANT) do
         service_line = build_line(ref, service_code: "SVC963".encode(encoding))
         assert_equal false, service_line.save, "#{encoding} line must not save"
         assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
       end
     end
+  end
+
+  test "an empty UTF-16 service code is refused without raising" do
+    ref = referral
+    code = "".encode("UTF-16")
+    with_tenant(TENANT) do
+      service_line = build_line(ref, service_code: code)
+      assert_equal false, service_line.valid?
+      assert service_line.errors[:service_code].any?
+      assert_equal false, service_line.save
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
+  end
+
+  test "non-ASCII text that case-folds to an ASCII code is refused and not saved" do
+    ref = referral
+    FOLDS_TO_ASCII.each do |text|
+      with_tenant(TENANT) do
+        service_line = build_line(ref, service_code: text)
+        assert_equal false, service_line.valid?, "#{text.inspect} must not become a code"
+        assert service_line.errors[:service_code].any?, "#{text.inspect} must have a service_code error"
+        assert_equal false, service_line.save, "#{text.inspect} must not save"
+      end
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
   end
 
   # -- span within the usable dates ------------------------------------------------
