@@ -72,6 +72,8 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:CommunityReferral, false)
     Corvid::CommunityReferral.unscoped.delete_all
   end
+  # Before referrals: a candidate's foreign key references the referral.
+  Corvid::ExtractionCandidate.unscoped.delete_all
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all
