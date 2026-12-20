@@ -28,8 +28,10 @@ module Corvid
   # Inputs fail closed. Identifiers must pass ConsentGrant.identifier?: a
   # String in a valid encoding, with no leading or trailing whitespace of
   # any kind, and no control, format (zero-width, byte-order mark, bidi
-  # override, soft hyphen, word joiner, tag characters), line or paragraph
-  # separator, private-use or unassigned character anywhere in it. Inner
+  # override, soft hyphen, word joiner, tag characters), default-ignorable
+  # (Hangul fillers, variation selectors, combining grapheme joiner,
+  # Mongolian free variation selectors), line or paragraph separator,
+  # private-use or unassigned character anywhere in it. Inner
   # spaces are allowed. A number, a symbol, a padded value or one carrying
   # an invisible character is refused rather than coerced, because a
   # near-match identifier is a different person or tenant. granted_at and
@@ -61,9 +63,13 @@ module Corvid
     # Refused anywhere in an identifier: every "other" character (Cc
     # control, including U+0085; Cf format, such as U+200B, U+FEFF, U+202E,
     # U+00AD, U+2060 and tag characters; Cs; Co private use; Cn unassigned)
-    # and the line and paragraph separators (Zl, Zp). [[:graph:]] alone
-    # admits format and private-use characters, so they are named here.
-    IDENTIFIER_FORBIDDEN = /[\p{C}\p{Zl}\p{Zp}]/
+    # and the line and paragraph separators (Zl, Zp), plus every
+    # default-ignorable code point (such as U+3164 and U+115F Hangul
+    # fillers, U+FE0F variation selector, U+034F combining grapheme joiner,
+    # U+180B Mongolian free variation selector): these render as nothing,
+    # and many are letters or marks, not C. [[:graph:]] alone admits format,
+    # private-use and default-ignorable characters, so they are named here.
+    IDENTIFIER_FORBIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/
 
     # The one identifier rule, for the later consent check too. Never
     # raises: a value the pattern cannot be matched against is refused.
