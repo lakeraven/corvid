@@ -297,6 +297,42 @@ corvid_cms_fee_schedule_releases:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_community_referral_transitions:
+  description: Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the transition belongs to.
+    community_referral_id: The community referral that changed status.
+    sequence: Position of the transition in the referral's history, starting at 1; unique per referral.
+    from_status:
+      description: Status before the transition; null exactly when sequence is 1.
+      code: true
+    to_status:
+      description: Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach).
+      code: true
+    actor_identifier: Opaque identifier of the staff member who made the transition.
+    reason_code:
+      description: Why a referral was declined or could not be reached, from that status's own list; null for every other transition.
+      code: true
+    occurred_at: When the transition happened.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referrals:
+  description: A tenant-scoped referral to a community organisation, codes only; its status changes only through an allowed transition recorded in corvid_community_referral_transitions.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    referral_identifier: Referral identifier, unique within the tenant.
+    patient_identifier: Opaque patient token the referral is for.
+    receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
+    status:
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); the history in corvid_community_referral_transitions is the record of how it got there.
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_committee_reviews:
   description: A PRC committee review of a referral, with its decision and amounts; rationale and attendees are vault tokens.
   columns:
