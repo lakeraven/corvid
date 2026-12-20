@@ -1,0 +1,182 @@
+# frozen_string_literal: true
+
+module Corvid
+  # corvid#328: one version of a tenant's alternate-resource policy.
+  #
+  # This slice has one rule type, payer_of_last_resort, the federal
+  # baseline: every AlternateResourceCheck::RESOURCE_TYPES entry must be
+  # unavailable and current for the date of service (42 CFR 136.61).
+  #
+  # A policy is in force on a date of service, as of a moment, when it
+  # was created by that moment, effective_on is on or before the date, and
+  # expires_on is nil, on or after the date, or was recorded after that
+  # moment. A decision for a past as_of therefore uses only what was
+  # recorded by then: a later, backdated retirement does not change it.
+  #
+  # expires_on may be set once, from nil to a date (retirement). The
+  # update that sets it re-reads expires_on from the database under a row
+  # lock (SELECT ... FOR UPDATE) and raises if it is already set or the row
+  # cannot be read, rather than trusting the in-memory snapshot. Refusing
+  # every other change to a recorded policy is follow-up work (#1146).
+  #
+  # The recorded moments come from the database clock (clock_timestamp()),
+  # never the app clock or a caller: created_at and updated_at on create,
+  # and expires_on_recorded_at, which is created_at for a policy created
+  # with an expiry and the database clock at the update that sets
+  # expires_on from nil otherwise. A caller value for these is ignored on
+  # create and overwritten on that update. lock_version gives optimistic
+  # locking, so two stale writers cannot both set expires_on: the second
+  # raises ActiveRecord::StaleObjectError.
+  #
+  # Absence never verifies. No policy in force, or more than one, does
+  # not resolve, and the caller must treat that as could not determine. An
+  # as_of at or after the database clock at resolve is :indeterminate: rows
+  # recorded at or before it may still arrive, so it cannot be placed.
+  class AlternateResourcePolicy < ::ActiveRecord::Base
+    self.table_name = "corvid_alternate_resource_policies"
+
+    include TenantScoped
+
+    # Raised when a write would change or remove a recorded policy. It is
+    # raised before anything is written.
+    class ImmutablePolicyError < ::ActiveRecord::ActiveRecordError; end
+
+    # Same set as corvid_ar_policies_rule_type_check.
+    RULE_TYPES = %w[payer_of_last_resort].freeze
+
+    # The database's own clock. Unlike now(), it advances inside a
+    # transaction, so it is the moment of the statement that reads it.
+    DATABASE_CLOCK_SQL = "SELECT clock_timestamp()"
+
+    # status is :resolved, :none_in_force, :ambiguous or :indeterminate.
+    # policy is the record only when status is :resolved.
+    Resolution = Data.define(:status, :policy) do
+      def resolved?
+        status == :resolved
+      end
+    end
+
+    validates :policy_key, presence: true
+    validates :version, numericality: { only_integer: true, greater_than: 0 }
+    validates :rule_type, inclusion: { in: RULE_TYPES }
+    validates :effective_on, presence: true
+    validate :expires_on_not_before_effective_on
+
+    before_create :record_moments_at_creation
+    before_update :record_expires_on_when_set
+
+    # The one policy of tenant_identifier in force for date_of_service, as
+    # recorded by as_of. The tenant filter is explicit and is applied on
+    # top of the TenantScoped default scope, so another tenant's policy
+    # never resolves, whatever the current TenantContext.
+    #
+    # An as_of at or after the database clock read here is :indeterminate,
+    # whatever is in force: a policy or expiry recorded at or before that
+    # as_of may still be written, so no answer for it is final.
+    def self.resolve(tenant_identifier:, date_of_service:, as_of:)
+      unless tenant_identifier.is_a?(::String) && !tenant_identifier.strip.empty?
+        raise ArgumentError, "tenant_identifier must be present"
+      end
+      raise ArgumentError, "date_of_service must be a Date" unless date_of_service.instance_of?(::Date)
+      unless as_of.is_a?(::Time) || as_of.is_a?(ActiveSupport::TimeWithZone)
+        raise ArgumentError, "as_of must be a Time"
+      end
+
+      database_now = database_clock
+      return Resolution.new(status: :indeterminate, policy: nil) unless as_of < database_now
+
+      candidates = in_force(tenant_identifier, date_of_service, as_of).order(:id).limit(2).to_a
+      case candidates.size
+      when 0 then Resolution.new(status: :none_in_force, policy: nil)
+      when 1 then Resolution.new(status: :resolved, policy: candidates.first)
+      else Resolution.new(status: :ambiguous, policy: nil)
+      end
+    end
+
+    # The database clock (clock_timestamp()) as a Time. It bypasses the
+    # query cache, which would otherwise return an earlier reading within
+    # one request or job. Raises rather than returning nil, so a failed
+    # read never places an as_of or records a moment.
+    def self.database_clock
+      value = with_connection do |connection|
+        connection.uncached { connection.select_value(DATABASE_CLOCK_SQL) }
+      end
+      value = ActiveRecord::Type::DateTime.new(precision: 6).cast(value) if value.is_a?(::String)
+      raise ActiveRecord::ActiveRecordError, "could not read the database clock" unless value.is_a?(::Time)
+
+      value
+    end
+
+    def self.in_force(tenant_identifier, date_of_service, as_of)
+      where(tenant_identifier: tenant_identifier)
+        .where(effective_on: ..date_of_service)
+        .where(created_at: ..as_of)
+        .where("expires_on IS NULL OR expires_on >= ? OR expires_on_recorded_at > ?", date_of_service, as_of)
+    end
+    private_class_method :in_force
+
+    private
+
+    def locking_column_name
+      self.class.locking_enabled? ? self.class.locking_column : nil
+    end
+
+    def expires_on_not_before_effective_on
+      return if expires_on.nil? || effective_on.nil?
+      return if expires_on >= effective_on
+
+      errors.add(:expires_on, "must be on or after effective_on")
+    end
+
+    # Retirement: expires_on set from nil to a date.
+    def expires_on_being_set?
+      expires_on_changed? && expires_on_in_database.nil? && !expires_on.nil?
+    end
+
+    # created_at, updated_at and expires_on_recorded_at come from one
+    # database clock reading taken at save, whatever the caller or the app
+    # clock says, so the row and an expiry given at creation are recorded
+    # at the same moment.
+    def record_moments_at_creation
+      now = self.class.database_clock
+      self.created_at = now
+      self.updated_at = now
+      self.expires_on_recorded_at = expires_on.nil? ? nil : now
+    end
+
+    # Runs even when validation is skipped. Retirement records the
+    # database clock over any caller value. The in-memory snapshot is not
+    # trusted alone: the stored expires_on is re-read under a row lock and
+    # must still be nil.
+    def record_expires_on_when_set
+      return unless expires_on_being_set?
+
+      confirm_expires_on_unset_in_database!
+      now = self.class.database_clock
+      self.expires_on_recorded_at = now
+      self.updated_at = now
+    end
+
+    # Locks the stored row for the rest of the save's transaction and
+    # refuses unless exactly one row is found with expires_on nil, so an
+    # expiry set by another writer is never overwritten. A writer whose
+    # lock_version is behind the stored one is an ordinary stale writer and
+    # gets ActiveRecord::StaleObjectError, as optimistic locking would give
+    # it; any other case is ImmutablePolicyError.
+    def confirm_expires_on_unset_in_database!
+      column = locking_column_name
+      rows = self.class.uncached do
+        self.class.unscoped.where(self.class.primary_key => id_in_database).lock
+          .pluck(:expires_on, *[ column ].compact)
+      end
+      stored_expires_on, stored_lock_version = rows.first if rows.size == 1
+      return if rows.size == 1 && stored_expires_on.nil?
+
+      if rows.size == 1 && column && stored_lock_version != attribute_in_database(column)
+        raise ActiveRecord::StaleObjectError.new(self, "update")
+      end
+
+      raise ImmutablePolicyError, "a recorded policy's expiry is already set or could not be confirmed"
+    end
+  end
+end

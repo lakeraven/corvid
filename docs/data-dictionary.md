@@ -38,6 +38,24 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 | status | character varying | no |  | code | Check outcome (not_checked, checking, enrolled, coordinated, not_enrolled, denied, exhausted, pending_enrollment). |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_alternate_resource_policies
+
+Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on; a changed rule is a new version, and expires_on is set once.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | When the policy was recorded, by the database clock; a policy recorded after an evaluation moment does not apply to it. |
+| effective_on | date | no |  | value | First date of service the policy applies to. |
+| expires_on | date | yes |  | value | Last date of service the policy applies to; null while open-ended. |
+| expires_on_recorded_at | timestamp(6) without time zone | yes |  | value | When expires_on was recorded, by the database clock and set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it. |
+| lock_version | integer | no |  | value | Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers. |
+| policy_key | character varying | no |  | value | Tenant-chosen key naming the policy; unique with version within a tenant. |
+| rule_type | character varying | no |  | code | Alternate-resource rule the policy applies (payer_of_last_resort). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the policy belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| version | integer | no |  | value | Policy version, greater than zero; a changed rule is a new version. |
+
 ## corvid_api_call_logs
 
 One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
