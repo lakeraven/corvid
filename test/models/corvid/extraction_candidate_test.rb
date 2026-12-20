@@ -217,6 +217,7 @@ class Corvid::ExtractionCandidateTest < ActiveSupport::TestCase
       refute build_candidate(referral, span_start: nil, span_end: 1).valid?
       refute build_candidate(referral, span_start: 5, span_end: 5).valid?
       refute build_candidate(referral, span_start: 6, span_end: 1).valid?
+      refute build_candidate(referral, span_start: -1, span_end: 5).valid?
     end
   end
 
@@ -353,6 +354,22 @@ class Corvid::ExtractionCandidateTest < ActiveSupport::TestCase
       assert candidate.save(validate: false), candidate.errors.full_messages.inspect
       assert Corvid::ExtractionCandidate.unscoped.exists?(candidate.id)
       assert_equal "pending", candidate.reload.status
+    end
+  end
+
+  test "save with validate false refuses spaced tokens, a free-text extractor version and a cross-tenant referral" do
+    other = extraction_referral("xt", facility: OTHER_FACILITY, tenant: OTHER_TENANT)
+    with_tenant(TENANT) do
+      referral = build_referral
+      [
+        build_candidate(referral, value_token: "SYNTHETIC FREE TEXT 398"),
+        build_candidate(referral, document_token: "SYNTHETIC PDF LINE 398"),
+        build_candidate(referral, extractor_version: "a synthetic sentence 398"),
+        build_candidate(other, field: "service_from_on"),
+        build_candidate(referral, prc_referral: nil, prc_referral_id: other.id, field: "service_to_on")
+      ].each do |candidate|
+        assert_no_row_created { refute candidate.save(validate: false) }
+      end
     end
   end
 
@@ -505,6 +522,52 @@ class Corvid::ExtractionCandidateTest < ActiveSupport::TestCase
       referral = build_referral
       assert_db_rejects do
         Corvid::ExtractionCandidate.unscoped.insert_all([ raw_row(referral, tenant_identifier: nil) ])
+      end
+    end
+  end
+
+  test "every check constraint on the table exists by name" do
+    %w[document_kind field_kind status rejection_reason confidence source_page span document_token
+       value_token extractor_version reviewer corrected_token review].each do |name|
+      assert check_constraint_exists?("corvid_extraction_candidates", "corvid_extraction_cand_#{name}_check"),
+             "missing corvid_extraction_cand_#{name}_check"
+    end
+  end
+
+  test "the database rejects a field not allowed for the document kind" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all([ raw_row(referral, document_kind: "prc_authorization", field: "billed_amount") ])
+      end
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all([ raw_row(referral, document_kind: "invoice", field: "authorized_amount") ])
+      end
+    end
+  end
+
+  test "the database rejects blank document value and extractor tokens" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %i[document_token value_token extractor_version].each do |column|
+        assert_db_rejects { Corvid::ExtractionCandidate.insert_all([ raw_row(referral, column => "   ") ]) }
+      end
+    end
+  end
+
+  test "the database rejects a blank reviewer or a blank corrected token" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all(
+          [ raw_row(referral, status: "accepted", reviewed_by_identifier: "   ", reviewed_at: T_REVIEW) ]
+        )
+      end
+      assert_db_rejects do
+        Corvid::ExtractionCandidate.insert_all(
+          [ raw_row(referral, status: "corrected", reviewed_by_identifier: STAFF, reviewed_at: T_REVIEW,
+                    corrected_value_token: "   ") ]
+        )
       end
     end
   end
