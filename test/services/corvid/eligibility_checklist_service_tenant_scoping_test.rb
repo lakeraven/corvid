@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 require "timeout"
 
 class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::TestCase
@@ -10,33 +11,7 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
   FACILITY_B = "fac_elig_scope_b"
   AMBIENT_TENANT = "tnt_elig_ambient"
 
-  class RecordingAdapter
-    attr_reader :calls
-
-    def initialize
-      @calls = []
-    end
-
-    def verify_tribal_enrollment(patient_id)
-      @calls << [ :verify_tribal_enrollment, patient_id ]
-      { enrolled: true, confidence: :verified }
-    end
-
-    def verify_identity_documents(patient_id)
-      @calls << [ :verify_identity_documents, patient_id ]
-      { ssn_present: true, dob_present: true }
-    end
-
-    def verify_residency(patient_id)
-      @calls << [ :verify_residency, patient_id ]
-      { on_reservation: true }
-    end
-
-    def get_coverages(patient_id)
-      @calls << [ :get_coverages, patient_id ]
-      [ { plan: "Test" } ]
-    end
-  end
+  RecordingAdapter = InjectedAdapterStubs::EligibilityRecordingAdapter
 
   class RaisingEnrollmentAdapter < RecordingAdapter
     def verify_tribal_enrollment(_patient_id)

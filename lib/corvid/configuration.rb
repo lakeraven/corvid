@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "active_support/json"
+require "corvid/terminology/expansion_error"
+require "corvid/terminology/registry"
 
 module Corvid
   # Engine configuration. Hosts wire this in an initializer:
@@ -36,7 +38,9 @@ module Corvid
   # #inspect lists verification snapshot key versions and does not reveal
   # key material. #as_json, #to_json, and #to_yaml emit those same redacted
   # fields and omit key bytes. Policy template overrides and PRC policy
-  # parameters are omitted from those forms as well. An invalid
+  # parameters are omitted from those forms as well. terminology_registry
+  # is omitted too: it is an in-memory registry hosts fill at runtime, and
+  # its contents are not configuration to serialize. An invalid
   # prc_policy_parameters assignment is remembered: the reader raises
   # InvalidPolicyParameters until a later valid assignment or
   # Corvid.reset_configuration!. Any abort during validation is remembered
@@ -104,6 +108,7 @@ module Corvid
     attr_accessor :adapter, :edi_adapter, :phi_sanitizer, :on_provenance, :fetch_provenance
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
+    attr_accessor :terminology_registry
     attr_reader :policy_template_overrides
 
     def initialize
@@ -122,6 +127,7 @@ module Corvid
       # A later assignment publishes either a frozen Hash or a frozen
       # PrcPolicyParametersRejection, in one write.
       @prc_policy_parameters = nil
+      @terminology_registry = Terminology::Registry.new
     end
 
     def inspect
