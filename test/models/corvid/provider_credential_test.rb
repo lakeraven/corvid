@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 # corvid#147 (slice 1): one recorded credentialing fact for a provider with a
 # payer. Append-only, tenant-scoped, codes and opaque tokens only. Synthetic
 # 9-prefixed NPIs; none is issued to a real provider.
 class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   TENANT = "tnt_147"
   OTHER_TENANT = "tnt_147_other"
   VALID_NPI = "9000000015"
@@ -51,19 +53,6 @@ class Corvid::ProviderCredentialTest < ActiveSupport::TestCase
       expires_on: EXPIRES,
       as_of_on: AS_OF
     }.merge(overrides)
-  end
-
-  def assert_db_rejects(&block)
-    assert_raises(ActiveRecord::StatementInvalid) do
-      ActiveRecord::Base.transaction(requires_new: true, &block)
-    end
-  end
-
-  def refused?
-    result = yield
-    result == false
-  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
-    true
   end
 
   # -- constants and schema -------------------------------------------------
