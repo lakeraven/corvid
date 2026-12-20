@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_150002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_150084) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -615,6 +615,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_150002) do
     t.check_constraint "facility_identifier IS NULL OR btrim(facility_identifier::text) <> ''::text", name: "corvid_medicaid_renewals_facility_identifier_present_check"
     t.check_constraint "renewal_due_on IS NULL OR renewal_due_on >= '2000-01-01'::date AND renewal_due_on <= (as_of_on + 'P2Y'::interval)::date", name: "corvid_medicaid_renewals_renewal_due_on_check"
     t.check_constraint "source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_medicaid_renewals_source_check"
+  end
+
+  create_table "corvid_network_providers", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "practitioner_identifier", null: false
+    t.string "specialty_code"
+    t.boolean "accepts_ihs_chs"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "practitioner_identifier"], name: "idx_corvid_network_providers_tenant_practitioner", unique: true
+    t.check_constraint "practitioner_identifier::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_practitioner_present_check"
+    t.check_constraint "specialty_code IS NULL OR specialty_code::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_specialty_code_check"
+    t.check_constraint "tenant_identifier::text ~ '\\S'::text", name: "corvid_network_providers_tenant_present_check"
   end
 
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
