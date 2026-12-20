@@ -891,6 +891,22 @@ Durable outbox of EHR referral-status syncs; one row per referral and terminal s
 | tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_resources
+
+Tenant-scoped inventory of resources handed out in units (housing units, treatment beds, in-home support slots), with capacity and how many units are taken; 0 <= occupied <= capacity is enforced by check constraints.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| capacity | integer | no |  | value | Number of units the resource has; never negative. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the resource belongs to, when set. |
+| occupied | integer | no |  | value | Number of units currently taken; between 0 and capacity, moved only by an atomic claim or release. |
+| resource_identifier | character varying | no |  | identifier | Opaque external identifier of the resource, unique within a tenant. |
+| resource_type | character varying | no |  | code | Kind of resource, a code registered in Corvid::ResourceTypeRegistry (built in housing_unit, treatment_bed, in_home_support_slot; hosts may register more). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the resource belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_tasks
 
 A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.

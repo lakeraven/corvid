@@ -923,6 +923,21 @@ corvid_referral_status_syncs:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_resources:
+  description: Tenant-scoped inventory of resources handed out in units (housing units, treatment beds, in-home support slots), with capacity and how many units are taken; 0 <= occupied <= capacity is enforced by check constraints.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the resource belongs to.
+    facility_identifier: Facility the resource belongs to, when set.
+    resource_identifier: Opaque external identifier of the resource, unique within a tenant.
+    resource_type:
+      description: Kind of resource, a code registered in Corvid::ResourceTypeRegistry (built in housing_unit, treatment_bed, in_home_support_slot; hosts may register more).
+      code: true
+    capacity: Number of units the resource has; never negative.
+    occupied: Number of units currently taken; between 0 and capacity, moved only by an atomic claim or release.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_tasks:
   description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
   columns:
