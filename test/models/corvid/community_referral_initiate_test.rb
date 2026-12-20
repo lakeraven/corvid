@@ -254,10 +254,10 @@ class Corvid::CommunityReferralInitiateTest < ActiveSupport::TestCase
     history_model = Corvid::CommunityReferralTransition
     referral_model = Corvid::CommunityReferral
     cases = {
-      "history_create_with" => -> (&blk) { history_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
-      "history_where" => -> (&blk) { history_model.where(created_at: backdated).scoping(&blk) },
-      "referral_create_with" => -> (&blk) { referral_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
-      "referral_where" => -> (&blk) { referral_model.where(created_at: backdated).scoping(&blk) }
+      "history_create_with" => ->(&blk) { history_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
+      "history_where" => ->(&blk) { history_model.where(created_at: backdated).scoping(&blk) },
+      "referral_create_with" => ->(&blk) { referral_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
+      "referral_where" => ->(&blk) { referral_model.where(created_at: backdated).scoping(&blk) }
     }
 
     cases.each do |name, scoped|
