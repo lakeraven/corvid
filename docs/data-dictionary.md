@@ -927,6 +927,7 @@ A work item on a polymorphic record (a case or a referral), optionally a named w
 | priority | character varying | no |  | code | Task priority (routine, urgent, asap, stat). |
 | required | boolean | yes |  | value | Whether the milestone is required. |
 | status | character varying | no |  | code | Task state (pending, in_progress, completed, cancelled, on_hold). |
+| task_type | character varying | yes |  | code | Community Health Representative work type (home_visit, transport, outreach, education); null for an untyped task. |
 | taskable_id | bigint | no |  | identifier | Id of the record the task is on. |
 | taskable_type | character varying | no |  | value | Class name of the record the task is on. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the task belongs to. |

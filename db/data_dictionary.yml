@@ -961,6 +961,9 @@ corvid_tasks:
     milestone_position: Order of the milestone in its workflow.
     required: Whether the milestone is required.
     documentation_requirements_token: Vault token for the documentation requirements.
+    task_type:
+      description: Community Health Representative work type (home_visit, transport, outreach, education); null for an untyped task.
+      code: true
     created_at: Row creation time.
     updated_at: Row last-update time.
 
