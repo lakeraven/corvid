@@ -21,6 +21,13 @@ class Corvid::ConsentGrantTest < ActiveSupport::TestCase
     "U+0085" => "\u0085", "U+0007" => "\u0007", "U+007F" => "\u007F", "U+009F" => "\u009F"
   }.freeze
 
+  # Default-ignorable code points: they render as nothing, so a value holding
+  # one looks identical to a value without it.
+  DEFAULT_IGNORABLE_CHARACTERS = {
+    "U+3164" => "\u3164", "U+115F" => "\u115F", "U+FE0F" => "\uFE0F",
+    "U+034F" => "\u034F", "U+180B" => "\u180B"
+  }.freeze
+
   # -- constants and schema -------------------------------------------------
 
   test "purposes are exactly the brief's list" do
@@ -329,6 +336,31 @@ class Corvid::ConsentGrantTest < ActiveSupport::TestCase
     end
     assert Corvid::ConsentGrant.identifier?("per 336 inner")
     assert Corvid::ConsentGrant.identifier?("per_336")
+  end
+
+  test "identifier? refuses default-ignorable characters anywhere" do
+    DEFAULT_IGNORABLE_CHARACTERS.each do |name, char|
+      [ "#{char}per336", "per#{char}336", "per336#{char}" ].each do |value|
+        refute Corvid::ConsentGrant.identifier?(value), "#{name} in #{value.inspect} should be refused"
+      end
+    end
+  end
+
+  test "a grant with a default-ignorable character in an identifier is not saved" do
+    with_tenant(GRANTOR) do
+      %i[person_identifier grantee_tenant_identifier recorded_by_identifier].each do |attr|
+        DEFAULT_IGNORABLE_CHARACTERS.each do |name, char|
+          [ "#{char}per336", "per#{char}336", "per336#{char}" ].each do |value|
+            grant = build_grant(attr => value)
+            saved = nil
+            assert_nothing_raised { saved = grant.save }
+            assert_equal false, saved, "#{attr} #{name} in #{value.inspect} should be refused"
+            assert grant.errors[attr].any?, "#{attr} #{name} in #{value.inspect} should have an error"
+          end
+        end
+      end
+    end
+    assert_equal 0, Corvid::ConsentGrant.unscoped.count
   end
 
   # -- the id and timestamps are the server's ------------------------------------
