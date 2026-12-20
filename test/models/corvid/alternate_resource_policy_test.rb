@@ -456,8 +456,88 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       create_policy!(effective_on: Date.new(2025, 1, 1))
 
       resolution = resolve(TENANT)
-      assert_equal :none_in_force, resolution.status
+      assert_equal :indeterminate, resolution.status
+      assert_equal :tenant_context_mismatch, resolution.reason
       assert_nil resolution.policy
+    end
+  end
+
+  # -- Tenant context mismatch: could not determine, never "determined no" ---
+
+  test "resolve under a mismatched tenant context is indeterminate even when the requested tenant has a policy in force" do
+    with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+
+    with_tenant(OTHER_TENANT) do
+      resolution = resolve(TENANT)
+      assert_equal :indeterminate, resolution.status
+      assert_equal :tenant_context_mismatch, resolution.reason
+      assert_nil resolution.policy
+      refute resolution.resolved?
+      assert_nil resolution.version_reference
+    end
+  end
+
+  test "resolve under a mismatched tenant context is indeterminate when the requested tenant has no policy" do
+    with_tenant(OTHER_TENANT) do
+      resolution = resolve(TENANT)
+      assert_equal :indeterminate, resolution.status
+      assert_equal :tenant_context_mismatch, resolution.reason
+      assert_nil resolution.policy
+    end
+  end
+
+  test "resolve checks the tenant context before the as_of, so a past as_of under a mismatch is indeterminate too" do
+    with_tenant(TENANT) { create_policy!(effective_on: Date.new(2025, 1, 1)) }
+
+    with_tenant(OTHER_TENANT) do
+      resolution = resolve_at(database_now - 1.hour)
+      assert_equal :indeterminate, resolution.status
+      assert_equal :tenant_context_mismatch, resolution.reason
+      assert_nil resolution.policy
+    end
+  end
+
+  test "resolve with no tenant context raises MissingTenantContextError" do
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::AlternateResourcePolicy.resolve(tenant_identifier: TENANT, date_of_service: DOS, as_of: database_now)
+    end
+  end
+
+  # -- Resolution reason -----------------------------------------------------
+
+  test "Resolution takes status and policy and has a nil reason by default" do
+    resolution = Corvid::AlternateResourcePolicy::Resolution.new(status: :none_in_force, policy: nil)
+    assert_nil resolution.reason
+    assert_equal :none_in_force, resolution.status
+  end
+
+  test "reason is nil on every outcome other than a tenant context mismatch" do
+    with_tenant(TENANT) do
+      assert_nil resolve(TENANT).reason, "none_in_force"
+
+      policy = create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      resolved = resolve(TENANT)
+      assert_equal :resolved, resolved.status
+      assert_nil resolved.reason, "resolved"
+
+      assert_nil resolve_at(database_now + 1.hour).reason, "indeterminate for a future as_of"
+
+      create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1))
+      ambiguous = resolve(TENANT)
+      assert_equal :ambiguous, ambiguous.status
+      assert_nil ambiguous.reason, "ambiguous"
+
+      not_recorded = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: policy.policy_key, version: 99
+      )
+      assert_equal :not_recorded, not_recorded.status
+      assert_nil not_recorded.reason, "not_recorded"
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: policy.policy_key, version: policy.version
+      )
+      assert_equal :resolved, replayed.status
+      assert_nil replayed.reason, "at_version resolved"
     end
   end
 
@@ -876,11 +956,12 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       create_policy!(policy_key: "federal_baseline", version: 1)
     end
 
-    with_tenant(OTHER_TENANT) do
+    with_tenant("tnt_arp_unknown") do
       replayed = Corvid::AlternateResourcePolicy.at_version(
         tenant_identifier: "tnt_arp_unknown", policy_key: "federal_baseline", version: 1
       )
       assert_equal :not_recorded, replayed.status
+      assert_nil replayed.reason
       assert_nil replayed.policy
     end
   end
@@ -929,8 +1010,94 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       replayed = Corvid::AlternateResourcePolicy.at_version(
         tenant_identifier: OTHER_TENANT, policy_key: "federal_baseline", version: 1
       )
-      assert_equal :not_recorded, replayed.status, "another tenant's row is never read, even by an explicit filter"
+      assert_equal :indeterminate, replayed.status, "a mismatch is could-not-determine, never not_recorded"
+      assert_equal :tenant_context_mismatch, replayed.reason
       assert_nil replayed.policy
+    end
+  end
+
+  test "at_version under a mismatched tenant context is indeterminate even when the requested tenant has the row" do
+    other = with_tenant(OTHER_TENANT) { create_policy!(policy_key: "federal_baseline", version: 1) }
+
+    with_tenant(TENANT) do
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: other.tenant_identifier, policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :indeterminate, replayed.status
+      assert_equal :tenant_context_mismatch, replayed.reason
+      assert_nil replayed.policy
+      assert_nil replayed.version_reference
+      refute replayed.resolved?
+    end
+  end
+
+  test "at_version under a mismatched tenant context is indeterminate when the requested tenant has no row" do
+    with_tenant(TENANT) do
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: OTHER_TENANT, policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :indeterminate, replayed.status
+      assert_equal :tenant_context_mismatch, replayed.reason
+      assert_nil replayed.policy
+      assert_nil replayed.version_reference
+    end
+  end
+
+  test "at_version under a mismatched tenant context is never not_recorded or resolved" do
+    with_tenant(OTHER_TENANT) { create_policy!(policy_key: "federal_baseline", version: 1) }
+
+    with_tenant(TENANT) do
+      [ [ "federal_baseline", 1 ], [ "federal_baseline", 2 ], [ "site_baseline", 1 ] ].each do |key, version|
+        replayed = Corvid::AlternateResourcePolicy.at_version(
+          tenant_identifier: OTHER_TENANT, policy_key: key, version: version
+        )
+        refute_includes %i[not_recorded resolved], replayed.status, "#{key} v#{version}"
+        assert_equal :tenant_context_mismatch, replayed.reason, "#{key} v#{version}"
+      end
+    end
+  end
+
+  test "an unscoped block does not bypass the tenant context check in at_version" do
+    with_tenant(OTHER_TENANT) { create_policy!(policy_key: "federal_baseline", version: 1) }
+
+    with_tenant(TENANT) do
+      replayed = Corvid::AlternateResourcePolicy.unscoped do
+        Corvid::AlternateResourcePolicy.at_version(
+          tenant_identifier: OTHER_TENANT, policy_key: "federal_baseline", version: 1
+        )
+      end
+      assert_equal :indeterminate, replayed.status
+      assert_equal :tenant_context_mismatch, replayed.reason
+      assert_nil replayed.policy
+    end
+  end
+
+  test "at_version with no tenant context raises MissingTenantContextError" do
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::AlternateResourcePolicy.at_version(tenant_identifier: TENANT, policy_key: "federal_baseline", version: 1)
+    end
+  end
+
+  # #1146 makes recorded policies immutable. Until then at_version is exact
+  # only to the extent that the row recorded under a tenant, key and version
+  # has not been changed or removed.
+  test "at_version stays exact because a recorded policy cannot be changed or removed" do
+    skip "#1146: recorded policies become immutable; until then at_version returns whatever row is recorded under that tenant, key and version"
+
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      ref = resolve(TENANT).version_reference
+      refute_nil ref
+
+      assert_raises(Corvid::AlternateResourcePolicy::ImmutablePolicyError) do
+        policy.update!(effective_on: Date.new(2030, 1, 1))
+      end
+      assert_raises(Corvid::AlternateResourcePolicy::ImmutablePolicyError) { policy.destroy! }
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(**ref.to_h)
+      assert_equal :resolved, replayed.status
+      assert_equal policy.id, replayed.policy.id
+      assert_equal Date.new(2025, 1, 1), replayed.policy.effective_on
     end
   end
 
