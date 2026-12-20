@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 module Corvid
   # Red-first spec for issue #704: database CHECK / FK constraints on columns
   # that today accept arbitrary strings. Vocabularies are derived from writers
   # (see comments on each constant).
   class DbEnumConstraintsTest < ActiveSupport::TestCase
+    include DbConstraintHelpers
     TENANT = "tnt_db_enum_constraints"
 
     # MedicalPriorityService#assign / #assess — app/services/corvid/medical_priority_service.rb:50,59
@@ -48,8 +50,8 @@ module Corvid
     test "corvid_prc_referrals.priority_system rejects out-of-vocabulary values" do
       with_tenant(TENANT) do
         referral = create_prc_referral!
-        assert_db_rejects(referral, priority_system: "legacy_v2")
-        assert_db_rejects(referral, priority_system: "not a token")
+        assert_db_rejects_update(referral, priority_system: "legacy_v2")
+        assert_db_rejects_update(referral, priority_system: "not a token")
       end
     end
 
@@ -75,8 +77,8 @@ module Corvid
     test "corvid_prc_eligibility_decisions.provider_confidence rejects out-of-vocabulary values" do
       with_tenant(TENANT) do
         row = create_prc_eligibility_decision!
-        assert_db_rejects(row, provider_confidence: "guesswork")
-        assert_db_rejects(row, provider_confidence: "verified-ish")
+        assert_db_rejects_update(row, provider_confidence: "guesswork")
+        assert_db_rejects_update(row, provider_confidence: "verified-ish")
       end
     end
 
@@ -102,8 +104,8 @@ module Corvid
     test "corvid_prc_overpayment_analyses.payment_system rejects out-of-vocabulary values" do
       with_tenant(TENANT) do
         analysis = create_prc_overpayment_analysis!
-        assert_db_rejects(analysis, payment_system: "medicare_part_b")
-        assert_db_rejects(analysis, payment_system: "free text")
+        assert_db_rejects_update(analysis, payment_system: "medicare_part_b")
+        assert_db_rejects_update(analysis, payment_system: "free text")
       end
     end
 
@@ -129,8 +131,8 @@ module Corvid
     test "corvid_prc_overpayment_analyses.recovery_confidence rejects out-of-vocabulary values" do
       with_tenant(TENANT) do
         analysis = create_prc_overpayment_analysis!
-        assert_db_rejects(analysis, recovery_confidence: "maybe")
-        assert_db_rejects(analysis, recovery_confidence: "CLEAR")
+        assert_db_rejects_update(analysis, recovery_confidence: "maybe")
+        assert_db_rejects_update(analysis, recovery_confidence: "CLEAR")
       end
     end
 
@@ -155,11 +157,11 @@ module Corvid
     test "corvid_fmap_determinations.jurisdiction rejects non two-letter uppercase codes" do
       with_tenant(TENANT) do
         determination = create_fmap_determination!
-        assert_db_rejects(determination, jurisdiction: "usa")
-        assert_db_rejects(determination, jurisdiction: "12")
-        assert_db_rejects(determination, jurisdiction: "X")
-        assert_db_rejects(determination, jurisdiction: "NYC")
-        assert_db_rejects(determination, jurisdiction: "ny")
+        assert_db_rejects_update(determination, jurisdiction: "usa")
+        assert_db_rejects_update(determination, jurisdiction: "12")
+        assert_db_rejects_update(determination, jurisdiction: "X")
+        assert_db_rejects_update(determination, jurisdiction: "NYC")
+        assert_db_rejects_update(determination, jurisdiction: "ny")
       end
     end
 
@@ -193,16 +195,16 @@ module Corvid
     test "corvid_fmap_determinations.missing_evidence rejects arrays with unknown elements" do
       with_tenant(TENANT) do
         determination = create_fmap_determination!
-        assert_db_rejects(determination, missing_evidence: [ "bogus_evidence" ])
-        assert_db_rejects(determination, missing_evidence: %w[aian_attestation not_in_vocab])
+        assert_db_rejects_update(determination, missing_evidence: [ "bogus_evidence" ])
+        assert_db_rejects_update(determination, missing_evidence: %w[aian_attestation not_in_vocab])
       end
     end
 
     test "corvid_fmap_determinations.missing_evidence rejects jsonb scalars and objects" do
       with_tenant(TENANT) do
         determination = create_fmap_determination!
-        assert_db_rejects(determination, missing_evidence: "evidence_refs")
-        assert_db_rejects(determination, missing_evidence: { "evidence_refs" => true })
+        assert_db_rejects_update(determination, missing_evidence: "evidence_refs")
+        assert_db_rejects_update(determination, missing_evidence: { "evidence_refs" => true })
       end
     end
 
@@ -244,7 +246,7 @@ module Corvid
     test "corvid_fmap_determinations.best_available_rule_key rejects unknown rule keys" do
       with_tenant(TENANT) do
         determination = create_fmap_determination!
-        assert_db_rejects(determination, best_available_rule_key: "no-such-rule-key")
+        assert_db_rejects_update(determination, best_available_rule_key: "no-such-rule-key")
       end
     end
 
@@ -259,7 +261,7 @@ module Corvid
     test "corvid_fmap_determinations.rule_key rejects unknown rule keys" do
       with_tenant(TENANT) do
         determination = create_fmap_determination_with_rule!
-        assert_db_rejects(determination, rule_key: "no-such-rule-key")
+        assert_db_rejects_update(determination, rule_key: "no-such-rule-key")
       end
     end
 
@@ -274,19 +276,6 @@ module Corvid
     end
 
     private
-
-    def assert_db_rejects(record, attrs)
-      error = assert_raises(ActiveRecord::StatementInvalid) do
-        record.class.transaction(requires_new: true) do
-          record.update_columns(attrs)
-        end
-      end
-      message = error.cause&.message || error.message
-      assert(
-        message.match?(/check constraint|foreign key|violates/i),
-        "expected CHECK or FK violation, got: #{message}"
-      )
-    end
 
     def assert_db_accepts(record, attrs)
       record.class.transaction(requires_new: true) do

@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   TENANT = "tnt_arc_test"
 
   # -- Validation -------------------------------------------------------------
@@ -1358,7 +1360,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
 
   test "database enforces eligibility_group enum check constraint" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_CHECK)
 
       check = create_medicaid_check!
       assert_raises(ActiveRecord::StatementInvalid) do
@@ -1373,7 +1375,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
 
   test "database enforces eligibility_group_source enum check constraint" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_SOURCE_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_SOURCE_CHECK)
 
       check = create_medicaid_check!
       assert_raises(ActiveRecord::StatementInvalid) do
@@ -1388,7 +1390,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
 
   test "database enforces medicaid-only eligibility_group check constraint" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_MEDICAID_ONLY_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_MEDICAID_ONLY_CHECK)
 
       check = Corvid::AlternateResourceCheck.create!(
         prc_referral: create_referral,
@@ -1407,7 +1409,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
 
   test "database enforces paired eligibility_group columns check constraint" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_PAIR_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_PAIR_CHECK)
 
       check = create_medicaid_check!
       assert_raises(ActiveRecord::StatementInvalid) do
@@ -1440,7 +1442,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
 
   test "database enforces eligibility_group_set_at paired with group via check constraint" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_SET_AT_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_SET_AT_CHECK)
 
       check = create_medicaid_check!
       # Each UPDATE runs in its own savepoint. Without one, the first
@@ -1518,19 +1520,6 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
       resource_type: "medicaid",
       status: "checking"
     )
-  end
-
-  def check_constraint_exists?(name)
-    sql = <<~SQL.squish
-      SELECT 1
-      FROM pg_constraint c
-      INNER JOIN pg_class t ON c.conrelid = t.oid
-      WHERE t.relname = 'corvid_alternate_resource_checks'
-        AND c.conname = #{ActiveRecord::Base.connection.quote(name)}
-        AND c.contype = 'c'
-      LIMIT 1
-    SQL
-    ActiveRecord::Base.connection.select_value(sql).present?
   end
 
   def update_eligibility_group_columns!(

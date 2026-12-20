@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 require "minitest/mock"
 
 class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   TENANT = "tnt_test"
@@ -2117,20 +2119,6 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
   def staff_entry_argument_error_message
     error = assert_raises(ArgumentError) { yield }
     error.message
-  end
-
-  def capture_sql
-    statements = []
-    callback = lambda do |_name, _start, _finish, _id, payload|
-      sql = payload[:sql]
-      statements << sql if sql
-    end
-
-    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
-      yield
-    end
-
-    statements
   end
 
   def assert_no_for_update_sql(statements)
