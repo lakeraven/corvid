@@ -156,7 +156,165 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
+  RETYPED_TEXTS = {
+    "a_leading_zero_key" => "010: paid\n",
+    "a_yes_value" => "F1: yes\n",
+    "a_no_key" => "NO: x\n",
+    "a_tilde_key" => "~: x\n",
+    "a_sexagesimal_key" => "1:30: x\n",
+    "a_dot_inf_value" => "F1: .inf\n",
+    "a_hex_value" => "F1: 0x1F\n",
+    "an_underscored_integer_value" => "F1: 1_000\n",
+    "a_null_value" => "F1: null\n",
+    "a_true_value" => "F1: true\n",
+    "an_integer_value" => "F1: 585\n",
+    "a_float_value" => "F1: 1.5\n",
+    "a_date_value" => "F1: 2026-01-01\n",
+    "a_symbol_value" => "F1: :sym\n",
+    "a_nested_value" => "n:\n  k: yes\n",
+    "a_sequence_item" => "l:\n  - 585\n",
+    "two_keys_that_would_load_as_one_integer" => "010: a\n8: b\n"
+  }.freeze
+
+  RETYPED_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_a_retyped_plain_scalar") do
+      assert_refused text, Corvid::Rcm::YamlTable::PLAIN_SCALAR_RETYPED
+    end
+  end
+
+  def test_yaml_table_loads_quoted_scalars_as_the_exact_string_written
+    {
+      "\"010\": \"yes\"\n" => { "010" => "yes" },
+      "F1: \"null\"\n" => { "F1" => "null" },
+      "F1: '2026-01-01'\n" => { "F1" => "2026-01-01" },
+      "l:\n  - \"585\"\n" => { "l" => [ "585" ] }
+    }.each do |text, expected|
+      assert_equal expected, load_text(text), text
+    end
+  end
+
+  def test_yaml_table_loads_a_block_scalar_as_a_string
+    assert_equal({ "F1" => "yes\n" }, load_text("F1: |\n  yes\n"))
+  end
+
+  def test_yaml_table_loads_only_string_keys_at_every_depth
+    table = load_text("F1: finalized_paid\nn:\n  inner: value\n  deeper:\n    k: v\nl:\n  - \"585\"\n")
+
+    assert table.keys.all?(String)
+    assert table["n"].keys.all?(String)
+    assert table["n"]["deeper"].keys.all?(String)
+  end
+
+  def test_yaml_table_refuses_an_empty_root_mapping_as_an_empty_table
+    assert_refused "{}\n", Corvid::Rcm::YamlTable::EMPTY_TABLE
+  end
+
+  {
+    "a_null_value" => "F1:\n",
+    "an_empty_single_quoted_value" => "F1: ''\n",
+    "an_empty_double_quoted_value" => "F1: \"\"\n",
+    "a_whitespace_only_quoted_value" => "F1: \"  \"\n",
+    "an_empty_nested_mapping" => "F1: {}\n",
+    "an_empty_sequence" => "F1: []\n",
+    "an_empty_sequence_item" => "l:\n  -\n",
+    "a_nested_empty_value" => "n:\n  k:\n"
+  }.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_empty_value") do
+      assert_refused text, Corvid::Rcm::YamlTable::EMPTY_VALUE
+    end
+  end
+
+  def test_yaml_table_refuses_malformed_yaml_with_the_malformed_message
+    [ "F1: [\n", "F1: \"unterminated\n" ].each do |text|
+      assert_refused text, Corvid::Rcm::YamlTable::MALFORMED
+    end
+  end
+
+  def test_yaml_table_refuses_a_bare_document_marker_as_not_a_mapping
+    assert_refused "---\n", Corvid::Rcm::YamlTable::NOT_A_MAPPING
+  end
+
+  def test_yaml_table_refuses_two_keys_that_load_as_one_with_the_retyped_message_not_shape_mismatch
+    assert_refused "010: a\n8: b\n", Corvid::Rcm::YamlTable::PLAIN_SCALAR_RETYPED
+  end
+
+  def test_yaml_table_refuses_a_missing_path_as_unreadable_without_the_path_or_a_cause
+    path = File.join(Dir.tmpdir, "corvid-syn-missing-#{Process.pid}-#{rand(1_000_000)}.yml")
+
+    error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(path) }
+
+    assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
+    refute_includes error.message, path
+    refute_includes error.message, File.basename(path)
+    assert_nil error.cause
+  end
+
+  def test_yaml_table_refuses_a_directory_as_unreadable_without_the_path
+    Dir.mktmpdir("corvid-syn-dir-") do |dir|
+      error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(dir) }
+
+      assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
+      refute_includes error.message, dir
+    end
+  end
+
+  def test_yaml_table_refuses_invalid_utf8_bytes_without_naming_the_path_or_a_byte
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.binmode
+      file.write("F1: \xFF\xFE\n".b)
+      file.flush
+
+      error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+
+      assert_includes [ Corvid::Rcm::YamlTable::UNREADABLE, Corvid::Rcm::YamlTable::MALFORMED ], error.message
+      refute_includes error.message, file.path
+      refute_includes error.message, "F1"
+    end
+  end
+
+  def test_yaml_table_refusals_carry_no_cause
+    [ "F1: [\n", "F1: 2026-01-01\n", "F1: :sym\n", "F1: \"unterminated\n" ].each do |text|
+      error = refusal_for(text)
+
+      assert_nil error.cause, text
+    end
+  end
+
+  def test_yaml_table_refusal_messages_for_retyped_and_empty_and_malformed_text_name_no_key_or_value
+    texts = RETYPED_TEXTS.values + [
+      "F1:\n", "F1: ''\n", "F1: \"\"\n", "F1: \"  \"\n", "F1: {}\n", "F1: []\n",
+      "n:\n  F1:\n", "F1: [\n", "F1: \"unterminated\n", "---\n", "{}\n"
+    ]
+    texts.each do |text|
+      message = refusal_for(text).message
+
+      refute_includes message, "F1", text
+      refute_includes message, "yes", text
+      refute_includes message, "2026", text
+      refute_includes message, "585", text
+      refute_includes message, "sym", text
+    end
+  end
+
   private
+
+  def load_text(text)
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write(text)
+      file.flush
+
+      Corvid::Rcm::YamlTable.load_file(file.path)
+    end
+  end
+
+  def refusal_for(text)
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write(text)
+      file.flush
+
+      assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
+    end
+  end
 
   def assert_refused(text, expected_message)
     Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
