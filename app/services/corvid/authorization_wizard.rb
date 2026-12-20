@@ -299,7 +299,8 @@ module Corvid
         # Scope Case find by tenant (auto via TenantScoped) AND facility
         # so patients with cases at multiple facilities don't collide
         # (same invariant as PriorAuthorizationApiService).
-        kase = Corvid::Case.find_or_create_by!(
+        # A facility-keyed lookup must never attach to a community-setting Case (#902).
+        kase = Corvid::Case.outside_community.find_or_create_by!(
           patient_identifier: patient_identifier,
           facility_identifier: @facility_identifier
         )

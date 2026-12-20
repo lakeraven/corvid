@@ -277,6 +277,10 @@ corvid_cases:
     closed_at: When the case was closed.
     created_at: Row creation time.
     updated_at: Row last-update time.
+    care_setting:
+      description: Declared care setting (facility, community); null for a legacy case that declared none. Never inferred.
+      code: true
+    community_identifier: Opaque host-owned community the case sits in; set only for a community care setting.
 
 corvid_claim_submissions:
   description: An 837 professional, institutional or dental claim tracked from draft through payer adjudication.
