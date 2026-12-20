@@ -4,6 +4,7 @@ require "test_helper"
 require "digest"
 require "fileutils"
 require "json"
+require_relative "../../../support/policy_template_fixtures"
 
 class Corvid::PolicyTemplates::ReviewRound2Test < ActiveSupport::TestCase
   TENANT_A = "tenant-a"
@@ -32,85 +33,22 @@ class Corvid::PolicyTemplates::ReviewRound2Test < ActiveSupport::TestCase
     [ "mixed nbsp braille hangul", "\u00A0\u2800\u3164" ]
   ].freeze
 
+  include PolicyTemplateFixtures
+
   teardown do
     Corvid.reset_configuration!
   end
 
-  def valid_fields
-    {
-      notice_date: "2026-03-01",
-      recipient_name: "Test Patient Alpha",
-      authorization_number: "AUTH-0001",
-      expiration_date: "2026-02-15",
-      program_contact: "PRC Contact Line"
-    }
-  end
-
-  def filled_citation_override(overrides = {})
-    {
-      "version" => 1,
-      "status" => "filled",
-      "cfr_sections" => [ "42 CFR 136.TEST" ],
-      "retrieved_on" => "2026-12-01",
-      "text" => SYNTHETIC_CITATION_TEXT
-    }.merge(overrides)
-  end
-
-  def with_citation_override(citation_data)
-    Corvid.configure do |c|
-      c.policy_template_overrides = {
-        TENANT_A => { "citation_blocks" => { CITATION_KEY => citation_data } }
-      }
-    end
-  end
-
   def filled_library_root(citation_data: nil)
-    root = Dir.mktmpdir("policy_templates_round2")
-    templates_dir = File.join(root, "templates")
-    FileUtils.mkdir_p(templates_dir)
     body = <<~BODY.strip
       For {{recipient_name}} on {{notice_date}} auth {{authorization_number}} exp {{expiration_date}}.
       {{program_contact}}.
       {{citation_block}}
     BODY
-    File.write(
-      File.join(templates_dir, "#{TEMPLATE_KEY}.yml"),
-      {
-        "key" => TEMPLATE_KEY,
-        "current_version" => 1,
-        "versions" => {
-          "1" => {
-            "citation_block" => CITATION_KEY,
-            "required_fields" => %w[
-              notice_date recipient_name authorization_number expiration_date program_contact
-            ],
-            "body" => body
-          }
-        }
-      }.to_yaml(line_width: -1)
-    )
-    citation = citation_data || {
-      "version" => 1,
-      "status" => "filled",
-      "cfr_sections" => [ "42 CFR 136.TEST" ],
-      "retrieved_on" => "2026-12-01",
-      "text" => SYNTHETIC_CITATION_TEXT,
-      "note" => "Filled for round-2 tests."
-    }
-    File.write(
-      File.join(root, "citation_blocks.yml"),
-      { CITATION_KEY => citation }.to_yaml(line_width: -1)
-    )
-    root
-  end
-
-  def render_filled_letter(**options)
-    with_citation_override(filled_citation_override)
-    Corvid::PolicyTemplates.render(
-      TEMPLATE_KEY,
-      tenant: TENANT_A,
-      fields: valid_fields,
-      **options
+    write_policy_template_library(
+      body: body,
+      citation: citation_data || filled_citation_override("note" => "Filled for round-2 tests."),
+      tmpdir_prefix: "policy_templates_round2"
     )
   end
 
