@@ -68,6 +68,24 @@ class Corvid::TribalAffiliationCodeSetTest < ActiveSupport::TestCase
     assert_equal :wrong_system, set.status(case_folded)
   end
 
+  test "status matches the code exactly when the system is correct" do
+    set = Corvid::TribalAffiliationCodeSet.new(
+      system: TRIBE_SYSTEM,
+      version: "2026-01",
+      codes: { "SYN-T01" => :active }
+    )
+    coding_class = Corvid::UsCoreTribalAffiliation::Coding
+
+    assert_equal :active, set.status(coding_class.new(system: TRIBE_SYSTEM, code: "SYN-T01"))
+    [ "syn-t01", "SYN-T01 ", " SYN-T01" ].each do |code|
+      assert_equal :unknown, set.status(coding_class.new(system: TRIBE_SYSTEM, code: code)), code.inspect
+    end
+
+    [ TRIBE_SYSTEM.upcase, "#{TRIBE_SYSTEM} " ].each do |system|
+      assert_equal :wrong_system, set.status(coding_class.new(system: system, code: "SYN-T01")), system.inspect
+    end
+  end
+
   test "code set copies and freezes codes" do
     codes = { "SYN-T01" => :active }
     set = Corvid::TribalAffiliationCodeSet.new(system: TRIBE_SYSTEM, version: "1", codes: codes)

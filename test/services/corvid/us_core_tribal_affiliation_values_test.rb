@@ -42,6 +42,13 @@ class Corvid::UsCoreTribalAffiliationValuesTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { svc::Affiliation.new(tribe: tribe, enrolled: 1) }
   end
 
+  test "Affiliation enrolled reads back exactly as given" do
+    tribe = tribe_coding
+    assert_nil svc::Affiliation.new(tribe: tribe, enrolled: nil).enrolled
+    assert_same true, svc::Affiliation.new(tribe: tribe, enrolled: true).enrolled
+    assert_same false, svc::Affiliation.new(tribe: tribe, enrolled: false).enrolled
+  end
+
   test "Affiliation requires tribe to be a Coding" do
     assert_raises(ArgumentError) { svc::Affiliation.new(tribe: { system: TRIBE_SYSTEM, code: "SYN-T01" }, enrolled: true) }
   end
