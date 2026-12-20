@@ -217,6 +217,27 @@ corvid_care_teams:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_case_outcomes:
+  description: Append-only life outcome recorded for a case in a program, codes only. An outcome is recorded, never inferred; no row means the outcome is unknown. Recording one never changes the case.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the outcome belongs to.
+    facility_identifier: Facility the outcome belongs to, when set.
+    case_id: The case the outcome is about; the case must be enrolled in program_code.
+    program_code:
+      description: Program the outcome is recorded under; must be registered in ProgramRegistry.
+      code: true
+    outcome_code:
+      description: Life outcome from the program's outcome vocabulary in ProgramRegistry; a program without a vocabulary permits none.
+      code: true
+    outcome_on: Day the outcome happened; not before 2000-01-01 and not after the day it was recorded.
+    recorded_by_identifier: Identifier of the staff member who recorded the outcome.
+    source:
+      description: Where the outcome came from (staff_entry, outcome_event).
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_case_programs:
   description: A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.
   columns:
