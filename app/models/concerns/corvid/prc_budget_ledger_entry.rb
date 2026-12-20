@@ -26,6 +26,12 @@ module Corvid
   #   into false).
   # The same rules are also validations, so an ordinary save reports them as
   # errors first.
+  #
+  # amount_cents casts only an Integer; anything else (Float, String,
+  # BigDecimal, Rational, ...) casts to nil while the value as given stays
+  # readable before type cast. So the reader never hands out a truncated
+  # figure, and a copy built from cast values (dup, new(attributes)) carries
+  # nil and is refused, never truncated.
   module PrcBudgetLedgerEntry
     extend ActiveSupport::Concern
 
@@ -38,6 +44,22 @@ module Corvid
     AMOUNT_MESSAGE = "must be a positive Integer number of cents"
     CURRENCY_MESSAGE = "must be three upper-case letters (ISO 4217)"
     CURRENCY_UNKNOWN_MESSAGE = "is not an ISO 4217 currency known to money-rails"
+
+    # The amount_cents type: an Integer instance casts as usual and anything
+    # else casts to nil. Query values serialize as a plain bigint column
+    # would, so where(amount_cents: 10_000) works and out-of-range values
+    # behave as before.
+    class WholeNumberType < ActiveModel::Type::Integer
+      def cast(value)
+        value.instance_of?(Integer) ? super : nil
+      end
+
+      def serialize(value)
+        return super if value.nil? || value.instance_of?(Integer)
+
+        ActiveModel::Type::Integer.new(limit: limit).serialize(value)
+      end
+    end
 
     BULK_WRITES = %i[
       update_all delete_all destroy_all touch_all
@@ -90,6 +112,8 @@ module Corvid
       extend BulkWriteRefusal
       extend RowWriteRefusal
       PrcBudgetLedgerEntry.refuse_bulk_writes_on_relations!(self)
+
+      attribute :amount_cents, WholeNumberType.new(limit: 8)
 
       validate :amount_cents_is_positive_whole_cents
       validates :currency_iso, format: { with: CURRENCY_FORMAT, message: CURRENCY_MESSAGE }, allow_blank: true
