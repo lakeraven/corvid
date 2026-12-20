@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 require "timeout"
 
 class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCase
@@ -10,25 +11,7 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
   FACILITY_B = "fac_budget_scope_b"
   AMBIENT_TENANT = "tnt_budget_ambient"
 
-  class RecordingAdapter
-    attr_reader :calls
-
-    def initialize
-      @calls = []
-    end
-
-    def get_budget_summary
-      @calls << [ :get_budget_summary ]
-      { total_budget: 1_000_000.0, obligated: 100_000.0, remaining: 900_000.0 }
-    end
-
-    def create_obligation(referral_identifier, amount, params = {})
-      @calls << [ :create_obligation, referral_identifier, amount, params ]
-      Object.new.tap do |o|
-        def o.success?; true; end
-      end
-    end
-  end
+  RecordingAdapter = InjectedAdapterStubs::BudgetRecordingAdapter
 
   class TenantSnapshotAdapter < RecordingAdapter
     attr_reader :tenant_during_calls

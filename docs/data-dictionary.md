@@ -13,6 +13,26 @@ before the descriptions file is consulted:
 - **code**: a value from a closed set: a status enum or an external code system.
 - **value**: anything else: amounts, counts, dates, flags and reference-data values.
 
+## corvid_after_hours_intakes
+
+One after-hours intake (a caller's structured voicemail); every PHI value the caller gives is held only as a vault token, and nothing is defaulted.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| callback_number_token | character varying | no |  | token | Vault token for the ten-digit callback number. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| date_of_birth_token | character varying | no |  | token | Vault token for the patient date of birth the caller gave. |
+| emergency_nature_token | character varying | no |  | token | Vault token for the caller's description of the emergency. |
+| facility_identifier | character varying | yes |  | identifier | Facility the intake belongs to, when set. |
+| intake_identifier | character varying | no |  | identifier | Opaque identifier of the intake, also the case token its vault texts are stored under. |
+| patient_name_token | character varying | no |  | token | Vault token for the patient name the caller gave. |
+| received_at | timestamp(6) without time zone | no |  | value | When the voicemail was received, stored in UTC. |
+| service_date | date | no |  | value | Date of the service the caller reported. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the intake belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| vendor_token | character varying | no |  | token | Vault token for the vendor the caller named. |
+
 ## corvid_alternate_resource_checks
 
 One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
@@ -54,6 +74,39 @@ One usage row per CMS-0057-F API call, kept only for the annual public metrics (
 | patient_identifier | character varying | yes |  | identifier | Opaque patient token the call concerned, counted for unique-patient metrics. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the call was made under. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_api_call_rollup_periods
+
+One row per tenant-month that has been rolled up from corvid_api_call_logs; no row means not rolled up, never zero calls.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| complete | boolean | no |  | value | Whether the month plus the one-day settle period had passed at some roll-up; never cleared once set, and a row backdated into a complete month is counted only when the month is re-run. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| month | integer | no |  | value | Calendar month (1-12) of the rolled-up month. |
+| rolled_up_at | timestamp(6) without time zone | no |  | value | Latest effective run time of a roll-up of the month; never moves backwards. |
+| source_calls | bigint | no |  | value | Number of corvid_api_call_logs rows counted, equal to the month's summed rollup totals. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the rolled-up calls were made under. |
+| time_zone | character varying | no |  | value | Time zone identifier the month was bounded in; every period of a tenant shares it, enforced by the rollup service under the tenant lock. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the rolled-up month. |
+
+## corvid_api_call_rollups
+
+Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted from corvid_api_call_logs; counts only, no patient or app identifiers.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| api_name | character varying | no |  | code | Which CMS-0057-F API was called (pas, patient_access, provider_access, payer_to_payer). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| endpoint | character varying | no |  | value | API endpoint path that was called. |
+| month | integer | no |  | value | Calendar month (1-12) of the counted month. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the calls were made under. |
+| total_calls | bigint | no |  | value | Number of calls in the month for this api and endpoint; set to the recount, never decreased. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| year | integer | no |  | value | Calendar year of the counted month. |
 
 ## corvid_asc_conversion_factors
 
@@ -166,6 +219,24 @@ An engine-owned care team within a tenant, optionally tied to a facility.
 | name | character varying | no |  | value | Label naming the team, required on save and exposed as the FHIR CareTeam name. |
 | status | character varying | no |  | code | Team state (active, inactive). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the team belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_case_outcomes
+
+Append-only life outcome recorded for a case in a program, codes only. An outcome is recorded, never inferred; no row means the outcome is unknown. Recording one never changes the case.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| case_id | bigint | no | corvid_cases.id | identifier | The case the outcome is about; the case must be enrolled in program_code. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the outcome belongs to, when set. |
+| outcome_code | character varying | no |  | code | Life outcome from the program's outcome vocabulary in ProgramRegistry; a program without a vocabulary permits none. |
+| outcome_on | date | no |  | value | Day the outcome happened; not before 2000-01-01 and not after the day it was recorded. |
+| program_code | character varying | no |  | code | Program the outcome is recorded under; must be registered in ProgramRegistry. |
+| recorded_by_identifier | character varying | no |  | identifier | Identifier of the staff member who recorded the outcome. |
+| source | character varying | no |  | code | Where the outcome came from (staff_entry, outcome_event). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the outcome belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_case_programs
@@ -284,6 +355,40 @@ A PRC committee review of a referral, with its decision and amounts; rationale a
 | requested_amount_cents | bigint | yes |  | value | Requested amount in integer cents. |
 | reviewer_identifier | character varying | yes |  | identifier | Opaque practitioner token of the reviewer. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the review belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_community_referral_transitions
+
+Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| actor_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who made the transition. |
+| community_referral_id | bigint | no | corvid_community_referrals.id | identifier | The community referral that changed status. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| from_status | character varying | yes |  | code | Status before the transition; null exactly when sequence is 1. |
+| occurred_at | timestamp(6) without time zone | no |  | value | When the transition happened. |
+| reason_code | character varying | yes |  | code | Why a referral was declined or could not be reached, from that status's own list; null for every other transition. |
+| sequence | integer | no |  | value | Position of the transition in the referral's history, starting at 1; unique per referral. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the transition belongs to. |
+| to_status | character varying | no |  | code | Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach). |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_community_referrals
+
+A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from corvid issue 1142; the database checks each history row on its own, not the chain).
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the referral belongs to, when set. |
+| patient_identifier | character varying | no |  | identifier | Opaque patient token the referral is for. |
+| receiving_organization_identifier | character varying | no |  | identifier | Opaque identifier of the community organisation the referral is sent to. |
+| referral_identifier | character varying | no |  | identifier | Referral identifier, unique within the tenant. |
+| status | character varying | no |  | code | Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); the history in corvid_community_referral_transitions is the record of how it got there. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_determinations
@@ -709,6 +814,25 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_provider_credentials
+
+Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| as_of_on | date | no |  | value | Day this fact was known. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| effective_on | date | no |  | value | First day the enrollment covers. |
+| enrollment_status | character varying | no |  | code | Enrollment status with the payer (enrolled, pending, denied, terminated). |
+| expires_on | date | no |  | value | Last day the enrollment covers. |
+| npi | character varying | no |  | code | National Provider Identifier of the provider, ten digits. |
+| npi_verified_on | date | yes |  | value | Day the NPI was verified. Null means not verified; it is never read as verified. |
+| payer_identifier | character varying | no |  | identifier | Opaque identifier of the payer the provider is enrolled with. |
+| provider_identifier | character varying | no |  | identifier | Opaque identifier of the provider. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the credential belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_contact_attempts
 
 Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
@@ -765,6 +889,22 @@ Durable outbox of EHR referral-status syncs; one row per referral and terminal s
 | synced_at | timestamp(6) without time zone | yes |  | value | When the adapter returned exactly true. |
 | target_status | character varying | no |  | code | Referral status to publish (authorized, denied, deferred). |
 | tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_resources
+
+Tenant-scoped inventory of resources handed out in units (housing units, treatment beds, in-home support slots), with capacity and how many units are taken; 0 <= occupied <= capacity is enforced by check constraints.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| capacity | integer | no |  | value | Number of units the resource has; never negative. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the resource belongs to, when set. |
+| occupied | integer | no |  | value | Number of units currently taken; between 0 and capacity, moved only by an atomic claim or release. |
+| resource_identifier | character varying | no |  | identifier | Opaque external identifier of the resource, unique within a tenant. |
+| resource_type | character varying | no |  | code | Kind of resource, a code registered in Corvid::ResourceTypeRegistry (built in housing_unit, treatment_bed, in_home_support_slot; hosts may register more). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the resource belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_tasks
