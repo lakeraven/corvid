@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_130001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -381,6 +381,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
     t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_community_referrals_referral_id_present"
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referrals_tenant_present"
     t.check_constraint "status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referrals_status_check"
+  end
+
+  create_table "corvid_consent_grants", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "person_identifier", null: false
+    t.string "grantee_tenant_identifier", null: false
+    t.string "purpose", null: false
+    t.datetime "granted_at", null: false
+    t.datetime "expires_at", null: false
+    t.string "recorded_by_identifier", null: false
+    t.datetime "revoked_at"
+    t.string "revoked_by_identifier"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "grantee_tenant_identifier", "person_identifier", "purpose"], name: "idx_corvid_consent_grants_lookup"
+    t.check_constraint "btrim(grantee_tenant_identifier::text) <> ''::text", name: "corvid_consent_grants_grantee_present_check"
+    t.check_constraint "btrim(person_identifier::text) <> ''::text", name: "corvid_consent_grants_person_identifier_present_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_consent_grants_recorded_by_present_check"
+    t.check_constraint "expires_at > granted_at", name: "corvid_consent_grants_expires_after_granted_check"
+    t.check_constraint "grantee_tenant_identifier::text <> tenant_identifier::text", name: "corvid_consent_grants_grantee_not_grantor_check"
+    t.check_constraint "purpose::text = ANY (ARRAY['coordinated_entry'::character varying, 'medical_care'::character varying, 'benefits_assistance'::character varying]::text[])", name: "corvid_consent_grants_purpose_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_identifier IS NULL OR revoked_at IS NOT NULL AND revoked_by_identifier IS NOT NULL AND btrim(revoked_by_identifier::text) <> ''::text", name: "corvid_consent_grants_revocation_pair_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|

@@ -391,6 +391,25 @@ A tenant-scoped referral to a community organisation, codes only; its status is 
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_consent_grants
+
+Append-only record of a person's consent for the grantor tenant to share with one grantee tenant for one purpose, for a bounded time. Recorded unrevoked; nothing reads it to share data yet.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time, set by the server when the row is inserted; a caller-supplied value is refused. Revocations are ordered against it. |
+| expires_at | timestamp(6) without time zone | no |  | value | Time the consent ends. Required and after granted_at; there is no open-ended consent. |
+| granted_at | timestamp(6) without time zone | no |  | value | Time the consent takes effect. |
+| grantee_tenant_identifier | character varying | no |  | identifier | Tenant the consent allows sharing with. Never the grantor tenant. |
+| person_identifier | character varying | no |  | identifier | Opaque token for the person who gave consent. |
+| purpose | character varying | no |  | code | Purpose the consent covers (coordinated_entry, medical_care, benefits_assistance). |
+| recorded_by_identifier | character varying | no |  | identifier | Staff member who recorded the grant. |
+| revoked_at | timestamp(6) without time zone | yes |  | value | Time the consent was revoked. Null means not revoked; set once, together with revoked_by_identifier. |
+| revoked_by_identifier | character varying | yes |  | identifier | Staff member who revoked the consent. Null means not revoked. |
+| tenant_identifier | character varying | no |  | identifier | Grantor tenant that holds the consent and owns the row. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time, set by the server; a caller-supplied value is refused on create. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
