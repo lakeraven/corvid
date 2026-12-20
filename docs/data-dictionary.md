@@ -262,8 +262,10 @@ The core Case record holding workflow state for one person's authorization lifec
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
+| care_setting | character varying | yes |  | code | Declared care setting (facility, community); null for a legacy case that declared none. Never inferred. |
 | care_team_id | bigint | yes | corvid_care_teams.id | identifier | Engine-owned care team assigned to the case, if any. |
 | closed_at | timestamp(6) without time zone | yes |  | value | When the case was closed. |
+| community_identifier | character varying | yes |  | identifier | Opaque host-owned community the case sits in; set only for a community care setting. |
 | conditions_token | character varying | yes |  | token | Vault token for the case's conditions blob. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility the case belongs to, when set. |
