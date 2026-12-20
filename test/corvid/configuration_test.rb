@@ -718,6 +718,38 @@ class Corvid::ConfigurationTest < Minitest::Test
     assert_encoded_host_message_rejected("synthetic-short".encode("UTF-16LE"))
   end
 
+  def test_prc_policy_parameters_host_error_hostile_name_standard_error_utf16le
+    assert_hostile_name_host_error_rejected(:standard, hostile_name_utf16le)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_standard_error_raising_index
+    assert_hostile_name_host_error_rejected(:standard, hostile_name_raising_index)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_standard_error_long
+    assert_hostile_name_host_error_rejected(:standard, "x" * 5000)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_standard_error_invalid_utf8
+    assert_hostile_name_host_error_rejected(:standard, hostile_name_invalid_utf8)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_non_string_message_utf16le
+    assert_hostile_name_host_error_rejected(:non_string_message, hostile_name_utf16le)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_non_string_message_raising_index
+    assert_hostile_name_host_error_rejected(:non_string_message, hostile_name_raising_index)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_non_string_message_long
+    assert_hostile_name_host_error_rejected(:non_string_message, "x" * 5000)
+  end
+
+  def test_prc_policy_parameters_host_error_hostile_name_non_string_message_invalid_utf8
+    assert_hostile_name_host_error_rejected(:non_string_message, hostile_name_invalid_utf8)
+  end
+
   def test_prc_policy_parameters_interleaved_inner_publish_then_not_implemented_error_propagates
     config = Corvid.configuration
     key = Object.new
@@ -773,6 +805,53 @@ class Corvid::ConfigurationTest < Minitest::Test
     assert_nil error.cause
     assert_operator error.message.length, :<, 200
     refute_includes error.message, host_text if host_text
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
+
+  def hostile_name_utf16le
+    "synth\u00e9".encode("UTF-16LE")
+  end
+
+  def hostile_name_invalid_utf8
+    "synth\xFF".dup.force_encoding("UTF-8")
+  end
+
+  def hostile_name_raising_index
+    bad_part = Object.new
+    bad_part.define_singleton_method(:to_s) { raise "synthetic-index-detail" }
+    name_class = Class.new(String) do
+      define_method(:[]) { |*_args| bad_part }
+    end
+    name_class.new("synthetic-name")
+  end
+
+  # A host error class (a StandardError subclass, or an InvalidPolicyParameters
+  # subclass whose #message is a non-String) whose overridable .name is hostile,
+  # raised from a hash key's #to_s.
+  def assert_hostile_name_host_error_rejected(kind, hostile_name)
+    host_class =
+      if kind == :standard
+        Class.new(ArgumentError)
+      else
+        Class.new(Corvid::Configuration::InvalidPolicyParameters) do
+          define_method(:message) { 424_242 }
+        end
+      end
+    host_class.define_singleton_method(:name) { hostile_name }
+    key = Object.new
+    key.define_singleton_method(:to_s) { raise host_class, "synthetic-host-detail" }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    assert_nil error.cause
+    assert_operator error.message.length, :<, 200
+    assert error.message.encoding.ascii_compatible?
+    assert error.message.valid_encoding?
+    refute_includes error.message, "synthetic-host-detail"
 
     assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
       Corvid.configuration.prc_policy_parameters
