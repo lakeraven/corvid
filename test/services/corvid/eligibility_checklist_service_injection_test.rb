@@ -1,45 +1,21 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 
 # Per #222 / ADR 0005: EligibilityChecklistService accepts an
 # `adapter:` kwarg so per-tenant enrollment/insurance verification
 # routes through the right backend without mutating the global
 # Corvid.adapter.
 class Corvid::EligibilityChecklistServiceInjectionTest < ActiveSupport::TestCase
+  include InjectedAdapterStubs
+
   TENANT = "tnt_elig_inject"
   FACILITY = "fac_elig_inject"
 
   # Recording fake — every adapter call lands here so we can assert
   # routing went through the injected adapter.
-  class RecordingAdapter
-    attr_reader :calls
-
-    def initialize(coverages: [ { plan: "Test" } ])
-      @calls = []
-      @coverages = coverages
-    end
-
-    def verify_tribal_enrollment(patient_id)
-      @calls << [ :verify_tribal_enrollment, patient_id ]
-      { enrolled: true, confidence: :verified }
-    end
-
-    def verify_identity_documents(patient_id)
-      @calls << [ :verify_identity_documents, patient_id ]
-      { ssn_present: true, dob_present: true }
-    end
-
-    def verify_residency(patient_id)
-      @calls << [ :verify_residency, patient_id ]
-      { on_reservation: true }
-    end
-
-    def get_coverages(patient_id)
-      @calls << [ :get_coverages, patient_id ]
-      @coverages
-    end
-  end
+  RecordingAdapter = InjectedAdapterStubs::EligibilityRecordingAdapter
 
   setup do
     @fake = RecordingAdapter.new
@@ -200,15 +176,5 @@ class Corvid::EligibilityChecklistServiceInjectionTest < ActiveSupport::TestCase
       tenant_identifier: TENANT, facility_identifier: FACILITY
     )
     referral
-  end
-
-  def poison_adapter
-    Object.new.tap do |o|
-      def o.method_missing(name, *_a, **_kw)
-        raise "Corvid.adapter (the global) was used unexpectedly: ##{name}"
-      end
-
-      def o.respond_to_missing?(_n, _p = false); true; end
-    end
   end
 end
