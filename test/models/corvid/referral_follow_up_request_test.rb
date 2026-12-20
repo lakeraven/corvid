@@ -311,6 +311,111 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     end
   end
 
+  # -- submitted_at is checked as given, never cast ------------------------------
+
+  def build_referral_without_facility(suffix = "nf")
+    kase = Corvid::Case.create!(patient_identifier: "pt_960_#{suffix}")
+    Corvid::PrcReferral.create!(case: kase, referral_identifier: "ref_960_#{suffix}")
+  end
+
+  test "submitted_at bounds are pinned constants" do
+    assert_equal Time.utc(2000, 1, 1), Corvid::ReferralFollowUpRequest::SUBMITTED_AT_FLOOR
+    assert_equal 5.minutes, Corvid::ReferralFollowUpRequest::FUTURE_TOLERANCE
+  end
+
+  test "a submitted_at that is not a Time, TimeWithZone or DateTime is refused, never cast" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      [ "next tuesday", "2026-03-02", "2026-03-02T15:00:00Z", Date.new(2026, 3, 2),
+        1_772_463_600, 1_772_463_600.5, true ].each do |value|
+        assert_refused_on(referral, :submitted_at, submitted_at: value)
+      end
+    end
+  end
+
+  test "a submitted_at before the floor or beyond the future tolerance is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0) do
+        [ Time.utc(1999, 12, 31, 23, 59, 59), T0 + 10.minutes, Time.utc(2999, 1, 1) ].each do |value|
+          assert_refused_on(referral, :submitted_at, submitted_at: value)
+        end
+      end
+    end
+  end
+
+  test "a submitted_at at the floor, now, within tolerance, or a TimeWithZone is accepted" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(T0 + 1.day) do
+        [ Time.utc(2000, 1, 1), T0, T0.in_time_zone("America/Denver"), Time.current + 4.minutes,
+          DateTime.new(2026, 3, 2, 15, 0, 0) ].each do |value|
+          assert create_request(referral, submitted_at: value).persisted?, "submitted_at #{value.inspect}"
+        end
+      end
+    end
+  end
+
+  # -- non-String values for String attributes are refused, never cast -------------
+
+  NON_STRING_ATTRIBUTES = {
+    requesting_provider_identifier: [ 12_345, :pr_960_treating ],
+    entered_by_identifier: [ 12_345, :staff_960 ],
+    service_codes_token: [ 12_345, :tx_ABC ],
+    diagnosis_codes_token: [ 12_345, :tx_ABC ],
+    source: [ 12_345, :staff_entry ],
+    urgency: [ 12_345, :stat ],
+    facility_identifier: [ 12_345, :fac_960 ]
+  }.freeze
+
+  NON_STRING_ATTRIBUTES.each do |attr, values|
+    test "a non-String #{attr} is refused, never cast" do
+      with_tenant(TENANT) do
+        referral = build_referral
+        values.each do |value|
+          assert_refused_on(referral, attr, attr => value)
+        end
+      end
+    end
+  end
+
+  # -- facility must match the referral's -------------------------------------------
+
+  test "a missing or blank facility is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      [ nil, "" ].each do |value|
+        assert_refused_on(referral, :facility_identifier, facility_identifier: value)
+      end
+    end
+  end
+
+  test "a well-formed facility that differs from the referral's is refused" do
+    with_tenant(TENANT) do
+      assert_refused_on(build_referral, :facility_identifier, facility_identifier: "fac_960_other")
+    end
+  end
+
+  test "a free-text or oversized facility is refused without raising" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_nothing_raised do
+        [ "Main St clinic", "fac 960", "a" * 65, INVALID_UTF8.dup ].each do |value|
+          assert_refused_on(referral, :facility_identifier, facility_identifier: value)
+        end
+      end
+    end
+  end
+
+  test "a referral with no facility never matches, even a request with no facility" do
+    with_tenant(TENANT) do
+      referral = build_referral_without_facility
+      assert_nil referral.facility_identifier, "fixture: referral must have no facility"
+      assert_refused_on(referral, :facility_identifier, facility_identifier: nil)
+      assert_refused_on(referral, :facility_identifier, facility_identifier: FACILITY)
+    end
+  end
+
   # -- database constraints (bypass model validation) -----------------------
 
   test "the database rejects an unknown source" do
