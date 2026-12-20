@@ -357,9 +357,10 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     assert_refused "a: " + "[" * 5000 + "x" + "]" * 5000 + "\n", Corvid::Rcm::YamlTable::TOO_DEEP
   end
 
-  def test_yaml_table_refuses_two_thousand_nested_block_mappings_as_too_deep
-    text = (0...2000).map { |i| "#{' ' * i}k:\n" }.join + "#{' ' * 2000}v\n"
+  def test_yaml_table_refuses_three_hundred_nested_block_mappings_as_too_deep
+    text = (0...300).map { |i| "#{' ' * i}k:\n" }.join + "#{' ' * 300}v\n"
 
+    assert_operator text.bytesize, :<, Corvid::Rcm::YamlTable::MAX_BYTES
     assert_refused text, Corvid::Rcm::YamlTable::TOO_DEEP
   end
 
