@@ -689,6 +689,23 @@ A patient payment (copay, balance, patient responsibility) processed through the
 | tenant_identifier | character varying | no |  | identifier | Tenant the payment belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_prc_budget_allowances
+
+Append-only Corvid-owned PRC budget allowance for a tenant and fiscal year, optionally one facility, in integer cents. A correction is a new row, never an edit.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | no |  | value | Allowance amount in positive integer cents. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying | no |  | value | ISO 4217 currency of the amount, three upper-case letters. |
+| facility_identifier | character varying | yes |  | identifier | Facility the allowance applies to, at most 255 characters. Null means the allowance is tenant-wide; a blank or whitespace-only value is refused. |
+| fiscal_year | integer | no |  | value | Fiscal year the allowance funds, 2000 to 2100. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the row, not blank, at most 255 characters. |
+| source_note | character varying | yes |  | value | Optional short citation of where the figure came from, at most 500 characters. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the allowance belongs to, not blank, at most 255 characters. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time, equal to created_at since rows are never edited. |
+
 ## corvid_prc_eligibility_decisions
 
 Audit record of one tribal PRC eligibility decision, written atomically with the decision.
