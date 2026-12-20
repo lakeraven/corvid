@@ -21,8 +21,10 @@ module Corvid
   # - Every String attribute is validated on its value before type cast, so an
   #   Integer or Symbol is refused rather than cast to a String.
   # - facility_identifier must be a well-formed identifier equal to the
-  #   referral's facility. A referral with no facility matches nothing, not
-  #   even a request with no facility: absence of data is never a match.
+  #   referral's facility. A referral with no usable facility is reported as
+  #   :referral_facility_undetermined (could not determine), whatever the
+  #   request carries; two well-formed facilities that differ are reported as
+  #   :referral_facility_mismatch (determined no). Absence of data never matches.
   class ReferralFollowUpRequest < ::ActiveRecord::Base
     self.table_name = "corvid_referral_follow_up_requests"
 
@@ -65,6 +67,7 @@ module Corvid
     validate :submitted_at_time_in_range
     validate :source_and_urgency_listed
     validate :identifiers_well_formed
+    validate :tenant_identifier_well_formed
     validate :facility_matches_referral
     validate :tokens_well_formed
     validate :prc_referral_in_same_tenant
@@ -90,6 +93,15 @@ module Corvid
       end
     end
 
+    # TenantScoped's presence check calls String#blank?, which raises on invalid
+    # UTF-8; report such a tenant as blank here, and :invalid below, instead.
+    def read_attribute_for_validation(attr)
+      value = super
+      return nil if attr.to_sym == :tenant_identifier && value.is_a?(::String) && !value.valid_encoding?
+
+      value
+    end
+
     private
 
     def raw(attr) = read_attribute_before_type_cast(attr)
@@ -113,23 +125,33 @@ module Corvid
       errors.add(:urgency, :inclusion) unless URGENCIES.include?(raw(:urgency))
     end
 
-    # The referral's facility is required: a missing one never matches.
+    # Three independent outcomes; a missing referral facility never matches.
     def facility_matches_referral
       value = raw(:facility_identifier)
       expected = prc_referral&.facility_identifier
-      return if self.class.identifier?(value) && self.class.identifier?(expected) && value == expected
+      identifier_well_formed(:facility_identifier, value)
+      unless self.class.identifier?(expected)
+        return errors.add(:facility_identifier, :referral_facility_undetermined,
+                          message: "could not be determined: the referral has no usable facility")
+      end
+      return unless self.class.identifier?(value) && value != expected
 
-      errors.add(:facility_identifier, "must match the referral's facility")
+      errors.add(:facility_identifier, :referral_facility_mismatch, message: "does not match the referral's facility")
     end
 
     def identifiers_well_formed
-      IDENTIFIER_ATTRIBUTES.each do |attr|
-        value = raw(attr)
-        if !value.is_a?(::String) || (value.valid_encoding? && value.strip.empty?)
-          errors.add(attr, :blank)
-        elsif !self.class.identifier?(value)
-          errors.add(attr, :invalid)
-        end
+      IDENTIFIER_ATTRIBUTES.each { |attr| identifier_well_formed(attr, raw(attr)) }
+    end
+
+    def tenant_identifier_well_formed
+      identifier_well_formed(:tenant_identifier, raw(:tenant_identifier))
+    end
+
+    def identifier_well_formed(attr, value)
+      if !value.is_a?(::String) || (value.valid_encoding? && value.strip.empty?)
+        errors.add(attr, :blank)
+      elsif !self.class.identifier?(value)
+        errors.add(attr, :invalid)
       end
     end
 
@@ -140,8 +162,9 @@ module Corvid
     end
 
     def prc_referral_in_same_tenant
-      return unless prc_referral && tenant_identifier
-      return if prc_referral.tenant_identifier == tenant_identifier
+      tenant = raw(:tenant_identifier)
+      return unless prc_referral && self.class.identifier?(tenant)
+      return if prc_referral.tenant_identifier == tenant
 
       errors.add(:prc_referral, "must belong to the same tenant")
     end
