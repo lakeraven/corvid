@@ -30,11 +30,32 @@ module Corvid
     }
     scope :in_lifecycle, ->(status) { where(lifecycle_status: status) }
 
-    # Resolve patient via adapter. Returns a Corvid::PatientReference or nil.
-    # Per ADR 0003, the engine never persists patient PHI; this is in-memory
-    # only for the request duration.
-    def patient
-      @patient ||= Corvid.adapter.find_patient(patient_identifier)
+    # Resolve patient via the adapter (default Corvid.adapter). Returns a
+    # Corvid::PatientReference or nil. The memo holds only the most recent
+    # successful lookup (same adapter and a frozen copy of the identifier taken
+    # before the lookup, so in-place mutation of the attribute misses the memo
+    # and the adapter receives its own copy); any lookup that reaches
+    # the adapter replaces it, or clears it on nil or an exception. Per ADR
+    # 0003, the engine never persists patient PHI; this is in-memory only for
+    # the request duration.
+    def patient(adapter: Corvid.adapter)
+      if @patient_memo_adapter.equal?(adapter) &&
+         @patient_memo_identifier == patient_identifier &&
+         !@patient_memo_result.nil?
+        return @patient_memo_result
+      end
+
+      @patient_memo_adapter = nil
+      @patient_memo_identifier = nil
+      @patient_memo_result = nil
+
+      key = patient_identifier.dup.freeze
+      resolved = adapter.find_patient(key.dup)
+      return resolved if resolved.nil?
+
+      @patient_memo_adapter = adapter
+      @patient_memo_identifier = key
+      @patient_memo_result = resolved
     end
 
     # Display name, resolved through the adapter for the request duration only.
@@ -43,8 +64,8 @@ module Corvid
     # not a host elected to populate it. Without vault access this degrades to
     # a placeholder, which is the intended failure — a missing name is a
     # smaller problem than a name nobody meant to store.
-    def display_name
-      patient&.display_name.presence || "Unknown Patient"
+    def display_name(adapter: Corvid.adapter)
+      patient(adapter: adapter)&.display_name.presence || "Unknown Patient"
     end
 
     def program_case?
