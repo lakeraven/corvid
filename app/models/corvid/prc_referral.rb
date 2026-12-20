@@ -279,10 +279,11 @@ module Corvid
       @pending_approval_by
     end
 
-    # Raises ArgumentError when the approver is nil or blank after strip, so
-    # management approval is never recorded with an empty approver.
+    # Raises ArgumentError unless the approver is a non-blank String (see
+    # ApproverIdentity), so management approval is never recorded with an
+    # empty approver. Returns the approver as given.
     def pending_approval_by!
-      if @pending_approval_by.nil? || @pending_approval_by.to_s.strip.empty?
+      if ApproverIdentity.normalize(@pending_approval_by).nil?
         raise ArgumentError, "pending_approval_by must be set before approve_management!"
       end
 
@@ -298,18 +299,21 @@ module Corvid
     # - Approver nil (not set yet, e.g. rendering available transitions):
     #   offered; firing still raises via pending_approval_by! in
     #   record_management_approval.
-    # - Approver set but blank after strip: refused, submitter or not.
+    # - Approver set but not a non-blank String (ApproverIdentity.normalize
+    #   is nil): refused, submitter or not.
     # - No submitter recorded (legacy / system-submitted referrals): no-op.
-    # - Otherwise refused when the stripped approver equals the stripped
-    #   submitter.
+    # - Otherwise refused when the normalised approver equals the normalised
+    #   submitter (Unicode whitespace and zero-width characters removed).
     def approver_distinct_from_submitter?
       return true if pending_approval_by.nil?
 
-      approver = pending_approval_by.to_s.strip
-      return false if approver.empty?
-      return true if submitted_by_identifier.blank?
+      approver = ApproverIdentity.normalize(pending_approval_by)
+      return false if approver.nil?
 
-      approver != submitted_by_identifier.to_s.strip
+      submitter = ApproverIdentity.normalize(submitted_by_identifier)
+      return true if submitter.nil?
+
+      approver != submitter
     end
 
     def management_approved?
