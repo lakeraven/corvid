@@ -94,8 +94,9 @@ module Corvid
         tenant = require_current_tenant!
         referral = nil
         transaction(requires_new: true) do
-          # unscoped: a caller's relation must not supply tenant_identifier,
-          # created_at or any other column through scope_for_create.
+          # unscoped: a caller's relation on this model or the history model
+          # must not supply tenant_identifier, created_at or any other column
+          # through scope_for_create.
           unscoped do
             referral = create!(
               tenant_identifier: tenant,
@@ -213,15 +214,18 @@ module Corvid
     # Opening history row: sequence 1, from nothing to initiated.
     def record_initial_transition!(actor_identifier:, occurred_at:)
       writing_history do
-        transitions.create!(
-          tenant_identifier: tenant_identifier,
-          sequence: 1,
-          from_status: nil,
-          to_status: "initiated",
-          actor_identifier: actor_identifier,
-          occurred_at: occurred_at,
-          reason_code: nil
-        )
+        # unscoped: see initiate_with!; tenant_identifier is passed explicitly.
+        CommunityReferralTransition.unscoped do
+          transitions.create!(
+            tenant_identifier: tenant_identifier,
+            sequence: 1,
+            from_status: nil,
+            to_status: "initiated",
+            actor_identifier: actor_identifier,
+            occurred_at: occurred_at,
+            reason_code: nil
+          )
+        end
       end
     end
 
