@@ -6,7 +6,7 @@ module Corvid
   #
   # Read-only in this slice (corvid#1139): nothing can be saved, updated or
   # destroyed through this model until the referral gains the writer that
-  # records its own history. Class-level writes such as insert_all,
+  # records its own history. Class-level writes such as Model.delete, insert_all,
   # update_all and delete_all bypass the model; the database constraints
   # still refuse an unknown status, a blank actor or tenant, a sequence
   # below 1 or repeated for the referral, a reason that does not belong to
@@ -30,6 +30,11 @@ module Corvid
 
     def readonly?
       true
+    end
+
+    # delete skips callbacks and the readonly check, so refuse it here.
+    def delete
+      raise ::ActiveRecord::ReadOnlyRecord, "#{self.class.name} is marked as readonly"
     end
   end
 end

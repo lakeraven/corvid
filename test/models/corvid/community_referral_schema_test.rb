@@ -435,6 +435,8 @@ class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
       assert_refused { row.increment!(:sequence) }
       assert_refused { row.touch }
       assert_refused { row.destroy }
+      assert_refused { row.delete }
+      assert_refused { referral.delete }
 
       assert_equal "initiated", referral.reload.status
       assert_equal [ [ 1, nil, "initiated", STAFF ] ],

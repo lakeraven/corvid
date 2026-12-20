@@ -8,7 +8,7 @@ module Corvid
   # constraints land first; creation through initiate! and status changes
   # through transition! follow in later slices. Until then nothing can be
   # saved, updated or destroyed through this model, so no referral can
-  # exist without its history. Class-level writes such as insert_all,
+  # exist without its history. Class-level writes such as Model.delete, insert_all,
   # update_all and delete_all bypass the model; the database constraints
   # still refuse a row that breaks the lifecycle rules.
   class CommunityReferral < ::ActiveRecord::Base
@@ -55,6 +55,11 @@ module Corvid
 
     def readonly?
       true
+    end
+
+    # delete skips callbacks and the readonly check, so refuse it here.
+    def delete
+      raise ::ActiveRecord::ReadOnlyRecord, "#{self.class.name} is marked as readonly"
     end
   end
 end
