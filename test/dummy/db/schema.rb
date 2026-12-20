@@ -905,13 +905,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_140002) do
     t.string "documentation_requirements_token"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "task_type"
     t.index ["taskable_type", "taskable_id", "milestone_key"], name: "idx_corvid_tasks_taskable_milestone", unique: true, where: "(milestone_key IS NOT NULL)"
     t.index ["taskable_type", "taskable_id"], name: "index_corvid_tasks_on_taskable"
     t.index ["tenant_identifier", "assignee_identifier"], name: "idx_on_tenant_identifier_assignee_identifier_35adb7cf72"
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_on_tenant_identifier_facility_identifier_aa1e96cb7e"
     t.index ["tenant_identifier", "status"], name: "index_corvid_tasks_on_tenant_identifier_and_status"
+    t.index ["tenant_identifier", "task_type"], name: "index_corvid_tasks_on_tenant_identifier_and_task_type"
     t.check_constraint "priority::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_tasks_priority_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'in_progress'::character varying, 'completed'::character varying, 'cancelled'::character varying, 'on_hold'::character varying]::text[])", name: "corvid_tasks_status_check"
+    t.check_constraint "task_type IS NULL OR (task_type::text = ANY (ARRAY['home_visit'::character varying, 'transport'::character varying, 'outreach'::character varying, 'education'::character varying]::text[]))", name: "corvid_tasks_task_type_check"
   end
 
   create_table "corvid_zip_cbsa_crosswalks", force: :cascade do |t|
