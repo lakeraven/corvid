@@ -39,9 +39,11 @@ module Corvid
     validate :tenant_matches_referral
 
     # True when the value is a String in the SERVICE_CODE_FORMAT shape.
-    # Invalid UTF-8 is not a code and never raises here.
+    # Invalid UTF-8, and text in an encoding that is not ASCII-compatible
+    # (UTF-16, UTF-32), is not a code and never raises here.
     def self.service_code?(value)
-      value.is_a?(String) && value.valid_encoding? && SERVICE_CODE_FORMAT.match?(value)
+      value.is_a?(String) && value.encoding.ascii_compatible? && value.valid_encoding? &&
+        SERVICE_CODE_FORMAT.match?(value)
     end
 
     # True when the value is a Date (not a DateTime) within USABLE_DATES.
