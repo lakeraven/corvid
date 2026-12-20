@@ -5,7 +5,8 @@ module Corvid
   # no free-text column.
   #
   # Created only through initiate! (corvid#1140), which writes the opening
-  # history row in the same savepoint. Plain create, save(validate: false),
+  # history row in the same savepoint, in the current tenant, ignoring any
+  # relation scope it is called on. Plain create, save(validate: false),
   # dup and clone cannot persist a referral: the create permit is set only
   # inside initiate!, cleared when the insert finishes, and not carried by
   # dup or clone.
@@ -78,7 +79,8 @@ module Corvid
 
     class << self
       # Creates the referral and sequence 1 (from nothing to initiated) in
-      # one savepoint. Raises before any write when no tenant is set.
+      # one savepoint, always in the current tenant whatever relation it is
+      # called on. Raises before any write when no tenant is set.
       # Takes keywords, or one Hash of the same keys. Any other positional
       # argument raises ArgumentError.
       def initiate!(attributes = nil, **keywords)
@@ -89,19 +91,28 @@ module Corvid
       # Unknown or missing keys raise ArgumentError, as keywords do.
       def initiate_with!(referral_identifier:, patient_identifier:, receiving_organization_identifier:,
                          actor_identifier:, facility_identifier: nil, occurred_at: Time.current)
-        require_current_tenant!
+        tenant = require_current_tenant!
         referral = nil
         transaction(requires_new: true) do
-          referral = create!(
-            referral_identifier: referral_identifier,
-            patient_identifier: patient_identifier,
-            receiving_organization_identifier: receiving_organization_identifier,
-            facility_identifier: facility_identifier,
-            status: "initiated"
-          ) do |record|
-            referral = record
-            record.send(:permit_initiate!)
+          # unscoped: a caller's relation must not supply tenant_identifier,
+          # created_at or any other column through scope_for_create.
+          unscoped do
+            referral = create!(
+              tenant_identifier: tenant,
+              referral_identifier: referral_identifier,
+              patient_identifier: patient_identifier,
+              receiving_organization_identifier: receiving_organization_identifier,
+              facility_identifier: facility_identifier,
+              status: "initiated"
+            ) do |record|
+              referral = record
+              record.send(:permit_initiate!)
+            end
           end
+          unless referral.tenant_identifier == tenant
+            raise ::ActiveRecord::RecordNotSaved.new("referral written outside the current tenant", referral)
+          end
+
           referral.send(:record_initial_transition!, actor_identifier:, occurred_at:)
           referral
         end
@@ -116,10 +127,12 @@ module Corvid
 
       private
 
+      # Returns the current tenant, or raises when none is set.
       def require_current_tenant!
-        return unless TenantContext.current_tenant_identifier.nil?
+        tenant = TenantContext.current_tenant_identifier
+        raise MissingTenantContextError, "current_tenant_identifier not set" if tenant.nil?
 
-        raise MissingTenantContextError, "current_tenant_identifier not set"
+        tenant
       end
 
       def positional_attributes!(attributes)
