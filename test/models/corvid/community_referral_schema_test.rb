@@ -182,8 +182,14 @@ class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
   test "the database rejects a duplicate community_referral_id and sequence pair" do
     with_tenant(TENANT) do
       referral = initiate
+      # A valid opening row (sequence 1, nil from_status, to_status "initiated"),
+      # so the sequence/from_status check passes and only the unique
+      # (community_referral_id, sequence) index can reject it.
+      duplicate_opening_row = raw_transition_row(
+        referral, sequence: 1, from_status: nil, to_status: "initiated", reason_code: nil
+      )
       assert_db_rejects do
-        Corvid::CommunityReferralTransition.insert_all!([ raw_transition_row(referral, sequence: 1) ])
+        Corvid::CommunityReferralTransition.insert_all!([ duplicate_opening_row ])
       end
       assert_equal 1, Corvid::CommunityReferralTransition.where(community_referral_id: referral.id).count
     end
