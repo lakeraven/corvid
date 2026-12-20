@@ -248,4 +248,51 @@ class Corvid::CommunityReferralInitiateTest < ActiveSupport::TestCase
       end
     end
   end
+
+  test "initiate! does not take history row columns from a scope on the history model" do
+    backdated = T0 - 5.years
+    history_model = Corvid::CommunityReferralTransition
+    referral_model = Corvid::CommunityReferral
+    cases = {
+      "history_create_with" => -> (&blk) { history_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
+      "history_where" => -> (&blk) { history_model.where(created_at: backdated).scoping(&blk) },
+      "referral_create_with" => -> (&blk) { referral_model.create_with(created_at: backdated, updated_at: backdated).scoping(&blk) },
+      "referral_where" => -> (&blk) { referral_model.where(created_at: backdated).scoping(&blk) }
+    }
+
+    cases.each do |name, scoped|
+      identifier = "rf_411_hist_#{name}"
+      with_tenant(TENANT) do
+        history_before = history_model.unscoped.count
+        referral = begin
+          scoped.call do
+            Corvid::CommunityReferral.initiate!(
+              referral_identifier: identifier,
+              patient_identifier: "pt_411_hist_#{name}",
+              receiving_organization_identifier: ORG,
+              actor_identifier: STAFF,
+              occurred_at: T0
+            )
+          end
+        rescue ActiveRecord::ActiveRecordError, ArgumentError
+          nil
+        end
+
+        if referral
+          stored_referral = referral_model.unscoped.find(referral.id)
+          assert_in_delta Time.current.to_f, stored_referral.created_at.to_f, 60,
+            "#{name}: referral created_at came from the scope: #{stored_referral.created_at}"
+          rows = history_model.unscoped.where(community_referral_id: referral.id).to_a
+          assert_equal 1, rows.size, "#{name}: expected exactly one opening history row"
+          assert_in_delta Time.current.to_f, rows.first.created_at.to_f, 60,
+            "#{name}: opening row created_at came from the scope: #{rows.first.created_at}"
+        else
+          assert_equal 0, referral_model.unscoped.where(referral_identifier: identifier).count,
+            "#{name}: raised but left a referral behind"
+          assert_equal history_before, history_model.unscoped.count,
+            "#{name}: raised but left a history row behind"
+        end
+      end
+    end
+  end
 end
