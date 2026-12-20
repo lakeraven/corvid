@@ -96,7 +96,8 @@ module Corvid
         transaction(requires_new: true) do
           # unscoped: a caller's relation on this model or the history model
           # must not supply tenant_identifier, created_at or any other column
-          # through scope_for_create.
+          # through scope_for_create. A scope mechanism unscoped misses is
+          # caught by refuse_server_assigned_columns! before the insert.
           unscoped do
             referral = create!(
               tenant_identifier: tenant,
@@ -107,6 +108,7 @@ module Corvid
               status: "initiated"
             ) do |record|
               referral = record
+              refuse_server_assigned_columns!(record)
               record.send(:permit_initiate!)
             end
           end
@@ -127,6 +129,18 @@ module Corvid
       end
 
       private
+
+      # id, created_at and updated_at are assigned by the database and the
+      # insert, never by the caller. A new record that already holds one
+      # came from a scope, so refuse it before anything is written.
+      def refuse_server_assigned_columns!(record)
+        assigned = %w[id created_at updated_at].reject { |name| record.read_attribute(name).nil? }
+        return if assigned.empty?
+
+        raise ::ActiveRecord::RecordNotSaved.new(
+          "#{record.class.name} #{assigned.join(', ')} must not be set before insert", record
+        )
+      end
 
       # Returns the current tenant, or raises when none is set.
       def require_current_tenant!
@@ -214,9 +228,12 @@ module Corvid
     # Opening history row: sequence 1, from nothing to initiated.
     def record_initial_transition!(actor_identifier:, occurred_at:)
       writing_history do
-        # unscoped: see initiate_with!; tenant_identifier is passed explicitly.
+        # Built with new, not transitions.create!: the association merges an
+        # all-queries scope that unscoped does not clear, while new reads only
+        # the current scope, which unscoped empties.
         CommunityReferralTransition.unscoped do
-          transitions.create!(
+          row = CommunityReferralTransition.new(
+            community_referral: self,
             tenant_identifier: tenant_identifier,
             sequence: 1,
             from_status: nil,
@@ -225,8 +242,11 @@ module Corvid
             occurred_at: occurred_at,
             reason_code: nil
           )
+          self.class.send(:refuse_server_assigned_columns!, row)
+          row.save!
         end
       end
+      transitions.reset
     end
 
     def writing_history(&block)
