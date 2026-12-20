@@ -3,6 +3,7 @@
 require "test_helper"
 require "digest"
 require "fileutils"
+require_relative "../../../support/policy_template_fixtures"
 
 class Corvid::PolicyTemplates::RenderTest < ActiveSupport::TestCase
   TENANT = "tenant-render-test"
@@ -10,10 +11,9 @@ class Corvid::PolicyTemplates::RenderTest < ActiveSupport::TestCase
   TEMPLATE_KEY = "authorization_expired_notice"
   CITATION_KEY = "prc_authorization_expiry"
 
+  include PolicyTemplateFixtures
+
   def filled_library_root
-    root = Dir.mktmpdir("policy_templates_render")
-    templates_dir = File.join(root, "templates")
-    FileUtils.mkdir_p(templates_dir)
     body = <<~BODY.strip
       Date: {{notice_date}}
 
@@ -24,36 +24,11 @@ class Corvid::PolicyTemplates::RenderTest < ActiveSupport::TestCase
 
       {{citation_block}}
     BODY
-    File.write(
-      File.join(templates_dir, "#{TEMPLATE_KEY}.yml"),
-      {
-        "key" => TEMPLATE_KEY,
-        "current_version" => 1,
-        "versions" => {
-          "1" => {
-            "citation_block" => CITATION_KEY,
-            "required_fields" => %w[
-              notice_date recipient_name authorization_number expiration_date program_contact
-            ],
-            "body" => body
-          }
-        }
-      }.to_yaml(line_width: -1)
+    write_policy_template_library(
+      body: body,
+      citation: filled_citation_override("note" => "Filled for render tests."),
+      tmpdir_prefix: "policy_templates_render"
     )
-    File.write(
-      File.join(root, "citation_blocks.yml"),
-      {
-        CITATION_KEY => {
-          "version" => 1,
-          "status" => "filled",
-          "cfr_sections" => [ "42 CFR 136.TEST" ],
-          "retrieved_on" => "2026-12-01",
-          "text" => "SYNTHETIC CITATION TEXT FOR TESTS",
-          "note" => "Filled for render tests."
-        }
-      }.to_yaml(line_width: -1)
-    )
-    root
   end
 
   def valid_fields
