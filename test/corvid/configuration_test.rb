@@ -690,4 +690,59 @@ class Corvid::ConfigurationTest < Minitest::Test
     end
     assert_operator reader_error.message.length, :<, 300
   end
+
+  def test_prc_policy_parameters_host_error_message_raising_to_s_object_bounded_and_causeless
+    bad = Object.new
+    bad.define_singleton_method(:to_s) { raise "z" * 5000 }
+
+    assert_non_string_host_message_rejected(bad, "zzzz")
+  end
+
+  def test_prc_policy_parameters_host_error_message_basic_object_bounded_and_causeless
+    assert_non_string_host_message_rejected(BasicObject.new, nil)
+  end
+
+  def test_prc_policy_parameters_host_error_message_integer_bounded_and_causeless
+    assert_non_string_host_message_rejected(424_242, "424242")
+  end
+
+  def test_prc_policy_parameters_interleaved_inner_publish_then_not_implemented_error_propagates
+    config = Corvid.configuration
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      config.prc_policy_parameters = { "notification_window_hours" => 48 }
+      raise NotImplementedError, "synthetic-detail"
+    end
+
+    assert_raises(NotImplementedError) do
+      config.prc_policy_parameters = { key => 72 }
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      config.prc_policy_parameters
+    end
+  end
+
+  private
+
+  # A host subclass of InvalidPolicyParameters whose #message returns a
+  # non-String, raised from a hash key's #to_s.
+  def assert_non_string_host_message_rejected(message_value, host_text)
+    host_class = Class.new(Corvid::Configuration::InvalidPolicyParameters) do
+      define_method(:message) { message_value }
+    end
+    key = Object.new
+    key.define_singleton_method(:to_s) { raise host_class }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    assert_nil error.cause
+    assert_operator error.message.length, :<, 200
+    refute_includes error.message, host_text if host_text
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
 end
