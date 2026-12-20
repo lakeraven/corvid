@@ -24,6 +24,15 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
   ].freeze
   # Non-ASCII text whose Unicode case folding would yield a valid ASCII code.
   FOLDS_TO_ASCII = [ "\u017Fvc963", "\u0131cd10", "a\u00DF" ].freeze
+  # Transcoder output that reports valid_encoding? and an ASCII-compatible
+  # encoding, yet raises ArgumentError from String#strip and String#upcase.
+  # Built with encode; force_encoding of the same bytes does not reproduce it.
+  BROKEN_BIG5_FAMILY = [
+    "SVC\u00e9".encode("Big5-HKSCS"),
+    "SVC\u00e9".encode("Big5-UAO"),
+    "\u00e9".encode("CP951"),
+    "A\uE311".encode("CP950")
+  ].freeze
 
   def referral(tenant: TENANT)
     make_service_line_referral(tenant, facility: FACILITY)
@@ -272,6 +281,21 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
       with_tenant(TENANT) do
         service_line = build_line(ref, service_code: text)
         assert_equal false, service_line.valid?, "#{text.inspect} must not become a code"
+        assert service_line.errors[:service_code].any?, "#{text.inspect} must have a service_code error"
+        assert_equal false, service_line.save, "#{text.inspect} must not save"
+      end
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
+  end
+
+  test "Big5-family strings that report valid but break strip and upcase are refused without raising" do
+    ref = referral
+    BROKEN_BIG5_FAMILY.each do |text|
+      assert_equal false, Corvid::PrcReferralServiceLine.service_code?(text),
+                   "#{text.inspect} must not be a service code"
+      with_tenant(TENANT) do
+        service_line = build_line(ref, service_code: text)
+        assert_equal false, service_line.valid?, "#{text.inspect} must not validate"
         assert service_line.errors[:service_code].any?, "#{text.inspect} must have a service_code error"
         assert_equal false, service_line.save, "#{text.inspect} must not save"
       end
