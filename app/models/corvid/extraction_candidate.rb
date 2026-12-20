@@ -10,7 +10,8 @@ module Corvid
   #
   # Not enforced at the database: class-level insert_all/upsert_all skip
   # callbacks and validations (the checks require only a consistent shape),
-  # and relation-level update_all/delete_all can rewrite or remove a row.
+  # and relation-level update_all/delete_all (and so Model.delete(id) and
+  # delete_by) can rewrite or remove a row.
   # Refusing those needs a trigger, which schema.rb cannot carry (see #1084).
   class ExtractionCandidate < ::ActiveRecord::Base
     self.table_name = "corvid_extraction_candidates"
@@ -197,10 +198,11 @@ module Corvid
       value.is_a?(Numeric) && !value.is_a?(Complex) && value.respond_to?(:finite?) && value.finite?
     end
 
-    # created_pending is skipped by save(validate: false). A create is still
-    # refused unless the row is pending and carries no review metadata.
+    # save(validate: false) skips the validations. A create is still refused
+    # unless the row is pending with no review metadata and passes every
+    # validation (token shape, extractor version, same-tenant referral).
     def created_pending_only
-      throw(:abort) unless status == "pending" && review_metadata_blank?
+      throw(:abort) unless status == "pending" && review_metadata_blank? && valid?(:create)
     end
 
     def review_metadata_blank?
