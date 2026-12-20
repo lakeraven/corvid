@@ -13,7 +13,16 @@ module Corvid
   # Every field fails closed. Identifiers are bounded tokens, not free text,
   # and code tokens must be well-formed vault tokens; a value is checked as
   # given (a non-String, surrounding whitespace, a NUL byte or invalid UTF-8
-  # is refused, never cast or stripped into validity).
+  # is refused, never cast or stripped into validity). Three rules follow:
+  #
+  # - submitted_at must be given as a Time, TimeWithZone or DateTime (never a
+  #   String, Date, number or boolean), no earlier than SUBMITTED_AT_FLOOR and
+  #   no later than FUTURE_TOLERANCE past the server clock.
+  # - Every String attribute is validated on its value before type cast, so an
+  #   Integer or Symbol is refused rather than cast to a String.
+  # - facility_identifier must be a well-formed identifier equal to the
+  #   referral's facility. A referral with no facility matches nothing, not
+  #   even a request with no facility: absence of data is never a match.
   class ReferralFollowUpRequest < ::ActiveRecord::Base
     self.table_name = "corvid_referral_follow_up_requests"
 
@@ -36,6 +45,14 @@ module Corvid
     # and hyphens.
     VAULT_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
 
+    # Earliest submitted_at accepted; anything earlier is a mistyped date.
+    SUBMITTED_AT_FLOOR = Time.utc(2000, 1, 1).freeze
+    # Allowed clock skew ahead of the server; anything later is a mistyped date.
+    FUTURE_TOLERANCE = 5.minutes
+    # The only raw values submitted_at may be assigned. A Date has no time of
+    # day, and a String or number would be cast by guessing.
+    TIME_TYPES = [ ::Time, ::ActiveSupport::TimeWithZone, ::DateTime ].freeze
+
     SERVICE_CODES_RANGE = (1..25)
     DIAGNOSIS_CODES_RANGE = (1..12)
 
@@ -44,10 +61,11 @@ module Corvid
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
-    validates :source, inclusion: { in: SOURCES }
-    validates :urgency, inclusion: { in: URGENCIES }
     validates :submitted_at, presence: true
+    validate :submitted_at_time_in_range
+    validate :source_and_urgency_listed
     validate :identifiers_well_formed
+    validate :facility_matches_referral
     validate :tokens_well_formed
     validate :prc_referral_in_same_tenant
 
@@ -74,9 +92,39 @@ module Corvid
 
     private
 
+    def raw(attr) = read_attribute_before_type_cast(attr)
+
+    # nil is left to the presence check.
+    def submitted_at_time_in_range
+      value = raw(:submitted_at)
+      return if value.nil?
+      return errors.add(:submitted_at, "is not a valid time") unless TIME_TYPES.any? { |type| value.is_a?(type) }
+
+      if value < SUBMITTED_AT_FLOOR
+        errors.add(:submitted_at, "is too early to be a follow-up request")
+      elsif value > Time.current + FUTURE_TOLERANCE
+        errors.add(:submitted_at, "cannot be in the future")
+      end
+    end
+
+    # Checked on the raw value, so a Symbol is not cast into the list.
+    def source_and_urgency_listed
+      errors.add(:source, :inclusion) unless SOURCES.include?(raw(:source))
+      errors.add(:urgency, :inclusion) unless URGENCIES.include?(raw(:urgency))
+    end
+
+    # The referral's facility is required: a missing one never matches.
+    def facility_matches_referral
+      value = raw(:facility_identifier)
+      expected = prc_referral&.facility_identifier
+      return if self.class.identifier?(value) && self.class.identifier?(expected) && value == expected
+
+      errors.add(:facility_identifier, "must match the referral's facility")
+    end
+
     def identifiers_well_formed
       IDENTIFIER_ATTRIBUTES.each do |attr|
-        value = public_send(attr)
+        value = raw(attr)
         if !value.is_a?(::String) || (value.valid_encoding? && value.strip.empty?)
           errors.add(attr, :blank)
         elsif !self.class.identifier?(value)
@@ -87,7 +135,7 @@ module Corvid
 
     def tokens_well_formed
       TOKEN_ATTRIBUTES.each do |attr|
-        errors.add(attr, "must be a vault token") unless self.class.vault_token?(public_send(attr))
+        errors.add(attr, "must be a vault token") unless self.class.vault_token?(raw(attr))
       end
     end
 
