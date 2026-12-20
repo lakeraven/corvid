@@ -160,4 +160,92 @@ class Corvid::CommunityReferralInitiateTest < ActiveSupport::TestCase
       assert_equal 0, Corvid::CommunityReferralTransition.count
     end
   end
+
+  # -- relation scope cannot steer the write --------------------------------
+
+  def assert_nothing_in_other_tenant
+    assert_equal 0, Corvid::CommunityReferral.unscoped.where(tenant_identifier: OTHER_TENANT).count
+    assert_equal 0, Corvid::CommunityReferralTransition.unscoped.where(tenant_identifier: OTHER_TENANT).count
+  end
+
+  def assert_written_only_in_current_tenant
+    Corvid::CommunityReferral.unscoped.find_each do |referral|
+      assert_equal TENANT, referral.tenant_identifier
+      history = Corvid::CommunityReferralTransition.unscoped.where(community_referral_id: referral.id).to_a
+      assert_equal 1, history.size
+      assert_equal TENANT, history.first.tenant_identifier
+    end
+  end
+
+  test "initiate! writes only into the current tenant whatever scope it is called on" do
+    scoped_calls = [
+      -> { Corvid::CommunityReferral.where(tenant_identifier: OTHER_TENANT) },
+      -> { Corvid::CommunityReferral.create_with(tenant_identifier: OTHER_TENANT) }
+    ]
+    scoped_calls.each_with_index do |relation, index|
+      with_tenant(TENANT) do
+        begin
+          relation.call.initiate!(
+            referral_identifier: "rf_411_scope_#{index}",
+            patient_identifier: "pt_411_scope_#{index}",
+            receiving_organization_identifier: ORG,
+            actor_identifier: STAFF,
+            occurred_at: T0
+          )
+        rescue ActiveRecord::ActiveRecordError, ArgumentError
+          nil
+        end
+      end
+      assert_nothing_in_other_tenant
+      assert_written_only_in_current_tenant
+    end
+
+    with_tenant(TENANT) do
+      begin
+        Corvid::CommunityReferral.unscoped do
+          Corvid::CommunityReferral.where(tenant_identifier: OTHER_TENANT).initiate!(
+            referral_identifier: "rf_411_scope_unscoped",
+            patient_identifier: "pt_411_scope_unscoped",
+            receiving_organization_identifier: ORG,
+            actor_identifier: STAFF,
+            occurred_at: T0
+          )
+        end
+      rescue ActiveRecord::ActiveRecordError, ArgumentError
+        nil
+      end
+    end
+    assert_nothing_in_other_tenant
+    assert_written_only_in_current_tenant
+  end
+
+  test "initiate! does not take created_at from a scope" do
+    backdated = T0 - 5.years
+    [
+      -> { Corvid::CommunityReferral.create_with(created_at: backdated) },
+      -> { Corvid::CommunityReferral.where(created_at: backdated) }
+    ].each_with_index do |relation, index|
+      with_tenant(TENANT) do
+        referral = begin
+          relation.call.initiate!(
+            referral_identifier: "rf_411_created_#{index}",
+            patient_identifier: "pt_411_created_#{index}",
+            receiving_organization_identifier: ORG,
+            actor_identifier: STAFF,
+            occurred_at: T0
+          )
+        rescue ActiveRecord::ActiveRecordError, ArgumentError
+          nil
+        end
+
+        if referral
+          stored = Corvid::CommunityReferral.unscoped.find(referral.id).created_at
+          assert_in_delta Time.current.to_f, stored.to_f, 60, "created_at came from the scope: #{stored}"
+        else
+          assert_equal 0, Corvid::CommunityReferral.unscoped.where(referral_identifier: "rf_411_created_#{index}").count
+          assert_equal 0, Corvid::CommunityReferralTransition.unscoped.count
+        end
+      end
+    end
+  end
 end

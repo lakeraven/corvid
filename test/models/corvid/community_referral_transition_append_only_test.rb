@@ -138,4 +138,51 @@ class Corvid::CommunityReferralTransitionAppendOnlyTest < ActiveSupport::TestCas
       assert_equal 1, history_count(referral)
     end
   end
+
+  test "a direct opening row is refused for a referral with no history" do
+    with_tenant(TENANT) do
+      Corvid::CommunityReferral.unscoped.insert_all!([
+        {
+          tenant_identifier: TENANT,
+          referral_identifier: "rf_411_raw",
+          patient_identifier: "pt_411_raw",
+          receiving_organization_identifier: ORG,
+          status: "initiated",
+          facility_identifier: FACILITY,
+          created_at: T0,
+          updated_at: T0
+        }
+      ])
+      raw = Corvid::CommunityReferral.unscoped.find_by!(tenant_identifier: TENANT, referral_identifier: "rf_411_raw")
+      other = initiate("other")
+      opening = {
+        tenant_identifier: TENANT,
+        community_referral_id: raw.id,
+        sequence: 1,
+        from_status: nil,
+        to_status: "initiated",
+        actor_identifier: STAFF,
+        occurred_at: T0
+      }
+
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::CommunityReferralTransition.create!(**opening)
+      end
+      assert_equal false, Corvid::CommunityReferralTransition.new(**opening).save(validate: false)
+
+      refused = begin
+        Corvid::CommunityReferralTransition.send(:with_referral_authority, other) do
+          Corvid::CommunityReferralTransition.create!(**opening)
+        end
+        false
+      rescue ActiveRecord::ActiveRecordError
+        true
+      end
+      assert refused, "another referral's authority must not open this referral's history"
+      assert_equal 0, history_count(raw)
+
+      assert_raises(ActiveRecord::RecordInvalid) { initiate("blank_actor", actor_identifier: "  ") }
+      assert Array(Thread.current[Corvid::CommunityReferralTransition::WRITER_KEY]).empty?
+    end
+  end
 end
