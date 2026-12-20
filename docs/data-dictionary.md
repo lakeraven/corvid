@@ -724,6 +724,22 @@ One payment from a PRC export's P-record; an obligation may have several.
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | vendor_name | character varying | yes |  | value | Vendor name from the export. |
 
+## corvid_prc_referral_service_lines
+
+Service and inclusive date span that a PRC referral asks for or authorizes; coverage confirmation matches planned services against these rows.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the line belongs to, when set. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the line belongs to. |
+| service_code | character varying | no |  | code | Code of the service asked for or authorized, stored stripped and upper-cased; a check constraint allows upper-case letters, digits, dots and hyphens, at most 16, never blank. |
+| service_from | date | no |  | value | First day of the span, inclusive; a check constraint keeps it within 1900-01-01..2199-12-31. |
+| service_through | date | no |  | value | Last day of the span, inclusive; never before service_from, and a check constraint keeps it within 1900-01-01..2199-12-31. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the line belongs to; must match its referral's tenant. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_prc_referrals
 
 The PRC authorization workflow for a service request that lives in the EHR; reasons and rationales are vault tokens.
