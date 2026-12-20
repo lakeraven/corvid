@@ -14,6 +14,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
+  create_table "corvid_after_hours_intakes", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "intake_identifier", null: false
+    t.datetime "received_at", null: false
+    t.date "service_date", null: false
+    t.string "patient_name_token", null: false
+    t.string "date_of_birth_token", null: false
+    t.string "vendor_token", null: false
+    t.string "callback_number_token", null: false
+    t.string "emergency_nature_token", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["intake_identifier"], name: "idx_corvid_after_hours_intakes_intake_identifier", unique: true
+    t.index ["tenant_identifier", "facility_identifier", "received_at"], name: "idx_corvid_after_hours_intakes_tenant_facility_received_at"
+    t.index ["tenant_identifier", "received_at"], name: "idx_corvid_after_hours_intakes_tenant_received_at"
+    t.check_constraint "btrim(callback_number_token::text) <> ''::text", name: "corvid_after_hours_intakes_callback_number_token_present_check"
+    t.check_constraint "btrim(date_of_birth_token::text) <> ''::text", name: "corvid_after_hours_intakes_date_of_birth_token_present_check"
+    t.check_constraint "btrim(emergency_nature_token::text) <> ''::text", name: "corvid_after_hours_intakes_emergency_nature_token_present_check"
+    t.check_constraint "btrim(intake_identifier::text) <> ''::text", name: "corvid_after_hours_intakes_intake_identifier_present_check"
+    t.check_constraint "btrim(patient_name_token::text) <> ''::text", name: "corvid_after_hours_intakes_patient_name_token_present_check"
+    t.check_constraint "btrim(vendor_token::text) <> ''::text", name: "corvid_after_hours_intakes_vendor_token_present_check"
+  end
+
   create_table "corvid_alternate_resource_checks", force: :cascade do |t|
     t.bigint "prc_referral_id", null: false
     t.string "resource_type", null: false
