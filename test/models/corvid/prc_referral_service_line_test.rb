@@ -219,6 +219,35 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
     end
   end
 
+  test "a service code in a non-ASCII-compatible encoding is refused without raising" do
+    assert Corvid::PrcReferralServiceLine.service_code?("SVC963")
+
+    ref = referral
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |encoding|
+      code = "SVC963".encode(encoding)
+      assert code.valid_encoding?, "#{encoding} fixture should be validly encoded"
+
+      assert_equal false, Corvid::PrcReferralServiceLine.service_code?(code), "#{encoding} code must not be code-shaped"
+
+      with_tenant(TENANT) do
+        service_line = build_line(ref, service_code: code)
+        assert_equal false, service_line.valid?, "#{encoding} line must be invalid"
+        assert service_line.errors[:service_code].any?, "#{encoding} line must have a service_code error"
+      end
+    end
+  end
+
+  test "a service line with a non-ASCII-compatible service code is not saved" do
+    ref = referral
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |encoding|
+      with_tenant(TENANT) do
+        service_line = build_line(ref, service_code: "SVC963".encode(encoding))
+        assert_equal false, service_line.save, "#{encoding} line must not save"
+        assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
+      end
+    end
+  end
+
   # -- span within the usable dates ------------------------------------------------
 
   test "the model refuses a service line span outside the usable range" do
