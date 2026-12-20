@@ -16,8 +16,7 @@ class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
     create_table :corvid_prc_referral_service_lines do |t|
       t.string :tenant_identifier, null: false
       t.string :facility_identifier
-      t.references :prc_referral, null: false,
-                    foreign_key: { to_table: :corvid_prc_referrals }
+      t.references :prc_referral, null: false
       t.string :service_code, null: false
       t.date :service_from, null: false
       t.date :service_through, null: false
@@ -31,6 +30,21 @@ class CreateCorvidPrcReferralServiceLines < ActiveRecord::Migration[8.1]
     add_index :corvid_prc_referral_service_lines,
               [ :tenant_identifier, :service_code ],
               name: "idx_corvid_prc_service_lines_tenant_service_code"
+
+    # A line belongs to its referral's tenant. The composite foreign key
+    # refuses a line, however written (insert_all skips validations), whose
+    # tenant differs from its referral's; it needs the referrals' unique
+    # (tenant_identifier, id) key.
+    add_index :corvid_prc_referrals, [ :tenant_identifier, :id ],
+              unique: true, name: "idx_corvid_prc_referrals_tenant_id"
+    add_foreign_key :corvid_prc_referral_service_lines, :corvid_prc_referrals,
+                    column: [ :tenant_identifier, :prc_referral_id ],
+                    primary_key: [ :tenant_identifier, :id ],
+                    name: "fk_corvid_prc_service_lines_same_tenant_referral"
+    # NOT NULL alone accepts a blank tenant; no tenant is blank.
+    add_check_constraint :corvid_prc_referral_service_lines,
+      "btrim(tenant_identifier) <> ''",
+      name: "corvid_prc_service_lines_tenant_present_check"
 
     # A code, not text: an upper-case letter or digit, then up to 15 more
     # of those, dots or hyphens. Same shape as

@@ -9,7 +9,9 @@ module Corvid
   # without the default scope:
   #
   # - every row must carry its tenant_identifier; the column is NOT NULL,
-  #   so a row without one is refused by the database, never filled in;
+  #   so a row without one is refused by the database, never filled in
+  #   (the table's own constraints refuse a blank one and, for service
+  #   lines, one that differs from the referral's);
   # - with an ambient tenant set, a row for a different tenant raises
   #   CrossTenantAccessError before anything is written;
   # - the table's check constraints still refuse malformed rows.

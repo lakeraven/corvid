@@ -746,7 +746,7 @@ corvid_prc_referral_service_lines:
   description: Service and inclusive date span that a PRC referral asks for or authorizes; coverage confirmation matches planned services against these rows.
   columns:
     id: Primary key.
-    tenant_identifier: Tenant the line belongs to; must match its referral's tenant.
+    tenant_identifier: Tenant the line belongs to; never blank, and a composite foreign key with prc_referral_id requires it to match its referral's tenant.
     facility_identifier: Facility the line belongs to, when set.
     prc_referral_id: The PRC referral the line belongs to.
     service_code:
