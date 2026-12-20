@@ -554,7 +554,6 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
   def test_yaml_table_loads_printable_ascii_lines_and_a_block_scalar_with_one_trailing_newline
     assert_equal({ "F1" => "yes\n" }, load_text("F1: |\n  yes\n"))
     assert_equal({ "F1" => "a b\nc d\n" }, load_text("F1: |\n  a b\n  c d\n"))
-    assert_equal({ "F1" => "paid\n" }, load_text("F1: >\n  paid\n"))
     assert_equal({ "F1" => "a!~ b" }, load_text("F1: 'a!~ b'\n"))
   end
 
@@ -564,8 +563,85 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
-  def test_yaml_table_loads_a_quoted_scalar_that_spans_lines
-    assert_equal({ "F1" => "paid more" }, load_text("F1: \"paid\n  more\"\n"))
+  def test_yaml_table_refuses_a_quoted_scalar_that_spans_lines
+    assert_refused "F1: \"paid\n  more\"\n", Corvid::Rcm::YamlTable::NOT_AS_WRITTEN
+  end
+
+  def test_yaml_table_refuses_a_folded_block_scalar_as_not_as_written
+    assert_refused "F1: >\n  paid\n", Corvid::Rcm::YamlTable::NOT_AS_WRITTEN
+  end
+
+  NOT_AS_WRITTEN_TEXTS = {
+    "a_single_quoted_scalar_spanning_lines" => "F1: 'paid\n  more'\n",
+    "a_double_quoted_hex_escape_value" => "F1: \"\\x46\\x31\"\n",
+    "a_double_quoted_unicode_escape_value" => "F1: \"\\u0041\"\n",
+    "a_double_quoted_escaped_backslash_value" => "F1: \"a\\\\b\"\n",
+    "a_single_quoted_doubled_quote_value" => "F1: 'it''s'\n",
+    "a_double_quoted_hex_escape_key" => "\"\\x46\\x31\": paid\n",
+    "a_nested_folded_block_scalar" => "n:\n  k: >\n    paid\n",
+    "a_sequence_item_spanning_lines" => "l:\n  - \"a\n    b\"\n"
+  }.freeze
+
+  NOT_AS_WRITTEN_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_not_as_written") do
+      assert_refused text, Corvid::Rcm::YamlTable::NOT_AS_WRITTEN
+    end
+  end
+
+  def test_yaml_table_still_loads_a_single_line_quoted_scalar_without_escapes_and_a_literal_block
+    assert_equal({ "F1" => "a b", "F2" => "c d", "F3" => "x\n" },
+                 load_text("F1: \"a b\"\nF2: 'c d'\nF3: |\n  x\n"))
+  end
+
+  NON_ASCII_TEXTS = {
+    "a_bom_at_the_start_of_line_two" => "denied:\n\uFEFFpaid: F1\nother: F2\n",
+    "a_bom_hiding_a_duplicate_key" => "a: x\nb:\n\uFEFFa: y\n",
+    "a_bom_after_a_document_marker" => "---\n\uFEFFF1: paid\n",
+    "a_bom_at_the_end_of_the_file" => "F1: paid\n\uFEFF",
+    "a_bom_before_a_comment_line" => "F1: paid\n\uFEFF# note\nF2: denied\n",
+    "a_bom_inside_a_multi_line_flow_sequence" => "l: [a,\n\uFEFFb]\n",
+    "a_bidi_override_in_a_comment" => "a: b # \u202E x\n",
+    "an_accented_letter_in_a_comment" => "a: b # caf\u00E9\n"
+  }.freeze
+
+  NON_ASCII_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_non_ascii") do
+      assert_refused text, Corvid::Rcm::YamlTable::NON_ASCII
+    end
+  end
+
+  def test_yaml_table_loads_a_leading_bom_before_ascii_text_with_tabs_in_a_comment
+    assert_equal({ "F1" => "paid" }, load_text("\uFEFFF1: paid # a\tb\r\n"))
+  end
+
+  KEY_WITH_LF_TEXTS = {
+    "a_double_quoted_key_holding_lf_beside_its_twin" => "\"F1\\n\": x\nF1: y\n",
+    "a_literal_block_key_holding_lf_beside_its_twin" => "? |\n  F1\n: x\nF1: y\n"
+  }.freeze
+
+  KEY_WITH_LF_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_unclear_key") do
+      assert_refused text, Corvid::Rcm::YamlTable::UNCLEAR_KEY
+    end
+  end
+
+  def test_yaml_table_round_four_refusal_messages_name_no_key_or_value
+    texts = NOT_AS_WRITTEN_TEXTS.values + NON_ASCII_TEXTS.values + KEY_WITH_LF_TEXTS.values + [
+      "F1: >\n  paid\n", "F1: \"paid\n  more\"\n"
+    ]
+    texts.each do |text|
+      message = refusal_for(text).message
+
+      refute_includes message, "F1", text
+      refute_includes message, "paid", text
+      refute_includes message, "denied", text
+      refute_includes message, "caf", text
+    end
+    [ Corvid::Rcm::YamlTable::NOT_AS_WRITTEN, Corvid::Rcm::YamlTable::NON_ASCII ].each do |message|
+      refute_includes message, "F1"
+      refute_includes message, "\uFEFF"
+    end
+    refute_equal Corvid::Rcm::YamlTable::NOT_AS_WRITTEN, Corvid::Rcm::YamlTable::NON_ASCII
   end
 
   def test_yaml_table_refuses_a_utf16_or_utf32_path_as_unreadable_without_a_cause
@@ -608,6 +684,32 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
+  def test_yaml_table_loads_utf8_strings_and_refuses_a_retyped_scalar_under_a_utf16_default_internal
+    previous = Encoding.default_internal
+    Dir.mktmpdir("corvid-syn-enc16-") do |dir|
+      good = File.join(dir, "good.yml")
+      retyped = File.join(dir, "retyped.yml")
+      File.binwrite(good, "F1: paid\n")
+      File.binwrite(retyped, "F1: yes\n")
+      begin
+        silently { Encoding.default_internal = Encoding::UTF_16LE }
+
+        table = Corvid::Rcm::YamlTable.load_file(good)
+        assert_equal({ "F1" => "paid" }, table)
+        assert_equal Encoding::UTF_8, table.keys.first.encoding
+        assert_equal Encoding::UTF_8, table.values.first.encoding
+        assert table.keys.first.frozen?
+        assert table.values.first.frozen?
+
+        error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(retyped) }
+        assert_equal Corvid::Rcm::YamlTable::PLAIN_SCALAR_RETYPED, error.message
+        assert_nil error.cause
+      ensure
+        silently { Encoding.default_internal = previous }
+      end
+    end
+  end
+
   class SynPath < String; end
 
   def test_yaml_table_accepts_a_string_subclass_path
@@ -633,12 +735,12 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
-  def test_yaml_table_refuses_dev_zero_as_unreadable_or_too_large
+  def test_yaml_table_refuses_dev_zero_as_unreadable
     skip "no /dev/zero" unless File.exist?("/dev/zero")
 
     error = Timeout.timeout(5) { assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file("/dev/zero") } }
 
-    assert_includes [ Corvid::Rcm::YamlTable::UNREADABLE, Corvid::Rcm::YamlTable::TOO_LARGE ], error.message
+    assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
     assert_nil error.cause
   end
 
@@ -717,7 +819,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
   def load_text(text)
     Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
-      file.write(text)
+      file.binmode
+      file.write(text.b)
       file.flush
 
       Corvid::Rcm::YamlTable.load_file(file.path)
@@ -726,7 +829,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
   def refusal_for(text)
     Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
-      file.write(text)
+      file.binmode
+      file.write(text.b)
       file.flush
 
       assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
@@ -735,7 +839,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
   def assert_refused(text, expected_message)
     Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
-      file.write(text)
+      file.binmode
+      file.write(text.b)
       file.flush
 
       error = assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
