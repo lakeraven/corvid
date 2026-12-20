@@ -470,7 +470,8 @@ class Corvid::CaseOutcomeTest < ActiveSupport::TestCase
 
   test "recording an outcome changes neither the case nor its enrollments" do
     with_tenant(TENANT) do
-      kase = build_case("untouched", status: "closed", lifecycle_status: "closed")
+      kase = build_case("untouched", status: "closed")
+      kase.close!(reason: "Synthetic closure for spec setup")
       enrollment = enroll(kase, PROGRAM, enrollment_status: "terminated", disenrollment_date: Date.new(2026, 3, 1))
       case_before = kase.reload.attributes
       enrollment_before = enrollment.reload.attributes
