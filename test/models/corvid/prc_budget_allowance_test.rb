@@ -489,4 +489,234 @@ class Corvid::PrcBudgetAllowanceTest < ActiveSupport::TestCase
       assert_nil Corvid::PrcBudgetAllowance.find_by(id: other.id)
     end
   end
+
+  # -- strict amount on every path (#1185 amendment) ------------------------
+
+  STRICT_BAD_AMOUNTS = [ 199.99, 199.0, "199", BigDecimal("199"), Rational(199, 1) ].freeze
+
+  # save(validate: false) may return false or raise RecordInvalid; either is a
+  # refusal. What matters is that no row is written.
+  def refused_unvalidated_save(record)
+    in_savepoint { record.save(validate: false) }
+  rescue ActiveRecord::RecordInvalid
+    false
+  end
+
+  STRICT_BAD_AMOUNTS.each do |bad|
+    label = "#{bad.inspect} (#{bad.class})"
+
+    test "the reader does not hand out a truncated or rounded amount for #{label}" do
+      with_tenant(TENANT) do
+        assert_nil build_allowance(amount_cents: bad).amount_cents
+      end
+    end
+
+    %i[dup clone].each do |copy|
+      test "a #{copy} of an unsaved allowance with amount #{label} does not save" do
+        with_tenant(TENANT) do
+          refute build_allowance(amount_cents: bad).public_send(copy).save
+          assert_equal 0, unscoped_count
+        end
+      end
+
+      test "a #{copy} of an unsaved allowance with amount #{label} does not save under validate: false" do
+        with_tenant(TENANT) do
+          refute refused_unvalidated_save(build_allowance(amount_cents: bad).public_send(copy))
+          assert_equal 0, unscoped_count
+        end
+      end
+
+      test "a #{copy} of an allowance assigned amount #{label} after build does not save" do
+        with_tenant(TENANT) do
+          allowance = build_allowance
+          allowance.amount_cents = bad
+          refute allowance.public_send(copy).save
+          assert_equal 0, unscoped_count
+        end
+      end
+
+      test "a #{copy} of an allowance assigned amount #{label} after build does not save under validate: false" do
+        with_tenant(TENANT) do
+          allowance = build_allowance
+          allowance.amount_cents = bad
+          refute refused_unvalidated_save(allowance.public_send(copy))
+          assert_equal 0, unscoped_count
+        end
+      end
+    end
+
+    test "new(other.attributes) with amount #{label} does not save" do
+      with_tenant(TENANT) do
+        attrs = build_allowance(amount_cents: bad).attributes.except("id")
+        refute Corvid::PrcBudgetAllowance.new(attrs).save
+        assert_equal 0, unscoped_count
+      end
+    end
+
+    test "new(other.attributes) with amount #{label} does not save under validate: false" do
+      with_tenant(TENANT) do
+        attrs = build_allowance(amount_cents: bad).attributes.except("id")
+        refute refused_unvalidated_save(Corvid::PrcBudgetAllowance.new(attrs))
+        assert_equal 0, unscoped_count
+      end
+    end
+  end
+
+  test "an Integer amount still works through dup, reload and where" do
+    with_tenant(TENANT) do
+      copy = build_allowance(amount_cents: 10_000).dup
+      assert copy.save
+      saved = copy.reload.amount_cents
+      assert_instance_of Integer, saved
+      assert_equal 10_000, saved
+      assert_equal [ copy.id ], Corvid::PrcBudgetAllowance.where(amount_cents: 10_000).pluck(:id)
+    end
+  end
+
+  # Validation runs before the read-only check, so a non-Integer update is
+  # refused either by returning false or by raising ReadOnlyRecord. What must
+  # hold is that it is refused and the stored row is unchanged.
+  test "update with a String or Float amount on a persisted allowance is refused and changes nothing" do
+    with_tenant(TENANT) do
+      allowance = record
+      snapshot = db_attributes(allowance.id)
+
+      [ "200", 200.5 ].each do |bad|
+        result = begin
+          in_savepoint { Corvid::PrcBudgetAllowance.find(allowance.id).update(amount_cents: bad) }
+        rescue ActiveRecord::ReadOnlyRecord
+          :read_only
+        end
+        assert_includes [ false, :read_only ], result, "update(amount_cents: #{bad.inspect})"
+      end
+
+      assert_equal 1, unscoped_count
+      assert_equal snapshot, db_attributes(allowance.id)
+    end
+  end
+
+  # -- folded from #1069's ledger tests (allowance cases only) --------------
+
+  test "class-level delete, destroy_by, delete_by and touch_all are refused" do
+    with_tenant(TENANT) do
+      allowance = record
+      snapshot = db_attributes(allowance.id)
+
+      [
+        -> { Corvid::PrcBudgetAllowance.delete(allowance.id) },
+        -> { Corvid::PrcBudgetAllowance.delete_by(id: allowance.id) },
+        -> { Corvid::PrcBudgetAllowance.destroy_by(id: allowance.id) },
+        -> { Corvid::PrcBudgetAllowance.destroy(allowance.id) },
+        -> { Corvid::PrcBudgetAllowance.touch_all },
+        -> { Corvid::PrcBudgetAllowance.update(allowance.id, amount_cents: 1) }
+      ].each do |write|
+        assert_raises(ActiveRecord::ReadOnlyRecord) { in_savepoint { write.call } }
+      end
+
+      assert_equal snapshot, db_attributes(allowance.id)
+    end
+  end
+
+  test "a lower-case currency is refused even though money-rails knows it" do
+    with_tenant(TENANT) do
+      allowance = build_allowance(amount_cents: 1, currency_iso: "usd")
+      refute allowance.valid?
+      assert allowance.errors[:currency_iso].any?
+    end
+  end
+
+  test "save(validate: false) refuses a non-Integer amount and writes nothing" do
+    with_tenant(TENANT) do
+      before = unscoped_count
+
+      [ 199.99, BigDecimal("100"), "100", 0, -1, nil ].each do |bad|
+        refute build_allowance(amount_cents: bad).save(validate: false), "allowance #{bad.inspect}"
+      end
+      assert_equal before, unscoped_count
+    end
+  end
+
+  test "save(validate: false) refuses a lower-case or malformed currency and writes nothing" do
+    with_tenant(TENANT) do
+      before = unscoped_count
+
+      %w[usd Usd US USDX].each do |bad|
+        error = assert_raises(ActiveRecord::RecordInvalid, bad) do
+          in_savepoint { build_allowance(amount_cents: 100, currency_iso: bad).save!(validate: false) }
+        end
+        assert error.record.errors[:currency_iso].any?
+      end
+      assert_equal before, unscoped_count
+    end
+  end
+
+  SUBCLASS_BULK = {
+    "update_all" => ->(scope) { scope.update_all(amount_cents: 99) },
+    "delete_all" => ->(scope) { scope.delete_all },
+    "insert_all" => ->(scope) { scope.insert_all([ { amount_cents: 1 } ]) }
+  }.freeze
+
+  SUBCLASS_BULK.each do |label, write|
+    test "a subclass of PrcBudgetAllowance refuses class and relation #{label}" do
+      with_tenant(TENANT) do
+        existing = record
+        snapshot = db_attributes(existing.id)
+        subclass = Class.new(Corvid::PrcBudgetAllowance)
+        grandchild = Class.new(subclass)
+
+        [ subclass, subclass.where(id: existing.id), subclass.unscoped.where(id: existing.id),
+          grandchild.where(id: existing.id) ].each do |scope|
+          assert_raises(ActiveRecord::ReadOnlyRecord, "#{label} on #{scope.inspect}") do
+            in_savepoint { write.call(scope) }
+          end
+        end
+        assert_equal snapshot, db_attributes(existing.id)
+      end
+    end
+  end
+
+  test "DisableJoinsAssociationRelation is covered when this Rails has it" do
+    skip "no DisableJoinsAssociationRelation in this Rails" unless defined?(ActiveRecord::DisableJoinsAssociationRelation)
+
+    [ Corvid::PrcBudgetAllowance, Class.new(Corvid::PrcBudgetAllowance) ].each do |model|
+      delegate = model.relation_delegate_class(ActiveRecord::DisableJoinsAssociationRelation)
+      assert_includes delegate.ancestors, Corvid::PrcBudgetLedgerEntry::BulkWriteRefusal
+    end
+  end
+
+  # -- database CHECKs on identifiers (raw insert) --------------------------
+
+  IDENTIFIER_MAX = 255
+  DB_BLANKS = [ "\t", "\n", " \t\r\n", "\f\v" ].freeze
+
+  # The statement must be refused by a CHECK constraint specifically.
+  def assert_check_violation(&block)
+    error = assert_raises(ActiveRecord::StatementInvalid) { in_savepoint(&block) }
+    assert_kind_of PG::CheckViolation, error.cause, error.message
+  end
+
+  %i[tenant_identifier facility_identifier recorded_by_identifier].each do |field|
+    test "the database refuses an allowance #{field} past the maximum" do
+      assert_check_violation { raw_insert(raw_row(field => "x" * (IDENTIFIER_MAX + 1))) }
+      assert_equal 0, unscoped_count
+    end
+
+    DB_BLANKS.each do |blank|
+      test "the database refuses an allowance #{field} of #{blank.inspect}" do
+        assert_check_violation { raw_insert(raw_row(field => blank)) }
+        assert_equal 0, unscoped_count
+      end
+    end
+  end
+
+  test "the database accepts identifiers of exactly the maximum" do
+    long = "x" * IDENTIFIER_MAX
+    raw_insert(raw_row(facility_identifier: long, recorded_by_identifier: long))
+    assert_equal 1, unscoped_count
+  end
+
+  test "the database still accepts identifiers with inner whitespace" do
+    raw_insert(raw_row(facility_identifier: " fac 609 ", recorded_by_identifier: "\tstaff"))
+    assert_equal 1, unscoped_count
+  end
 end
