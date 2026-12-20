@@ -16,8 +16,16 @@ module Corvid
   # answer (#1155 tracks the fix: a per-tenant advisory lock).
   #
   # A decision records version_reference, and replay uses at_version,
-  # which never re-resolves. So a late commit cannot change a decision
-  # already made.
+  # which never re-resolves. at_version returns the row recorded under that
+  # tenant, key and version. It is exact only once #1146 makes recorded
+  # policies immutable; until then a recorded row can still be changed, or
+  # destroyed and recreated with the same key and version, and at_version
+  # returns whatever row is recorded now.
+  #
+  # resolve and at_version read TenantContext before any database read. No
+  # context raises MissingTenantContextError. A context that differs from
+  # the requested tenant is :indeterminate with reason
+  # :tenant_context_mismatch: could not determine, never "determined no".
   #
   # expires_on may be set once, from nil to a date (retirement). The
   # update that sets it re-reads expires_on from the database under a row
@@ -59,7 +67,14 @@ module Corvid
 
     # status is :resolved, :none_in_force, :ambiguous, :indeterminate or
     # :not_recorded. policy is the record only when status is :resolved.
-    Resolution = Data.define(:status, :policy) do
+    # reason is nil except :tenant_context_mismatch, given with
+    # :indeterminate when the TenantContext differs from the requested
+    # tenant.
+    Resolution = Data.define(:status, :policy, :reason) do
+      def initialize(status:, policy: nil, reason: nil)
+        super
+      end
+
       def resolved?
         status == :resolved && !policy.nil?
       end
@@ -88,7 +103,10 @@ module Corvid
     # The one policy of tenant_identifier in force for date_of_service, as
     # recorded by as_of. The tenant filter is explicit and is applied on
     # top of the TenantScoped default scope, so another tenant's policy
-    # never resolves, whatever the current TenantContext.
+    # never resolves, whatever the current TenantContext. A TenantContext
+    # that differs from tenant_identifier is :indeterminate with reason
+    # :tenant_context_mismatch, checked before any read; no context raises
+    # MissingTenantContextError.
     #
     # An as_of at or after the database clock read here is :indeterminate,
     # whatever is in force: a policy or expiry recorded at or before that
@@ -105,6 +123,9 @@ module Corvid
         raise ArgumentError, "as_of must be a Time"
       end
 
+      mismatch = tenant_context_mismatch(tenant_identifier)
+      return mismatch if mismatch
+
       database_now = database_clock
       return Resolution.new(status: :indeterminate, policy: nil) unless as_of < database_now
 
@@ -116,11 +137,19 @@ module Corvid
       end
     end
 
-    # The recorded policy with exactly this tenant, key and version, for
-    # replaying a decision from its version_reference. It never
-    # re-resolves: effective_on, expires_on and when the row was recorded
-    # are not consulted. The TenantScoped default scope stays on, so a
-    # tenant other than the current TenantContext is :not_recorded.
+    # The row recorded under this tenant, key and version, for replaying a
+    # decision from its version_reference. It never re-resolves:
+    # effective_on, expires_on and when the row was recorded are not
+    # consulted. It is exact only once #1146 makes recorded policies
+    # immutable; until then a recorded row can still be changed, or
+    # destroyed and recreated with the same key and version, and this
+    # returns whatever row is recorded now.
+    #
+    # A TenantContext that differs from tenant_identifier is :indeterminate
+    # with reason :tenant_context_mismatch (could not determine, never
+    # "determined no"), checked before any read, so unscoped cannot bypass
+    # it; no context raises MissingTenantContextError. The TenantScoped
+    # default scope stays on as well.
     #
     # The read bypasses the query cache, so a cached result never answers
     # a replay. No row is :not_recorded. More than one row cannot happen
@@ -132,6 +161,9 @@ module Corvid
       unless version.instance_of?(::Integer) && version.positive?
         raise ArgumentError, "version must be an Integer greater than zero"
       end
+
+      mismatch = tenant_context_mismatch(tenant_identifier)
+      return mismatch if mismatch
 
       rows = uncached do
         where(tenant_identifier: tenant_identifier, policy_key: policy_key, version: version).limit(2).to_a
@@ -162,6 +194,21 @@ module Corvid
         .where("expires_on IS NULL OR expires_on >= ? OR expires_on_recorded_at > ?", date_of_service, as_of)
     end
     private_class_method :in_force
+
+    # Reads TenantContext directly, not through the default scope, so an
+    # unscoped block cannot bypass it. No context raises; a context other
+    # than tenant_identifier returns an :indeterminate Resolution; a match
+    # returns nil.
+    def self.tenant_context_mismatch(tenant_identifier)
+      current = Corvid::TenantContext.current_tenant_identifier
+      if current.blank?
+        raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{name}"
+      end
+      return nil if current == tenant_identifier
+
+      Resolution.new(status: :indeterminate, policy: nil, reason: :tenant_context_mismatch)
+    end
+    private_class_method :tenant_context_mismatch
 
     def self.require_present_string!(value, name)
       return if value.is_a?(::String) && !value.strip.empty?
