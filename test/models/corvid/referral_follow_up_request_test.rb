@@ -416,6 +416,130 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     end
   end
 
+  # -- facility: could not determine vs determined no (round 3) ----------------
+
+  def facility_error_types(request)
+    request.errors.details[:facility_identifier].map { |detail| detail[:error] }
+  end
+
+  def assert_facility_undetermined(referral, **overrides)
+    request = build_request(referral, **overrides)
+    refute request.save, "#{overrides.inspect} should be refused"
+    types = facility_error_types(request)
+    assert_includes types, :referral_facility_undetermined, "got #{request.errors.details.inspect}"
+    refute_includes types, :referral_facility_mismatch
+    assert request.errors.full_messages_for(:facility_identifier).any? { |m| m.match?(/could not be determined/i) },
+           "got #{request.errors.full_messages_for(:facility_identifier).inspect}"
+    assert_equal 0, Corvid::ReferralFollowUpRequest.unscoped.count
+  end
+
+  test "a referral with no facility is undetermined, whatever the request carries" do
+    with_tenant(TENANT) do
+      referral = build_referral_without_facility
+      assert_nil referral.facility_identifier, "fixture: referral must have no facility"
+      [ nil, FACILITY ].each { |value| assert_facility_undetermined(referral, facility_identifier: value) }
+    end
+  end
+
+  test "a referral whose facility is malformed is undetermined, whatever the request carries" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      referral.facility_identifier = "Main St clinic" # in memory only, not saved
+      [ nil, FACILITY ].each { |value| assert_facility_undetermined(referral, facility_identifier: value) }
+    end
+  end
+
+  test "differing well-formed facilities are determined to be a mismatch" do
+    with_tenant(TENANT) do
+      request = build_request(build_referral, facility_identifier: "fac_960_other")
+      refute request.save
+      types = facility_error_types(request)
+      assert_includes types, :referral_facility_mismatch, "got #{request.errors.details.inspect}"
+      refute_includes types, :referral_facility_undetermined
+      assert request.errors.full_messages_for(:facility_identifier).any? { |m| m.match?(/does not match the referral's facility/i) },
+             "got #{request.errors.full_messages_for(:facility_identifier).inspect}"
+      assert_equal 0, Corvid::ReferralFollowUpRequest.unscoped.count
+    end
+  end
+
+  test "could not determine and determined no are different error types" do
+    refute_equal :referral_facility_undetermined, :referral_facility_mismatch
+    with_tenant(TENANT) do
+      undetermined = build_request(build_referral_without_facility)
+      mismatch = build_request(build_referral("mm"), facility_identifier: "fac_960_other")
+      [ undetermined, mismatch ].each { |r| refute r.valid? }
+      refute_equal facility_error_types(undetermined), facility_error_types(mismatch)
+    end
+  end
+
+  test "a request whose own facility is missing or malformed reports its own value, not the referral comparison" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      { nil => :blank, "" => :blank, 12_345 => :blank, "Main St clinic" => :invalid,
+        INVALID_UTF8.dup => :invalid }.each do |value, expected|
+        request = build_request(referral, facility_identifier: value)
+        assert_nothing_raised { refute request.save }
+        types = facility_error_types(request)
+        assert_includes types, expected, "#{value.inspect}: got #{request.errors.details.inspect}"
+        refute_includes types, :referral_facility_undetermined, value.inspect
+        refute_includes types, :referral_facility_mismatch, value.inspect
+        assert_equal 0, Corvid::ReferralFollowUpRequest.unscoped.count
+      end
+    end
+  end
+
+  test "matching well-formed facilities are saved" do
+    with_tenant(TENANT) do
+      request = create_request(build_referral)
+      assert request.persisted?
+      assert_empty request.errors[:facility_identifier]
+    end
+  end
+
+  # -- tenant is checked as given, never cast (round 3) ---------------------------
+
+  test "a non-String tenant is refused on tenant_identifier, never cast into validity" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      [ 12_345, :tnt_960 ].each do |value|
+        assert_refused_on(referral, :tenant_identifier, tenant_identifier: value)
+      end
+    end
+  end
+
+  test "an invalid-UTF-8 tenant is a validation error, not an exception from valid?" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      bad = "tnt\xFF".dup.force_encoding("UTF-8")
+      refute bad.valid_encoding?, "fixture: must be invalid UTF-8"
+      request = build_request(referral, tenant_identifier: bad)
+      assert_nothing_raised { request.valid? }
+      refute request.valid?
+      assert request.errors[:tenant_identifier].any?, "got #{request.errors.to_hash}"
+      assert_nothing_raised { refute request.save }
+      assert_equal 0, Corvid::ReferralFollowUpRequest.unscoped.count
+    end
+  end
+
+  test "a whitespace-padded, empty, free-text or oversized tenant is refused without raising" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_nothing_raised do
+        [ " tnt_960", "", "tenant 960", "t" * 65 ].each do |value|
+          assert_refused_on(referral, :tenant_identifier, tenant_identifier: value)
+        end
+      end
+    end
+  end
+
+  test "an explicitly given well-formed tenant is saved" do
+    with_tenant(TENANT) do
+      request = create_request(build_referral, tenant_identifier: TENANT)
+      assert request.persisted?
+      assert_equal TENANT, request.tenant_identifier
+    end
+  end
+
   # -- database constraints (bypass model validation) -----------------------
 
   test "the database rejects an unknown source" do
