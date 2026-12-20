@@ -706,6 +706,18 @@ class Corvid::ConfigurationTest < Minitest::Test
     assert_non_string_host_message_rejected(424_242, "424242")
   end
 
+  def test_prc_policy_parameters_host_error_message_long_utf16le_bounded_and_causeless
+    assert_encoded_host_message_rejected(("x" * 5000).encode("UTF-16LE"))
+  end
+
+  def test_prc_policy_parameters_host_error_message_long_utf32be_bounded_and_causeless
+    assert_encoded_host_message_rejected(("x" * 5000).encode("UTF-32BE"))
+  end
+
+  def test_prc_policy_parameters_host_error_message_short_utf16le_bounded_and_causeless
+    assert_encoded_host_message_rejected("synthetic-short".encode("UTF-16LE"))
+  end
+
   def test_prc_policy_parameters_interleaved_inner_publish_then_not_implemented_error_propagates
     config = Corvid.configuration
     key = Object.new
@@ -724,6 +736,27 @@ class Corvid::ConfigurationTest < Minitest::Test
   end
 
   private
+
+  # A host subclass of InvalidPolicyParameters whose #message is a String in
+  # a non-ASCII-compatible encoding, raised from a hash key's #to_s.
+  def assert_encoded_host_message_rejected(message_value)
+    host_class = Class.new(Corvid::Configuration::InvalidPolicyParameters) do
+      define_method(:message) { message_value }
+    end
+    key = Object.new
+    key.define_singleton_method(:to_s) { raise host_class }
+
+    error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters = { key => 72 }
+    end
+    assert_nil error.cause
+    assert_operator error.message.length, :<, 200
+    assert error.message.encoding.ascii_compatible?
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      Corvid.configuration.prc_policy_parameters
+    end
+  end
 
   # A host subclass of InvalidPolicyParameters whose #message returns a
   # non-String, raised from a hash key's #to_s.
