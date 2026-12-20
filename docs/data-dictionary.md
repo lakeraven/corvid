@@ -221,6 +221,24 @@ An engine-owned care team within a tenant, optionally tied to a facility.
 | tenant_identifier | character varying | no |  | identifier | Tenant the team belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_case_outcomes
+
+Append-only life outcome recorded for a case in a program, codes only. An outcome is recorded, never inferred; no row means the outcome is unknown. Recording one never changes the case.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| case_id | bigint | no | corvid_cases.id | identifier | The case the outcome is about; the case must be enrolled in program_code. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the outcome belongs to, when set. |
+| outcome_code | character varying | no |  | code | Life outcome from the program's outcome vocabulary in ProgramRegistry; a program without a vocabulary permits none. |
+| outcome_on | date | no |  | value | Day the outcome happened; not before 2000-01-01 and not after the day it was recorded. |
+| program_code | character varying | no |  | code | Program the outcome is recorded under; must be registered in ProgramRegistry. |
+| recorded_by_identifier | character varying | no |  | identifier | Identifier of the staff member who recorded the outcome. |
+| source | character varying | no |  | code | Where the outcome came from (staff_entry, outcome_event). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the outcome belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_case_programs
 
 A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.

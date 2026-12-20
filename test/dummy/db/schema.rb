@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -206,6 +206,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_on_tenant_identifier_facility_identifier_6f25172ef7"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying]::text[])", name: "corvid_care_teams_status_check"
+  end
+
+  create_table "corvid_case_outcomes", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "case_id", null: false
+    t.string "program_code", null: false
+    t.string "outcome_code", null: false
+    t.date "outcome_on", null: false
+    t.string "recorded_by_identifier", null: false
+    t.string "source", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["case_id"], name: "index_corvid_case_outcomes_on_case_id"
+    t.index ["tenant_identifier", "case_id", "outcome_on"], name: "idx_corvid_case_outcomes_tenant_case_outcome_on"
+    t.check_constraint "btrim(outcome_code::text) <> ''::text", name: "corvid_case_outcomes_outcome_code_present_check"
+    t.check_constraint "btrim(program_code::text) <> ''::text", name: "corvid_case_outcomes_program_code_present_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_case_outcomes_recorded_by_present_check"
+    t.check_constraint "outcome_on >= '2000-01-01'::date", name: "corvid_case_outcomes_outcome_on_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff_entry'::character varying, 'outcome_event'::character varying]::text[])", name: "corvid_case_outcomes_source_check"
   end
 
   create_table "corvid_case_programs", force: :cascade do |t|
@@ -904,6 +924,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
 
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_care_team_members", "corvid_care_teams", column: "care_team_id"
+  add_foreign_key "corvid_case_outcomes", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_case_programs", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_cases", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
