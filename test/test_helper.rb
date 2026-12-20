@@ -45,6 +45,7 @@ def clean_corvid_tables!
   # rather than being cleaned up. features/support/env.rb orders it the same way.
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  Corvid::AfterHoursIntake.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all
   Corvid::ProviderCredential.unscoped.delete_all
   if Corvid.const_defined?(:IsdeaaCostEntry, false)
@@ -52,6 +53,12 @@ def clean_corvid_tables!
   end
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:CommunityReferralTransition, false)
+    Corvid::CommunityReferralTransition.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:CommunityReferral, false)
+    Corvid::CommunityReferral.unscoped.delete_all
   end
   Corvid::PrcReferral.unscoped.delete_all
   # Before case programs and cases: outcomes reference corvid_cases (corvid#332).
