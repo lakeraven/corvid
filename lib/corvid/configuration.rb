@@ -184,12 +184,12 @@ module Corvid
 
     # Success stores the frozen hash in one write. A rescued StandardError
     # is re-raised as InvalidPolicyParameters with cause nil after that
-    # rejection is stored. ensure latches only when this call stored neither
-    # the hash nor a rejection: the state object is still the one this call
-    # started with. A non-StandardError exception or a throw propagates
-    # after that latch.
+    # rejection is stored. A local flag records whether this call itself
+    # wrote the validated hash or its rejection; it turns true only after
+    # that write. ensure latches whenever the flag is false, whatever another
+    # assignment published meanwhile, so an aborted call fails closed. A
+    # non-StandardError exception or a throw propagates after that latch.
     def prc_policy_parameters=(value)
-      prior = @prc_policy_parameters
       published = false
       begin
         validated = validated_prc_policy_parameters(value)
@@ -197,12 +197,12 @@ module Corvid
         published = true
         validated
       rescue StandardError => error
-        raise_prc_policy_parameters_rejection(prc_policy_parameters_rejection_message(error))
+        bounded = record_prc_policy_parameters_rejection(prc_policy_parameters_rejection_message(error))
+        published = true
+        raise InvalidPolicyParameters.new(bounded), cause: nil
       ensure
-        # A rejection counts as published only after its state object is written.
-        if !published && @prc_policy_parameters.equal?(prior)
-          record_prc_policy_parameters_rejection("prc_policy_parameters could not be validated")
-        end
+        # A rejection counts as published only after the recorder has stored it.
+        record_prc_policy_parameters_rejection("prc_policy_parameters could not be validated") unless published
       end
     end
 
@@ -378,14 +378,10 @@ module Corvid
       prc_policy_parameters_validation_error(error).message
     end
 
-    # Bounds the message, latches it, and raises that same text. Host
-    # InvalidPolicyParameters with a long message is re-raised as a new
-    # InvalidPolicyParameters (cause nil) rather than the original.
-    def raise_prc_policy_parameters_rejection(message)
-      bounded = record_prc_policy_parameters_rejection(message)
-      raise InvalidPolicyParameters.new(bounded), cause: nil
-    end
-
+    # Bounds the message, latches it, and returns that same text for the
+    # setter to raise. Host InvalidPolicyParameters with a long message is
+    # re-raised as a new InvalidPolicyParameters (cause nil) rather than the
+    # original.
     def record_prc_policy_parameters_rejection(message)
       bounded = bound_prc_policy_message(message)
       @prc_policy_parameters = PrcPolicyParametersRejection.new(bounded)
