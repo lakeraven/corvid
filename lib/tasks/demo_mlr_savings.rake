@@ -125,11 +125,11 @@ module Corvid
       #   from the cms-fee-schedules-v1 release (via
       #   `rake cms:opps:fetch_release[2026]`). CF $91.4150
       #   independently confirmed against CMS's CY2026 OPPS fact
-      #   sheet. Wage index 1.0 (NATIONAL row) for the same reason as
-      #   IPPS above — conservative, not inflated.
+      #   sheet. OPPS takes its wage index from the IPPS NATIONAL row
+      #   above (1.0; the CF row carries none, #370) — conservative,
+      #   not inflated.
       OPPS_CALENDAR_YEAR = 2026
       OPPS_CONVERSION_FACTOR = 91.4150
-      OPPS_WAGE_INDEX = 1.0
       OPPS_RELEASE_LABEL = "cms_opps_cy2026_final_rule"
 
       # apc_code => [description, corresponding ED-visit HCPCS (informational only), relative_weight]
@@ -279,8 +279,7 @@ module Corvid
           ).delete_all
           Corvid::OppsConversionFactor.create!(
             calendar_year: OPPS_CALENDAR_YEAR, locality: Corvid::OppsConversionFactor::NATIONAL_LOCALITY,
-            conversion_factor: OPPS_CONVERSION_FACTOR, wage_index: OPPS_WAGE_INDEX,
-            release_label: OPPS_RELEASE_LABEL
+            conversion_factor: OPPS_CONVERSION_FACTOR, release_label: OPPS_RELEASE_LABEL
           )
         end
 
