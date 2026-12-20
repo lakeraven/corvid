@@ -164,6 +164,50 @@ module Corvid
       end
     end
 
+    # == document type elements and tenant tie: model =======================
+
+    test "a documentation_needed notification with a malformed document type is invalid" do
+      with_tenant(TENANT) do
+        referral = create_referral(status: "submitted")
+        {
+          "nil element" => [ nil ],
+          "blank string" => [ "" ],
+          "whitespace string" => [ "  " ],
+          "unknown code" => [ "not_a_code" ],
+          "free text" => [ "free text" ]
+        }.each do |label, types|
+          notification = build_notification(referral, kind: "documentation_needed",
+            **documentation_fields, document_types: types)
+          refute notification.valid?, "#{label} should be invalid"
+          assert notification.errors[:document_types].any?, "#{label} should add an error on document_types"
+        end
+      end
+    end
+
+    test "a documentation_needed notification mixing a valid code with an unknown one is invalid" do
+      with_tenant(TENANT) do
+        notification = build_notification(create_referral(status: "submitted"),
+          kind: "documentation_needed", **documentation_fields,
+          document_types: %w[insurance_card not_a_code])
+        refute notification.valid?
+        assert notification.errors[:document_types].any?
+      end
+    end
+
+    test "a notification whose tenant differs from its referral's tenant is invalid" do
+      with_tenant(TENANT) do
+        referral = create_referral(status: "submitted")
+        mismatched = build_notification(referral, kind: "referral_submitted",
+          tenant_identifier: "tnt_pn_other")
+        refute mismatched.valid?
+        assert mismatched.errors[:prc_referral].any?
+
+        matching = build_notification(referral, kind: "referral_submitted",
+          tenant_identifier: TENANT)
+        assert matching.valid?, matching.errors.full_messages.inspect
+      end
+    end
+
     # == kind-bound fields: database ========================================
 
     test "the database refuses a referral_denied row without an explanation token" do
@@ -235,6 +279,28 @@ module Corvid
           row(referral, kind: "documentation_needed", **documentation_fields)
         ].each { |attributes| PatientNotification.insert_all!([ attributes ]) }
         assert_equal 4, PatientNotification.unscoped.where(prc_referral_id: referral.id).count
+      end
+    end
+
+    test "the database refuses a documentation_needed row with a malformed document type" do
+      with_tenant(TENANT) do
+        referral = create_referral(status: "submitted")
+        [ [ nil ], [ "" ], [ "  " ], [ "not_a_code" ], [ "insurance_card", nil ] ].each do |types|
+          assert_refused do
+            PatientNotification.insert_all!([ row(referral, kind: "documentation_needed",
+              documentation_request_identifier: "docreq_pn_model", document_types: types) ])
+          end
+        end
+      end
+    end
+
+    test "the database accepts a documentation_needed row with every document type code" do
+      with_tenant(TENANT) do
+        referral = create_referral(status: "submitted")
+        PatientNotification.insert_all!([ row(referral, kind: "documentation_needed",
+          documentation_request_identifier: "docreq_pn_model",
+          document_types: PatientNotification::DOCUMENT_TYPES) ])
+        assert_equal 1, PatientNotification.unscoped.where(prc_referral_id: referral.id).count
       end
     end
 
