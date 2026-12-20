@@ -54,6 +54,7 @@ def clean_corvid_tables!
   Corvid::CommitteeReview.unscoped.delete_all
   Corvid::ReferralFulfilmentReport.unscoped.delete_all
   Corvid::ReferralContactAttempt.unscoped.delete_all
+  Corvid::AfterHoursIntake.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all
   if Corvid.const_defined?(:IsdeaaCostEntry, false)
     Corvid::IsdeaaCostEntry.unscoped.delete_all
@@ -64,6 +65,12 @@ def clean_corvid_tables!
   Corvid::Task.unscoped.delete_all
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:CommunityReferralTransition, false)
+    Corvid::CommunityReferralTransition.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:CommunityReferral, false)
+    Corvid::CommunityReferral.unscoped.delete_all
   end
   Corvid::PrcReferral.unscoped.delete_all
   Corvid::CaseProgram.unscoped.delete_all

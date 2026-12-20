@@ -9,6 +9,23 @@
 # truthfully what it holds). Markings token and identifier come from the column
 # name and foreign keys and cannot be overridden here.
 
+corvid_after_hours_intakes:
+  description: One after-hours intake (a caller's structured voicemail); every PHI value the caller gives is held only as a vault token, and nothing is defaulted.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the intake belongs to.
+    facility_identifier: Facility the intake belongs to, when set.
+    intake_identifier: Opaque identifier of the intake, also the case token its vault texts are stored under.
+    received_at: When the voicemail was received, stored in UTC.
+    service_date: Date of the service the caller reported.
+    patient_name_token: Vault token for the patient name the caller gave.
+    date_of_birth_token: Vault token for the patient date of birth the caller gave.
+    vendor_token: Vault token for the vendor the caller named.
+    callback_number_token: Vault token for the ten-digit callback number.
+    emergency_nature_token: Vault token for the caller's description of the emergency.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_alternate_resource_checks:
   description: One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
   columns:
@@ -294,6 +311,42 @@ corvid_cms_fee_schedule_releases:
     parser_version: Version of the parser that ingested the release.
     ingested_at: When the release was ingested.
     row_count: Number of rows ingested.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referral_transitions:
+  description: Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the transition belongs to.
+    community_referral_id: The community referral that changed status.
+    sequence: Position of the transition in the referral's history, starting at 1; unique per referral.
+    from_status:
+      description: Status before the transition; null exactly when sequence is 1.
+      code: true
+    to_status:
+      description: Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach).
+      code: true
+    actor_identifier: Opaque identifier of the staff member who made the transition.
+    reason_code:
+      description: Why a referral was declined or could not be reached, from that status's own list; null for every other transition.
+      code: true
+    occurred_at: When the transition happened.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referrals:
+  description: A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from corvid issue 1142; the database checks each history row on its own, not the chain).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    referral_identifier: Referral identifier, unique within the tenant.
+    patient_identifier: Opaque patient token the referral is for.
+    receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
+    status:
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); the history in corvid_community_referral_transitions is the record of how it got there.
+      code: true
     created_at: Row creation time.
     updated_at: Row last-update time.
 

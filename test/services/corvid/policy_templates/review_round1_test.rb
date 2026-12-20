@@ -4,6 +4,7 @@ require "test_helper"
 require "digest"
 require "fileutils"
 require "json"
+require_relative "../../../support/policy_template_fixtures"
 
 class Corvid::PolicyTemplates::ReviewRound1Test < ActiveSupport::TestCase
   TENANT_A = "tenant-a"
@@ -13,36 +14,10 @@ class Corvid::PolicyTemplates::ReviewRound1Test < ActiveSupport::TestCase
   NBSP = "\u00A0"
   ZWSP = "\u200B"
 
+  include PolicyTemplateFixtures
+
   teardown do
     Corvid.reset_configuration!
-  end
-
-  def valid_fields
-    {
-      notice_date: "2026-03-01",
-      recipient_name: "Test Patient Alpha",
-      authorization_number: "AUTH-0001",
-      expiration_date: "2026-02-15",
-      program_contact: "PRC Contact Line"
-    }
-  end
-
-  def filled_citation_override(overrides = {})
-    {
-      "version" => 1,
-      "status" => "filled",
-      "cfr_sections" => [ "42 CFR 136.TEST" ],
-      "retrieved_on" => "2026-12-01",
-      "text" => SYNTHETIC_CITATION_TEXT
-    }.merge(overrides)
-  end
-
-  def with_citation_override(citation_data)
-    Corvid.configure do |c|
-      c.policy_template_overrides = {
-        TENANT_A => { "citation_blocks" => { CITATION_KEY => citation_data } }
-      }
-    end
   end
 
   def minimal_override_body(extra_content = "")
@@ -55,39 +30,11 @@ class Corvid::PolicyTemplates::ReviewRound1Test < ActiveSupport::TestCase
   end
 
   def filled_library_root(citation_data: nil)
-    root = Dir.mktmpdir("policy_templates_round1")
-    templates_dir = File.join(root, "templates")
-    FileUtils.mkdir_p(templates_dir)
-    body = minimal_override_body
-    File.write(
-      File.join(templates_dir, "#{TEMPLATE_KEY}.yml"),
-      {
-        "key" => TEMPLATE_KEY,
-        "current_version" => 1,
-        "versions" => {
-          "1" => {
-            "citation_block" => CITATION_KEY,
-            "required_fields" => %w[
-              notice_date recipient_name authorization_number expiration_date program_contact
-            ],
-            "body" => body
-          }
-        }
-      }.to_yaml(line_width: -1)
+    write_policy_template_library(
+      body: minimal_override_body,
+      citation: citation_data || filled_citation_override("note" => "Filled for round-1 tests."),
+      tmpdir_prefix: "policy_templates_round1"
     )
-    citation = citation_data || {
-      "version" => 1,
-      "status" => "filled",
-      "cfr_sections" => [ "42 CFR 136.TEST" ],
-      "retrieved_on" => "2026-12-01",
-      "text" => SYNTHETIC_CITATION_TEXT,
-      "note" => "Filled for round-1 tests."
-    }
-    File.write(
-      File.join(root, "citation_blocks.yml"),
-      { CITATION_KEY => citation }.to_yaml(line_width: -1)
-    )
-    root
   end
 
   # -- 1. Unicode blankness --------------------------------------------------
@@ -379,38 +326,10 @@ class Corvid::PolicyTemplates::ReviewRound1Test < ActiveSupport::TestCase
   end
 
   def build_library_root_with_body(body)
-    root = Dir.mktmpdir("policy_templates_round1_lib")
-    templates_dir = File.join(root, "templates")
-    FileUtils.mkdir_p(templates_dir)
-    File.write(
-      File.join(templates_dir, "#{TEMPLATE_KEY}.yml"),
-      {
-        "key" => TEMPLATE_KEY,
-        "current_version" => 1,
-        "versions" => {
-          "1" => {
-            "citation_block" => CITATION_KEY,
-            "required_fields" => %w[
-              notice_date recipient_name authorization_number expiration_date program_contact
-            ],
-            "body" => body
-          }
-        }
-      }.to_yaml(line_width: -1)
+    write_policy_template_library(
+      body: body,
+      citation: filled_citation_override("note" => "Filled."),
+      tmpdir_prefix: "policy_templates_round1_lib"
     )
-    File.write(
-      File.join(root, "citation_blocks.yml"),
-      {
-        CITATION_KEY => {
-          "version" => 1,
-          "status" => "filled",
-          "cfr_sections" => [ "42 CFR 136.TEST" ],
-          "retrieved_on" => "2026-12-01",
-          "text" => SYNTHETIC_CITATION_TEXT,
-          "note" => "Filled."
-        }
-      }.to_yaml(line_width: -1)
-    )
-    root
   end
 end
