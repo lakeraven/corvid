@@ -11,13 +11,24 @@ module Corvid
     FACILITY = "fac_blank_appr"
     PATIENT = "pt-blank-appr-001"
     SUBMITTER = "usr_sub_blank"
-    BLANK_APPROVERS = { "empty" => "", "spaces" => "   ", "tab_newline" => "\t\n" }.freeze
+    BLANK_APPROVERS = {
+      "empty" => "", "spaces" => "   ", "tab_newline" => "\t\n",
+      "nbsp" => "\u00A0",
+      "ideographic_space" => "\u3000",
+      "zero_width_space" => "\u200B",
+      "mixed_unicode_blank" => " \u00A0\u200D\uFEFF\u2060\u200C\t"
+    }.freeze
+    # Set but not a String: never a valid approver.
+    NON_STRING_APPROVERS = {
+      "false" => false, "empty_array" => [], "empty_hash" => {}, "integer" => 42
+    }.freeze
+    INVALID_APPROVERS = BLANK_APPROVERS.merge(NON_STRING_APPROVERS).freeze
 
     setup do
       Corvid.adapter.reset! if Corvid.adapter.respond_to?(:reset!)
     end
 
-    BLANK_APPROVERS.each do |label, blank|
+    INVALID_APPROVERS.each do |label, blank|
       test "fire! approve_management refuses a #{label} approver when a submitter is recorded" do
         with_tenant(TENANT) do
           referral = referral_in_management_approval(submitted_by_identifier: SUBMITTER)
@@ -69,6 +80,36 @@ module Corvid
       with_tenant(TENANT) do
         referral = referral_in_management_approval(submitted_by_identifier: SUBMITTER)
         referral.pending_approval_by = "  #{SUBMITTER}  "
+
+        assert_raises(AASM::InvalidTransition) do
+          ReferralWorkflow.new(referral).fire!(:approve_management)
+        end
+        assert_no_approval_recorded(referral)
+      end
+    end
+
+    {
+      "submitter_plus_nbsp" => "#{SUBMITTER}\u00A0",
+      "zero_width_space_plus_submitter" => "\u200B#{SUBMITTER}",
+      "submitter_ideographic_padded" => "\u3000#{SUBMITTER}\u3000"
+    }.each do |label, approver|
+      test "fire! approve_management refuses #{label} as the approver (dual control on normalised form)" do
+        with_tenant(TENANT) do
+          referral = referral_in_management_approval(submitted_by_identifier: SUBMITTER)
+          referral.pending_approval_by = approver
+
+          assert_raises(AASM::InvalidTransition) do
+            ReferralWorkflow.new(referral).fire!(:approve_management)
+          end
+          assert_no_approval_recorded(referral)
+        end
+      end
+    end
+
+    test "fire! approve_management refuses when the recorded submitter carries a trailing NBSP" do
+      with_tenant(TENANT) do
+        referral = referral_in_management_approval(submitted_by_identifier: "#{SUBMITTER}\u00A0")
+        referral.pending_approval_by = SUBMITTER
 
         assert_raises(AASM::InvalidTransition) do
           ReferralWorkflow.new(referral).fire!(:approve_management)
