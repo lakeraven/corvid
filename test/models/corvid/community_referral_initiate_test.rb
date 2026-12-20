@@ -295,4 +295,64 @@ class Corvid::CommunityReferralInitiateTest < ActiveSupport::TestCase
       end
     end
   end
+
+  test "initiate! does not take id or timestamps from an all-queries scope on either model" do
+    backdated = T0 - 5.years
+    history_model = Corvid::CommunityReferralTransition
+    referral_model = Corvid::CommunityReferral
+    cases = []
+    [ [ "history", history_model ], [ "referral", referral_model ] ].each do |label, model|
+      n = cases.size
+      cases << [ "#{label}_create_with", 990_000 + n,
+        ->(&blk) { model.create_with(created_at: backdated, updated_at: backdated).scoping(all_queries: true, &blk) } ]
+      n = cases.size
+      cases << [ "#{label}_where_created_at", 990_000 + n,
+        ->(&blk) { model.where(created_at: backdated).scoping(all_queries: true, &blk) } ]
+      n = cases.size
+      scoped_id = 990_000 + n
+      cases << [ "#{label}_where_id", scoped_id,
+        ->(&blk) { model.unscoped.where(id: scoped_id).scoping(all_queries: true, &blk) } ]
+    end
+
+    cases.each do |name, scoped_id, scoped|
+      identifier = "rf_411_allq_#{name}"
+      with_tenant(TENANT) do
+        history_before = history_model.unscoped.count
+        referral = begin
+          scoped.call do
+            Corvid::CommunityReferral.initiate!(
+              referral_identifier: identifier,
+              patient_identifier: "pt_411_allq_#{name}",
+              receiving_organization_identifier: ORG,
+              actor_identifier: STAFF,
+              occurred_at: T0
+            )
+          end
+        rescue ActiveRecord::ActiveRecordError, ArgumentError
+          nil
+        end
+
+        if referral
+          stored = referral_model.unscoped.find_by!(referral_identifier: identifier)
+          assert_not_equal scoped_id, stored.id, "#{name}: referral id came from the scope"
+          assert_in_delta Time.current.to_f, stored.created_at.to_f, 60,
+            "#{name}: referral created_at came from the scope: #{stored.created_at}"
+          assert_in_delta Time.current.to_f, stored.updated_at.to_f, 60,
+            "#{name}: referral updated_at came from the scope: #{stored.updated_at}"
+          rows = history_model.unscoped.where(community_referral_id: stored.id).to_a
+          assert_equal 1, rows.size, "#{name}: expected exactly one opening history row"
+          assert_not_equal scoped_id, rows.first.id, "#{name}: opening row id came from the scope"
+          assert_in_delta Time.current.to_f, rows.first.created_at.to_f, 60,
+            "#{name}: opening row created_at came from the scope: #{rows.first.created_at}"
+          assert_in_delta Time.current.to_f, rows.first.updated_at.to_f, 60,
+            "#{name}: opening row updated_at came from the scope: #{rows.first.updated_at}"
+        else
+          assert_equal 0, referral_model.unscoped.where(referral_identifier: identifier).count,
+            "#{name}: raised but left a referral behind"
+          assert_equal history_before, history_model.unscoped.count,
+            "#{name}: raised but left a history row behind"
+        end
+      end
+    end
+  end
 end
