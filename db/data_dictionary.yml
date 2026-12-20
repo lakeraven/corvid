@@ -102,7 +102,7 @@ corvid_api_call_rollups:
     updated_at: Row last-update time.
 
 corvid_asc_conversion_factors:
-  description: CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+  description: CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
   columns:
     id: Primary key.
     calendar_year: Calendar year the factor applies to.
@@ -110,7 +110,6 @@ corvid_asc_conversion_factors:
       description: CMS wage area or locality code; NATIONAL is the fallback row.
       code: true
     conversion_factor: ASC conversion factor in dollars per unit of payment weight.
-    wage_index: Wage index applied with the conversion factor.
     release_label: Label of the CMS release the row was loaded from.
     created_at: Row creation time.
     updated_at: Row last-update time.
@@ -676,7 +675,7 @@ corvid_opps_apc_weights:
     updated_at: Row last-update time.
 
 corvid_opps_conversion_factors:
-  description: CMS OPPS conversion factor and wage index by calendar year and locality.
+  description: CMS OPPS conversion factor by calendar year and locality (the wage index comes from corvid_ipps_hospital_rates).
   columns:
     id: Primary key.
     calendar_year: Calendar year the factor applies to.
@@ -684,7 +683,6 @@ corvid_opps_conversion_factors:
       description: CMS wage area or locality code; NATIONAL is the fallback row.
       code: true
     conversion_factor: OPPS conversion factor in dollars per unit of relative weight.
-    wage_index: Wage index applied with the conversion factor.
     release_label: Label of the CMS release the row was loaded from.
     created_at: Row creation time.
     updated_at: Row last-update time.
