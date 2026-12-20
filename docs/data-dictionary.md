@@ -692,7 +692,7 @@ Channel-agnostic patient notification emitted when a PRC referral is submitted, 
 | id | bigint | no |  | identifier | Primary key. |
 | appeal_info | text | yes |  | value | Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| document_types | character varying[] | yes |  | code | Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). |
+| document_types | character varying[] | yes |  | code | Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). The database refuses an unknown code or a NULL element. |
 | documentation_request_identifier | character varying | yes |  | identifier | Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check). |
 | explanation_token | character varying | yes |  | token | Vault token of the latest denied determination's reasons; required on a referral_denied row and blank on other kinds (database check). Never free text. |
 | facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |

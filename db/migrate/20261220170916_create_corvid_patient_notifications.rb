@@ -7,6 +7,13 @@
 # identifier is stored; the patient is reached through the referral.
 class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
   KINDS = %w[referral_submitted referral_approved referral_denied documentation_needed].freeze
+  DOCUMENT_TYPES = %w[
+    proof_of_residency
+    proof_of_tribal_affiliation
+    alternate_resource_determination
+    insurance_card
+    income_verification
+  ].freeze
 
   def change
     create_patient_notifications_table
@@ -20,6 +27,9 @@ class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_patient_notifications,
       documentation_fields_check,
       name: "corvid_patient_notifications_documentation_fields_check"
+    add_check_constraint :corvid_patient_notifications,
+      document_types_check,
+      name: "corvid_patient_notifications_document_types_check"
   end
 
   private
@@ -75,6 +85,17 @@ class CreateCorvidPatientNotifications < ActiveRecord::Migration[8.1]
       OR (kind <> 'documentation_needed'
         AND COALESCE(btrim(documentation_request_identifier), '') = ''
         AND COALESCE(cardinality(document_types), 0) = 0)
+    SQL
+  end
+
+  # Every document type element is a known code and none is NULL. A NULL
+  # column makes this check NULL, which passes; whether a kind needs any
+  # document types is left to documentation_fields_check.
+  def document_types_check
+    quoted = DOCUMENT_TYPES.map { |value| connection.quote(value) }.join(",")
+    <<~SQL.squish
+      document_types <@ ARRAY[#{quoted}]::varchar[]
+        AND array_position(document_types, NULL) IS NULL
     SQL
   end
 

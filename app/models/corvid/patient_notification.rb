@@ -32,6 +32,8 @@ module Corvid
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     validates :kind, inclusion: { in: KINDS }
+    validate :document_types_known
+    validate :prc_referral_in_same_tenant
 
     # Denial-only and documentation-only fields stay off other kinds. That
     # they are present on their own kind is enforced by the database check
@@ -44,6 +46,27 @@ module Corvid
     with_options unless: -> { kind == "documentation_needed" } do
       validates :documentation_request_identifier, absence: true
       validates :document_types, absence: true
+    end
+
+    private
+
+    # Every element must be one of DOCUMENT_TYPES. A nil, blank, or
+    # unrecognised element is refused rather than dropped, so a request is
+    # never read as asking for fewer documents than it named. The database
+    # check corvid_patient_notifications_document_types_check enforces the
+    # same rule.
+    def document_types_known
+      return if document_types.blank?
+      return if document_types.all? { |type| type.is_a?(::String) && DOCUMENT_TYPES.include?(type) }
+
+      errors.add(:document_types, "must contain only known document type codes")
+    end
+
+    def prc_referral_in_same_tenant
+      return unless prc_referral && tenant_identifier
+      return if prc_referral.tenant_identifier == tenant_identifier
+
+      errors.add(:prc_referral, "must belong to the same tenant")
     end
   end
 end

@@ -718,7 +718,7 @@ corvid_patient_notifications:
     appeal_info: Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation.
     documentation_request_identifier: Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check).
     document_types:
-      description: Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check).
+      description: Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). The database refuses an unknown code or a NULL element.
       code: true
     idempotency_key: Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard.
     created_at: Row creation time.
