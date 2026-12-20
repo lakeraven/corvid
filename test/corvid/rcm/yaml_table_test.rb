@@ -418,6 +418,28 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     assert_nil error.cause
   end
 
+  def test_yaml_table_loads_from_a_pathname
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("F1: paid\n")
+      file.flush
+
+      assert_equal({ "F1" => "paid" }, Corvid::Rcm::YamlTable.load_file(Pathname.new(file.path)))
+    end
+  end
+
+  def test_yaml_table_counts_sequences_toward_max_depth
+    depth = Corvid::Rcm::YamlTable::MAX_DEPTH
+    fits = "a: " + "[" * (depth - 1) + "x" + "]" * (depth - 1) + "\n"
+    too_deep = "a: " + "[" * depth + "x" + "]" * depth + "\n"
+
+    assert_kind_of Hash, load_text(fits)
+    assert_refused too_deep, Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  def test_yaml_table_refuses_a_blank_key_before_judging_it_unclear
+    assert_refused "\"\u200B\": paid\n", Corvid::Rcm::YamlTable::EMPTY_VALUE
+  end
+
   def test_yaml_table_refusal_carries_no_cause_when_the_caller_is_inside_a_rescue
     missing = File.join(Dir.tmpdir, "corvid-syn-missing-#{Process.pid}-#{rand(1_000_000)}.yml")
     errors = []
