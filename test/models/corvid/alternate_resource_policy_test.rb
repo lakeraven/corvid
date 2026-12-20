@@ -702,6 +702,262 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Recorded version: replay answers from the version a decision used ---
+  #
+  # A decision records the exact policy version it used (version_reference)
+  # and replay answers from that recorded version with at_version. It never
+  # re-resolves, so a policy recorded later cannot change a decision already
+  # made.
+
+  test "version_reference of a resolved resolution names the tenant, key and version" do
+    with_tenant(TENANT) do
+      policy = create_policy!(policy_key: "federal_baseline", version: 3)
+
+      resolution = resolve(TENANT)
+      assert_equal :resolved, resolution.status
+      reference = resolution.version_reference
+      assert_instance_of Corvid::AlternateResourcePolicy::VersionReference, reference
+      assert_equal TENANT, reference.tenant_identifier
+      assert_equal "federal_baseline", reference.policy_key
+      assert_equal 3, reference.version
+      assert_equal policy.tenant_identifier, reference.tenant_identifier
+    end
+  end
+
+  test "version_reference is nil when nothing is in force" do
+    with_tenant(TENANT) do
+      resolution = resolve(TENANT)
+      assert_equal :none_in_force, resolution.status
+      assert_nil resolution.version_reference
+    end
+  end
+
+  test "version_reference is nil when the resolution is ambiguous" do
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline")
+      create_policy!(policy_key: "site_baseline")
+
+      resolution = resolve(TENANT)
+      assert_equal :ambiguous, resolution.status
+      assert_nil resolution.version_reference
+    end
+  end
+
+  test "version_reference is nil when the resolution is indeterminate" do
+    with_tenant(TENANT) do
+      create_policy!
+
+      resolution = resolve_at(database_now + 1.hour)
+      assert_equal :indeterminate, resolution.status
+      assert_nil resolution.version_reference
+    end
+  end
+
+  test "at_version returns the recorded policy as resolved" do
+    with_tenant(TENANT) do
+      policy = create_policy!(policy_key: "federal_baseline", version: 2)
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 2
+      )
+      assert_equal :resolved, replayed.status
+      assert_equal policy, replayed.policy
+    end
+  end
+
+  test "at_version round-trips the version_reference of a decision" do
+    with_tenant(TENANT) do
+      policy = create_policy!(version: 4)
+      reference = resolve(TENANT).version_reference
+      refute_nil reference
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(**reference.to_h)
+      assert_equal :resolved, replayed.status
+      assert_equal policy, replayed.policy
+      assert_equal reference, replayed.version_reference
+    end
+  end
+
+  test "at_version still returns the recorded policy after a later backdated policy makes resolve ambiguous" do
+    with_tenant(TENANT) do
+      first = create_policy!(policy_key: "federal_baseline", effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(first, to: database_now - 1.hour)
+      query_as_of = first.created_at + 1.minute
+
+      decision = resolve_at(query_as_of)
+      assert_equal :resolved, decision.status
+      reference = decision.version_reference
+      refute_nil reference
+
+      create_policy!(policy_key: "site_baseline", effective_on: Date.new(2025, 1, 1),
+        created_at: first.created_at - 1.day)
+
+      assert_equal :ambiguous, resolve_at(database_now).status
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(**reference.to_h)
+      assert_equal :resolved, replayed.status
+      assert_equal first, replayed.policy
+    end
+  end
+
+  test "at_version still returns the recorded policy after it is retired and resolve no longer finds it" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      backdate_policy_recording!(policy, to: database_now - 2.hours)
+      reference = resolve_at(policy.created_at + 1.hour).version_reference
+      refute_nil reference
+
+      policy.update!(expires_on: BACKDATED_EXPIRY)
+      assert_equal :none_in_force, resolve_at(database_now).status
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(**reference.to_h)
+      assert_equal :resolved, replayed.status
+      assert_equal policy, replayed.policy
+    end
+  end
+
+  test "at_version returns the recorded version whatever its effective_on or expires_on" do
+    with_tenant(TENANT) do
+      future = create_policy!(policy_key: "future_policy", effective_on: Date.new(2099, 1, 1))
+      expired = create_policy!(policy_key: "expired_policy", effective_on: Date.new(2020, 1, 1),
+        expires_on: Date.new(2020, 12, 31))
+
+      [ future, expired ].each do |policy|
+        replayed = Corvid::AlternateResourcePolicy.at_version(
+          tenant_identifier: TENANT, policy_key: policy.policy_key, version: policy.version
+        )
+        assert_equal :resolved, replayed.status, policy.policy_key
+        assert_equal policy, replayed.policy
+      end
+    end
+  end
+
+  test "at_version does not re-resolve to what is in force now" do
+    with_tenant(TENANT) do
+      old = create_policy!(policy_key: "federal_baseline", version: 1, effective_on: Date.new(2025, 1, 1))
+      current = create_policy!(policy_key: "federal_baseline", version: 2, effective_on: Date.new(2025, 1, 1))
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :resolved, replayed.status
+      assert_equal old, replayed.policy
+      refute_equal current, replayed.policy
+    end
+  end
+
+  test "at_version with a version that has no row is not_recorded with no policy" do
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline", version: 1)
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 2
+      )
+      assert_equal :not_recorded, replayed.status
+      assert_nil replayed.policy
+      assert_nil replayed.version_reference
+    end
+  end
+
+  test "at_version with a key that has no row is not_recorded with no policy" do
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline", version: 1)
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "site_baseline", version: 1
+      )
+      assert_equal :not_recorded, replayed.status
+      assert_nil replayed.policy
+    end
+  end
+
+  test "at_version with a tenant that has no row is not_recorded with no policy" do
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline", version: 1)
+    end
+
+    with_tenant(OTHER_TENANT) do
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: "tnt_arp_unknown", policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :not_recorded, replayed.status
+      assert_nil replayed.policy
+    end
+  end
+
+  test "at_version does not substitute v1 for v2 or v2 for v1" do
+    with_tenant(TENANT) do
+      only_v1 = create_policy!(policy_key: "federal_baseline", version: 1)
+      only_v2 = create_policy!(policy_key: "site_baseline", version: 2)
+
+      wanted_v2 = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 2
+      )
+      assert_equal :not_recorded, wanted_v2.status
+      assert_nil wanted_v2.policy
+
+      wanted_v1 = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "site_baseline", version: 1
+      )
+      assert_equal :not_recorded, wanted_v1.status
+      assert_nil wanted_v1.policy
+
+      assert_equal only_v1, Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 1
+      ).policy
+      assert_equal only_v2, Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "site_baseline", version: 2
+      ).policy
+    end
+  end
+
+  test "at_version does not return another tenant's row with the same key and version" do
+    other = with_tenant(OTHER_TENANT) { create_policy!(policy_key: "federal_baseline", version: 1) }
+    assert_equal OTHER_TENANT, other.tenant_identifier
+
+    with_tenant(TENANT) do
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: TENANT, policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :not_recorded, replayed.status
+      assert_nil replayed.policy
+    end
+
+    with_tenant(TENANT) do
+      create_policy!(policy_key: "federal_baseline", version: 1)
+
+      replayed = Corvid::AlternateResourcePolicy.at_version(
+        tenant_identifier: OTHER_TENANT, policy_key: "federal_baseline", version: 1
+      )
+      assert_equal :not_recorded, replayed.status, "another tenant's row is never read, even by an explicit filter"
+      assert_nil replayed.policy
+    end
+  end
+
+  test "at_version rejects a tenant_identifier that is not a non-blank String" do
+    [ nil, "", "   ", :tnt_arp_alpha, 1 ].each do |bad|
+      assert_raises(ArgumentError, "tenant_identifier #{bad.inspect}") do
+        Corvid::AlternateResourcePolicy.at_version(tenant_identifier: bad, policy_key: "federal_baseline", version: 1)
+      end
+    end
+  end
+
+  test "at_version rejects a policy_key that is not a non-blank String" do
+    [ nil, "", "   ", :federal_baseline, 1 ].each do |bad|
+      assert_raises(ArgumentError, "policy_key #{bad.inspect}") do
+        Corvid::AlternateResourcePolicy.at_version(tenant_identifier: TENANT, policy_key: bad, version: 1)
+      end
+    end
+  end
+
+  test "at_version rejects a version that is not an Integer greater than zero" do
+    [ 0, -1, nil, "1", 1.0 ].each do |bad|
+      assert_raises(ArgumentError, "version #{bad.inspect}") do
+        Corvid::AlternateResourcePolicy.at_version(tenant_identifier: TENANT, policy_key: "federal_baseline", version: bad)
+      end
+    end
+  end
+
   private
 
   # Resolves as of the database clock read now: after every policy recorded
