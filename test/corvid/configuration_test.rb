@@ -555,6 +555,76 @@ class Corvid::ConfigurationTest < Minitest::Test
     end
   end
 
+  def test_prc_policy_parameters_interleaved_inner_publish_then_not_implemented_error_latches
+    config = Corvid.configuration
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      config.prc_policy_parameters = { "notification_window_hours" => 48 }
+      raise NotImplementedError, "synthetic-detail"
+    end
+
+    begin
+      config.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      config.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_interleaved_inner_publish_then_throw_latches
+    config = Corvid.configuration
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      config.prc_policy_parameters = { "notification_window_hours" => 48 }
+      throw :synthetic_out
+    end
+
+    catch(:synthetic_out) do
+      config.prc_policy_parameters = { key => 72 }
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      config.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_interleaved_inner_publish_then_standard_error_latches
+    config = Corvid.configuration
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      config.prc_policy_parameters = { "notification_window_hours" => 48 }
+      raise ArgumentError, "synthetic-detail"
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      config.prc_policy_parameters = { key => 72 }
+    end
+
+    assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+      config.prc_policy_parameters
+    end
+  end
+
+  def test_prc_policy_parameters_valid_assignment_after_interleaved_abort_clears_latch
+    config = Corvid.configuration
+    key = Object.new
+    key.define_singleton_method(:to_s) do
+      config.prc_policy_parameters = { "notification_window_hours" => 48 }
+      raise NotImplementedError, "synthetic-detail"
+    end
+
+    begin
+      config.prc_policy_parameters = { key => 72 }
+    rescue Exception # rubocop:disable Lint/RescueException
+    end
+
+    config.prc_policy_parameters = { "notification_window_hours" => 96 }
+
+    assert_equal 96, config.prc_policy_parameters["notification_window_hours"]
+  end
+
   def test_prc_policy_parameters_duplicate_long_key_message_bounded
     long = "x" * 5000
     error = assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
