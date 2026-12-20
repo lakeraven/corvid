@@ -217,6 +217,27 @@ corvid_care_teams:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_case_outcomes:
+  description: Append-only life outcome recorded for a case in a program, codes only. An outcome is recorded, never inferred; no row means the outcome is unknown. Recording one never changes the case.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the outcome belongs to.
+    facility_identifier: Facility the outcome belongs to, when set.
+    case_id: The case the outcome is about; the case must be enrolled in program_code.
+    program_code:
+      description: Program the outcome is recorded under; must be registered in ProgramRegistry.
+      code: true
+    outcome_code:
+      description: Life outcome from the program's outcome vocabulary in ProgramRegistry; a program without a vocabulary permits none.
+      code: true
+    outcome_on: Day the outcome happened; not before 2000-01-01 and not after the day it was recorded.
+    recorded_by_identifier: Identifier of the staff member who recorded the outcome.
+    source:
+      description: Where the outcome came from (staff_entry, outcome_event).
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_case_programs:
   description: A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.
   columns:
@@ -311,6 +332,42 @@ corvid_cms_fee_schedule_releases:
     parser_version: Version of the parser that ingested the release.
     ingested_at: When the release was ingested.
     row_count: Number of rows ingested.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referral_transitions:
+  description: Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the transition belongs to.
+    community_referral_id: The community referral that changed status.
+    sequence: Position of the transition in the referral's history, starting at 1; unique per referral.
+    from_status:
+      description: Status before the transition; null exactly when sequence is 1.
+      code: true
+    to_status:
+      description: Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach).
+      code: true
+    actor_identifier: Opaque identifier of the staff member who made the transition.
+    reason_code:
+      description: Why a referral was declined or could not be reached, from that status's own list; null for every other transition.
+      code: true
+    occurred_at: When the transition happened.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referrals:
+  description: A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from corvid issue 1142; the database checks each history row on its own, not the chain).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    referral_identifier: Referral identifier, unique within the tenant.
+    patient_identifier: Opaque patient token the referral is for.
+    receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
+    status:
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); the history in corvid_community_referral_transitions is the record of how it got there.
+      code: true
     created_at: Row creation time.
     updated_at: Row last-update time.
 

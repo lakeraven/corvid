@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_19_000329) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -208,6 +208,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000329) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying]::text[])", name: "corvid_care_teams_status_check"
   end
 
+  create_table "corvid_case_outcomes", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "case_id", null: false
+    t.string "program_code", null: false
+    t.string "outcome_code", null: false
+    t.date "outcome_on", null: false
+    t.string "recorded_by_identifier", null: false
+    t.string "source", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["case_id"], name: "index_corvid_case_outcomes_on_case_id"
+    t.index ["tenant_identifier", "case_id", "outcome_on"], name: "idx_corvid_case_outcomes_tenant_case_outcome_on"
+    t.check_constraint "btrim(outcome_code::text) <> ''::text", name: "corvid_case_outcomes_outcome_code_present_check"
+    t.check_constraint "btrim(program_code::text) <> ''::text", name: "corvid_case_outcomes_program_code_present_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_case_outcomes_recorded_by_present_check"
+    t.check_constraint "outcome_on >= '2000-01-01'::date", name: "corvid_case_outcomes_outcome_on_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff_entry'::character varying, 'outcome_event'::character varying]::text[])", name: "corvid_case_outcomes_source_check"
+  end
+
   create_table "corvid_case_programs", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -320,6 +340,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000329) do
     t.index ["prc_referral_id"], name: "index_corvid_committee_reviews_on_prc_referral_id"
     t.index ["tenant_identifier", "decision"], name: "idx_on_tenant_identifier_decision_51d5d49df2"
     t.check_constraint "decision::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'denied'::character varying, 'deferred'::character varying, 'modified'::character varying]::text[])", name: "corvid_committee_reviews_decision_check"
+  end
+
+  create_table "corvid_community_referral_transitions", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.bigint "community_referral_id", null: false
+    t.integer "sequence", null: false
+    t.string "from_status"
+    t.string "to_status", null: false
+    t.string "actor_identifier", null: false
+    t.string "reason_code"
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["community_referral_id", "sequence"], name: "idx_corvid_community_referral_tx_referral_seq", unique: true
+    t.index ["tenant_identifier", "community_referral_id"], name: "idx_corvid_community_referral_tx_tenant_referral"
+    t.check_constraint "(sequence = 1) = (from_status IS NULL)", name: "corvid_community_referral_tx_sequence_from_check"
+    t.check_constraint "COALESCE(from_status IS NULL AND to_status::text = 'initiated'::text OR from_status::text = 'initiated'::text AND (to_status::text = ANY (ARRAY['accepted'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])) OR from_status::text = 'accepted'::text AND (to_status::text = ANY (ARRAY['scheduled'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])) OR from_status::text = 'scheduled'::text AND (to_status::text = ANY (ARRAY['delivered'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])) OR from_status::text = 'delivered'::text AND to_status::text = 'outcome_recorded'::text, false)", name: "corvid_community_referral_tx_allowed_edge_check"
+    t.check_constraint "btrim(actor_identifier::text) <> ''::text", name: "corvid_community_referral_tx_actor_present"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referral_tx_tenant_present"
+    t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[]))", name: "corvid_community_referral_tx_from_status_check"
+    t.check_constraint "sequence >= 1", name: "corvid_community_referral_tx_sequence_check"
+    t.check_constraint "to_status::text = 'declined'::text AND COALESCE(reason_code::text = ANY (ARRAY['client_declined'::character varying, 'capacity_full'::character varying, 'service_not_offered'::character varying, 'out_of_service_area'::character varying, 'other'::character varying]::text[]), false) OR to_status::text = 'unable_to_reach'::text AND COALESCE(reason_code::text = ANY (ARRAY['no_contact_after_attempts'::character varying, 'invalid_contact_information'::character varying, 'client_relocated'::character varying, 'other'::character varying]::text[]), false) OR (to_status::text <> ALL (ARRAY['declined'::character varying, 'unable_to_reach'::character varying]::text[])) AND reason_code IS NULL", name: "corvid_community_referral_tx_reason_code_check"
+    t.check_constraint "to_status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referral_tx_to_status_check"
+  end
+
+  create_table "corvid_community_referrals", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "referral_identifier", null: false
+    t.string "patient_identifier", null: false
+    t.string "receiving_organization_identifier", null: false
+    t.string "status", default: "initiated", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "referral_identifier"], name: "idx_corvid_community_referrals_tenant_referral", unique: true
+    t.index ["tenant_identifier", "status", "created_at"], name: "idx_corvid_community_referrals_tenant_status_created"
+    t.check_constraint "btrim(patient_identifier::text) <> ''::text", name: "corvid_community_referrals_patient_id_present"
+    t.check_constraint "btrim(receiving_organization_identifier::text) <> ''::text", name: "corvid_community_referrals_org_present_check"
+    t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_community_referrals_referral_id_present"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referrals_tenant_present"
+    t.check_constraint "status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referrals_status_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -863,10 +924,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_000329) do
 
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_care_team_members", "corvid_care_teams", column: "care_team_id"
+  add_foreign_key "corvid_case_outcomes", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_case_programs", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_cases", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_community_referral_transitions", "corvid_community_referrals", column: "community_referral_id"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"

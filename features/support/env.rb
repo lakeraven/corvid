@@ -66,7 +66,17 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:ReferralStatusSync, false)
     Corvid::ReferralStatusSync.unscoped.delete_all
   end
+  if Corvid.const_defined?(:CommunityReferralTransition, false)
+    Corvid::CommunityReferralTransition.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:CommunityReferral, false)
+    Corvid::CommunityReferral.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
+  # Before case programs and cases: outcomes reference corvid_cases (corvid#332).
+  if Corvid.const_defined?(:CaseOutcome, false)
+    Corvid::CaseOutcome.unscoped.delete_all
+  end
   Corvid::CaseProgram.unscoped.delete_all
   Corvid::Case.unscoped.delete_all
   Corvid::CareTeamMember.unscoped.delete_all
