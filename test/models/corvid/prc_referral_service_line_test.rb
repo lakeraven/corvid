@@ -276,4 +276,46 @@ class Corvid::PrcReferralServiceLineTest < ActiveSupport::TestCase
     assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
     refute Corvid::PrcReferral.unscoped.exists?(ref.id)
   end
+
+  # -- tenant on the bulk path ---------------------------------------------------------
+  # insert_all skips model validations, so the database itself must tie a
+  # line's tenant to its referral's and refuse a blank tenant.
+
+  test "database refuses a line whose tenant differs from its referral's via insert_all" do
+    other = referral(tenant: OTHER_TENANT)
+    [ nil, TENANT ].each do |ambient|
+      assert_raises(ActiveRecord::InvalidForeignKey, ambient.inspect) do
+        in_savepoint do
+          write = -> { Corvid::PrcReferralServiceLine.insert_all([ row_attributes(other, tenant_identifier: TENANT) ]) }
+          ambient ? with_tenant(ambient, &write) : write.call
+        end
+      end
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
+  end
+
+  test "database refuses moving a line to another tenant's referral via update_columns" do
+    ref = referral
+    other = referral(tenant: OTHER_TENANT)
+    with_tenant(TENANT) do
+      service_line = add_line(ref)
+      assert_raises(ActiveRecord::InvalidForeignKey) do
+        in_savepoint { service_line.update_columns(prc_referral_id: other.id) }
+      end
+    end
+    assert_equal [ [ TENANT, ref.id ] ],
+      Corvid::PrcReferralServiceLine.unscoped.pluck(:tenant_identifier, :prc_referral_id)
+  end
+
+  test "database refuses a blank or whitespace-only tenant via insert_all" do
+    ref = referral
+    [ "", "   " ].each do |blank|
+      assert_raises(ActiveRecord::StatementInvalid, blank.inspect) do
+        in_savepoint do
+          Corvid::PrcReferralServiceLine.insert_all([ row_attributes(ref, tenant_identifier: blank) ])
+        end
+      end
+    end
+    assert_equal 0, Corvid::PrcReferralServiceLine.unscoped.count
+  end
 end
