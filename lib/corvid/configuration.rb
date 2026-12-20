@@ -46,9 +46,10 @@ module Corvid
   # Corvid.reset_configuration!. Any abort during validation is remembered
   # the same way, including a non-StandardError exception or a throw. A
   # StandardError other than InvalidPolicyParameters names only the error
-  # class. An InvalidPolicyParameters whose message cannot be read or is
-  # not a String names only the error class as well. Every raised or
-  # latched message stays under 200 characters.
+  # class. An InvalidPolicyParameters whose message cannot be read, is
+  # not a String, or is a String in a non-ASCII-compatible encoding names
+  # only the error class as well. Every raised or latched message stays
+  # under 200 characters.
   class Configuration
     # Shipped PRC policy parameters. A host that assigns a hash must include
     # every key; missing keys are not filled from this default. The reader
@@ -92,8 +93,10 @@ module Corvid
     UNKNOWN_PRC_POLICY_KEY_CHARS = 40
     UNKNOWN_PRC_POLICY_MESSAGE_LIMIT = 200
     PRC_POLICY_CLASS_NAME_CHARS = 40
+    PRC_POLICY_UNVALIDATED_MESSAGE = "prc_policy_parameters could not be validated"
     private_constant :UNKNOWN_PRC_POLICY_KEYS_NAMED, :UNKNOWN_PRC_POLICY_KEY_CHARS,
-                     :UNKNOWN_PRC_POLICY_MESSAGE_LIMIT, :PRC_POLICY_CLASS_NAME_CHARS
+                     :UNKNOWN_PRC_POLICY_MESSAGE_LIMIT, :PRC_POLICY_CLASS_NAME_CHARS,
+                     :PRC_POLICY_UNVALIDATED_MESSAGE
 
     # Alternate-resource types whose check freshness is configurable (#640).
     # Duplicated so configuration can boot without loading app models.
@@ -202,7 +205,7 @@ module Corvid
         raise InvalidPolicyParameters.new(bounded), cause: nil
       ensure
         # A rejection counts as published only after the recorder has stored it.
-        record_prc_policy_parameters_rejection("prc_policy_parameters could not be validated") unless published
+        record_prc_policy_parameters_rejection(PRC_POLICY_UNVALIDATED_MESSAGE) unless published
       end
     end
 
@@ -367,10 +370,11 @@ module Corvid
     end
 
     # Host InvalidPolicyParameters keeps its message. If the message cannot
-    # be read or is not a String, name only the error class and do not use
-    # the host text. String === is Module#===, so no method is called on the
+    # be read, is not a String, or is in a non-ASCII-compatible encoding
+    # (UTF-16 or UTF-32, say), name only the error class and do not use the
+    # host text. String === is Module#===, so no method is called on the
     # returned object. A String subclass is copied to a plain String so no
-    # host method runs when the message is bounded.
+    # host method runs when the message is checked or bounded.
     def prc_policy_parameters_rejection_message(error)
       unless error.is_a?(InvalidPolicyParameters)
         return prc_policy_parameters_validation_error(error).message
@@ -379,7 +383,10 @@ module Corvid
       message = error.message
       return prc_policy_parameters_validation_error(error).message unless String === message
 
-      String.new(message)
+      copy = String.new(message)
+      return prc_policy_parameters_validation_error(error).message unless copy.encoding.ascii_compatible?
+
+      copy
     rescue StandardError
       prc_policy_parameters_validation_error(error).message
     end
@@ -387,9 +394,16 @@ module Corvid
     # Bounds the message, latches it, and returns that same text for the
     # setter to raise. Host InvalidPolicyParameters with a long message is
     # re-raised as a new InvalidPolicyParameters (cause nil) rather than the
-    # original.
+    # original. If bounding raises a StandardError (a message in a
+    # non-ASCII-compatible encoding, say), the fixed unvalidated text is
+    # latched and returned instead, so the setter's rescue path still ends
+    # in InvalidPolicyParameters with cause nil.
     def record_prc_policy_parameters_rejection(message)
-      bounded = bound_prc_policy_message(message)
+      bounded = begin
+        bound_prc_policy_message(message)
+      rescue StandardError
+        PRC_POLICY_UNVALIDATED_MESSAGE
+      end
       @prc_policy_parameters = PrcPolicyParametersRejection.new(bounded)
       bounded
     end
