@@ -9,6 +9,23 @@
 # truthfully what it holds). Markings token and identifier come from the column
 # name and foreign keys and cannot be overridden here.
 
+corvid_after_hours_intakes:
+  description: One after-hours intake (a caller's structured voicemail); every PHI value the caller gives is held only as a vault token, and nothing is defaulted.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the intake belongs to.
+    facility_identifier: Facility the intake belongs to, when set.
+    intake_identifier: Opaque identifier of the intake, also the case token its vault texts are stored under.
+    received_at: When the voicemail was received, stored in UTC.
+    service_date: Date of the service the caller reported.
+    patient_name_token: Vault token for the patient name the caller gave.
+    date_of_birth_token: Vault token for the patient date of birth the caller gave.
+    vendor_token: Vault token for the vendor the caller named.
+    callback_number_token: Vault token for the ten-digit callback number.
+    emergency_nature_token: Vault token for the caller's description of the emergency.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_alternate_resource_checks:
   description: One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
   columns:
