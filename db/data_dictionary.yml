@@ -323,6 +323,24 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_consent_grants:
+  description: Append-only record of a person's consent for the grantor tenant to share with one grantee tenant for one purpose, for a bounded time. Revocable once; nothing reads it to share data yet.
+  columns:
+    id: Primary key.
+    tenant_identifier: Grantor tenant that holds the consent and owns the row.
+    person_identifier: Opaque token for the person who gave consent.
+    grantee_tenant_identifier: Tenant the consent allows sharing with. Never the grantor tenant.
+    purpose:
+      description: Purpose the consent covers (coordinated_entry, medical_care, benefits_assistance).
+      code: true
+    granted_at: Time the consent takes effect.
+    expires_at: Time the consent ends. Required and after granted_at; there is no open-ended consent.
+    recorded_by_identifier: Staff member who recorded the grant.
+    revoked_at: Time the consent was revoked. Null means not revoked; set once, together with revoked_by_identifier.
+    revoked_by_identifier: Staff member who revoked the consent. Null means not revoked.
+    created_at: Row creation time, set by the server when the row is inserted; a caller-supplied value is refused. Revocations are ordered against it.
+    updated_at: Row last-update time, set by the server; a caller-supplied value is refused on create.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:

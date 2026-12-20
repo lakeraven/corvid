@@ -43,5 +43,16 @@ module Corvid
         self.filter_attributes |= %w[patient_identifier renewal_due_on]
       end
     end
+
+    # Same reason for the consent grant's person token: SQL bind logging
+    # reads ActiveRecord::Base.filter_attributes, so register it at boot,
+    # before ConsentGrant is autoloaded. Union, as above. App-wide on
+    # purpose: any model with a person_identifier column now shows it as
+    # [FILTERED] in inspect and in logged binds.
+    initializer "corvid.consent_grant_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[person_identifier]
+      end
+    end
   end
 end
