@@ -19,13 +19,12 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
   end
 
   def test_yaml_table_refuses_a_quoted_merge_key_an_anchor_and_a_bare_document_marker
-    [ "\"<<\": {F2: finalized_paid}\n", "a: &x {b: 1}\nc: *x\n", "---\n" ].each do |text|
-      Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
-        file.write(text)
-        file.flush
-
-        assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
-      end
+    {
+      "\"<<\": {F2: finalized_paid}\n" => Corvid::Rcm::YamlTable::MERGE_KEY,
+      "a: &x {b: 1}\nc: *x\n" => Corvid::Rcm::YamlTable::ALIAS_OR_ANCHOR,
+      "---\n" => Corvid::Rcm::YamlTable::NOT_A_MAPPING
+    }.each do |text, expected|
+      assert_refused text, expected
     end
   end
 
@@ -34,7 +33,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
       file.write("F2: finalized_denied\n<<: {F2: finalized_paid}\n")
       file.flush
 
-      assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+      error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+      assert_equal Corvid::Rcm::YamlTable::MERGE_KEY, error.message
     end
   end
 
@@ -55,6 +55,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
         file.flush
 
         error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+        assert_equal Corvid::Rcm::YamlTable::EXPLICIT_TAG, error.message
+        assert_nil error.cause
         refute_includes error.message, "finalized"
       end
     end
@@ -234,7 +236,7 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     assert_refused "---\n", Corvid::Rcm::YamlTable::NOT_A_MAPPING
   end
 
-  def test_yaml_table_refuses_two_keys_that_load_as_one_with_the_retyped_message_not_shape_mismatch
+  def test_yaml_table_refuses_two_keys_that_load_as_one_with_the_retyped_message
     assert_refused "010: a\n8: b\n", Corvid::Rcm::YamlTable::PLAIN_SCALAR_RETYPED
   end
 
@@ -266,7 +268,7 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
       error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
 
-      assert_includes [ Corvid::Rcm::YamlTable::UNREADABLE, Corvid::Rcm::YamlTable::MALFORMED ], error.message
+      assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
       refute_includes error.message, file.path
       refute_includes error.message, "F1"
     end
@@ -293,6 +295,178 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
       refute_includes message, "2026", text
       refute_includes message, "585", text
       refute_includes message, "sym", text
+    end
+  end
+
+  BLANK_TEXTS = {
+    "a_plain_nbsp_value" => "F1: \u00A0\n",
+    "a_quoted_nbsp_value" => "F1: \"\u00A0\"\n",
+    "an_escaped_nbsp_value" => "F1: \"\\_\"\n",
+    "a_zero_width_space_value" => "F1: \u200B\n",
+    "an_ideographic_space_value" => "F1: \u3000\n",
+    "a_quoted_byte_order_mark_value" => "F1: \"\uFEFF\"\n",
+    "a_mixed_space_and_format_value" => "F1: \"\u00A0\u200B \u3000\"\n",
+    "a_nbsp_nested_value" => "n:\n  k: \"\u00A0\"\n",
+    "a_nbsp_sequence_item" => "l:\n  - \"\u200B\"\n",
+    "a_nbsp_only_key" => "\u00A0: paid\n"
+  }.freeze
+
+  BLANK_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_empty_value") do
+      assert_refused text, Corvid::Rcm::YamlTable::EMPTY_VALUE
+    end
+  end
+
+  def test_yaml_table_still_loads_a_value_with_visible_text_next_to_a_space_or_format_character
+    assert_equal({ "F1" => "\u00A0paid" }, load_text("F1: \"\u00A0paid\"\n"))
+  end
+
+  def test_yaml_table_declares_a_positive_integer_max_depth_and_a_too_deep_message
+    assert_kind_of Integer, Corvid::Rcm::YamlTable::MAX_DEPTH
+    assert_equal 32, Corvid::Rcm::YamlTable::MAX_DEPTH
+    assert_kind_of String, Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  def test_yaml_table_loads_a_table_nested_exactly_max_depth
+    depth = Corvid::Rcm::YamlTable::MAX_DEPTH
+    table = load_text("{k: " * depth + "v" + "}" * depth + "\n")
+
+    node = table
+    (depth - 1).times { node = node["k"] }
+    assert_equal({ "k" => "v" }, node)
+  end
+
+  def test_yaml_table_refuses_a_table_nested_one_deeper_than_max_depth
+    depth = Corvid::Rcm::YamlTable::MAX_DEPTH + 1
+
+    assert_refused "{k: " * depth + "v" + "}" * depth + "\n", Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  def test_yaml_table_refuses_block_mappings_nested_one_deeper_than_max_depth
+    depth = Corvid::Rcm::YamlTable::MAX_DEPTH + 1
+    text = (0...depth).map { |i| "#{' ' * i}k:\n" }.join + "#{' ' * depth}v\n"
+
+    assert_refused text, Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  def test_yaml_table_refuses_five_thousand_nested_flow_sequences_as_too_deep
+    assert_refused "a: " + "[" * 5000 + "x" + "]" * 5000 + "\n", Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  def test_yaml_table_refuses_two_thousand_nested_block_mappings_as_too_deep
+    text = (0...2000).map { |i| "#{' ' * i}k:\n" }.join + "#{' ' * 2000}v\n"
+
+    assert_refused text, Corvid::Rcm::YamlTable::TOO_DEEP
+  end
+
+  UNCLEAR_KEY_TEXTS = {
+    "a_key_with_a_trailing_nbsp_beside_its_twin" => "F1: paid\nF1\u00A0: denied\n",
+    "a_quoted_key_with_a_trailing_space_beside_its_twin" => "F1: paid\n\"F1 \": denied\n",
+    "a_quoted_key_with_a_zero_width_space_beside_its_twin" => "F1: paid\n\"F1\u200B\": denied\n",
+    "a_lone_key_with_a_leading_space" => "\" F1\": paid\n",
+    "a_lone_key_with_a_leading_nbsp" => "\"\u00A0F1\": paid\n",
+    "a_lone_key_with_an_inner_zero_width_space" => "\"F\u200B1\": paid\n",
+    "a_lone_key_with_an_inner_byte_order_mark" => "\"F\uFEFF1\": paid\n",
+    "a_nested_key_with_a_trailing_ideographic_space" => "n:\n  \"k\u3000\": v\n",
+    "an_nfd_key_beside_an_nfc_key" => "\"cafe\u0301\": a\n\"caf\u00E9\": b\n",
+    "a_lone_nfd_key" => "\"cafe\u0301\": a\n"
+  }.freeze
+
+  UNCLEAR_KEY_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_unclear_key") do
+      assert_refused text, Corvid::Rcm::YamlTable::UNCLEAR_KEY
+    end
+  end
+
+  def test_yaml_table_still_loads_ascii_keys_with_inner_spaces_and_an_nfc_key
+    assert_equal({ "two words" => "x", "caf\u00E9" => "y" }, load_text("two words: x\n\"caf\u00E9\": y\n"))
+  end
+
+  {
+    "a_next_line_character" => "F1: pa\u0085id\n",
+    "a_line_separator" => "F1: pa\u2028id\n",
+    "a_paragraph_separator" => "F1: pa\u2029id\n",
+    "a_line_separator_in_a_comment" => "# note\u2028\nF1: paid\n",
+    "a_lone_carriage_return" => "F1: paid\rF2: denied\r",
+    "a_lone_carriage_return_mid_file" => "F1: paid\nF2: denied\rF3: x\n"
+  }.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_malformed") do
+      assert_refused text, Corvid::Rcm::YamlTable::MALFORMED
+    end
+  end
+
+  def test_yaml_table_still_loads_a_crlf_file_as_two_string_entries
+    table = load_text("F1: paid\r\nF2: denied\r\n")
+
+    assert_equal({ "F1" => "paid", "F2" => "denied" }, table)
+    assert table.values.all?(String)
+  end
+
+  def test_yaml_table_refuses_a_path_that_is_not_a_string_as_unreadable_without_a_cause
+    [ nil, 42, :sym ].each do |path|
+      error = assert_raises(ArgumentError, path.inspect) { Corvid::Rcm::YamlTable.load_file(path) }
+
+      assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
+      assert_nil error.cause, path.inspect
+    end
+  end
+
+  def test_yaml_table_refuses_a_path_with_a_nul_byte_as_unreadable_without_a_cause
+    error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file("corvid-syn\0path.yml") }
+
+    assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
+    assert_nil error.cause
+  end
+
+  def test_yaml_table_refusal_carries_no_cause_when_the_caller_is_inside_a_rescue
+    missing = File.join(Dir.tmpdir, "corvid-syn-missing-#{Process.pid}-#{rand(1_000_000)}.yml")
+    errors = []
+
+    begin
+      raise "outer SYN-SECRET"
+    rescue => outer
+      errors << assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(missing) }
+      Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+        file.write("F1: yes\n")
+        file.flush
+        errors << assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(file.path) }
+      end
+      assert_equal "outer SYN-SECRET", outer.message
+    end
+
+    assert_equal 2, errors.size
+    errors.each { |error| assert_nil error.cause }
+  end
+
+  def test_yaml_table_loads_a_nested_sequence_of_mappings_with_every_node_frozen
+    table = load_text("n:\n  k:\n    - a\n    - b: c\n")
+
+    assert_equal({ "n" => { "k" => [ "a", { "b" => "c" } ] } }, table)
+    seen = 0
+    each_leaf_and_container(table) do |node|
+      seen += 1
+      assert node.frozen?, node.inspect
+      assert [ String, Hash, Array ].any? { |type| node.is_a?(type) }, node.inspect
+    end
+    assert_operator seen, :>=, 8
+  end
+
+  def test_yaml_table_new_refusal_messages_name_no_key_or_value
+    texts = BLANK_TEXTS.values + UNCLEAR_KEY_TEXTS.values + [
+      "F1: pa\u2028id\n", "F1: paid\rF2: denied\r",
+      "F1: " + "[" * 5000 + "x" + "]" * 5000 + "\n"
+    ]
+    texts.each do |text|
+      message = refusal_for(text).message
+
+      refute_includes message, "F1", text
+      refute_includes message, "paid", text
+      refute_includes message, "denied", text
+      refute_includes message, "caf", text
+    end
+    [ Corvid::Rcm::YamlTable::TOO_DEEP, Corvid::Rcm::YamlTable::UNCLEAR_KEY ].each do |message|
+      refute_includes message, "F1"
+      refute_includes message, "\u00A0"
     end
   end
 
@@ -323,6 +497,20 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
       error = assert_raises(ArgumentError, text) { Corvid::Rcm::YamlTable.load_file(file.path) }
       assert_equal expected_message, error.message
+      assert_nil error.cause, text
+    end
+  end
+
+  def each_leaf_and_container(node, &block)
+    block.call(node)
+    case node
+    when Hash
+      node.each do |key, value|
+        block.call(key)
+        each_leaf_and_container(value, &block)
+      end
+    when Array
+      node.each { |item| each_leaf_and_container(item, &block) }
     end
   end
 end
