@@ -2,6 +2,8 @@
 
 require "minitest/autorun"
 require "tempfile"
+require "tmpdir"
+require "timeout"
 require "corvid/rcm"
 
 # The strict YAML data-table loader (#1169, part of #740). Every refusal is an
@@ -257,6 +259,7 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
 
       assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
       refute_includes error.message, dir
+      assert_nil error.cause
     end
   end
 
@@ -271,6 +274,7 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
       assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
       refute_includes error.message, file.path
       refute_includes error.message, "F1"
+      assert_nil error.cause
     end
   end
 
@@ -317,8 +321,8 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
-  def test_yaml_table_still_loads_a_value_with_visible_text_next_to_a_space_or_format_character
-    assert_equal({ "F1" => "\u00A0paid" }, load_text("F1: \"\u00A0paid\"\n"))
+  def test_yaml_table_refuses_a_value_with_visible_text_next_to_a_space_or_format_character_as_unclear
+    assert_refused "F1: \"\u00A0paid\"\n", Corvid::Rcm::YamlTable::UNCLEAR_VALUE
   end
 
   def test_yaml_table_declares_a_positive_integer_max_depth_and_a_too_deep_message
@@ -378,8 +382,10 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
-  def test_yaml_table_still_loads_ascii_keys_with_inner_spaces_and_an_nfc_key
-    assert_equal({ "two words" => "x", "caf\u00E9" => "y" }, load_text("two words: x\n\"caf\u00E9\": y\n"))
+  def test_yaml_table_loads_ascii_text_with_single_inner_spaces_and_refuses_a_non_ascii_key
+    assert_equal({ "two words" => "x" }, load_text("two words: x\n"))
+    assert_equal({ "F1" => "finalized paid" }, load_text("F1: finalized paid\n"))
+    assert_refused "\"caf\u00E9\": y\n", Corvid::Rcm::YamlTable::UNCLEAR_KEY
   end
 
   {
@@ -492,7 +498,221 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
+  UNCLEAR_VALUE_TEXTS = {
+    "a_combining_grapheme_joiner" => "F1: \"\\u034F\"\n",
+    "a_plain_hangul_filler" => "F1: \u3164\n",
+    "a_plain_braille_blank" => "F1: \u2800\n",
+    "a_variation_selector" => "F1: \"\\uFE0F\"\n",
+    "a_combining_acute" => "F1: \"\\u0301\"\n",
+    "a_nul_escape" => "F1: \"\\0\"\n",
+    "a_c0_control_escape" => "F1: \"\\x01\"\n",
+    "an_escape_control_escape" => "F1: \"\\e\"\n",
+    "a_delete_control_escape" => "F1: \"\\x7F\"\n",
+    "a_trailing_space" => "F1: \"paid \"\n",
+    "a_leading_space" => "F1: \" paid\"\n",
+    "a_doubled_inner_space" => "F1: \"pa  id\"\n",
+    "an_inner_tab" => "F1: \"pa\\tid\"\n",
+    "a_trailing_zero_width_space" => "F1: \"paid\\u200B\"\n",
+    "a_plain_trailing_nbsp" => "F1: paid\u00A0\n",
+    "a_bidi_override" => "F1: \"\\u202Edenied\"\n",
+    "an_nfc_accented_letter" => "F1: \"caf\\u00E9\"\n",
+    "an_nfd_accented_letter" => "F1: \"cafe\\u0301\"\n",
+    "a_sequence_item_with_a_zero_width_space" => "l: [\"a\\u200B\", a]\n",
+    "a_block_scalar_with_extra_trailing_newlines" => "F1: |+\n  paid\n\n",
+    "a_nested_value_with_a_hangul_filler" => "n:\n  k: \"\\u3164\"\n"
+  }.freeze
+
+  UNCLEAR_VALUE_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_unclear_value") do
+      assert_refused text, Corvid::Rcm::YamlTable::UNCLEAR_VALUE
+    end
+  end
+
+  UNCLEAR_KEY_ALLOWLIST_TEXTS = {
+    "a_lone_plain_hangul_filler_key" => "\u3164: paid\n",
+    "a_key_with_a_combining_grapheme_joiner" => "F1: paid\n\"F1\\u034F\": denied\n",
+    "a_key_with_a_variation_selector" => "F1: paid\n\"F1\\uFE0F\": denied\n",
+    "a_key_with_a_trailing_hangul_filler" => "F1: paid\nF1\u3164: denied\n",
+    "a_key_with_a_nul_escape" => "F1: paid\n\"F1\\0\": denied\n",
+    "a_fullwidth_key_beside_its_ascii_twin" => "F1: paid\n\uFF261: denied\n",
+    "a_key_with_a_line_separator_escape" => "F1: paid\n\"F\\L1\": denied\n",
+    "an_nfc_accented_key" => "\"caf\\u00E9\": y\n"
+  }.freeze
+
+  UNCLEAR_KEY_ALLOWLIST_TEXTS.each do |label, text|
+    define_method("test_yaml_table_refuses_#{label}_as_an_unclear_key") do
+      assert_refused text, Corvid::Rcm::YamlTable::UNCLEAR_KEY
+    end
+  end
+
+  def test_yaml_table_declares_an_unclear_value_message_naming_no_text
+    assert_kind_of String, Corvid::Rcm::YamlTable::UNCLEAR_VALUE
+    refute_equal Corvid::Rcm::YamlTable::UNCLEAR_KEY, Corvid::Rcm::YamlTable::UNCLEAR_VALUE
+  end
+
+  def test_yaml_table_loads_printable_ascii_lines_and_a_block_scalar_with_one_trailing_newline
+    assert_equal({ "F1" => "yes\n" }, load_text("F1: |\n  yes\n"))
+    assert_equal({ "F1" => "a b\nc d\n" }, load_text("F1: |\n  a b\n  c d\n"))
+    assert_equal({ "F1" => "paid\n" }, load_text("F1: >\n  paid\n"))
+    assert_equal({ "F1" => "a!~ b" }, load_text("F1: 'a!~ b'\n"))
+  end
+
+  def test_yaml_table_refuses_a_plain_scalar_written_across_source_lines_as_folded
+    [ "F1: paid\n F2:denied\n", "F1: paid\n  more\n" ].each do |text|
+      assert_refused text, Corvid::Rcm::YamlTable::FOLDED_PLAIN
+    end
+  end
+
+  def test_yaml_table_loads_a_quoted_scalar_that_spans_lines
+    assert_equal({ "F1" => "paid more" }, load_text("F1: \"paid\n  more\"\n"))
+  end
+
+  def test_yaml_table_refuses_a_utf16_or_utf32_path_as_unreadable_without_a_cause
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("F1: paid\n")
+      file.flush
+
+      [ "UTF-16LE", "UTF-32LE" ].each do |encoding|
+        error = assert_raises(ArgumentError, encoding) do
+          Corvid::Rcm::YamlTable.load_file(file.path.encode(encoding))
+        end
+
+        assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message, encoding
+        assert_nil error.cause, encoding
+      end
+    end
+  end
+
+  def test_yaml_table_loads_utf8_strings_when_the_default_internal_encoding_is_set
+    previous = Encoding.default_internal
+    Dir.mktmpdir("corvid-syn-enc-") do |dir|
+      good = File.join(dir, "good.yml")
+      wide = File.join(dir, "wide.yml")
+      File.binwrite(good, "F1: paid\n")
+      File.binwrite(wide, "F1: \"\u4E2D\"\n")
+      begin
+        silently { Encoding.default_internal = "ISO-8859-1" }
+
+        table = Corvid::Rcm::YamlTable.load_file(good)
+        assert_equal({ "F1" => "paid" }, table)
+        assert_equal Encoding::UTF_8, table.keys.first.encoding
+        assert_equal Encoding::UTF_8, table.values.first.encoding
+
+        error = assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(wide) }
+        assert_equal Corvid::Rcm::YamlTable::UNCLEAR_VALUE, error.message
+        assert_nil error.cause
+      ensure
+        silently { Encoding.default_internal = previous }
+      end
+    end
+  end
+
+  class SynPath < String; end
+
+  def test_yaml_table_accepts_a_string_subclass_path
+    Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
+      file.write("F1: paid\n")
+      file.flush
+
+      assert_equal({ "F1" => "paid" }, Corvid::Rcm::YamlTable.load_file(SynPath.new(file.path)))
+    end
+  end
+
+  def test_yaml_table_refuses_a_fifo_promptly_as_unreadable
+    skip "no mkfifo" unless File.respond_to?(:mkfifo)
+
+    Dir.mktmpdir("corvid-syn-fifo-") do |dir|
+      fifo = File.join(dir, "table.yml")
+      File.mkfifo(fifo)
+
+      error = Timeout.timeout(5) { assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file(fifo) } }
+
+      assert_equal Corvid::Rcm::YamlTable::UNREADABLE, error.message
+      assert_nil error.cause
+    end
+  end
+
+  def test_yaml_table_refuses_dev_zero_as_unreadable_or_too_large
+    skip "no /dev/zero" unless File.exist?("/dev/zero")
+
+    error = Timeout.timeout(5) { assert_raises(ArgumentError) { Corvid::Rcm::YamlTable.load_file("/dev/zero") } }
+
+    assert_includes [ Corvid::Rcm::YamlTable::UNREADABLE, Corvid::Rcm::YamlTable::TOO_LARGE ], error.message
+    assert_nil error.cause
+  end
+
+  def test_yaml_table_declares_max_bytes_and_a_too_large_message
+    assert_kind_of Integer, Corvid::Rcm::YamlTable::MAX_BYTES
+    assert_equal 65_536, Corvid::Rcm::YamlTable::MAX_BYTES
+    assert_kind_of String, Corvid::Rcm::YamlTable::TOO_LARGE
+  end
+
+  def test_yaml_table_loads_a_file_of_exactly_max_bytes_and_refuses_one_byte_more
+    max = Corvid::Rcm::YamlTable::MAX_BYTES
+    base = "F1: paid\n"
+    exact = base + "# " + "x" * (max - base.bytesize - 3) + "\n"
+    over = exact + "\n"
+    assert_equal max, exact.bytesize
+
+    assert_equal({ "F1" => "paid" }, load_text(exact))
+    assert_refused over, Corvid::Rcm::YamlTable::TOO_LARGE
+  end
+
+  def test_yaml_table_refuses_a_forty_thousand_deep_flow_sequence_as_too_large_promptly
+    text = "[" * 40_000 + "]" * 40_000 + "\n"
+    assert_equal 80_001, text.bytesize
+
+    Timeout.timeout(5) { assert_refused text, Corvid::Rcm::YamlTable::TOO_LARGE }
+  end
+
+  def test_yaml_table_refuses_a_yaml_or_tag_directive_as_malformed
+    [ "%YAML 1.2\n---\nF1: paid\n", "%TAG !s! tag:example.com,2026:\n---\nF1: paid\n" ].each do |text|
+      assert_refused text, Corvid::Rcm::YamlTable::MALFORMED
+    end
+  end
+
+  def test_yaml_table_loads_a_file_with_a_leading_byte_order_mark
+    assert_equal({ "F1" => "paid" }, load_text("\uFEFFF1: paid\n"))
+  end
+
+  def test_yaml_table_returns_only_utf8_strings_in_a_nested_table
+    table = load_text("F1: paid\nn:\n  k: v w\n  l:\n    - a\n    - b: c\nblock: |\n  yes\n")
+
+    seen = 0
+    each_leaf_and_container(table) do |node|
+      next unless node.is_a?(String)
+
+      seen += 1
+      assert_equal Encoding::UTF_8, node.encoding, node.inspect
+    end
+    assert_operator seen, :>=, 10
+  end
+
+  def test_yaml_table_newest_refusal_messages_name_no_key_or_value
+    texts = UNCLEAR_VALUE_TEXTS.values + UNCLEAR_KEY_ALLOWLIST_TEXTS.values + [
+      "F1: paid\n F2:denied\n", "F1: paid\n  more\n",
+      "%YAML 1.2\n---\nF1: paid\n", "F1: paid\n" + "# " + "x" * 70_000 + "\n"
+    ]
+    texts.each do |text|
+      message = refusal_for(text).message
+
+      refute_includes message, "F1", text
+      refute_includes message, "F2", text
+      refute_includes message, "paid", text
+      refute_includes message, "denied", text
+      refute_includes message, "caf", text
+    end
+  end
+
   private
+
+  def silently
+    verbose = $VERBOSE
+    $VERBOSE = nil
+    yield
+  ensure
+    $VERBOSE = verbose
+  end
 
   def load_text(text)
     Tempfile.create([ "corvid-yaml-table-", ".yml" ]) do |file|
