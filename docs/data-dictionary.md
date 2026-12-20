@@ -626,6 +626,20 @@ Append-only Medicaid renewal or redetermination date per member. A null renewal_
 | tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_network_providers
+
+Practitioners a tenant may refer to. specialty_code and accepts_ihs_chs are null when unknown, and null is never a match.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| accepts_ihs_chs | boolean | yes |  | value | Whether the practitioner accepts IHS/CHS. Null means unknown and is never a match; the column has no default. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| practitioner_identifier | character varying | no |  | identifier | Opaque adapter token for the practitioner. |
+| specialty_code | character varying | yes |  | code | Specialty code when known; null means unknown and is never a match. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the provider belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
