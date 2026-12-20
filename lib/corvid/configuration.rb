@@ -46,9 +46,9 @@ module Corvid
   # Corvid.reset_configuration!. Any abort during validation is remembered
   # the same way, including a non-StandardError exception or a throw. A
   # StandardError other than InvalidPolicyParameters names only the error
-  # class. An InvalidPolicyParameters whose message cannot be read names
-  # only the error class as well. Every raised or latched message stays
-  # under 200 characters.
+  # class. An InvalidPolicyParameters whose message cannot be read or is
+  # not a String names only the error class as well. Every raised or
+  # latched message stays under 200 characters.
   class Configuration
     # Shipped PRC policy parameters. A host that assigns a hash must include
     # every key; missing keys are not filled from this default. The reader
@@ -366,14 +366,20 @@ module Corvid
       "object"
     end
 
-    # Host InvalidPolicyParameters keeps its message. If reading #message
-    # raises, name only the error class and do not use the host text.
+    # Host InvalidPolicyParameters keeps its message. If the message cannot
+    # be read or is not a String, name only the error class and do not use
+    # the host text. String === is Module#===, so no method is called on the
+    # returned object. A String subclass is copied to a plain String so no
+    # host method runs when the message is bounded.
     def prc_policy_parameters_rejection_message(error)
       unless error.is_a?(InvalidPolicyParameters)
         return prc_policy_parameters_validation_error(error).message
       end
 
-      error.message
+      message = error.message
+      return prc_policy_parameters_validation_error(error).message unless String === message
+
+      String.new(message)
     rescue StandardError
       prc_policy_parameters_validation_error(error).message
     end
