@@ -339,7 +339,7 @@ Append-only history of a community referral's status changes, one row per transi
 
 ## corvid_community_referrals
 
-A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from
+A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from corvid issue 1142; the database checks each history row on its own, not the chain).
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
