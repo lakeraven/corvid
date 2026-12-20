@@ -807,6 +807,15 @@ class Corvid::Rcm::YamlTableTest < Minitest::Test
     end
   end
 
+  def test_yaml_table_loads_quoted_scalars_after_a_leading_bom_in_a_crlf_file
+    assert_equal({ "F1" => "paid", "F2" => "a b", "l" => [ "x y" ] },
+                 load_text("\uFEFF\"F1\": 'paid'\r\nF2: \"a b\"\r\nl: [\"x y\"]\r\n"))
+  end
+
+  def test_yaml_table_refuses_an_escape_in_a_quoted_scalar_after_a_leading_bom_in_a_crlf_file
+    assert_refused "\uFEFF\"F1\": \"p\\x61id\"\r\n", Corvid::Rcm::YamlTable::NOT_AS_WRITTEN
+  end
+
   private
 
   def silently
