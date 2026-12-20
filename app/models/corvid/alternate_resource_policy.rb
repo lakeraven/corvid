@@ -10,8 +10,14 @@ module Corvid
   # A policy is in force on a date of service, as of a moment, when it
   # was created by that moment, effective_on is on or before the date, and
   # expires_on is nil, on or after the date, or was recorded after that
-  # moment. A decision for a past as_of therefore uses only what was
-  # recorded by then: a later, backdated retirement does not change it.
+  # moment. resolve at an as_of is stable only once every policy write
+  # recorded at or before that as_of has committed. A write whose
+  # statement ran before as_of but commits after it can still change the
+  # answer (#1155 tracks the fix: a per-tenant advisory lock).
+  #
+  # A decision records version_reference, and replay uses at_version,
+  # which never re-resolves. So a late commit cannot change a decision
+  # already made.
   #
   # expires_on may be set once, from nil to a date (retirement). The
   # update that sets it re-reads expires_on from the database under a row
@@ -48,11 +54,25 @@ module Corvid
     # transaction, so it is the moment of the statement that reads it.
     DATABASE_CLOCK_SQL = "SELECT clock_timestamp()"
 
-    # status is :resolved, :none_in_force, :ambiguous or :indeterminate.
-    # policy is the record only when status is :resolved.
+    # The exact policy version a decision used. at_version takes it back.
+    VersionReference = Data.define(:tenant_identifier, :policy_key, :version)
+
+    # status is :resolved, :none_in_force, :ambiguous, :indeterminate or
+    # :not_recorded. policy is the record only when status is :resolved.
     Resolution = Data.define(:status, :policy) do
       def resolved?
-        status == :resolved
+        status == :resolved && !policy.nil?
+      end
+
+      # The version the decision used, or nil when it did not resolve.
+      def version_reference
+        return nil unless resolved?
+
+        VersionReference.new(
+          tenant_identifier: policy.tenant_identifier,
+          policy_key: policy.policy_key,
+          version: policy.version
+        )
       end
     end
 
@@ -73,10 +93,13 @@ module Corvid
     # An as_of at or after the database clock read here is :indeterminate,
     # whatever is in force: a policy or expiry recorded at or before that
     # as_of may still be written, so no answer for it is final.
+    #
+    # An earlier as_of is stable only once every policy write recorded at
+    # or before it has committed. A write whose statement ran before as_of
+    # but commits after it can still change the answer (#1155). Replay a
+    # decision with at_version, not by resolving again.
     def self.resolve(tenant_identifier:, date_of_service:, as_of:)
-      unless tenant_identifier.is_a?(::String) && !tenant_identifier.strip.empty?
-        raise ArgumentError, "tenant_identifier must be present"
-      end
+      require_present_string!(tenant_identifier, "tenant_identifier")
       raise ArgumentError, "date_of_service must be a Date" unless date_of_service.instance_of?(::Date)
       unless as_of.is_a?(::Time) || as_of.is_a?(ActiveSupport::TimeWithZone)
         raise ArgumentError, "as_of must be a Time"
@@ -91,6 +114,31 @@ module Corvid
       when 1 then Resolution.new(status: :resolved, policy: candidates.first)
       else Resolution.new(status: :ambiguous, policy: nil)
       end
+    end
+
+    # The recorded policy with exactly this tenant, key and version, for
+    # replaying a decision from its version_reference. It never
+    # re-resolves: effective_on, expires_on and when the row was recorded
+    # are not consulted. The TenantScoped default scope stays on, so a
+    # tenant other than the current TenantContext is :not_recorded.
+    #
+    # The read bypasses the query cache, so a cached result never answers
+    # a replay. No row is :not_recorded. More than one row cannot happen
+    # under the unique index, but if it did the version would not name one
+    # policy, so it is :not_recorded too rather than picking one.
+    def self.at_version(tenant_identifier:, policy_key:, version:)
+      require_present_string!(tenant_identifier, "tenant_identifier")
+      require_present_string!(policy_key, "policy_key")
+      unless version.instance_of?(::Integer) && version.positive?
+        raise ArgumentError, "version must be an Integer greater than zero"
+      end
+
+      rows = uncached do
+        where(tenant_identifier: tenant_identifier, policy_key: policy_key, version: version).limit(2).to_a
+      end
+      return Resolution.new(status: :resolved, policy: rows.first) if rows.size == 1
+
+      Resolution.new(status: :not_recorded, policy: nil)
     end
 
     # The database clock (clock_timestamp()) as a Time. It bypasses the
@@ -114,6 +162,13 @@ module Corvid
         .where("expires_on IS NULL OR expires_on >= ? OR expires_on_recorded_at > ?", date_of_service, as_of)
     end
     private_class_method :in_force
+
+    def self.require_present_string!(value, name)
+      return if value.is_a?(::String) && !value.strip.empty?
+
+      raise ArgumentError, "#{name} must be present"
+    end
+    private_class_method :require_present_string!
 
     private
 
