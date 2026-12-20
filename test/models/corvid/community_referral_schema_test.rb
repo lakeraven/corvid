@@ -258,6 +258,51 @@ class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects a from_status that is not null exactly on sequence 1" do
+    with_tenant(TENANT) do
+      # Each row below is otherwise valid: it is an allowed edge, carries the
+      # reason code its destination requires, and does not collide with the
+      # unique (community_referral_id, sequence) index. Only the
+      # sequence/from_status check can reject it.
+      chained = initiate("seq_from_chain")
+      assert_db_rejects do
+        # A second opening row partway through a chain: sequence 2 with a nil from_status.
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            chained,
+            sequence: 2,
+            from_status: nil,
+            to_status: "initiated",
+            reason_code: nil
+          )
+        ])
+      end
+
+      Corvid::CommunityReferral.unscoped.insert_all!([
+        raw_referral_row(
+          referral_identifier: "rf_411_seq_from_bare",
+          patient_identifier: "pt_411_seq_from_bare"
+        )
+      ])
+      bare = Corvid::CommunityReferral.unscoped.find_by!(referral_identifier: "rf_411_seq_from_bare")
+      assert_db_rejects do
+        # A non-opening edge at sequence 1; the referral has no history yet, so
+        # the unique index cannot reject it either.
+        Corvid::CommunityReferralTransition.unscoped.insert_all!([
+          raw_transition_row(
+            bare,
+            sequence: 1,
+            from_status: "initiated",
+            to_status: "accepted",
+            reason_code: nil
+          )
+        ])
+      end
+
+      assert_equal 1, history_count(chained)
+      assert_equal 0, history_count(bare)
+    end
+  end
 
   test "the database rejects a whitespace-only tenant_identifier on both tables" do
     with_tenant(TENANT) do
