@@ -33,11 +33,14 @@ module Corvid
           authenticator = Corvid.configuration.api_authenticator
           return render_unauthorized("api authentication not configured") if authenticator.nil?
 
-          # No tenant context while the authenticator runs.
-          principal = Corvid::TenantContext.with_tenant(nil) { authenticator.call(request) }
+          # No tenant context while the authenticator runs or the principal's
+          # tenant is read, so the tenant can only come from the credential.
+          principal, tenant = Corvid::TenantContext.with_tenant(nil) do
+            found = authenticator.call(request)
+            [ found, found.respond_to?(:tenant_identifier) ? found.tenant_identifier : nil ]
+          end
           return render_unauthorized("unauthenticated") unless principal
 
-          tenant = principal.respond_to?(:tenant_identifier) ? principal.tenant_identifier : nil
           return render_unauthorized("authentication could not be determined") unless valid_tenant?(tenant)
 
           if request.headers.key?(TENANT_HEADER) && request.headers[TENANT_HEADER] != tenant
