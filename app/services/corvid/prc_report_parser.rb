@@ -106,13 +106,20 @@ module Corvid
         )
       end
 
-      # YYYYMMDD → Date. Returns nil for empty/malformed.
+      # Strict YYYYMMDD → Date. Returns a Date only when the field is exactly
+      # eight ASCII digits, a valid calendar date, and year >= 1900; anything
+      # else (blank, absent, extra characters, non-digits, impossible or
+      # pre-1900 dates) returns nil so a garbled date never passes as a real one.
       def parse_yyyymmdd(s)
-        return nil if s.nil? || s.length < 8
+        return nil unless s.is_a?(String) && s.match?(/\A\d{8}\z/)
 
-        Date.new(s[0..3].to_i, s[4..5].to_i, s[6..7].to_i)
-      rescue ArgumentError
-        nil
+        year = s[0, 4].to_i
+        month = s[4, 2].to_i
+        day = s[6, 2].to_i
+        return nil if year < 1900
+        return nil unless Date.valid_date?(year, month, day)
+
+        Date.new(year, month, day)
       end
     end
   end
