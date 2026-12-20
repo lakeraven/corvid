@@ -13,6 +13,26 @@ before the descriptions file is consulted:
 - **code**: a value from a closed set: a status enum or an external code system.
 - **value**: anything else: amounts, counts, dates, flags and reference-data values.
 
+## corvid_after_hours_intakes
+
+One after-hours intake (a caller's structured voicemail); every PHI value the caller gives is held only as a vault token, and nothing is defaulted.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| callback_number_token | character varying | no |  | token | Vault token for the ten-digit callback number. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| date_of_birth_token | character varying | no |  | token | Vault token for the patient date of birth the caller gave. |
+| emergency_nature_token | character varying | no |  | token | Vault token for the caller's description of the emergency. |
+| facility_identifier | character varying | yes |  | identifier | Facility the intake belongs to, when set. |
+| intake_identifier | character varying | no |  | identifier | Opaque identifier of the intake, also the case token its vault texts are stored under. |
+| patient_name_token | character varying | no |  | token | Vault token for the patient name the caller gave. |
+| received_at | timestamp(6) without time zone | no |  | value | When the voicemail was received, stored in UTC. |
+| service_date | date | no |  | value | Date of the service the caller reported. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the intake belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| vendor_token | character varying | no |  | token | Vault token for the vendor the caller named. |
+
 ## corvid_alternate_resource_checks
 
 One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
