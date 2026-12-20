@@ -6,6 +6,7 @@ require_relative "rcm/remittance"
 require_relative "rcm/edi_835_reader"
 require_relative "rcm/adjustment_reason_codes"
 require_relative "rcm/remittance_classifier"
+require_relative "rcm/yaml_table"
 require_relative "rcm/clearinghouse_client"
 require_relative "rcm/fixture_clearinghouse_client"
 require_relative "rcm/scrub_ruleset"
@@ -31,6 +32,7 @@ module Corvid
   #   RemittanceClassifier                      — routing, with unmapped -> human
   #   AaaRetryPolicy                            — 271 AAA retry, by class
   #   PayerCircuitBreaker                       — per-payer cooldown, one probe
+  #   YamlTable                                 — strict loader for YAML data tables
   #
   # What is deliberately NOT here (wave 2 and later, per the marker issue):
   #   - persistence of any kind (tables, models, the claim event log with #507)
