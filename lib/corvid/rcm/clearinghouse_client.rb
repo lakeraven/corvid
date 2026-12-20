@@ -64,6 +64,21 @@ module Corvid
       def fetch_remittances(date_range: nil)
         raise NotImplementedError, "#{self.class}#fetch_remittances not implemented"
       end
+
+      # Ask whether a member is covered on a service date (270/271).
+      #
+      # Fail closed: only an explicit inactive answer from the payer is
+      # `:inactive`. An AAA error, a timeout, an unknown member, an unreadable
+      # or unmapped answer, or an active answer whose plan window does not
+      # cover the service date is `:undetermined` — could not determine,
+      # never "no" and never "yes". `:active` needs a clean active answer and
+      # a plan covering the service date.
+      #
+      # @param inquiry [Corvid::Rcm::EligibilityInquiry]
+      # @return [Corvid::Rcm::EligibilityResponse]
+      def check_eligibility(inquiry)
+        raise NotImplementedError, "#{self.class}#check_eligibility not implemented"
+      end
     end
   end
 end
