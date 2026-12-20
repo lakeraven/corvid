@@ -706,6 +706,20 @@ corvid_payments:
     updated_at: Row last-update time.
     receipt_url: Receipt URL returned by the payment processor on success.
 
+corvid_prc_budget_allowances:
+  description: Append-only Corvid-owned PRC budget allowance for a tenant and fiscal year, optionally one facility, in integer cents. A correction is a new row, never an edit.
+  columns:
+    id: Primary key.
+    amount_cents: Allowance amount in positive integer cents.
+    created_at: Row creation time.
+    currency_iso: ISO 4217 currency of the amount, three upper-case letters.
+    facility_identifier: Facility the allowance applies to, at most 255 characters. Null means the allowance is tenant-wide; a blank or whitespace-only value is refused.
+    fiscal_year: Fiscal year the allowance funds, 2000 to 2100.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the row, not blank, at most 255 characters.
+    source_note: Optional short citation of where the figure came from, at most 500 characters.
+    tenant_identifier: Tenant the allowance belongs to, not blank, at most 255 characters.
+    updated_at: Row last-update time, equal to created_at since rows are never edited.
+
 corvid_prc_eligibility_decisions:
   description: Audit record of one tribal PRC eligibility decision, written atomically with the decision.
   columns:

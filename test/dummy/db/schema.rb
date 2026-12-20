@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_130001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -664,6 +664,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120332) do
     t.index ["tenant_identifier", "patient_identifier"], name: "idx_on_tenant_identifier_patient_identifier_238e33c764"
     t.index ["tenant_identifier", "status"], name: "index_corvid_payments_on_tenant_identifier_and_status"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'processing'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'refunded'::character varying]::text[])", name: "corvid_payments_status_check"
+  end
+
+  create_table "corvid_prc_budget_allowances", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.integer "fiscal_year", null: false
+    t.bigint "amount_cents", null: false
+    t.string "currency_iso", null: false
+    t.string "recorded_by_identifier", null: false
+    t.string "source_note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "fiscal_year", "facility_identifier"], name: "idx_corvid_prc_budget_allowances_tenant_year_facility"
+    t.check_constraint "amount_cents > 0", name: "corvid_prc_budget_allowances_amount_cents_check"
+    t.check_constraint "char_length(currency_iso::text) = 3", name: "corvid_prc_budget_allowances_currency_iso_check"
+    t.check_constraint "char_length(facility_identifier::text) <= 255", name: "corvid_prc_budget_allowances_facility_identifier_length"
+    t.check_constraint "char_length(recorded_by_identifier::text) <= 255", name: "corvid_prc_budget_allowances_recorded_by_identifier_length"
+    t.check_constraint "char_length(tenant_identifier::text) <= 255", name: "corvid_prc_budget_allowances_tenant_identifier_length"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_facility_identifier_check"
+    t.check_constraint "fiscal_year >= 2000 AND fiscal_year <= 2100", name: "corvid_prc_budget_allowances_fiscal_year_check"
+    t.check_constraint "recorded_by_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_recorded_by_identifier_check"
+    t.check_constraint "source_note IS NULL OR char_length(source_note::text) <= 500", name: "corvid_prc_budget_allowances_source_note_length_check"
+    t.check_constraint "tenant_identifier::text !~ '^[[:space:]]*$'::text", name: "corvid_prc_budget_allowances_tenant_identifier_check"
   end
 
   create_table "corvid_prc_eligibility_decisions", force: :cascade do |t|
