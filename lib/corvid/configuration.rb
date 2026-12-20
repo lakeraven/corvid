@@ -47,9 +47,13 @@ module Corvid
   # the same way, including a non-StandardError exception or a throw. A
   # StandardError other than InvalidPolicyParameters names only the error
   # class. An InvalidPolicyParameters whose message cannot be read, is
-  # not a String, or is a String in a non-ASCII-compatible encoding names
-  # only the error class as well. Every raised or latched message stays
-  # under 200 characters.
+  # not a String, or is a String in a non-ASCII-compatible or invalid
+  # encoding names only the error class as well. Host-supplied text (an
+  # error message or an error class's .name) is used only as a plain
+  # String copy in a valid, ASCII-compatible encoding; any other class
+  # name reads "object", and if even the class-name message cannot be
+  # built a fixed "could not be validated" message is used. Every raised
+  # or latched message stays under 200 characters.
   class Configuration
     # Shipped PRC policy parameters. A host that assigns a hash must include
     # every key; missing keys are not filled from this default. The reader
@@ -357,38 +361,49 @@ module Corvid
       Hash === value
     end
 
+    # Turns any host-supplied value (a class name, an error message) into
+    # a plain String safe to interpolate, bound, and latch, or nil. No
+    # method is called on the host object: String === is Module#===, and
+    # String.new copies a String subclass into a plain String, so its
+    # overrides (#[], #to_s, #encoding, ...) never run. The copy must be
+    # in an ASCII-compatible encoding (not UTF-16 or UTF-32, say) and be
+    # validly encoded; otherwise nil.
+    def safe_host_text(value)
+      return nil unless String === value
+
+      copy = String.new(value)
+      return nil unless copy.encoding.ascii_compatible? && copy.valid_encoding?
+
+      copy
+    rescue StandardError
+      nil
+    end
+
     # #class is overridable, and BasicObject does not define it. Bind
-    # Kernel's implementation. If that fails, say "object". Truncate a
+    # Kernel's implementation. The class's .name is host-supplied text, so
+    # it goes through #safe_host_text and only the plain copy is sliced.
+    # If any of that fails, or the name is empty, say "object". Truncate a
     # long class name. Do not inspect-escape it.
     def safe_class_name(object)
-      name = Kernel.instance_method(:class).bind_call(object).name
-      return "object" unless name.is_a?(String) && !name.empty?
+      name = safe_host_text(Kernel.instance_method(:class).bind_call(object).name)
+      return "object" if name.nil? || name.empty?
 
       name[0, PRC_POLICY_CLASS_NAME_CHARS]
     rescue StandardError
       "object"
     end
 
-    # Host InvalidPolicyParameters keeps its message. If the message cannot
-    # be read, is not a String, or is in a non-ASCII-compatible encoding
-    # (UTF-16 or UTF-32, say), name only the error class and do not use the
-    # host text. String === is Module#===, so no method is called on the
-    # returned object. A String subclass is copied to a plain String so no
-    # host method runs when the message is checked or bounded.
+    # Host InvalidPolicyParameters keeps its message when #safe_host_text
+    # accepts it. If the message cannot be read, is not a String, is in a
+    # non-ASCII-compatible encoding, or is invalidly encoded, name only the
+    # error class and do not use the host text. Module#=== decides whether
+    # the error is an InvalidPolicyParameters, so an overridden #is_a? is
+    # not consulted.
     def prc_policy_parameters_rejection_message(error)
-      unless error.is_a?(InvalidPolicyParameters)
-        return prc_policy_parameters_validation_error(error).message
-      end
-
-      message = error.message
-      return prc_policy_parameters_validation_error(error).message unless String === message
-
-      copy = String.new(message)
-      return prc_policy_parameters_validation_error(error).message unless copy.encoding.ascii_compatible?
-
-      copy
+      host_text = (safe_host_text(error.message) if InvalidPolicyParameters === error)
+      host_text || prc_policy_parameters_class_name_message(error)
     rescue StandardError
-      prc_policy_parameters_validation_error(error).message
+      prc_policy_parameters_class_name_message(error)
     end
 
     # Bounds the message, latches it, and returns that same text for the
@@ -419,13 +434,15 @@ module Corvid
       "#{text[0, max - ellipsis.length]}#{ellipsis}"
     end
 
-    # Names the error class only. The raised InvalidPolicyParameters uses
-    # this message with cause: nil, so the original error, whose message
-    # may carry host data, is not chained.
-    def prc_policy_parameters_validation_error(error)
-      InvalidPolicyParameters.new(
-        "prc_policy_parameters could not be validated (#{safe_class_name(error)})"
-      )
+    # Names the error class only. The setter raises InvalidPolicyParameters
+    # with this message and cause: nil, so the original error, whose
+    # message may carry host data, is not chained. Total on the rescue
+    # path: if building this text raises a StandardError, the fixed
+    # PRC_POLICY_UNVALIDATED_MESSAGE is used instead.
+    def prc_policy_parameters_class_name_message(error)
+      "prc_policy_parameters could not be validated (#{safe_class_name(error)})"
+    rescue StandardError
+      PRC_POLICY_UNVALIDATED_MESSAGE
     end
 
     def unknown_prc_policy_keys_detail(unknown)
