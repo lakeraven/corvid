@@ -380,7 +380,8 @@ class Corvid::EligibilityDashboardServiceTest < ActiveSupport::TestCase
     )
     assert_equal "error", result[:outcome]
     assert_nil result[:eligible]
-    assert_equal "NotImplementedError", result[:error][:class]
+    assert_operator Corvid::Adapters::UnsupportedOperation, :<, NotImplementedError
+    assert_equal "Corvid::Adapters::UnsupportedOperation", result[:error][:class]
     assert_equal "[REDACTED]", result[:error][:message]
   end
 
