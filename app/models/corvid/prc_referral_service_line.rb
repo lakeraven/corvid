@@ -29,8 +29,12 @@ module Corvid
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
     # Stored stripped and upper-cased, so lookups compare like with like.
-    # Text that is not valid UTF-8 is left as given and refused below.
-    normalizes :service_code, with: ->(code) { code.valid_encoding? ? code.strip.upcase : code }
+    # Only ASCII letters are upper-cased: full Unicode case mapping would
+    # fold text such as "\u017Fvc963" or "a\u00DF" into an ASCII code, so
+    # non-ASCII letters are kept and refused by SERVICE_CODE_FORMAT. Text
+    # that cannot be safely inspected (invalid, or in an encoding that is
+    # not ASCII-compatible) is left as given and refused below.
+    normalizes :service_code, with: ->(code) { inspectable_text?(code) ? code.strip.upcase(:ascii) : code }
 
     validate :service_code_present_and_shaped
     validates :service_from, presence: true, inclusion: { in: USABLE_DATES, allow_nil: true }
@@ -39,11 +43,11 @@ module Corvid
     validate :tenant_matches_referral
 
     # True when the value is a String in the SERVICE_CODE_FORMAT shape.
-    # Invalid UTF-8, and text in an encoding that is not ASCII-compatible
-    # (UTF-16, UTF-32), is not a code and never raises here.
+    # Text that cannot be safely inspected (invalid in its encoding, or in
+    # an encoding that is not ASCII-compatible, such as UTF-16, UTF-32,
+    # ISO-2022-JP or IBM037) is not a code and never raises here.
     def self.service_code?(value)
-      value.is_a?(String) && value.encoding.ascii_compatible? && value.valid_encoding? &&
-        SERVICE_CODE_FORMAT.match?(value)
+      inspectable_text?(value) && SERVICE_CODE_FORMAT.match?(value)
     end
 
     # True when the value is a Date (not a DateTime) within USABLE_DATES.
@@ -51,13 +55,20 @@ module Corvid
       value.instance_of?(::Date) && USABLE_DATES.cover?(value)
     end
 
+    # True for a String that string methods and the format regexp can read
+    # without raising: valid in an ASCII-compatible encoding.
+    def self.inspectable_text?(value)
+      value.is_a?(String) && value.encoding.ascii_compatible? && value.valid_encoding?
+    end
+
     private
 
     # Presence and shape in one place: `presence:` would raise on text that
-    # is not valid UTF-8 instead of refusing it.
+    # cannot be safely inspected instead of refusing it. Such text is not
+    # blank: it is refused as not a service code.
     def service_code_present_and_shaped
       code = service_code
-      if code.nil? || (code.valid_encoding? && code.strip.empty?)
+      if code.nil? || (self.class.inspectable_text?(code) && code.strip.empty?)
         errors.add(:service_code, :blank)
       elsif !self.class.service_code?(code)
         errors.add(:service_code, "must be a service code")
