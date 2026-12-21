@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 require_relative "../../support/case_referral_builders"
 require_relative "../../support/delegating_adapter"
 
 # Issue #695: stated Medicaid eligibility groups respect adapter answer time (:as_of).
 class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
   include CaseReferralBuilders
   include ActiveSupport::Testing::TimeHelpers
 
@@ -475,11 +477,7 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral(patient_id: PATIENT_ID),
-      resource_type: "medicaid",
-      status: "not_checked"
-    )
+    super(prc_referral: create_referral(patient_id: PATIENT_ID), status: "not_checked")
   end
 
   def register_patient!(patient_id:, dob:)
