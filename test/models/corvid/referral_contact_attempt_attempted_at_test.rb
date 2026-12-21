@@ -21,8 +21,8 @@ class Corvid::ReferralContactAttemptAttemptedAtTest < ActiveSupport::TestCase
   ].freeze
 
   def build_referral
-    kase = create_case_record(patient_identifier: "pt_976_at", facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: "rf_976_at", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: "pt_976_at", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_976_at", facility_identifier: FACILITY)
   end
 
   def attrs(referral, at, outcome: "not_reached")

@@ -289,8 +289,8 @@ class Corvid::CommitteeEligibilityCharacterizationTest < ActiveSupport::TestCase
   private
 
   def build_referral(estimated_cost: nil, medical_priority: nil, flagged_for_review: false)
-    kase = create_case_record(patient_identifier: "pt_elig_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY,
+    kase = create_case_row(patient_identifier: "pt_elig_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY,
                            estimated_cost: estimated_cost, medical_priority: medical_priority,
                            flagged_for_review: flagged_for_review)
   end

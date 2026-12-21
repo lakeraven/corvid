@@ -270,7 +270,7 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
   private
 
   def create_case(patient_identifier: "pt_chr_synthetic_1")
-    create_case_record(patient_identifier: patient_identifier, lifecycle_status: "intake",
+    create_case_row(patient_identifier: patient_identifier, lifecycle_status: "intake",
                        facility_identifier: "fac_chr_synthetic")
   end
 

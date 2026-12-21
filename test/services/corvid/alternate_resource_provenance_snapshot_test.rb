@@ -80,8 +80,8 @@ class Corvid::AlternateResourceProvenanceSnapshotTest < ActiveSupport::TestCase
   private
 
   def referral_at(facility, identifier)
-    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: facility)
-    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: facility)
+    kase = create_case_row(patient_identifier: PATIENT, facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: facility)
   end
 
   def build_claim(facility:, referral_identifier:, patient:, service_date:)

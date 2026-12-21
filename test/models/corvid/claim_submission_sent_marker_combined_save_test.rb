@@ -145,7 +145,7 @@ class Corvid::ClaimSubmissionSentMarkerCombinedSaveTest < ActiveSupport::TestCas
   end
 
   def referral_at
-    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: "REF-SENT-MARK-#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: PATIENT, facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "REF-SENT-MARK-#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
   end
 end

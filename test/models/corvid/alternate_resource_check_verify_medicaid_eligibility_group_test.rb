@@ -982,11 +982,11 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
   private
 
   def create_case
-    create_case_record(patient_identifier: PATIENT_ID, lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_case_row(patient_identifier: PATIENT_ID, lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    create_referral_record(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!

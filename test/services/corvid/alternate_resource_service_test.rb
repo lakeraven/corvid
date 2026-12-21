@@ -160,8 +160,8 @@ class Corvid::AlternateResourceServiceTest < ActiveSupport::TestCase
   private
 
   def create_referral
-    c = create_case_record(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
-    create_referral_record(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    c = create_case_row(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_all_twelve_unavailable_checks(referral, status_overrides = {})

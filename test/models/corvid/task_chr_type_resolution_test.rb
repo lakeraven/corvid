@@ -48,6 +48,6 @@ class Corvid::TaskChrTypeResolutionTest < ActiveSupport::TestCase
   private
 
   def create_case
-    create_case_record(patient_identifier: "pt_chr_resolution_1", lifecycle_status: "intake", facility_identifier: "fac_chr_resolution")
+    create_case_row(patient_identifier: "pt_chr_resolution_1", lifecycle_status: "intake", facility_identifier: "fac_chr_resolution")
   end
 end

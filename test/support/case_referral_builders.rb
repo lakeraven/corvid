@@ -12,7 +12,7 @@
 module CaseReferralBuilders
   private
 
-  def create_case_record(patient_identifier:, facility_identifier: nil, lifecycle_status: nil)
+  def create_case_row(patient_identifier:, facility_identifier: nil, lifecycle_status: nil)
     attrs = { patient_identifier: patient_identifier }
     attrs[:lifecycle_status] = lifecycle_status if lifecycle_status
     attrs[:facility_identifier] = facility_identifier if facility_identifier
@@ -21,7 +21,7 @@ module CaseReferralBuilders
 
   # `referral_identifier` is used as given; build it with the caller's prefix.
   # Extra keywords (tenant_identifier, estimated_cost_cents, ...) pass through.
-  def create_referral_record(kase:, referral_identifier:, facility_identifier: nil, **attrs)
+  def create_prc_referral_row(kase:, referral_identifier:, facility_identifier: nil, **attrs)
     attrs[:facility_identifier] = facility_identifier if facility_identifier
     Corvid::PrcReferral.create!(case: kase, referral_identifier: referral_identifier, **attrs)
   end

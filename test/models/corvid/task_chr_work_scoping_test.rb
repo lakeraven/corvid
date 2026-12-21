@@ -263,7 +263,7 @@ class Corvid::TaskChrWorkScopingTest < ActiveSupport::TestCase
   end
 
   def create_case(patient_identifier: "pt_chr_scoping_synthetic_1", facility_identifier: FACILITY_A)
-    create_case_record(patient_identifier: patient_identifier, lifecycle_status: "intake",
+    create_case_row(patient_identifier: patient_identifier, lifecycle_status: "intake",
                        facility_identifier: facility_identifier)
   end
 end

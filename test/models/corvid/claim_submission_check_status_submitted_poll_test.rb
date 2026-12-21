@@ -46,8 +46,8 @@ class Corvid::ClaimSubmissionCheckStatusSubmittedPollTest < ActiveSupport::TestC
   private
 
   def referral_at(identifier)
-    kase = create_case_record(patient_identifier: "pt_#{identifier}", facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY, tenant_identifier: TENANT)
+    kase = create_case_row(patient_identifier: "pt_#{identifier}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY, tenant_identifier: TENANT)
   end
 
   def authorize!(referral)

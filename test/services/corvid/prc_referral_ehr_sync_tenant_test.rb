@@ -69,8 +69,8 @@ class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
   end
 
   def referral_at(identifier)
-    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY,
+    kase = create_case_row(patient_identifier: PATIENT, facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY,
                            tenant_identifier: TENANT)
   end
 

@@ -452,8 +452,8 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
   end
 
   def build_referral(facility:, estimated_cost_cents:)
-    kase = create_case_record(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
-    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility,
+    kase = create_case_row(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility,
                            estimated_cost_cents: estimated_cost_cents, currency_iso: "USD")
   end
 end

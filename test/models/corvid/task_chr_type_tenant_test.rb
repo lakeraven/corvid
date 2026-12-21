@@ -112,7 +112,7 @@ class Corvid::TaskChrTypeTenantTest < ActiveSupport::TestCase
   end
 
   def create_case(patient_identifier: "pt_chr_tenant_synthetic_1")
-    create_case_record(patient_identifier: patient_identifier, lifecycle_status: "intake",
+    create_case_row(patient_identifier: patient_identifier, lifecycle_status: "intake",
                        facility_identifier: "fac_chr_tenant_synthetic")
   end
 end

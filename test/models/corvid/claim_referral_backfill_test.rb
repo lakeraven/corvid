@@ -152,8 +152,8 @@ class Corvid::ClaimReferralBackfillTest < ActiveSupport::TestCase
   end
 
   def referral_at(facility, identifier)
-    kase = create_case_record(patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility)
-    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: facility)
+    kase = create_case_row(patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: facility)
   end
 
   # See claim_referral_link_test.rb: the database permits this row even though

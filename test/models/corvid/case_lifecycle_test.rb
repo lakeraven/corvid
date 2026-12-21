@@ -685,7 +685,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
   private
 
   def create_case
-    create_case_record(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
+    create_case_row(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 
   # Places a row in +state+ the way a legacy row would be: bypassing

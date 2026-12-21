@@ -493,8 +493,8 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
   end
 
   def create_referral(patient_id:)
-    kase = create_case_record(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
-    create_referral_record(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    kase = create_case_row(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!

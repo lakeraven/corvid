@@ -176,8 +176,8 @@ class Corvid::CommitteeEligibilityPolicyTest < ActiveSupport::TestCase
   end
 
   def build_referral
-    kase = create_case_record(patient_identifier: "pt_pol_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: "pt_pol_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY)
   end
 
   def with_adapter_site_params(site_params)

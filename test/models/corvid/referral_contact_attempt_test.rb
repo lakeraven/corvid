@@ -18,8 +18,8 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   T0 = Time.utc(2026, 3, 2, 15, 0, 0)
 
   def build_referral(suffix = "a")
-    kase = create_case_record(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
-    create_referral_record(kase: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
   end
 
   def record(referral, outcome: "not_reached", channel: "phone", at: T0, **extra)

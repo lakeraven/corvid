@@ -79,6 +79,6 @@ class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
   private
 
   def create_case
-    create_case_record(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
+    create_case_row(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 end

@@ -135,8 +135,8 @@ class Corvid::AlternateResourceCheckDateAwareExhaustionTest < ActiveSupport::Tes
   private
 
   def create_referral
-    kase = create_case_record(patient_identifier: "pt-test-001", lifecycle_status: "intake", facility_identifier: "fac_test")
-    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
+    kase = create_case_row(patient_identifier: "pt-test-001", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 
   def create_all_twelve_unavailable_checks(referral, checked_at:, status_overrides: {})

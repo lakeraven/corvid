@@ -209,7 +209,7 @@ class Corvid::DeterminationTest < ActiveSupport::TestCase
   private
 
   def create_referral
-    c = create_case_record(patient_identifier: "pt_det", lifecycle_status: "intake", facility_identifier: "fac_test")
-    create_referral_record(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    c = create_case_row(patient_identifier: "pt_det", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 end

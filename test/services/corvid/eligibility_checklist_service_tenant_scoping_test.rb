@@ -437,8 +437,8 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
   end
 
   def build_referral(facility:)
-    kase = create_case_record(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
-    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility)
+    kase = create_case_row(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility)
   end
 
   def build_referral_with_checklist(facility:)
