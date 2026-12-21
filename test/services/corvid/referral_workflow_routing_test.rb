@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 require_relative "../../support/prc_referral_workflow_steps"
 require "minitest/mock"
 
 module Corvid
   class ReferralWorkflowRoutingTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
     include PrcReferralWorkflowSteps
     TENANT = "tnt_wf"
     FACILITY = "fac_wf"
@@ -267,16 +269,6 @@ module Corvid
       )
       assert_equal "exception_review", referral.reload.status
       referral
-    end
-
-    def create_all_determined_checks(referral, status_overrides = {})
-      AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-        check = referral.alternate_resource_checks.find_or_initialize_by(resource_type: type)
-        check.status = status_overrides.fetch(type, "not_enrolled")
-        check.save!
-        stamp_alternate_resource_check_current!(check) unless check.not_checked? || check.checking?
-      end
-      referral.alternate_resource_checks.reload
     end
 
     def complete_non_approval_checklist!(referral)

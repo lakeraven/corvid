@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 require_relative "../../support/db_constraint_helpers"
 require_relative "../../support/case_referral_builders"
 
 # Issue #695: eligibility_group_as_of is set only with stated sources.
 class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
   include CaseReferralBuilders
   include DbConstraintHelpers
   TENANT = "tnt_test"
@@ -87,11 +89,7 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral,
-      resource_type: "medicaid",
-      status: "checking"
-    )
+    super(prc_referral: create_referral, status: "checking")
   end
 
   def build_medicaid_check

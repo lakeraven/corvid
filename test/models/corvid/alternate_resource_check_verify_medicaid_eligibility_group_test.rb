@@ -2,11 +2,13 @@
 
 require "test_helper"
 require "minitest/mock"
+require_relative "../../support/alternate_resource_check_builders"
 require_relative "../../support/case_referral_builders"
 require_relative "../../support/delegating_adapter"
 
 # Issue #670: verify! records Medicaid eligibility group via MedicaidEligibilityGroupService#record!
 class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
   include CaseReferralBuilders
   include ActiveSupport::Testing::TimeHelpers
 
@@ -899,11 +901,7 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral,
-      resource_type: "medicaid",
-      status: "not_checked"
-    )
+    super(prc_referral: create_referral, status: "not_checked")
   end
 
   def register_patient(dob:)
