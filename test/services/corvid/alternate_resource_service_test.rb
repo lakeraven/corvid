@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::AlternateResourceServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_ars_test"
 
   test "verify_all creates checks for all resource types" do
@@ -158,8 +160,8 @@ class Corvid::AlternateResourceServiceTest < ActiveSupport::TestCase
   private
 
   def create_referral
-    c = Corvid::Case.create!(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
-    Corvid::PrcReferral.create!(case: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    c = create_case_record(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_referral_record(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_all_twelve_unavailable_checks(referral, status_overrides = {})

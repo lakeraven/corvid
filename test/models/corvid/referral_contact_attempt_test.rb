@@ -2,12 +2,14 @@
 
 require "test_helper"
 require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 # corvid#976: a referral records each contact attempt (channel + outcome) as an
 # append-only, codes-only row. Recording an attempt never moves the referral's
 # status or fulfilment (that stays with #815). Absence of attempts is absence
 # of data: no count beyond 0 and no latest outcome, never a default.
 class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include DbConstraintHelpers
   TENANT = "tnt_976"
   OTHER_TENANT = "tnt_976_other"
@@ -16,8 +18,8 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   T0 = Time.utc(2026, 3, 2, 15, 0, 0)
 
   def build_referral(suffix = "a")
-    kase = Corvid::Case.create!(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
+    kase = create_case_record(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
+    create_referral_record(kase: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
   end
 
   def record(referral, outcome: "not_reached", channel: "phone", at: T0, **extra)

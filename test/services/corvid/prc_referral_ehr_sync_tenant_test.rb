@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 / PR #689 pin 2: deferred EHR status sync runs in the decision's
 # tenant context after the outer transaction commits.
 class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include ActiveJob::TestHelper
 
   TENANT = "tnt_test"
@@ -67,16 +69,9 @@ class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
   end
 
   def referral_at(identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: PATIENT,
-      facility_identifier: FACILITY
-    )
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: identifier,
-      facility_identifier: FACILITY,
-      tenant_identifier: TENANT
-    )
+    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: FACILITY)
+    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY,
+                           tenant_identifier: TENANT)
   end
 
   def referral_in_eligibility_review!

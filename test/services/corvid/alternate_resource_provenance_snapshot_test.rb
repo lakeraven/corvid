@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 pin B: provenance entities reflect alternate-resource check state
 # at decision (save) time, not rows reloaded after commit.
 class Corvid::AlternateResourceProvenanceSnapshotTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_prov_snap"
   FACILITY = "fac_prov_snap"
   PATIENT = "pt-prov-snap"
@@ -78,15 +80,8 @@ class Corvid::AlternateResourceProvenanceSnapshotTest < ActiveSupport::TestCase
   private
 
   def referral_at(facility, identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: PATIENT,
-      facility_identifier: facility
-    )
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: identifier,
-      facility_identifier: facility
-    )
+    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: facility)
+    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: facility)
   end
 
   def build_claim(facility:, referral_identifier:, patient:, service_date:)

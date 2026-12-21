@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 module Corvid
   class CommitteeThresholdTest < ActiveSupport::TestCase
+    include CaseReferralBuilders
     TENANT = "tnt_threshold"
     FACILITY = "fac_threshold"
 
@@ -83,15 +85,10 @@ module Corvid
     private
 
     def build_referral(estimated_cost: nil, medical_priority: nil, flagged_for_review: false)
-      kase = Case.create!(patient_identifier: "pt_thr", facility_identifier: FACILITY)
-      PrcReferral.create!(
-        case: kase,
-        referral_identifier: "rf_#{SecureRandom.hex(4)}",
-        facility_identifier: FACILITY,
-        estimated_cost: estimated_cost,
-        medical_priority: medical_priority,
-        flagged_for_review: flagged_for_review
-      )
+      kase = create_case_record(patient_identifier: "pt_thr", facility_identifier: FACILITY)
+      create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY,
+                             estimated_cost: estimated_cost, medical_priority: medical_priority,
+                             flagged_for_review: flagged_for_review)
     end
   end
 end

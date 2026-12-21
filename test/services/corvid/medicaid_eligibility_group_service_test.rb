@@ -3,8 +3,10 @@
 require "test_helper"
 require_relative "../../support/db_constraint_helpers"
 require "minitest/mock"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include DbConstraintHelpers
   include ActiveSupport::Testing::TimeHelpers
 
@@ -2065,12 +2067,9 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
   end
 
   def create_referral(patient_id:, facility_identifier: "fac_test")
-    kase = Corvid::Case.create!(
-      patient_identifier: patient_id,
-      lifecycle_status: "intake",
-      facility_identifier: facility_identifier
-    )
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    kase = create_case_record(patient_identifier: patient_id, lifecycle_status: "intake",
+                             facility_identifier: facility_identifier)
+    create_referral_record(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def record!(check, state: nil, plan_name: nil, date_of_service: DOS, patient_dob: nil)

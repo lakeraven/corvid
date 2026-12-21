@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # corvid#901 amendment 2: fail-closed gaps in Corvid::Task.of_task_type and
 # Corvid::Task.record_chr_work!.
@@ -16,6 +17,7 @@ require "test_helper"
 #
 # All identifiers below are synthetic.
 class Corvid::TaskChrTypeTenantTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT_A = "tnt_chr_tenant_a"
   TENANT_B = "tnt_chr_tenant_b"
 
@@ -110,10 +112,7 @@ class Corvid::TaskChrTypeTenantTest < ActiveSupport::TestCase
   end
 
   def create_case(patient_identifier: "pt_chr_tenant_synthetic_1")
-    Corvid::Case.create!(
-      patient_identifier: patient_identifier,
-      lifecycle_status: "intake",
-      facility_identifier: "fac_chr_tenant_synthetic"
-    )
+    create_case_record(patient_identifier: patient_identifier, lifecycle_status: "intake",
+                       facility_identifier: "fac_chr_tenant_synthetic")
   end
 end

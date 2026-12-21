@@ -3,8 +3,10 @@
 require "test_helper"
 require_relative "../../support/injected_adapter_stubs"
 require "timeout"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT_A = "tnt_elig_scope_a"
   TENANT_B = "tnt_elig_scope_b"
   FACILITY_A = "fac_elig_scope_a"
@@ -435,14 +437,8 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
   end
 
   def build_referral(facility:)
-    Corvid::PrcReferral.create!(
-      case: Corvid::Case.create!(
-        patient_identifier: "pt_#{SecureRandom.hex(3)}",
-        facility_identifier: facility
-      ),
-      referral_identifier: "rf_#{SecureRandom.hex(4)}",
-      facility_identifier: facility
-    )
+    kase = create_case_record(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_referral_record(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility)
   end
 
   def build_referral_with_checklist(facility:)

@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 pin D: a plain save that combines another attribute change with
 # sent markers on a linked never-sent claim is rejected, not accepted with
 # markers silently dropped.
 class Corvid::ClaimSubmissionSentMarkerCombinedSaveTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_sent_marker"
   FACILITY = "fac_sent_marker"
   PATIENT = "pt_sent_marker"
@@ -143,11 +145,7 @@ class Corvid::ClaimSubmissionSentMarkerCombinedSaveTest < ActiveSupport::TestCas
   end
 
   def referral_at
-    kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: "REF-SENT-MARK-#{SecureRandom.hex(3)}",
-      facility_identifier: FACILITY
-    )
+    kase = create_case_record(patient_identifier: PATIENT, facility_identifier: FACILITY)
+    create_referral_record(kase: kase, referral_identifier: "REF-SENT-MARK-#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
   end
 end

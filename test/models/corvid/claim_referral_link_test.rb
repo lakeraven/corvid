@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # A claim has to be traceable to the referral it bills, and the link has to be
 # the right one. These tests pin both the resolution rule and what #submit!
 # does when a claim names a referral it cannot establish.
 class Corvid::ClaimReferralLinkTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_claim_link"
 
   # --- resolution ----------------------------------------------------------
@@ -705,12 +707,8 @@ class Corvid::ClaimReferralLinkTest < ActiveSupport::TestCase
   private
 
   def referral_at(facility, identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility
-    )
-    Corvid::PrcReferral.create!(
-      case: kase, referral_identifier: identifier, facility_identifier: facility
-    )
+    kase = create_case_record(patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_referral_record(kase: kase, referral_identifier: identifier, facility_identifier: facility)
   end
 
   # A second referral sharing a tenant and identifier with a NULL facility.

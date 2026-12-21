@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #695: stated Medicaid eligibility groups respect adapter answer time (:as_of).
 class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include ActiveSupport::Testing::TimeHelpers
 
   TENANT = "tnt_test"
@@ -491,12 +493,8 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
   end
 
   def create_referral(patient_id:)
-    kase = Corvid::Case.create!(
-      patient_identifier: patient_id,
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    kase = create_case_record(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_referral_record(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!

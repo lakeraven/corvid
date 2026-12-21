@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::MedicalPriorityServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_mp_test"
 
   test "assigns emergent priority for emergent service request" do
@@ -528,18 +530,11 @@ class Corvid::MedicalPriorityServiceTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_mp_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_record(patient_identifier: "pt_mp_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(
-      case: create_case,
-      referral_identifier: "ref_#{SecureRandom.hex(4)}"
-    )
+    create_referral_record(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_referral_with_sr(emergent: false, urgent: false)

@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::CaseProgramTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_cp_test"
 
   # -- Creation ---------------------------------------------------------------
@@ -344,11 +346,7 @@ class Corvid::CaseProgramTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_cp_test_#{SecureRandom.hex(4)}",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_record(patient_identifier: "pt_cp_test_#{SecureRandom.hex(4)}", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_case_program(program_code: "tb", enrollment_status: "active", **attrs)
