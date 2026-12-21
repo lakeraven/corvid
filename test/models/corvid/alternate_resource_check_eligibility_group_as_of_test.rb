@@ -2,9 +2,11 @@
 
 require "test_helper"
 require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 # Issue #695: eligibility_group_as_of is set only with stated sources.
 class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include DbConstraintHelpers
   TENANT = "tnt_test"
   ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK = "corvid_arc_eligibility_group_as_of_stated_source_check"
@@ -77,15 +79,11 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_arc_asof_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_arc_asof_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(case: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!

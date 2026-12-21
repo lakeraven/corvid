@@ -2,9 +2,11 @@
 
 require "test_helper"
 require "minitest/mock"
+require_relative "../../support/case_referral_builders"
 
 # Issue #670: verify! records Medicaid eligibility group via MedicaidEligibilityGroupService#record!
 class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include ActiveSupport::Testing::TimeHelpers
 
   TENANT = "tnt_test"
@@ -980,15 +982,11 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: PATIENT_ID,
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: PATIENT_ID, lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(case: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!

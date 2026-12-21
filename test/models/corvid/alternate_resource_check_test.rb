@@ -2,8 +2,10 @@
 
 require "test_helper"
 require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include DbConstraintHelpers
   TENANT = "tnt_arc_test"
 
@@ -1477,15 +1479,11 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_arc_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_arc_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(case: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def build_check(resource_type: "medicare_a")

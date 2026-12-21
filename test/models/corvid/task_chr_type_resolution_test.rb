@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # corvid#901 fix round: the CHR task type resolver agrees with the attribute.
 # All identifiers are synthetic.
 class Corvid::TaskChrTypeResolutionTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_chr_resolution_test"
 
   test "record_chr_work! accepts a valid Symbol type and stores its string form" do
@@ -46,10 +48,6 @@ class Corvid::TaskChrTypeResolutionTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_chr_resolution_1",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_chr_resolution"
-    )
+    create_case_row(patient_identifier: "pt_chr_resolution_1", lifecycle_status: "intake", facility_identifier: "fac_chr_resolution")
   end
 end
