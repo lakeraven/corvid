@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 
 module Corvid
   class DenialPathwayTest < ActiveSupport::TestCase
+    include PrcReferralWorkflowSteps
     TENANT = "tnt_deny"
     FACILITY = "fac_deny"
 
@@ -115,24 +117,11 @@ module Corvid
     end
 
     def complete_non_approval_checklist!(referral)
-      checklist = referral.eligibility_checklist || referral.create_eligibility_checklist!(
-        tenant_identifier: referral.tenant_identifier,
-        facility_identifier: referral.facility_identifier
-      )
-
-      checklist.verify_item!(:application_complete, by: "clerk_1")
-      checklist.verify_item!(:identity_verified, source: "manual")
-      checklist.verify_item!(:insurance_verified, source: "manual")
-      checklist.verify_item!(:residency_verified, source: "manual")
-      checklist.verify_item!(:enrollment_verified, source: "manual")
-      checklist.verify_item!(:clinical_necessity_documented, source: "manual")
+      super(referral, clerk: "clerk_1")
     end
 
     def seed_adapter(referral)
-      Corvid.adapter.add_referral(referral.referral_identifier,
-        patient_identifier: "pt_deny", status: "pending",
-        estimated_cost: 5_000, emergent: false, urgent: false,
-        chs_approval_status: "P", service_requested: "TEST")
+      super(referral, patient: "pt_deny", estimated_cost: 5_000)
     end
   end
 end
