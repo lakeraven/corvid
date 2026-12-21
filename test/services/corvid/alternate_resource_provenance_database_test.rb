@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 require "minitest/mock"
 
 # Issue #668: database-level on_provenance failures must not abort the
@@ -8,6 +9,7 @@ require "minitest/mock"
 # on_provenance does not abort the example's database transaction (reload and
 # assertions still run); rows are removed in teardown.
 class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
+  include PrcReferralWorkflowSteps
   include ActiveJob::TestHelper
   self.use_transactional_tests = false
 
@@ -306,29 +308,6 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
       billed_amount: 100.0,
       status: "draft"
     )
-  end
-
-  def authorize_referral!(referral)
-    referral.submit!
-    referral.begin_eligibility_review!
-    checklist = referral.eligibility_checklist
-    Corvid::EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
-      fields = Corvid::EligibilityChecklist::ITEM_FIELDS.fetch(item)
-      kwargs = {}
-      kwargs[:source] = "test_fixture" if fields.key?(:source)
-      kwargs[:by] = "usr_submitter" if fields.key?(:by)
-      checklist.verify_item!(item, **kwargs)
-    end
-    referral.reload
-    referral.request_management_approval!
-    referral.pending_approval_by = "usr_other"
-    referral.approve_management!
-    exhaust_alternate_resources!(referral)
-    referral.verify_alternate_resources!
-    referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
-    referral.complete_priority_assignment!
-    referral.authorize! if referral.may_authorize?
-    referral.reload
   end
 
   def authorized_referral_ready_to_authorize!
