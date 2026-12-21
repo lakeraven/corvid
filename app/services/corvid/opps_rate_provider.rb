@@ -16,9 +16,9 @@ module Corvid
   # OPPS uses **calendar year** boundaries (Jan 1) — not federal fiscal
   # year. Different from IPPS.
   #
-  # Wage index (#369): sourced from `Corvid::IppsHospitalRate` rather
-  # than `OppsConversionFactor#wage_index` — the wage-area (CBSA) wage
-  # index is a single CMS-published figure shared across IPPS/OPPS/ASC,
+  # Wage index (#369): sourced from `Corvid::IppsHospitalRate`; the OPPS
+  # conversion-factor table carries no wage index (#370). The wage-area
+  # (CBSA) wage index is a single CMS-published figure shared across IPPS/OPPS/ASC,
   # and IPPS is already the table that loads it. Looked up by the
   # service date's *federal fiscal year* (IPPS wage index turns over
   # Oct 1, not Jan 1 like the OPPS APC/CF table), so a rate can

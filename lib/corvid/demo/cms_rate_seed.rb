@@ -35,7 +35,6 @@ module Corvid
 
       OPPS_CALENDAR_YEAR = 2026
       OPPS_CONVERSION_FACTOR = 91.4150
-      OPPS_WAGE_INDEX = 1.0
       OPPS_RELEASE_LABEL = "cms_opps_cy2026_final_rule"
 
       # ed-visit HCPCS => [apc_code, description, apc_relative_weight]
@@ -80,8 +79,7 @@ module Corvid
         ).delete_all
         Corvid::OppsConversionFactor.create!(
           calendar_year: OPPS_CALENDAR_YEAR, locality: Corvid::OppsConversionFactor::NATIONAL_LOCALITY,
-          conversion_factor: OPPS_CONVERSION_FACTOR, wage_index: OPPS_WAGE_INDEX,
-          release_label: OPPS_RELEASE_LABEL
+          conversion_factor: OPPS_CONVERSION_FACTOR, release_label: OPPS_RELEASE_LABEL
         )
       end
 
