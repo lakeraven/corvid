@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 
 # Issue #668 / PR #689 finding 1: deferred EHR sync and provenance must follow the
 # save that committed the decision, not the outermost transaction commit when an
 # inner savepoint rolls the decision back.
 module Corvid
   class PrcReferralSavepointPublicationTest < ActiveSupport::TestCase
+    include PrcReferralWorkflowSteps
     include ActiveJob::TestHelper
 
     # Non-transactional so host outer commits and after_all_transactions_commit run
@@ -167,48 +169,11 @@ module Corvid
     end
 
     def draft_referral!
-      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-      referral = PrcReferral.create!(
-        case: kase,
-        referral_identifier: "rf_test_668_#{SecureRandom.hex(3)}",
-        facility_identifier: FACILITY
-      )
-      @created_referral_ids << referral.id
-      referral
-    end
-
-    def referral_in_eligibility_review!
-      referral = draft_referral!
-      referral.submit!
-      referral.begin_eligibility_review!
-      referral.reload
-    end
-
-    def referral_ready_to_authorize!
-      referral = referral_in_eligibility_review!
-      complete_checklist_and_management!(referral)
-      exhaust_alternate_resources!(referral)
-      referral.verify_alternate_resources!
-      referral.update!(medical_priority: 3, estimated_cost: 75_000)
-      referral.complete_priority_assignment!
-      assert referral.committee_review?, "expected committee_review before authorize"
-      exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
-      referral.reload
+      super(prefix: "rf_test_668_", hex: 3, track: @created_referral_ids)
     end
 
     def complete_checklist_and_management!(referral)
-      checklist = referral.eligibility_checklist
-      EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
-        fields = EligibilityChecklist::ITEM_FIELDS.fetch(item)
-        kwargs = {}
-        kwargs[:source] = "test_fixture" if fields.key?(:source)
-        kwargs[:by] = "usr_submitter" if fields.key?(:by)
-        checklist.verify_item!(item, **kwargs)
-      end
-      referral.reload
-      referral.request_management_approval!
-      referral.pending_approval_by = "usr_mgr_sp_668"
-      referral.approve_management!
+      super(referral, approver: "usr_mgr_sp_668")
     end
   end
 end
