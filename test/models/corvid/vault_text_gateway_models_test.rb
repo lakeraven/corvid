@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 
 class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
+  include PrcReferralWorkflowSteps
   TENANT = "tnt_vault_gw_models"
   RETURNED_TOKEN = "nt_recording_gateway_001"
   SYNTHETIC_REASON_TEXT = "SYNTHETIC_DENIAL_REASON_ALPHA"
@@ -97,19 +99,6 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
         status: status
       )
     end
-  end
-
-  def complete_non_approval_checklist!(referral)
-    checklist = referral.eligibility_checklist || referral.create_eligibility_checklist!(
-      tenant_identifier: referral.tenant_identifier,
-      facility_identifier: referral.facility_identifier
-    )
-    checklist.verify_item!(:application_complete, by: "clerk_vault")
-    checklist.verify_item!(:identity_verified, source: "manual")
-    checklist.verify_item!(:insurance_verified, source: "manual")
-    checklist.verify_item!(:residency_verified, source: "manual")
-    checklist.verify_item!(:enrollment_verified, source: "manual")
-    checklist.verify_item!(:clinical_necessity_documented, source: "manual")
   end
 
   def referral_in_management_approval
@@ -503,5 +492,9 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       assert_unchanged before_rejected_at, ref.management_rejected_at, "management_rejected_at"
       assert_unchanged before_rejected_by, ref.management_rejected_by_identifier, "management_rejected_by_identifier"
     end
+  end
+
+  def complete_non_approval_checklist!(referral)
+    super(referral, clerk: "clerk_vault")
   end
 end
