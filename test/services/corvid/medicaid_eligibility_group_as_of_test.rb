@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "../../support/case_referral_builders"
+require_relative "../../support/delegating_adapter"
 
 # Issue #695: stated Medicaid eligibility groups respect adapter answer time (:as_of).
 class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
@@ -417,7 +418,7 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
     end
   end
 
-  class SequencingGetCoveragesAdapterDelegate
+  class SequencingGetCoveragesAdapterDelegate < DelegatingAdapter
     def initialize(inner, patient_id:, sequences:)
       @inner = inner
       @patient_id = patient_id.to_s
@@ -430,30 +431,6 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
       end
 
       @inner.get_coverages(patient_identifier)
-    end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def find_patient(patient_identifier)
-      @inner.find_patient(patient_identifier)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
     end
   end
 

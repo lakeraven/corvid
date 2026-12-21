@@ -3,6 +3,7 @@
 require "test_helper"
 require "minitest/mock"
 require_relative "../../support/case_referral_builders"
+require_relative "../../support/delegating_adapter"
 
 # Issue #670: verify! records Medicaid eligibility group via MedicaidEligibilityGroupService#record!
 class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveSupport::TestCase
@@ -758,7 +759,7 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
     end
   end
 
-  class SequencingGetCoveragesAdapterDelegate
+  class SequencingGetCoveragesAdapterDelegate < DelegatingAdapter
     def initialize(inner, patient_id:, sequences:)
       @inner = inner
       @patient_id = patient_id.to_s
@@ -772,33 +773,9 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
 
       @inner.get_coverages(patient_identifier)
     end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def find_patient(patient_identifier)
-      @inner.find_patient(patient_identifier)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
-    end
   end
 
-  class WriteDuringGetCoveragesAdapterDelegate
+  class WriteDuringGetCoveragesAdapterDelegate < DelegatingAdapter
     def initialize(inner, check_id:, rows:)
       @inner = inner
       @check_id = check_id
@@ -812,30 +789,6 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
         eligibility_group_set_at: Time.current + 1.second
       )
       @rows
-    end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def find_patient(patient_identifier)
-      @inner.find_patient(patient_identifier)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
     end
   end
 
@@ -904,7 +857,7 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
     end
   end
 
-  class FixedGetCoveragesReturnAdapterDelegate
+  class FixedGetCoveragesReturnAdapterDelegate < DelegatingAdapter
     def initialize(inner, get_coverages_return:)
       @inner = inner
       @get_coverages_return = get_coverages_return
@@ -913,33 +866,9 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
     def get_coverages(_patient_identifier)
       @get_coverages_return
     end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def find_patient(patient_identifier)
-      @inner.find_patient(patient_identifier)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
-    end
   end
 
-  class RaisingAdapterDelegate
+  class RaisingAdapterDelegate < DelegatingAdapter
     def initialize(inner, get_coverages_raises: nil, find_patient_raises: nil)
       @inner = inner
       @get_coverages_raises = get_coverages_raises
@@ -956,26 +885,6 @@ class Corvid::AlternateResourceCheckVerifyMedicaidEligibilityGroupTest < ActiveS
       raise @find_patient_raises if @find_patient_raises
 
       @inner.find_patient(patient_identifier)
-    end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
     end
   end
 
