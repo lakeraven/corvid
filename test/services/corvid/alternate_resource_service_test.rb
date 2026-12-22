@@ -1,8 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::AlternateResourceServiceTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+  include CaseReferralBuilders
   TENANT = "tnt_ars_test"
 
   test "verify_all creates checks for all resource types" do
@@ -158,20 +162,8 @@ class Corvid::AlternateResourceServiceTest < ActiveSupport::TestCase
   private
 
   def create_referral
-    c = Corvid::Case.create!(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
-    Corvid::PrcReferral.create!(case: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
-  end
-
-  def create_all_twelve_unavailable_checks(referral, status_overrides = {})
-    Corvid::AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-      status = status_overrides.fetch(type, "not_enrolled")
-      check = Corvid::AlternateResourceCheck.create!(
-        prc_referral: referral,
-        resource_type: type,
-        status: status
-      )
-      stamp_alternate_resource_check_current!(check) unless %w[not_checked checking].include?(status)
-    end
+    c = create_case_row(patient_identifier: "pt_ars", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def assert_exhaustion_agreement(referral)

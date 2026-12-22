@@ -110,7 +110,7 @@ Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted fr
 
 ## corvid_asc_conversion_factors
 
-CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -121,7 +121,6 @@ CMS ASC conversion factor and wage index by calendar year and locality; referenc
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
-| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
 
 ## corvid_asc_facilities
 
@@ -263,8 +262,10 @@ The core Case record holding workflow state for one person's authorization lifec
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
+| care_setting | character varying | yes |  | code | Declared care setting (facility, community); null for a legacy case that declared none. Never inferred. |
 | care_team_id | bigint | yes | corvid_care_teams.id | identifier | Engine-owned care team assigned to the case, if any. |
 | closed_at | timestamp(6) without time zone | yes |  | value | When the case was closed. |
+| community_identifier | character varying | yes |  | identifier | Opaque host-owned community the case sits in; set only for a community care setting. |
 | conditions_token | character varying | yes |  | token | Vault token for the case's conditions blob. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility the case belongs to, when set. |
@@ -625,6 +626,20 @@ Append-only Medicaid renewal or redetermination date per member. A null renewal_
 | tenant_identifier | character varying | no |  | identifier | Tenant the renewal belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_network_providers
+
+Practitioners a tenant may refer to. specialty_code and accepts_ihs_chs are null when unknown, and null is never a match.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| accepts_ihs_chs | boolean | yes |  | value | Whether the practitioner accepts IHS/CHS. Null means unknown and is never a match; the column has no default. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| practitioner_identifier | character varying | no |  | identifier | Opaque adapter token for the practitioner. |
+| specialty_code | character varying | yes |  | code | Specialty code when known; null means unknown and is never a match. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the provider belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_npi_ccn_crosswalks
 
 NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
@@ -656,7 +671,7 @@ CMS OPPS APC relative weight by calendar year; reference data for hospital outpa
 
 ## corvid_opps_conversion_factors
 
-CMS OPPS conversion factor and wage index by calendar year and locality.
+CMS OPPS conversion factor by calendar year and locality (the wage index comes from corvid_ipps_hospital_rates).
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -667,7 +682,27 @@ CMS OPPS conversion factor and wage index by calendar year and locality.
 | locality | character varying | no |  | code | CMS wage area or locality code; NATIONAL is the fallback row. |
 | release_label | character varying | yes |  | value | Label of the CMS release the row was loaded from. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
-| wage_index | numeric(8,4) | no |  | value | Wage index applied with the conversion factor. |
+
+## corvid_patient_notifications
+
+Channel-agnostic patient notification emitted when a PRC referral is submitted, approved, denied, or needs documents; fixed template text and tokens only, no clinical or patient-identifying text. Delivery is a later slice.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appeal_info | text | yes |  | value | Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| document_types | character varying[] | yes |  | code | Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). The database refuses an unknown code or a NULL element. |
+| documentation_request_identifier | character varying | yes |  | identifier | Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check). |
+| explanation_token | character varying | yes |  | token | Vault token of the latest denied determination's reasons; required on a referral_denied row and blank on other kinds (database check). Never free text. |
+| facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
+| idempotency_key | character varying | no |  | value | Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard. |
+| kind | character varying | no |  | code | Notification trigger (referral_submitted, referral_approved, referral_denied, documentation_needed). |
+| next_steps | text | no |  | value | Fixed template text telling the patient what happens next; no referral or patient data is interpolated. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this notification is about; the patient is reached through it. |
+| referral_status | character varying | no |  | code | Referral status that triggered the notification, as persisted when it was emitted. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the notification belongs to, copied from the referral. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_payments
 
@@ -891,6 +926,22 @@ Durable outbox of EHR referral-status syncs; one row per referral and terminal s
 | tenant_identifier | character varying | no |  | identifier | Tenant the sync belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_resources
+
+Tenant-scoped inventory of resources handed out in units (housing units, treatment beds, in-home support slots), with capacity and how many units are taken; 0 <= occupied <= capacity is enforced by check constraints.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| capacity | integer | no |  | value | Number of units the resource has; never negative. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the resource belongs to, when set. |
+| occupied | integer | no |  | value | Number of units currently taken; between 0 and capacity, moved only by an atomic claim or release. |
+| resource_identifier | character varying | no |  | identifier | Opaque external identifier of the resource, unique within a tenant. |
+| resource_type | character varying | no |  | code | Kind of resource, a code registered in Corvid::ResourceTypeRegistry (built in housing_unit, treatment_bed, in_home_support_slot; hosts may register more). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the resource belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_tasks
 
 A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
@@ -911,6 +962,7 @@ A work item on a polymorphic record (a case or a referral), optionally a named w
 | priority | character varying | no |  | code | Task priority (routine, urgent, asap, stat). |
 | required | boolean | yes |  | value | Whether the milestone is required. |
 | status | character varying | no |  | code | Task state (pending, in_progress, completed, cancelled, on_hold). |
+| task_type | character varying | yes |  | code | Community Health Representative work type (home_visit, transport, outreach, education); null for an untyped task. |
 | taskable_id | bigint | no |  | identifier | Id of the record the task is on. |
 | taskable_type | character varying | no |  | value | Class name of the record the task is on. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the task belongs to. |

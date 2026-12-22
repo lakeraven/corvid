@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
+require_relative "../../support/prc_referral_workflow_steps"
 require "minitest/mock"
 
 module Corvid
   class ReferralWorkflowRoutingTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
+    include PrcReferralWorkflowSteps
     TENANT = "tnt_wf"
     FACILITY = "fac_wf"
     PATIENT = "pt-wf-001"
@@ -225,45 +229,6 @@ module Corvid
       ReferralWorkflow.singleton_class.define_method(:new, original_new)
     end
 
-    def create_referral_record(**attrs)
-      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-      PrcReferral.create!(
-        {
-          case: kase,
-          referral_identifier: "rf_#{SecureRandom.hex(4)}",
-          facility_identifier: FACILITY,
-          estimated_cost: 5_000
-        }.merge(attrs)
-      )
-    end
-
-    def seed_adapter(referral)
-      Corvid.adapter.add_referral(
-        referral.referral_identifier,
-        patient_identifier: PATIENT,
-        status: "pending",
-        estimated_cost: referral.estimated_cost || 5_000,
-        emergent: false,
-        urgent: false,
-        chs_approval_status: "P",
-        service_requested: "TEST"
-      )
-    end
-
-    def complete_non_approval_checklist!(referral)
-      checklist = referral.eligibility_checklist || referral.create_eligibility_checklist!(
-        tenant_identifier: referral.tenant_identifier,
-        facility_identifier: referral.facility_identifier
-      )
-
-      checklist.verify_item!(:application_complete, by: "clerk_wf")
-      checklist.verify_item!(:identity_verified, source: "manual")
-      checklist.verify_item!(:insurance_verified, source: "manual")
-      checklist.verify_item!(:residency_verified, source: "manual")
-      checklist.verify_item!(:enrollment_verified, source: "manual")
-      checklist.verify_item!(:clinical_necessity_documented, source: "manual")
-    end
-
     def referral_in_management_approval
       referral = create_referral_record
       referral.submit!
@@ -306,14 +271,8 @@ module Corvid
       referral
     end
 
-    def create_all_determined_checks(referral, status_overrides = {})
-      AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-        check = referral.alternate_resource_checks.find_or_initialize_by(resource_type: type)
-        check.status = status_overrides.fetch(type, "not_enrolled")
-        check.save!
-        stamp_alternate_resource_check_current!(check) unless check.not_checked? || check.checking?
-      end
-      referral.alternate_resource_checks.reload
+    def complete_non_approval_checklist!(referral)
+      super(referral, clerk: "clerk_wf")
     end
   end
 end
