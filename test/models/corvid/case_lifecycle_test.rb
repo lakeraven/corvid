@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #507: lifecycle_status is an enforced machine, not just an
 # inclusion-validated string.
@@ -10,6 +11,7 @@ require "test_helper"
 #   closure         -> closed
 #   closed          -> (terminal)
 class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_lc_test"
   FROZEN_NOW = Time.utc(2026, 5, 4, 15, 30, 0)
   EARLIER = Time.utc(2026, 1, 2, 9, 0, 0)
@@ -683,10 +685,7 @@ class Corvid::CaseLifecycleTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_lc_#{SecureRandom.hex(4)}",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 
   # Places a row in +state+ the way a legacy row would be: bypassing
