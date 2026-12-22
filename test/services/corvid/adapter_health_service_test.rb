@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   TENANT = "tenant-a"
   OTHER_TENANT = "tenant-b"
   AMBIENT_TENANT = "tenant-ambient"
@@ -576,20 +578,6 @@ class Corvid::AdapterHealthServiceTest < ActiveSupport::TestCase
     end
     assert_empty sql
     assert_nil Corvid::TenantContext.current_tenant_identifier
-  end
-
-  def capture_sql
-    statements = []
-    callback = lambda do |_name, _start, _finish, _id, payload|
-      sql = payload[:sql]
-      statements << sql if sql
-    end
-
-    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
-      yield
-    end
-
-    statements
   end
 
   def record_tx(tenant:, type:, status:, at:, updated_at: nil, with_secrets: true)

@@ -9,6 +9,23 @@
 # truthfully what it holds). Markings token and identifier come from the column
 # name and foreign keys and cannot be overridden here.
 
+corvid_after_hours_intakes:
+  description: One after-hours intake (a caller's structured voicemail); every PHI value the caller gives is held only as a vault token, and nothing is defaulted.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the intake belongs to.
+    facility_identifier: Facility the intake belongs to, when set.
+    intake_identifier: Opaque identifier of the intake, also the case token its vault texts are stored under.
+    received_at: When the voicemail was received, stored in UTC.
+    service_date: Date of the service the caller reported.
+    patient_name_token: Vault token for the patient name the caller gave.
+    date_of_birth_token: Vault token for the patient date of birth the caller gave.
+    vendor_token: Vault token for the vendor the caller named.
+    callback_number_token: Vault token for the ten-digit callback number.
+    emergency_nature_token: Vault token for the caller's description of the emergency.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_alternate_resource_checks:
   description: One alternate-resource (payer of last resort) check per PRC referral and resource type, recording whether that resource covers the service.
   columns:
@@ -85,7 +102,7 @@ corvid_api_call_rollups:
     updated_at: Row last-update time.
 
 corvid_asc_conversion_factors:
-  description: CMS ASC conversion factor and wage index by calendar year and locality; reference data for ASC repricing.
+  description: CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
   columns:
     id: Primary key.
     calendar_year: Calendar year the factor applies to.
@@ -93,7 +110,6 @@ corvid_asc_conversion_factors:
       description: CMS wage area or locality code; NATIONAL is the fallback row.
       code: true
     conversion_factor: ASC conversion factor in dollars per unit of payment weight.
-    wage_index: Wage index applied with the conversion factor.
     release_label: Label of the CMS release the row was loaded from.
     created_at: Row creation time.
     updated_at: Row last-update time.
@@ -200,6 +216,27 @@ corvid_care_teams:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_case_outcomes:
+  description: Append-only life outcome recorded for a case in a program, codes only. An outcome is recorded, never inferred; no row means the outcome is unknown. Recording one never changes the case.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the outcome belongs to.
+    facility_identifier: Facility the outcome belongs to, when set.
+    case_id: The case the outcome is about; the case must be enrolled in program_code.
+    program_code:
+      description: Program the outcome is recorded under; must be registered in ProgramRegistry.
+      code: true
+    outcome_code:
+      description: Life outcome from the program's outcome vocabulary in ProgramRegistry; a program without a vocabulary permits none.
+      code: true
+    outcome_on: Day the outcome happened; not before 2000-01-01 and not after the day it was recorded.
+    recorded_by_identifier: Identifier of the staff member who recorded the outcome.
+    source:
+      description: Where the outcome came from (staff_entry, outcome_event).
+      code: true
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_case_programs:
   description: A case's enrollment in a program registered in ProgramRegistry; one row per case and program code.
   columns:
@@ -239,6 +276,10 @@ corvid_cases:
     closed_at: When the case was closed.
     created_at: Row creation time.
     updated_at: Row last-update time.
+    care_setting:
+      description: Declared care setting (facility, community); null for a legacy case that declared none. Never inferred.
+      code: true
+    community_identifier: Opaque host-owned community the case sits in; set only for a community care setting.
 
 corvid_claim_submissions:
   description: An 837 professional, institutional or dental claim tracked from draft through payer adjudication.
@@ -294,6 +335,42 @@ corvid_cms_fee_schedule_releases:
     parser_version: Version of the parser that ingested the release.
     ingested_at: When the release was ingested.
     row_count: Number of rows ingested.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referral_transitions:
+  description: Append-only history of a community referral's status changes, one row per transition whose from_status and to_status are the opening (null to initiated) or an allowed edge, with the actor and time.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the transition belongs to.
+    community_referral_id: The community referral that changed status.
+    sequence: Position of the transition in the referral's history, starting at 1; unique per referral.
+    from_status:
+      description: Status before the transition; null exactly when sequence is 1.
+      code: true
+    to_status:
+      description: Status after the transition (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach).
+      code: true
+    actor_identifier: Opaque identifier of the staff member who made the transition.
+    reason_code:
+      description: Why a referral was declined or could not be reached, from that status's own list; null for every other transition.
+      code: true
+    occurred_at: When the transition happened.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_community_referrals:
+  description: A tenant-scoped referral to a community organisation, codes only; its status is meant to change only through an allowed transition recorded in corvid_community_referral_transitions (enforced by the model from corvid issue 1142; the database checks each history row on its own, not the chain).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the referral belongs to.
+    facility_identifier: Facility the referral belongs to, when set.
+    referral_identifier: Referral identifier, unique within the tenant.
+    patient_identifier: Opaque patient token the referral is for.
+    receiving_organization_identifier: Opaque identifier of the community organisation the referral is sent to.
+    status:
+      description: Current lifecycle status (initiated, accepted, scheduled, delivered, outcome_recorded, declined, unable_to_reach); the history in corvid_community_referral_transitions is the record of how it got there.
+      code: true
     created_at: Row creation time.
     updated_at: Row last-update time.
 
@@ -568,6 +645,19 @@ corvid_medicaid_renewals:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_network_providers:
+  description: Practitioners a tenant may refer to. specialty_code and accepts_ihs_chs are null when unknown, and null is never a match.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the provider belongs to.
+    practitioner_identifier: Opaque adapter token for the practitioner.
+    specialty_code:
+      description: Specialty code when known; null means unknown and is never a match.
+      code: true
+    accepts_ihs_chs: Whether the practitioner accepts IHS/CHS. Null means unknown and is never a match; the column has no default.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_npi_ccn_crosswalks:
   description: NPI to CCN mapping by time window, used to match an NPI-keyed vendor against the CCN-keyed CAH and ASC registries.
   columns:
@@ -598,7 +688,7 @@ corvid_opps_apc_weights:
     updated_at: Row last-update time.
 
 corvid_opps_conversion_factors:
-  description: CMS OPPS conversion factor and wage index by calendar year and locality.
+  description: CMS OPPS conversion factor by calendar year and locality (the wage index comes from corvid_ipps_hospital_rates).
   columns:
     id: Primary key.
     calendar_year: Calendar year the factor applies to.
@@ -606,8 +696,31 @@ corvid_opps_conversion_factors:
       description: CMS wage area or locality code; NATIONAL is the fallback row.
       code: true
     conversion_factor: OPPS conversion factor in dollars per unit of relative weight.
-    wage_index: Wage index applied with the conversion factor.
     release_label: Label of the CMS release the row was loaded from.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_patient_notifications:
+  description: Channel-agnostic patient notification emitted when a PRC referral is submitted, approved, denied, or needs documents; fixed template text and tokens only, no clinical or patient-identifying text. Delivery is a later slice.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the notification belongs to, copied from the referral.
+    facility_identifier: Facility copied from the referral, when set.
+    prc_referral_id: The PRC referral this notification is about; the patient is reached through it.
+    kind:
+      description: Notification trigger (referral_submitted, referral_approved, referral_denied, documentation_needed).
+      code: true
+    referral_status:
+      description: Referral status that triggered the notification, as persisted when it was emitted.
+      code: true
+    next_steps: Fixed template text telling the patient what happens next; no referral or patient data is interpolated.
+    explanation_token: Vault token of the latest denied determination's reasons; required on a referral_denied row and blank on other kinds (database check). Never free text.
+    appeal_info: Fixed template text on how to ask for a denial to be reviewed; required on a referral_denied row and blank on other kinds (database check). States no deadline or citation.
+    documentation_request_identifier: Opaque identifier of the documentation request; required on a documentation_needed row and blank on other kinds (database check).
+    document_types:
+      description: Codes of the documents requested (proof_of_residency, proof_of_tribal_affiliation, alternate_resource_determination, insurance_card, income_verification); at least one on a documentation_needed row and empty on other kinds (database check). The database refuses an unknown code or a NULL element.
+      code: true
+    idempotency_key: Deterministic key prc_referral:<id>:patient_notification:<kind>, with :<request_identifier> appended for documentation_needed. The unique index is the only guard.
     created_at: Row creation time.
     updated_at: Row last-update time.
 
@@ -849,6 +962,21 @@ corvid_referral_status_syncs:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_resources:
+  description: Tenant-scoped inventory of resources handed out in units (housing units, treatment beds, in-home support slots), with capacity and how many units are taken; 0 <= occupied <= capacity is enforced by check constraints.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the resource belongs to.
+    facility_identifier: Facility the resource belongs to, when set.
+    resource_identifier: Opaque external identifier of the resource, unique within a tenant.
+    resource_type:
+      description: Kind of resource, a code registered in Corvid::ResourceTypeRegistry (built in housing_unit, treatment_bed, in_home_support_slot; hosts may register more).
+      code: true
+    capacity: Number of units the resource has; never negative.
+    occupied: Number of units currently taken; between 0 and capacity, moved only by an atomic claim or release.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_tasks:
   description: A work item on a polymorphic record (a case or a referral), optionally a named workflow milestone.
   columns:
@@ -872,6 +1000,9 @@ corvid_tasks:
     milestone_position: Order of the milestone in its workflow.
     required: Whether the milestone is required.
     documentation_requirements_token: Vault token for the documentation requirements.
+    task_type:
+      description: Community Health Representative work type (home_visit, transport, outreach, education); null for an untyped task.
+      code: true
     created_at: Row creation time.
     updated_at: Row last-update time.
 

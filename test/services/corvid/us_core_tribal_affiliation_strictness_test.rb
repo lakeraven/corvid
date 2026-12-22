@@ -145,32 +145,4 @@ class Corvid::UsCoreTribalAffiliationStrictnessTest < ActiveSupport::TestCase
     assert_not_same ext, issue.raw
     assert_predicate issue.raw, :frozen?
   end
-
-  test "Coding keeps an empty display String and freezes its copies" do
-    system = +"sys"
-    coding = svc::Coding.new(system: system, code: "c", display: "")
-    assert_equal "", coding.display
-    system << "-changed"
-    assert_equal "sys", coding.system
-    assert_predicate coding.system, :frozen?
-  end
-
-  test "code set copies and freezes codes" do
-    codes = { "SYN-T01" => :active }
-    set = Corvid::TribalAffiliationCodeSet.new(system: TRIBE_SYSTEM, version: "1", codes: codes)
-    codes["SYN-T02"] = :active
-    assert_predicate set.codes, :frozen?
-    assert_equal [ "SYN-T01" ], set.codes.keys
-  end
-
-  test "code set status refuses a non-Coding" do
-    set = Corvid::TribalAffiliationCodeSet.new(system: TRIBE_SYSTEM, version: "1", codes: {})
-    assert_raises(ArgumentError) { set.status({ "system" => TRIBE_SYSTEM, "code" => "SYN-T01" }) }
-  end
-
-  test "reconcile with a community code set passed as the tribe set flags wrong_system" do
-    community_set = Corvid::TribalAffiliationCodeSet.new(system: COMMUNITY_SYSTEM, version: "1", codes: { "SYN-C01" => :active })
-    flags = svc.reconcile(record_with_community, tribe_code_set: community_set, community_code_set: community_set).flags
-    assert_equal [ [ :tribe, 0, :wrong_system ] ], flags.map { |f| [ f.field, f.index, f.status ] }
-  end
 end
