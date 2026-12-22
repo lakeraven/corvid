@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "../../support/prc_referral_workflow_steps"
+require_relative "../../support/fixture_row_cleanup"
 
 # Issue #668 / PR #689 finding 1: deferred EHR sync and provenance must follow the
 # save that committed the decision, not the outermost transaction commit when an
@@ -10,6 +11,7 @@ module Corvid
   class PrcReferralSavepointPublicationTest < ActiveSupport::TestCase
     include PrcReferralWorkflowSteps
     include ActiveJob::TestHelper
+    include FixtureRowCleanup
 
     # Non-transactional so host outer commits and after_all_transactions_commit run
     # for real; transactional tests keep everything on one connection transaction and
@@ -135,19 +137,7 @@ module Corvid
     end
 
     def delete_created_fixture_rows!
-      claim_ids = @created_claim_ids
-      Corvid::ClaimSubmission.unscoped.where(id: claim_ids).delete_all if claim_ids.present?
-
-      ids = @created_referral_ids
-      return if ids.blank?
-
-      Corvid::CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
-      Corvid::AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
-      Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
-      case_ids = Corvid::PrcReferral.unscoped.where(id: ids).pluck(:case_id)
-      Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
-      Corvid::PrcReferral.unscoped.where(id: ids).delete_all
-      Corvid::Case.unscoped.where(id: case_ids).delete_all
+      delete_created_fixture_rows(referral_ids: @created_referral_ids, claim_ids: @created_claim_ids)
       @created_referral_ids = []
       @created_claim_ids = []
     end

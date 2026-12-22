@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "../../support/prc_referral_workflow_steps"
+require_relative "../../support/fixture_row_cleanup"
 
 # Issue #668 / PR #689 F2–F5b: stale publication marks must not sync to the EHR
 # or record provenance after bypass writes, aborted saves, or dup copies.
@@ -9,6 +10,7 @@ module Corvid
   class PrcReferralPublicationMarkHygieneTest < ActiveSupport::TestCase
     include PrcReferralWorkflowSteps
     include ActiveJob::TestHelper
+    include FixtureRowCleanup
 
     self.use_transactional_tests = false
 
@@ -180,16 +182,7 @@ module Corvid
     end
 
     def delete_created_fixture_rows!
-      ids = @created_referral_ids
-      return if ids.blank?
-
-      CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
-      AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
-      EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
-      case_ids = PrcReferral.unscoped.where(id: ids).pluck(:case_id)
-      ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
-      PrcReferral.unscoped.where(id: ids).delete_all
-      Case.unscoped.where(id: case_ids).delete_all
+      delete_created_fixture_rows(referral_ids: @created_referral_ids)
       @created_referral_ids = []
     end
 
