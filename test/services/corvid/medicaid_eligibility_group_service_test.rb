@@ -3,8 +3,11 @@
 require "test_helper"
 require_relative "../../support/db_constraint_helpers"
 require "minitest/mock"
+require_relative "../../support/case_referral_builders"
+require_relative "../../support/delegating_adapter"
 
 class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   include DbConstraintHelpers
   include ActiveSupport::Testing::TimeHelpers
 
@@ -1938,7 +1941,7 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
     end
   end
 
-  class RaceSimulatingAdapterDelegate
+  class RaceSimulatingAdapterDelegate < DelegatingAdapter
     def initialize(inner, on_first_find_patient:)
       @inner = inner
       @on_first_find_patient = on_first_find_patient
@@ -1952,17 +1955,9 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
       end
       @inner.find_patient(patient_id)
     end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
-    end
   end
 
-  class CountingAdapterDelegate
+  class CountingAdapterDelegate < DelegatingAdapter
     attr_reader :find_patient_calls
 
     def initialize(inner, find_patient_raises: nil)
@@ -1981,19 +1976,11 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
 
       @inner.find_patient(patient_id)
     end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
-    end
   end
 
   # Delegates to the test adapter and records whether find_patient ran without
   # an extra transaction opened by the service (e.g. row with_lock).
-  class LockObservingAdapterDelegate
+  class LockObservingAdapterDelegate < DelegatingAdapter
     attr_accessor :baseline
     attr_reader :find_patient_outside_lock
 
@@ -2011,14 +1998,6 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
       @find_patient_outside_lock =
         ActiveRecord::Base.connection.open_transactions == @baseline
       @inner.find_patient(patient_id)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
     end
   end
 
@@ -2065,12 +2044,9 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
   end
 
   def create_referral(patient_id:, facility_identifier: "fac_test")
-    kase = Corvid::Case.create!(
-      patient_identifier: patient_id,
-      lifecycle_status: "intake",
-      facility_identifier: facility_identifier
-    )
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    kase = create_case_row(patient_identifier: patient_id, lifecycle_status: "intake",
+                             facility_identifier: facility_identifier)
+    create_prc_referral_row(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def record!(check, state: nil, plan_name: nil, date_of_service: DOS, patient_dob: nil)

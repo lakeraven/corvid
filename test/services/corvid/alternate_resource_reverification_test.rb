@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 (B): re-verify stale alternate resource checks before relying on them.
 class Corvid::AlternateResourceReverificationTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_test"
 
   setup do
@@ -134,15 +136,7 @@ class Corvid::AlternateResourceReverificationTest < ActiveSupport::TestCase
   private
 
   def create_referral
-    kase = Corvid::Case.create!(
-      patient_identifier: "pt-test-002",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: "rf_#{SecureRandom.hex(4)}",
-      facility_identifier: "fac_test"
-    )
+    kase = create_case_row(patient_identifier: "pt-test-002", lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 end
