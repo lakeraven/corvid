@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -137,7 +137,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.integer "calendar_year", null: false
     t.string "locality", null: false
     t.decimal "conversion_factor", precision: 12, scale: 4, null: false
-    t.decimal "wage_index", precision: 8, scale: 4, default: "1.0", null: false
     t.string "release_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
@@ -227,6 +226,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying]::text[])", name: "corvid_care_teams_status_check"
   end
 
+  create_table "corvid_case_outcomes", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "case_id", null: false
+    t.string "program_code", null: false
+    t.string "outcome_code", null: false
+    t.date "outcome_on", null: false
+    t.string "recorded_by_identifier", null: false
+    t.string "source", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["case_id"], name: "index_corvid_case_outcomes_on_case_id"
+    t.index ["tenant_identifier", "case_id", "outcome_on"], name: "idx_corvid_case_outcomes_tenant_case_outcome_on"
+    t.check_constraint "btrim(outcome_code::text) <> ''::text", name: "corvid_case_outcomes_outcome_code_present_check"
+    t.check_constraint "btrim(program_code::text) <> ''::text", name: "corvid_case_outcomes_program_code_present_check"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_case_outcomes_recorded_by_present_check"
+    t.check_constraint "outcome_on >= '2000-01-01'::date", name: "corvid_case_outcomes_outcome_on_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff_entry'::character varying, 'outcome_event'::character varying]::text[])", name: "corvid_case_outcomes_source_check"
+  end
+
   create_table "corvid_case_programs", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -258,9 +277,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.datetime "closed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "care_setting"
+    t.string "community_identifier"
     t.index ["care_team_id"], name: "index_corvid_cases_on_care_team_id"
+    t.index ["tenant_identifier", "care_setting", "community_identifier"], name: "idx_corvid_cases_tenant_care_setting_community"
     t.index ["tenant_identifier", "facility_identifier", "patient_identifier"], name: "idx_on_tenant_identifier_facility_identifier_patien_a3dd76b8ca"
     t.index ["tenant_identifier", "status"], name: "index_corvid_cases_on_tenant_identifier_and_status"
+    t.check_constraint "COALESCE(care_setting IS NULL AND community_identifier IS NULL OR care_setting IS NOT NULL AND care_setting::text = 'facility'::text AND facility_identifier IS NOT NULL AND facility_identifier::text ~ '[^[:space:]]'::text AND community_identifier IS NULL OR care_setting IS NOT NULL AND care_setting::text = 'community'::text AND facility_identifier IS NULL AND community_identifier IS NOT NULL AND community_identifier::text ~ '[^[:space:]]'::text AND community_identifier::text !~ '^[[:space:]]|[[:space:]]$'::text, false)", name: "corvid_cases_care_setting_shape_check"
+    t.check_constraint "care_setting IS NULL OR (care_setting::text = ANY (ARRAY['facility'::character varying, 'community'::character varying]::text[]))", name: "corvid_cases_care_setting_check"
     t.check_constraint "lifecycle_status::text = ANY (ARRAY['intake'::character varying, 'active_followup'::character varying, 'closure'::character varying, 'closed'::character varying]::text[])", name: "corvid_cases_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'closed'::character varying]::text[])", name: "corvid_cases_status_check"
   end
@@ -612,6 +636,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.check_constraint "source::text = ANY (ARRAY['eligibility_response'::character varying, 'state_case_data'::character varying, 'staff_entry'::character varying]::text[])", name: "corvid_medicaid_renewals_source_check"
   end
 
+  create_table "corvid_network_providers", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "practitioner_identifier", null: false
+    t.string "specialty_code"
+    t.boolean "accepts_ihs_chs"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "practitioner_identifier"], name: "idx_corvid_network_providers_tenant_practitioner", unique: true
+    t.check_constraint "practitioner_identifier::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_practitioner_present_check"
+    t.check_constraint "specialty_code IS NULL OR specialty_code::text ~ '^\\S(.*\\S)?$'::text", name: "corvid_network_providers_specialty_code_check"
+    t.check_constraint "tenant_identifier::text ~ '\\S'::text", name: "corvid_network_providers_tenant_present_check"
+  end
+
   create_table "corvid_npi_ccn_crosswalks", force: :cascade do |t|
     t.string "npi", null: false
     t.string "ccn", null: false
@@ -639,11 +676,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.integer "calendar_year", null: false
     t.string "locality", null: false
     t.decimal "conversion_factor", precision: 12, scale: 4, null: false
-    t.decimal "wage_index", precision: 8, scale: 4, default: "1.0", null: false
     t.string "release_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["calendar_year", "locality"], name: "idx_corvid_opps_conversion_factors_cy_locality", unique: true
+  end
+
+  create_table "corvid_patient_notifications", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "kind", null: false
+    t.string "referral_status", null: false
+    t.text "next_steps", null: false
+    t.string "explanation_token"
+    t.text "appeal_info"
+    t.string "documentation_request_identifier"
+    t.string "document_types", default: [], array: true
+    t.string "idempotency_key", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["idempotency_key"], name: "idx_corvid_patient_notifications_idempotency_key", unique: true
+    t.index ["prc_referral_id"], name: "index_corvid_patient_notifications_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_patient_notifications_tenant_referral"
+    t.check_constraint "document_types <@ ARRAY['proof_of_residency'::character varying, 'proof_of_tribal_affiliation'::character varying, 'alternate_resource_determination'::character varying, 'insurance_card'::character varying, 'income_verification'::character varying] AND array_position(document_types, NULL::character varying) IS NULL", name: "corvid_patient_notifications_document_types_check"
+    t.check_constraint "kind::text = 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) <> ''::text AND COALESCE(cardinality(document_types), 0) > 0 OR kind::text <> 'documentation_needed'::text AND COALESCE(btrim(documentation_request_identifier::text), ''::text) = ''::text AND COALESCE(cardinality(document_types), 0) = 0", name: "corvid_patient_notifications_documentation_fields_check"
+    t.check_constraint "kind::text = 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) <> ''::text AND COALESCE(btrim(appeal_info), ''::text) <> ''::text OR kind::text <> 'referral_denied'::text AND COALESCE(btrim(explanation_token::text), ''::text) = ''::text AND COALESCE(btrim(appeal_info), ''::text) = ''::text", name: "corvid_patient_notifications_denial_fields_check"
+    t.check_constraint "kind::text = ANY (ARRAY['referral_submitted'::character varying, 'referral_approved'::character varying, 'referral_denied'::character varying, 'documentation_needed'::character varying]::text[])", name: "corvid_patient_notifications_kind_check"
   end
 
   create_table "corvid_payments", force: :cascade do |t|
@@ -870,6 +929,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.check_constraint "target_status::text = ANY (ARRAY['authorized'::character varying, 'denied'::character varying, 'deferred'::character varying]::text[])", name: "corvid_status_syncs_target_status_check"
   end
 
+  create_table "corvid_resources", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "resource_identifier", null: false
+    t.string "resource_type", null: false
+    t.integer "capacity", null: false
+    t.integer "occupied", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "resource_identifier"], name: "idx_corvid_resources_tenant_resource_identifier", unique: true
+    t.index ["tenant_identifier", "resource_type"], name: "idx_corvid_resources_tenant_resource_type"
+    t.check_constraint "resource_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_resource_identifier_present_check"
+    t.check_constraint "tenant_identifier::text ~ '[^[:space:]]'::text", name: "corvid_resources_tenant_identifier_present_check"
+    t.check_constraint "capacity >= 0", name: "corvid_resources_capacity_non_negative_check"
+    t.check_constraint "occupied <= capacity", name: "corvid_resources_occupied_within_capacity_check"
+    t.check_constraint "occupied >= 0", name: "corvid_resources_occupied_non_negative_check"
+  end
+
   create_table "corvid_tasks", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -888,13 +965,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
     t.string "documentation_requirements_token"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "task_type"
     t.index ["taskable_type", "taskable_id", "milestone_key"], name: "idx_corvid_tasks_taskable_milestone", unique: true, where: "(milestone_key IS NOT NULL)"
     t.index ["taskable_type", "taskable_id"], name: "index_corvid_tasks_on_taskable"
     t.index ["tenant_identifier", "assignee_identifier"], name: "idx_on_tenant_identifier_assignee_identifier_35adb7cf72"
     t.index ["tenant_identifier", "facility_identifier"], name: "idx_on_tenant_identifier_facility_identifier_aa1e96cb7e"
     t.index ["tenant_identifier", "status"], name: "index_corvid_tasks_on_tenant_identifier_and_status"
+    t.index ["tenant_identifier", "task_type"], name: "index_corvid_tasks_on_tenant_identifier_and_task_type"
     t.check_constraint "priority::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_tasks_priority_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'in_progress'::character varying, 'completed'::character varying, 'cancelled'::character varying, 'on_hold'::character varying]::text[])", name: "corvid_tasks_status_check"
+    t.check_constraint "task_type IS NULL OR (task_type::text = ANY (ARRAY['home_visit'::character varying, 'transport'::character varying, 'outreach'::character varying, 'education'::character varying]::text[]))", name: "corvid_tasks_task_type_check"
   end
 
   create_table "corvid_zip_cbsa_crosswalks", force: :cascade do |t|
@@ -923,6 +1003,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
 
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_care_team_members", "corvid_care_teams", column: "care_team_id"
+  add_foreign_key "corvid_case_outcomes", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_case_programs", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_cases", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
@@ -934,6 +1015,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_110001) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "best_available_rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
+  add_foreign_key "corvid_patient_notifications", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"

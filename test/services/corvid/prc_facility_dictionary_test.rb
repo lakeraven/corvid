@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/fixture_row_cleanup"
 
 class Corvid::PrcFacilityDictionaryTest < ActiveSupport::TestCase
+  include FixtureRowCleanup
+
   setup do
     Corvid::PrcFacilityDictionary.reset!
     cleanup_zip_cbsa_crosswalk_rows!
@@ -11,12 +14,6 @@ class Corvid::PrcFacilityDictionaryTest < ActiveSupport::TestCase
   def teardown
     Corvid::PrcFacilityDictionary.reset!
     cleanup_zip_cbsa_crosswalk_rows!
-  end
-
-  def cleanup_zip_cbsa_crosswalk_rows!
-    return unless Corvid.const_defined?(:ZipCbsaCrosswalk, false)
-
-    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
   end
 
   test "ships built-in mapping for SEA (Seattle) with locality 02" do

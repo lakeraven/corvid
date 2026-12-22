@@ -10,6 +10,7 @@ require "active_job"
 require "active_job/test_helper"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
+require_relative "../../test/support/corvid_table_cleanup"
 
 World(Minitest::Assertions)
 World(ActiveSupport::Testing::TimeHelpers)
@@ -23,67 +24,13 @@ def assertions=(value)
   @assertions = value
 end
 
-# Reset tenant context and adapter between scenarios, and clean up after
-# the suite so the shared test DB is left empty for subsequent rake test
-# runs (cucumber scenarios are not wrapped in transactions).
-def clean_corvid_tables!
-  # Order matters due to foreign keys.
-  Corvid::FmapDetermination.unscoped.delete_all
-  Corvid::FacilityAuthority.unscoped.delete_all
-  Corvid::FmapRule.unscoped.delete_all
-  Corvid::FeeScheduleEntry.unscoped.delete_all
-  Corvid::IppsDrgWeight.unscoped.delete_all
-  Corvid::IppsHospitalRate.unscoped.delete_all
-  Corvid::OppsApcWeight.unscoped.delete_all
-  Corvid::OppsConversionFactor.unscoped.delete_all
-  Corvid::ZipLocality.unscoped.delete_all
-  if Corvid.const_defined?(:ZipCbsaCrosswalk, false)
-    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
-  end
-  Corvid::LocalityLookup.clear_cache!
-  Corvid::ApiCallLog.unscoped.delete_all
-  Corvid::ApiCallRollup.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollup, false)
-  Corvid::ApiCallRollupPeriod.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollupPeriod, false)
-  Corvid::Payment.unscoped.delete_all
-  Corvid::ClaimSubmission.unscoped.delete_all
-  Corvid::BillingTransaction.unscoped.delete_all
-  Corvid::EligibilityChecklist.unscoped.delete_all
-  Corvid::AlternateResourcePolicy.unscoped.delete_all
-  Corvid::Determination.unscoped.delete_all
-  Corvid::PrcEligibilityDecision.unscoped.delete_all
-  Corvid::AlternateResourceCheck.unscoped.delete_all
-  Corvid::CommitteeReview.unscoped.delete_all
-  Corvid::ReferralFulfilmentReport.unscoped.delete_all
-  Corvid::ReferralContactAttempt.unscoped.delete_all
-  Corvid::AfterHoursIntake.unscoped.delete_all
-  Corvid::MedicaidRenewal.unscoped.delete_all
-  if Corvid.const_defined?(:IsdeaaCostEntry, false)
-    Corvid::IsdeaaCostEntry.unscoped.delete_all
-  end
-  Corvid::PrcOverpaymentAnalysis.unscoped.delete_all
-  Corvid::PrcPayment.unscoped.delete_all
-  Corvid::PrcObligation.unscoped.delete_all
-  Corvid::Task.unscoped.delete_all
-  if Corvid.const_defined?(:ReferralStatusSync, false)
-    Corvid::ReferralStatusSync.unscoped.delete_all
-  end
-  if Corvid.const_defined?(:CommunityReferralTransition, false)
-    Corvid::CommunityReferralTransition.unscoped.delete_all
-  end
-  if Corvid.const_defined?(:CommunityReferral, false)
-    Corvid::CommunityReferral.unscoped.delete_all
-  end
-  Corvid::PrcReferral.unscoped.delete_all
-  Corvid::CaseProgram.unscoped.delete_all
-  Corvid::Case.unscoped.delete_all
-  Corvid::CareTeamMember.unscoped.delete_all
-  Corvid::CareTeam.unscoped.delete_all
-end
-
 After do
   travel_back
 end
 
+# Reset tenant context and adapter between scenarios, and clean up after
+# the suite so the shared test DB is left empty for subsequent rake test
+# runs (cucumber scenarios are not wrapped in transactions).
 Before do
   ActiveJob::Base.queue_adapter = :test
   Corvid::PrcFacilityDictionary.reset!

@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 
 module Corvid
   class PrcReferralAuthorizationGuardTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
+
     TENANT = "tnt_auth_guard"
     FACILITY = "fac_test"
     PATIENT = "pt_test_001"
@@ -318,17 +321,6 @@ module Corvid
       referral.approve_management!
       assert_equal "alternate_resource_review", referral.status
       referral
-    end
-
-    def create_all_determined_checks(referral, status_overrides = {})
-      AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-        check = referral.alternate_resource_checks.find_or_initialize_by(resource_type: type)
-        check.status = status_overrides.fetch(type, "not_enrolled")
-        check.save!
-        # Issue #668: authorization gates require current determinations, not any-age rows.
-        stamp_alternate_resource_check_current!(check) unless check.not_checked? || check.checking?
-      end
-      referral.alternate_resource_checks.reload
     end
   end
 end
