@@ -36,7 +36,7 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
         assert_equal "not_enrolled", determination.status
         assert_equal "payer_phone_call", determination.source
         assert_equal RECORDER, determination.recorded_by_identifier
-        assert_instance_of Time, determination.recorded_at
+        assert_kind_of Time, determination.recorded_at
       end
 
       check.reload

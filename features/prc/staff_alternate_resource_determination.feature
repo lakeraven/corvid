@@ -25,7 +25,7 @@ Feature: Staff alternate resource determination when electronic verification is 
     And all 12 alternate resource checks are created for the referral
     And the eleven non-Medicaid alternate resource checks are current and unavailable
     And the Medicaid alternate resource check exists with status "not_checked"
-    And on "2025-06-01" staff recorded a "not_enrolled" alternate resource determination for Medicaid with source "payer_phone_call" and recorder "staff_arc_002"
+    And on "2025-05-31" staff recorded a "not_enrolled" alternate resource determination for Medicaid with source "payer_phone_call" and recorder "staff_arc_002"
     Then alternate resources for the referral should not be exhausted
     And the referral should show authorization blocker "medicaid: not current"
 
