@@ -2,6 +2,12 @@
 
 NON_MEDICAID_TYPES = (Corvid::AlternateResourceCheck::RESOURCE_TYPES - %w[medicaid]).freeze
 
+Given("the Medicaid alternate resource check exists with status {string}") do |status|
+  @check = @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
+  @check.update!(status: status) if @check.status != status
+  @check.reload
+end
+
 Given("the eleven non-Medicaid alternate resource checks are current and unavailable") do
   NON_MEDICAID_TYPES.each do |type|
     check = @referral.alternate_resource_checks.find_or_create_by!(resource_type: type) do |row|
