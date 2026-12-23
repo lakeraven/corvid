@@ -67,8 +67,6 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
       base_url: "http://[::1]:%<port>d#{FHIR_PATH}",
       peer_bind: "::1"
     )
-  rescue Socket::ResolutionError
-    skip "IPv6 loopback HTTP is not available on this host"
   end
 
   def test_http_localhost_domain_skips_env_proxy
@@ -241,12 +239,18 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
   def ipv6_loopback_available?
     server = TCPServer.new("::1", 0)
     port = server.addr[1]
-    socket = Socket.new(:INET6, :STREAM, 0)
-    socket.connect(Socket.sockaddr_in(port, "::1"))
-    socket.close
+    thread = Thread.new do
+      client = server.accept
+      client.write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+      client.close
+    rescue IOError
+      nil
+    end
+    response = Net::HTTP.get_response(URI("http://[::1]:#{port}/"))
+    thread.join(READ_WAIT)
     server.close
-    true
-  rescue SystemCallError
+    response.is_a?(Net::HTTPSuccess)
+  rescue SystemCallError, SocketError
     false
   end
 
