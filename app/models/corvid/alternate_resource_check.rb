@@ -11,6 +11,11 @@ module Corvid
     ].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
+    # Append-only history (corvid#1230); a check with any is never destroyed.
+    has_many :staff_determinations,
+      class_name: "Corvid::AlternateResourceDetermination",
+      inverse_of: :alternate_resource_check,
+      dependent: :restrict_with_exception
 
     enum :status, {
       not_checked: "not_checked",
@@ -197,6 +202,41 @@ module Corvid
 
       update!(status: :coordinated)
       true
+    end
+
+    # Record a payer's negative answer that staff obtained when electronic
+    # verification was silent (corvid#1230). The check takes that answer as
+    # of recorded_at and keeps no coverage period, so the existing freshness
+    # rules decide how long it stays current. Active coverage is never
+    # replaced this way. An invalid determination changes nothing.
+    def record_staff_determination!(status:, source:, recorded_by_identifier:)
+      transaction do
+        lock!
+        raise ArgumentError, "active coverage is not replaced by a staff determination" if has_coverage?
+
+        determination = AlternateResourceDetermination.new(
+          alternate_resource_check: self,
+          status: status,
+          source: source,
+          recorded_by_identifier: recorded_by_identifier,
+          recorded_at: Time.current
+        )
+        determination.validate!
+
+        update!(
+          status: determination.status,
+          checked_at: determination.recorded_at,
+          coverage_start: nil,
+          coverage_end: nil,
+          renewal_date: nil,
+          policy_token: nil
+        )
+        # set_checked_at may restamp checked_at; the determination carries
+        # the same instant the check stores.
+        determination.recorded_at = checked_at
+        determination.save!
+        determination
+      end
     end
 
     def requires_coordination?

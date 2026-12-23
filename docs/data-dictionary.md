@@ -58,6 +58,21 @@ One alternate-resource (payer of last resort) check per PRC referral and resourc
 | status | character varying | no |  | code | Check outcome (not_checked, checking, enrolled, coordinated, not_enrolled, denied, exhausted, pending_enrollment). |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_alternate_resource_determinations
+
+Append-only history of payer determinations staff recorded when electronic eligibility verification returned no answer; the check row carries the current answer. Rows are never updated or deleted.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| alternate_resource_check_id | bigint | no | corvid_alternate_resource_checks.id | identifier | The alternate resource check this determination answered. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| recorded_at | timestamp(6) without time zone | no |  | value | When the determination was recorded; the check's checked_at is set to the same instant. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the determination; never blank (database check). |
+| source | character varying | no |  | code | How staff obtained the answer (payer_phone_call, written_denial, payer_portal) (database check). |
+| status | character varying | no |  | code | The payer's answer (not_enrolled, denied); only a negative answer can be recorded (database check). |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_api_call_logs
 
 One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).

@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Staff alternate resource determinations (#1230). When electronic
+  eligibility verification returns no answer, staff can record the payer's
+  answer with `Corvid::AlternateResourceCheck#record_staff_determination!(status:,
+  source:, recorded_by_identifier:)`. Only `not_enrolled` or `denied` can be
+  recorded, with a source of `payer_phone_call`, `written_denial` or
+  `payer_portal` and a non-blank recorder; anything else is refused and
+  nothing is saved. A check with active coverage (`enrolled`,
+  `pending_enrollment`, `coordinated`) refuses with `ArgumentError`. The
+  check takes the answer as of `recorded_at` with no coverage period or
+  policy token, so the existing per-type freshness rules decide how long it
+  stays current, and a later electronic answer supersedes it. Each
+  determination is kept in the append-only
+  `corvid_alternate_resource_determinations` table.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
