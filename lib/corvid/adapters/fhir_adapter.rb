@@ -1150,12 +1150,19 @@ module Corvid
       # timeouts, outbound proxy, private CA bundle) can be unit-tested
       # without making real HTTP calls.
       def build_http(uri)
-        klass = if @proxy_uri
+        # URI#hostname strips IPv6 brackets, which Net::HTTP cannot resolve;
+        # the Host header still comes from the request URI's authority.
+        http = if @proxy_uri
           Net::HTTP::Proxy(@proxy_uri.host, @proxy_uri.port, @proxy_uri.user, @proxy_uri.password)
+            .new(uri.hostname, uri.port)
+        elsif uri.scheme == "https"
+          Net::HTTP.new(uri.hostname, uri.port)
         else
-          Net::HTTP
+          # Cleartext was vetted against a loopback peer; an http_proxy from
+          # ENV would silently make an unvetted host the real peer and hand
+          # it the bearer token in the clear.
+          Net::HTTP.new(uri.hostname, uri.port, nil)
         end
-        http = klass.new(uri.host, uri.port)
         http.use_ssl = uri.scheme == "https"
         http.verify_mode = OpenSSL::SSL::VERIFY_PEER
         http.open_timeout = @open_timeout

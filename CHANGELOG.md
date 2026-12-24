@@ -103,6 +103,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Export it first if your host reads it.** Rolling back re-adds an empty
   nullable column and cannot restore values. (#702)
 
+### Security
+- `Corvid::Adapters::FhirAdapter` no longer sends a cleartext (`http://`)
+  request through an `http_proxy` / `HTTP_PROXY` environment proxy when no
+  `proxy_uri` is configured. `allow_insecure_http` vets only the loopback
+  peer, so an environment proxy would have received the bearer token in the
+  clear. `https://` requests and an explicit `proxy_uri` behave as before.
+  Requests to an IPv6 literal (`http://[::1]:…`) now connect instead of
+  failing to resolve the bracketed host. (#1233)
+
 ### Changed
 - Postgres CHECK constraints and foreign keys now bound columns that
   accepted any string. Value lists: `corvid_prc_referrals.priority_system`
