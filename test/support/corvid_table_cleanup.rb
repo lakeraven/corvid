@@ -58,6 +58,12 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:PatientNotification, false)
     Corvid::PatientNotification.unscoped.delete_all
   end
+  if Corvid.const_defined?(:AppealDecision, false)
+    Corvid::AppealDecision.unscoped.delete_all
+  end
+  if Corvid.const_defined?(:Appeal, false)
+    Corvid::Appeal.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   # Before case programs and cases: outcomes reference corvid_cases (corvid#332).
   if Corvid.const_defined?(:CaseOutcome, false)
