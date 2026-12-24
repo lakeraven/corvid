@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_190001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -385,6 +385,38 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
     t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_community_referrals_referral_id_present"
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referrals_tenant_present"
     t.check_constraint "status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referrals_status_check"
+  end
+
+  create_table "corvid_deferred_review_offers", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "fund_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.bigint "estimated_cost_cents", null: false
+    t.bigint "balance_cents", null: false
+    t.string "currency_iso", limit: 3, default: "USD", null: false
+    t.integer "medical_priority"
+    t.datetime "deferred_at"
+    t.string "reason"
+    t.datetime "offered_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_deferred_review_offers_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_deferred_review_offers_tenant_referral"
+    t.check_constraint "reason IS NULL OR reason::text = 'priority_not_recorded'::text", name: "corvid_deferred_review_offers_reason_check"
+  end
+
+  create_table "corvid_deferred_review_outcomes", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "deferred_review_offer_id", null: false
+    t.string "outcome", null: false
+    t.string "decided_by_identifier", null: false
+    t.datetime "decided_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["deferred_review_offer_id"], name: "idx_corvid_deferred_review_outcomes_offer", unique: true
+    t.check_constraint "outcome::text = ANY (ARRAY['reauthorize'::character varying::text, 'keep_deferred'::character varying::text])", name: "corvid_deferred_review_outcomes_outcome_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -990,6 +1022,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_community_referral_transitions", "corvid_community_referrals", column: "community_referral_id"
+  add_foreign_key "corvid_deferred_review_offers", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_deferred_review_outcomes", "corvid_deferred_review_offers", column: "deferred_review_offer_id"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"

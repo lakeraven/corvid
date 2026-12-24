@@ -400,6 +400,44 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_deferred_review_offers:
+  description: A deferred PRC referral offered for staff re-review because its estimated cost fit the remaining budget, with the amounts, priority and deferral time as they stood when offered. Append-only; never changes the referral.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the offer belongs to.
+    facility_identifier: Facility of the offered referral, when set.
+    fund_identifier: Facility whose budget the balance was read from; null for the tenant-wide fund.
+    prc_referral_id: The deferred PRC referral that was offered.
+    estimated_cost_cents: Referral estimated cost in integer subunits when offered; always positive.
+    balance_cents: Remaining budget when offered, in integer subunits, floored.
+    currency_iso:
+      description: ISO 4217 currency of the cost and balance; locked at write.
+      code: true
+    medical_priority: Recorded medical priority of the referral when offered; null when no priority of 1 or more was recorded.
+    deferred_at: Time of the referral's latest deferred determination when offered; null when none was found.
+    reason:
+      description: Why the offer sorts last despite fitting the budget (priority_not_recorded); null otherwise.
+      code: true
+      adr_0003_exception: Not free text. The column holds a closed code set enforced by the corvid_deferred_review_offers_reason_check constraint and model validation (only priority_not_recorded or null), so it cannot carry PHI.
+    offered_at: When the offer was made.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_deferred_review_outcomes:
+  description: The staff decision on one deferred review offer (at most one per offer). Append-only; recording it never changes the referral.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the outcome belongs to.
+    facility_identifier: Facility of the offer, when set.
+    deferred_review_offer_id: The offer this outcome decides.
+    outcome:
+      description: Staff decision on the offer (reauthorize, keep_deferred).
+      code: true
+    decided_by_identifier: Opaque identifier of the staff member who decided.
+    decided_at: When the decision was recorded.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:
