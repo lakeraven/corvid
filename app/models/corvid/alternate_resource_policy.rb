@@ -32,8 +32,9 @@ module Corvid
   # expires_on_recorded_at raises ImmutablePolicyError before anything is
   # written: a save re-reads the stored row under a row lock (SELECT ...
   # FOR UPDATE) and refuses unless it is a retirement of a row whose stored
-  # expires_on is nil, and update_column and update_columns (touch: names
-  # included) refuse them outright. Class-level update_all is not guarded.
+  # expires_on is nil, and update_column, update_columns, touch,
+  # touch_later, increment! and decrement! (touch: names included) refuse
+  # them outright. Class-level update_all is not guarded.
   # Refusing changes to other columns, and destroy, is #1146.
   #
   # The recorded moments come from the database clock (clock_timestamp()),
@@ -229,25 +230,48 @@ module Corvid
     end
     private_class_method :require_present_string!
 
-    # Skips callbacks, so it cannot record the database clock at
-    # retirement: any write to an expiry column, named directly or through
-    # touch:, is refused before anything is written.
+    # update_columns, touch, touch_later, increment! and decrement! skip
+    # callbacks, so they cannot record the database clock at retirement:
+    # any write to an expiry column, named directly or through touch:, is
+    # refused before anything is written.
     def update_columns(attributes)
-      names = attributes.keys.map { |key| self.class.attribute_aliases.fetch(key.to_s, key.to_s) }
-      touch = attributes[:touch] || attributes["touch"]
+      refuse_expiry_write!(attributes.keys, attributes[:touch] || attributes["touch"])
+      super
+    end
+
+    def touch(*names, time: nil)
+      refuse_expiry_write!(names)
+      super
+    end
+
+    def touch_later(*names)
+      refuse_expiry_write!(names)
+      super
+    end
+
+    def increment!(attribute, by = 1, touch: nil)
+      refuse_expiry_write!([ attribute ], touch)
+      super
+    end
+
+    def decrement!(attribute, by = 1, touch: nil)
+      refuse_expiry_write!([ attribute ], touch)
+      super
+    end
+
+    private
+
+    def refuse_expiry_write!(names, touch = nil)
+      names = names.map { |name| self.class.attribute_aliases.fetch(name.to_s, name.to_s) }
       if touch
         touch_names = touch == true ? [] : Array.wrap(touch).dup
         options = touch_names.extract_options!
         names |= self.class.touch_attributes_with_time(*touch_names, **options).keys.map(&:to_s)
       end
-      if names.intersect?(EXPIRY_COLUMNS)
-        raise ImmutablePolicyError, "a policy's expiry is written only by create or retirement"
-      end
+      return unless names.intersect?(EXPIRY_COLUMNS)
 
-      super
+      raise ImmutablePolicyError, "a policy's expiry is written only by create or retirement"
     end
-
-    private
 
     def locking_column_name
       self.class.locking_enabled? ? self.class.locking_column : nil
