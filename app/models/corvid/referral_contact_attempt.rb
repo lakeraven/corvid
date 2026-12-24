@@ -20,7 +20,7 @@ module Corvid
   #
   # Recording an attempt never changes the referral's status or fulfilment,
   # and no attempt row means no attempt is known, never a default outcome.
-  class ReferralContactAttempt < ::ActiveRecord::Base
+  class ReferralContactAttempt < Corvid::ApplicationRecord
     self.table_name = "corvid_referral_contact_attempts"
 
     include TenantScoped

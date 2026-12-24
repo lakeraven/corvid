@@ -23,7 +23,7 @@ module Corvid
   # and delete_all bypass the model; the database constraints still refuse a
   # row that breaks the lifecycle rules, and the foreign key blocks deleting
   # a referral that has history.
-  class CommunityReferral < ::ActiveRecord::Base
+  class CommunityReferral < Corvid::ApplicationRecord
     self.table_name = "corvid_community_referrals"
 
     include TenantScoped

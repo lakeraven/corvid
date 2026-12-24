@@ -5,7 +5,7 @@ module Corvid
   # Ported from the predecessor app. Uses adapter pattern for clearinghouse
   # communication — a Clearinghouse adapter is one implementation, maintained
   # outside this engine (vendor adapters live in private repos).
-  class ClaimSubmission < ::ActiveRecord::Base
+  class ClaimSubmission < Corvid::ApplicationRecord
     self.table_name = "corvid_claim_submissions"
 
     include TenantScoped

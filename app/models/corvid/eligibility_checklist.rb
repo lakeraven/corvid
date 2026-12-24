@@ -12,7 +12,7 @@ module Corvid
   #   5. enrollment_verified
   #   6. clinical_necessity_documented
   #   7. management_approved
-  class EligibilityChecklist < ::ActiveRecord::Base
+  class EligibilityChecklist < Corvid::ApplicationRecord
     self.table_name = "corvid_eligibility_checklists"
 
     include TenantScoped

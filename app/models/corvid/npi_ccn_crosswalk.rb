@@ -10,7 +10,7 @@ module Corvid
   # Sourced from CMS NPPES. Each row maps an NPI to a CCN for a
   # specific time window; an NPI may map to multiple CCNs over time
   # (organizational restructure, ownership change).
-  class NpiCcnCrosswalk < ::ActiveRecord::Base
+  class NpiCcnCrosswalk < Corvid::ApplicationRecord
     self.table_name = "corvid_npi_ccn_crosswalks"
 
     validates :npi, presence: true

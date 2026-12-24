@@ -31,7 +31,7 @@ module Corvid
   # or a guess. as_of_on must fall on 2000-01-01 or later and not after
   # today. An npi_verified_on, when present, has the same floor and may not
   # be after as_of_on.
-  class ProviderCredential < ::ActiveRecord::Base
+  class ProviderCredential < Corvid::ApplicationRecord
     self.table_name = "corvid_provider_credentials"
 
     include TenantScoped

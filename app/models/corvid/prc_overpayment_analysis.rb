@@ -5,7 +5,7 @@ module Corvid
   # over time as the analyzer / rate sources improve — this preserves
   # history so you can answer "what did we think this was worth in May
   # vs what we know now."
-  class PrcOverpaymentAnalysis < ::ActiveRecord::Base
+  class PrcOverpaymentAnalysis < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_overpayment_analyses"
 
     include TenantScoped

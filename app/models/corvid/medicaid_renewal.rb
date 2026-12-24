@@ -32,7 +32,7 @@ module Corvid
   # patient_identifier must be a String equal to its own strip. A number,
   # a symbol, an array, or a padded value is a validation error rather
   # than coerced into an identifier.
-  class MedicaidRenewal < ::ActiveRecord::Base
+  class MedicaidRenewal < Corvid::ApplicationRecord
     self.table_name = "corvid_medicaid_renewals"
 
     include TenantScoped

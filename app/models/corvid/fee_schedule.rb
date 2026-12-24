@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class FeeSchedule < ::ActiveRecord::Base
+  class FeeSchedule < Corvid::ApplicationRecord
     self.table_name = "corvid_fee_schedules"
 
     include TenantScoped

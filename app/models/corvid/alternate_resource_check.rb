@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class AlternateResourceCheck < ::ActiveRecord::Base
+  class AlternateResourceCheck < Corvid::ApplicationRecord
     self.table_name = "corvid_alternate_resource_checks"
 
     RESOURCE_TYPES = %w[
