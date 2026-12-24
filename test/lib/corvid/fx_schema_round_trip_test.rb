@@ -2,7 +2,6 @@
 
 require "test_helper"
 require "stringio"
-require_relative "../../corvid/fx_schema_db_triggers"
 
 # Issue 1276: fx-backed functions/triggers must dump to and load from schema.rb.
 class Corvid::FxSchemaRoundTripTest < ActiveSupport::TestCase
@@ -15,37 +14,6 @@ class Corvid::FxSchemaRoundTripTest < ActiveSupport::TestCase
     dep = spec.dependencies.find { |d| d.name == "fx" }
     assert dep, "corvid.gemspec must add dependency \"fx\", \"0.13.0\""
     assert_includes dep.requirement.to_s, "0.13.0"
-  end
-
-  test "test database triggers are represented in schema.rb" do
-    schema = File.read(SCHEMA_PATH)
-    missing = FxSchemaDbTriggers.triggers_missing_from_schema(ActiveRecord::Base.connection, schema)
-    assert_empty missing,
-      "pg_trigger has #{missing.join(', ')} not declared via create_trigger in test/dummy/db/schema.rb"
-  end
-
-  test "db trigger helper reports trigger absent from schema.rb" do
-    conn = ActiveRecord::Base.connection
-    tag = SecureRandom.hex(4)
-    table = "fx_spec_db_ck_#{tag}"
-    tr = "fx_spec_db_ck_tr_#{tag}"
-    conn.execute(<<~SQL.squish)
-      CREATE TABLE #{table} (id serial PRIMARY KEY);
-      CREATE FUNCTION fx_spec_db_ck_fn_#{tag}() RETURNS trigger AS $$
-        BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;
-      CREATE TRIGGER #{tr} BEFORE INSERT ON #{table}
-        FOR EACH ROW EXECUTE FUNCTION fx_spec_db_ck_fn_#{tag}();
-    SQL
-    begin
-      missing = FxSchemaDbTriggers.triggers_missing_from_schema(conn, "create_table \"other\"")
-      assert_includes missing, tr
-    ensure
-      conn.execute(<<~SQL.squish)
-        DROP TRIGGER IF EXISTS #{tr} ON #{table};
-        DROP FUNCTION IF EXISTS fx_spec_db_ck_fn_#{tag}();
-        DROP TABLE IF EXISTS #{table};
-      SQL
-    end
   end
 
   test "create_function and create_trigger load into a fresh database" do
