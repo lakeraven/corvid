@@ -271,6 +271,91 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     end
   end
 
+  test "a retired policy refuses touch on expiry columns including with a time argument" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.update!(expires_on: RETIREMENT)
+      policy.reload
+      touch_time = database_now - 1.day
+
+      assert_refuses_expiry_mutation!(policy) { policy.touch(:expires_on_recorded_at) }
+      assert_refuses_expiry_mutation!(policy) { policy.touch(:expires_on) }
+      assert_refuses_expiry_mutation!(policy) { policy.touch("expires_on_recorded_at") }
+      assert_refuses_expiry_mutation!(policy) { policy.touch("expires_on") }
+      assert_refuses_expiry_mutation!(policy) { policy.touch(:expires_on, time: touch_time) }
+      assert_refuses_expiry_mutation!(policy) { policy.touch(:expires_on_recorded_at, time: touch_time) }
+      assert_refuses_expiry_mutation!(policy) { policy.touch("expires_on", time: touch_time) }
+    end
+  end
+
+  test "a retired policy refuses touch_later on expiry columns when the transaction commits" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.update!(expires_on: RETIREMENT)
+      policy.reload
+
+      assert_refuses_expiry_mutation!(policy) do
+        Corvid::AlternateResourcePolicy.transaction do
+          policy.touch_later(:expires_on_recorded_at)
+        end
+      end
+      assert_refuses_expiry_mutation!(policy) do
+        Corvid::AlternateResourcePolicy.transaction do
+          policy.touch_later(:expires_on)
+        end
+      end
+      assert_refuses_expiry_mutation!(policy) do
+        Corvid::AlternateResourcePolicy.transaction do
+          policy.touch_later("expires_on_recorded_at")
+        end
+      end
+      assert_refuses_expiry_mutation!(policy) do
+        Corvid::AlternateResourcePolicy.transaction do
+          policy.touch_later("expires_on")
+        end
+      end
+    end
+  end
+
+  test "a retired policy refuses increment! and decrement! on expires_on" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.update!(expires_on: RETIREMENT)
+      policy.reload
+
+      assert_refuses_expiry_mutation!(policy) { policy.increment!(:expires_on) }
+      assert_refuses_expiry_mutation!(policy) { policy.decrement!(:expires_on) }
+    end
+  end
+
+  test "a retired policy refuses increment! and decrement! on version when touch names an expiry column" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.update!(expires_on: RETIREMENT)
+      policy.reload
+
+      assert_refuses_expiry_mutation!(policy) { policy.increment!(:version, touch: :expires_on_recorded_at) }
+      assert_refuses_expiry_mutation!(policy) { policy.decrement!(:version, touch: :expires_on_recorded_at) }
+      assert_refuses_expiry_mutation!(policy) { policy.increment!(:version, touch: :expires_on) }
+      assert_refuses_expiry_mutation!(policy) { policy.decrement!(:version, touch: "expires_on_recorded_at") }
+    end
+  end
+
+  test "a retired policy plain touch succeeds and leaves expiry columns unchanged" do
+    with_tenant(TENANT) do
+      policy = create_policy!(effective_on: Date.new(2025, 1, 1))
+      policy.update!(expires_on: RETIREMENT)
+      policy.reload
+      before_expires = policy.expires_on
+      before_recorded = policy.expires_on_recorded_at
+
+      assert policy.touch, "plain touch must succeed"
+      policy.reload
+      assert_equal before_expires, policy.expires_on
+      assert_equal before_recorded, policy.expires_on_recorded_at
+    end
+  end
+
   test "after a refused expiry mutation resolve at as_of after retirement is unchanged" do
     with_tenant(TENANT) do
       policy = create_policy!(effective_on: Date.new(2025, 1, 1))
