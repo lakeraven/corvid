@@ -34,6 +34,9 @@ Gem::Specification.new do |spec|
   spec.add_dependency "rails", "~> 8.1", ">= 8.1.4"
   spec.add_dependency "aasm", ">= 5.5", "< 7.0"
   spec.add_dependency "csv", ">= 3.0"
+  # Migrations declare functions and triggers with create_function /
+  # create_trigger, and schema.rb dumps and loads them (#1276).
+  spec.add_dependency "fx", "0.13.0"
   spec.add_dependency "json", ">= 2.7", "< 4.0"
   spec.add_dependency "money-rails", "~> 3.0"
   spec.add_dependency "ostruct", "~> 0.6"
