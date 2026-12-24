@@ -28,18 +28,19 @@ Given("electronic eligibility verification for Medicaid returns no answer") do
   end
 end
 
-Given("on {string} staff recorded a {string} alternate resource determination for Medicaid with source {string} and recorder {string}") do |iso_date, status, source, recorder|
+Given(
+  "staff recorded a {string} alternate resource determination for Medicaid with source {string} " \
+  "and recorder {string} and payer answer date {string}"
+) do |status, source, recorder, answer_date|
   @last_recorder = recorder
   @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
-  travel_to Time.zone.parse("#{iso_date} 12:00:00 UTC") do
-    @medicaid_check.record_staff_determination!(
-      status: status,
-      source: source,
-      recorded_by_identifier: recorder
-    )
-    @medicaid_check.reload
-  end
-  travel_to(@frozen_time) if @frozen_time
+  @medicaid_check.record_staff_determination!(
+    status: status,
+    source: source,
+    recorded_by_identifier: recorder,
+    determined_on: Date.iso8601(answer_date)
+  )
+  @medicaid_check.reload
 end
 
 Given("the Medicaid alternate resource check was stamped current for authorization") do
@@ -47,18 +48,25 @@ Given("the Medicaid alternate resource check was stamped current for authorizati
   stamp_alternate_resource_check_current!(@medicaid_check)
 end
 
-When("staff records a {string} alternate resource determination for Medicaid with source {string} and recorder {string}") do |status, source, recorder|
+When(
+  "staff records a {string} alternate resource determination for Medicaid with source {string} " \
+  "and recorder {string} and payer answer date {string}"
+) do |status, source, recorder, answer_date|
   @last_recorder = recorder
   @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
   @staff_determination = @medicaid_check.record_staff_determination!(
     status: status,
     source: source,
-    recorded_by_identifier: recorder
+    recorded_by_identifier: recorder,
+    determined_on: Date.iso8601(answer_date)
   )
   @check = @medicaid_check = @medicaid_check.reload
 end
 
-When("staff attempt to record a {string} alternate resource determination for Medicaid without a source and recorder {string}") do |status, recorder|
+When(
+  "staff attempt to record a {string} alternate resource determination for Medicaid without a source " \
+  "and recorder {string} and payer answer date {string}"
+) do |status, recorder, answer_date|
   @last_recorder = recorder
   @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
   @staff_determination_error = nil
@@ -66,7 +74,8 @@ When("staff attempt to record a {string} alternate resource determination for Me
     @medicaid_check.record_staff_determination!(
       status: status,
       source: nil,
-      recorded_by_identifier: recorder
+      recorded_by_identifier: recorder,
+      determined_on: Date.iso8601(answer_date)
     )
   rescue StandardError => e
     @staff_determination_error = e
@@ -74,14 +83,18 @@ When("staff attempt to record a {string} alternate resource determination for Me
   @medicaid_check.reload
 end
 
-When("staff attempt to record a {string} alternate resource determination for Medicaid with source {string} without a recorder") do |status, source|
+When(
+  "staff attempt to record a {string} alternate resource determination for Medicaid with source {string} " \
+  "without a recorder and payer answer date {string}"
+) do |status, source, answer_date|
   @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
   @staff_determination_error = nil
   begin
     @medicaid_check.record_staff_determination!(
       status: status,
       source: source,
-      recorded_by_identifier: nil
+      recorded_by_identifier: nil,
+      determined_on: Date.iso8601(answer_date)
     )
   rescue StandardError => e
     @staff_determination_error = e
@@ -89,7 +102,10 @@ When("staff attempt to record a {string} alternate resource determination for Me
   @medicaid_check.reload
 end
 
-When("staff attempt to record a {string} alternate resource determination for Medicaid with source {string} and recorder {string}") do |status, source, recorder|
+When(
+  "staff attempt to record a {string} alternate resource determination for Medicaid with source {string} " \
+  "and recorder {string} and payer answer date {string}"
+) do |status, source, recorder, answer_date|
   @last_recorder = recorder
   @medicaid_check = @referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
   @staff_determination_error = nil
@@ -97,7 +113,8 @@ When("staff attempt to record a {string} alternate resource determination for Me
     @medicaid_check.record_staff_determination!(
       status: status,
       source: source,
-      recorded_by_identifier: recorder
+      recorded_by_identifier: recorder,
+      determined_on: Date.iso8601(answer_date)
     )
   rescue StandardError => e
     @staff_determination_error = e

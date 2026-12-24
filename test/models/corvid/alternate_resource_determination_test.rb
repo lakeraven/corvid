@@ -24,28 +24,38 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
   test "record_staff_determination! persists determination and updates check as current unavailable answer" do
     with_tenant(TENANT) do
       check = medicaid_check(status: "not_checked")
+      determined_on = Date.new(2025, 6, 5)
+      entry_time = Time.zone.parse("2025-06-10 10:00:00 UTC")
 
-      assert_difference -> { Corvid::AlternateResourceDetermination.count }, +1 do
-        determination = check.record_staff_determination!(
-          status: "not_enrolled",
-          source: "payer_phone_call",
-          recorded_by_identifier: RECORDER
-        )
-        assert_instance_of Corvid::AlternateResourceDetermination, determination
-        assert_equal check, determination.alternate_resource_check
-        assert_equal "not_enrolled", determination.status
-        assert_equal "payer_phone_call", determination.source
-        assert_equal RECORDER, determination.recorded_by_identifier
-        assert_kind_of Time, determination.recorded_at
+      travel_to(entry_time) do
+        assert_difference -> { Corvid::AlternateResourceDetermination.count }, +1 do
+          determination = check.record_staff_determination!(
+            status: "not_enrolled",
+            source: "payer_phone_call",
+            recorded_by_identifier: RECORDER,
+            determined_on: determined_on
+          )
+          assert_instance_of Corvid::AlternateResourceDetermination, determination
+          assert_equal check, determination.alternate_resource_check
+          assert_equal "not_enrolled", determination.status
+          assert_equal "payer_phone_call", determination.source
+          assert_equal RECORDER, determination.recorded_by_identifier
+          assert_equal determined_on, determination.determined_on
+          assert_kind_of Time, determination.recorded_at
+          assert_equal entry_time, determination.recorded_at
+        end
+
+        check.reload
+        assert_equal "not_enrolled", check.status
+        expected_checked_at = determined_on.in_time_zone.beginning_of_day
+        assert_equal expected_checked_at, check.checked_at
+        assert_equal check.staff_determinations.last.recorded_at, determination.recorded_at
+        refute_equal check.checked_at, check.staff_determinations.last.recorded_at
+        assert_nil check.coverage_start
+        assert_nil check.coverage_end
+        assert_nil check.renewal_date
+        assert_nil check.policy_token
       end
-
-      check.reload
-      assert_equal "not_enrolled", check.status
-      assert_equal check.checked_at, check.staff_determinations.last.recorded_at
-      assert_nil check.coverage_start
-      assert_nil check.coverage_end
-      assert_nil check.renewal_date
-      assert_nil check.policy_token
     end
   end
 
@@ -55,7 +65,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       check.record_staff_determination!(
         status: "denied",
         source: "written_denial",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
       check.reload
       assert check.denied?
@@ -72,7 +83,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
           check.record_staff_determination!(
             status: "enrolled",
             source: "payer_portal",
-            recorded_by_identifier: RECORDER
+            recorded_by_identifier: RECORDER,
+            determined_on: Date.current
           )
         end
         assert_predicate error.record, :invalid?
@@ -94,7 +106,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
             check.record_staff_determination!(
               status: "not_enrolled",
               source: source_value,
-              recorded_by_identifier: RECORDER
+              recorded_by_identifier: RECORDER,
+              determined_on: Date.current
             )
           end
         end
@@ -109,7 +122,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
           check.record_staff_determination!(
             status: "not_enrolled",
             source: nil,
-            recorded_by_identifier: RECORDER
+            recorded_by_identifier: RECORDER,
+            determined_on: Date.current
           )
         end
       end
@@ -126,13 +140,44 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
             check.record_staff_determination!(
               status: "not_enrolled",
               source: "payer_phone_call",
-              recorded_by_identifier: recorder
+              recorded_by_identifier: recorder,
+              determined_on: Date.current
             )
           end
         end
 
         check.reload
         assert check.not_checked?
+      end
+    end
+  end
+
+  test "invalid determined_on refuses and saves nothing in either table" do
+    with_tenant(TENANT) do
+      travel_to Time.zone.parse("2025-06-10 12:00:00 UTC") do
+        check = medicaid_check(status: "not_checked")
+        before = check.attributes.slice("status", "checked_at", "policy_token")
+
+        [
+          nil,
+          "2025-06-01",
+          Time.zone.parse("2025-06-01 12:00:00 UTC"),
+          Date.new(2025, 6, 11)
+        ].each do |bad_determined_on|
+          assert_no_changes -> { Corvid::AlternateResourceDetermination.count } do
+            assert_raises(ActiveRecord::RecordInvalid) do
+              check.record_staff_determination!(
+                status: "not_enrolled",
+                source: "payer_phone_call",
+                recorded_by_identifier: RECORDER,
+                determined_on: bad_determined_on
+              )
+            end
+          end
+
+          check.reload
+          assert_equal before, check.attributes.slice("status", "checked_at", "policy_token")
+        end
       end
     end
   end
@@ -149,7 +194,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
             check.record_staff_determination!(
               status: "not_enrolled",
               source: "payer_phone_call",
-              recorded_by_identifier: RECORDER
+              recorded_by_identifier: RECORDER,
+              determined_on: Date.current
             )
           end
         end
@@ -166,7 +212,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       determination = check.record_staff_determination!(
         status: "not_enrolled",
         source: "payer_phone_call",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
 
       assert_raises(ActiveRecord::ReadOnlyRecord) do
@@ -182,20 +229,21 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
   test "staff answer is current at exactly configured max age and stale one second later" do
     with_tenant(TENANT) do
       medicaid_max = Corvid.configuration.alternate_resource_check_max_age.fetch("medicaid")
-      as_of = Time.zone.parse("2025-07-01 12:00:00 UTC")
+      determined_on = Date.new(2025, 6, 1)
+      boundary_instant = determined_on.in_time_zone.beginning_of_day + medicaid_max
 
-      travel_to(as_of - medicaid_max) do
-        check = medicaid_check(status: "not_checked")
-        check.record_staff_determination!(
-          status: "not_enrolled",
-          source: "payer_phone_call",
-          recorded_by_identifier: RECORDER
-        )
-        @boundary_check = check.reload
-      end
+      check = medicaid_check(status: "not_checked")
+      check.record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_phone_call",
+        recorded_by_identifier: RECORDER,
+        determined_on: determined_on
+      )
+      @boundary_check = check.reload
+      assert_equal determined_on.in_time_zone.beginning_of_day, @boundary_check.checked_at
 
-      travel_to(as_of) do
-        assert @boundary_check.current_for?(Date.current, as_of: as_of),
+      travel_to(boundary_instant) do
+        assert @boundary_check.current_for?(Date.current, as_of: Time.current),
           "expected determination at exactly max age to be current"
         assert @boundary_check.exhausted_or_unavailable?
         referral = @boundary_check.prc_referral
@@ -203,13 +251,77 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
         assert referral.alternate_resources_exhausted?
       end
 
-      travel_to(as_of + 1.second) do
+      travel_to(boundary_instant + 1.second) do
         refute @boundary_check.current_for?(Date.current, as_of: Time.current)
         referral = @boundary_check.prc_referral
         stamp_eleven_current_unavailable!(referral)
         refute referral.alternate_resources_exhausted?
         assert_includes referral.authorization_blockers, "medicaid: not current"
       end
+    end
+  end
+
+  test "determination past freshness window is saved but does not exhaust the referral" do
+    with_tenant(TENANT) do
+      travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
+        check = medicaid_check(status: "not_checked")
+        determined_on = Date.new(2025, 5, 31)
+
+        assert_difference -> { Corvid::AlternateResourceDetermination.count }, +1 do
+          check.record_staff_determination!(
+            status: "not_enrolled",
+            source: "payer_phone_call",
+            recorded_by_identifier: RECORDER,
+            determined_on: determined_on
+          )
+        end
+
+        check.reload
+        assert_equal "not_enrolled", check.status
+        assert_equal determined_on, check.staff_determinations.last.determined_on
+        refute check.current_for?(Date.current)
+        referral = check.prc_referral
+        stamp_eleven_current_unavailable!(referral)
+        refute referral.alternate_resources_exhausted?
+        assert_includes referral.authorization_blockers, "medicaid: not current"
+      end
+    end
+  end
+
+  test "checked_at follows the latest recorded determination determined_on" do
+    with_tenant(TENANT) do
+      check = medicaid_check(status: "not_checked")
+      older = Date.new(2025, 6, 1)
+      middle = Date.new(2025, 6, 20)
+      newer = Date.new(2025, 6, 15)
+
+      check.record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_phone_call",
+        recorded_by_identifier: RECORDER,
+        determined_on: middle
+      )
+      check.reload
+      assert_equal middle.in_time_zone.beginning_of_day, check.checked_at
+
+      check.record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_portal",
+        recorded_by_identifier: RECORDER,
+        determined_on: older
+      )
+      check.reload
+      assert_equal older.in_time_zone.beginning_of_day, check.checked_at
+
+      check.record_staff_determination!(
+        status: "not_enrolled",
+        source: "written_denial",
+        recorded_by_identifier: RECORDER,
+        determined_on: newer
+      )
+      check.reload
+      assert_equal newer.in_time_zone.beginning_of_day, check.checked_at
+      assert_equal 3, check.staff_determinations.count
     end
   end
 
@@ -227,7 +339,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceCheck.find(check.id).record_staff_determination!(
         status: "denied",
         source: "written_denial",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
 
       stub_verify_eligibility(eligible: false, coverage_start: coverage_start)
@@ -239,7 +352,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceCheck.find(reference.id).record_staff_determination!(
         status: "denied",
         source: "written_denial",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
       fresh = Corvid::AlternateResourceCheck.find(reference.id)
       stub_verify_eligibility(eligible: false, coverage_start: coverage_start)
@@ -265,7 +379,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceCheck.find(check.id).record_staff_determination!(
         status: "not_enrolled",
         source: "payer_portal",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
 
       stub_verify_eligibility(eligible: true, policy_token: "POL-RACE-1")
@@ -276,7 +391,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       Corvid::AlternateResourceCheck.find(reference.id).record_staff_determination!(
         status: "not_enrolled",
         source: "payer_portal",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
       fresh = Corvid::AlternateResourceCheck.find(reference.id)
       stub_verify_eligibility(eligible: true, policy_token: "POL-RACE-1")
@@ -298,7 +414,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       determination = check.record_staff_determination!(
         status: "not_enrolled",
         source: "payer_phone_call",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
 
       %i[destroy destroy!].each do |method|
@@ -329,7 +446,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       check.record_staff_determination!(
         status: "not_enrolled",
         source: "payer_portal",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
       determination_id = check.staff_determinations.pick(:id)
 
@@ -348,16 +466,19 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       check = medicaid_check(status: "not_checked")
       seed_adapter_patient(check)
-      recorded_at = nil
+      determined_on = Date.new(2025, 6, 5)
+      expected_checked_at = nil
 
       travel_to Time.zone.parse("2025-06-10 10:00:00 UTC") do
         check.record_staff_determination!(
           status: "denied",
           source: "written_denial",
-          recorded_by_identifier: RECORDER
+          recorded_by_identifier: RECORDER,
+          determined_on: determined_on
         )
         check.reload
-        recorded_at = check.checked_at
+        expected_checked_at = determined_on.in_time_zone.beginning_of_day
+        assert_equal expected_checked_at, check.checked_at
       end
 
       Corvid.adapter.define_singleton_method(:verify_eligibility) { |_pid, _type| nil }
@@ -365,7 +486,7 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       check.reload
 
       assert check.denied?
-      assert_equal recorded_at, check.checked_at
+      assert_equal expected_checked_at, check.checked_at
       assert_equal 1, check.staff_determinations.count
     end
   end
@@ -379,7 +500,8 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       medicaid.record_staff_determination!(
         status: "not_enrolled",
         source: "payer_phone_call",
-        recorded_by_identifier: RECORDER
+        recorded_by_identifier: RECORDER,
+        determined_on: Date.current
       )
       create_all_determined_checks(referral, "medicaid" => "not_enrolled")
 
