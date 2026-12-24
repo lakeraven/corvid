@@ -213,6 +213,115 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
     end
   end
 
+  test "verify! on stale instance after staff denied matches fresh verify! for ineligible answer" do
+    with_tenant(TENANT) do
+      coverage_start = 10.days.ago.to_date
+      check = va_benefits_check(status: "not_enrolled")
+      seed_adapter_patient(check)
+      check.update!(coverage_start: coverage_start, checked_at: Time.current)
+
+      refute check.current_for?(Date.current),
+        "electronic not_enrolled inside its stored period must not be current"
+
+      stale = Corvid::AlternateResourceCheck.find(check.id)
+      Corvid::AlternateResourceCheck.find(check.id).record_staff_determination!(
+        status: "denied",
+        source: "written_denial",
+        recorded_by_identifier: RECORDER
+      )
+
+      stub_verify_eligibility(eligible: false, coverage_start: coverage_start)
+      assert stale.verify!
+
+      reference = va_benefits_check(status: "not_enrolled")
+      seed_adapter_patient(reference)
+      reference.update!(coverage_start: coverage_start, checked_at: Time.current)
+      Corvid::AlternateResourceCheck.find(reference.id).record_staff_determination!(
+        status: "denied",
+        source: "written_denial",
+        recorded_by_identifier: RECORDER
+      )
+      fresh = Corvid::AlternateResourceCheck.find(reference.id)
+      stub_verify_eligibility(eligible: false, coverage_start: coverage_start)
+      assert fresh.verify!
+
+      stale.reload
+      fresh.reload
+
+      assert_equal fresh.status, stale.status
+      assert_equal fresh.coverage_start, stale.coverage_start
+      assert_equal "not_enrolled", stale.status
+      assert_equal coverage_start, stale.coverage_start
+      refute stale.current_for?(Date.current)
+    end
+  end
+
+  test "verify! on stale instance after staff not_enrolled supersedes with eligible answer" do
+    with_tenant(TENANT) do
+      check = va_benefits_check(status: "not_checked")
+      seed_adapter_patient(check)
+
+      stale = Corvid::AlternateResourceCheck.find(check.id)
+      Corvid::AlternateResourceCheck.find(check.id).record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_portal",
+        recorded_by_identifier: RECORDER
+      )
+
+      stub_verify_eligibility(eligible: true, policy_token: "POL-RACE-1")
+      assert stale.verify!
+
+      reference = va_benefits_check(status: "not_checked")
+      seed_adapter_patient(reference)
+      Corvid::AlternateResourceCheck.find(reference.id).record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_portal",
+        recorded_by_identifier: RECORDER
+      )
+      fresh = Corvid::AlternateResourceCheck.find(reference.id)
+      stub_verify_eligibility(eligible: true, policy_token: "POL-RACE-1")
+      assert fresh.verify!
+
+      stale.reload
+      fresh.reload
+
+      assert_equal fresh.status, stale.status
+      assert_equal fresh.policy_token, stale.policy_token
+      assert_equal "enrolled", stale.status
+      assert_equal "POL-RACE-1", stale.policy_token
+    end
+  end
+
+  test "saved determination rows reject public mutators with ReadOnlyRecord" do
+    with_tenant(TENANT) do
+      check = medicaid_check(status: "not_checked")
+      determination = check.record_staff_determination!(
+        status: "not_enrolled",
+        source: "payer_phone_call",
+        recorded_by_identifier: RECORDER
+      )
+
+      %i[destroy destroy!].each do |method|
+        assert_raises(ActiveRecord::ReadOnlyRecord) { determination.public_send(method) }
+      end
+
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        determination.update(source: "written_denial")
+      end
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        determination.update!(source: "written_denial")
+      end
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        determination.update_column(:source, "written_denial")
+      end
+      assert_raises(ActiveRecord::ReadOnlyRecord) do
+        determination.update_columns(source: "written_denial")
+      end
+      assert_raises(ActiveRecord::ReadOnlyRecord) { determination.touch }
+      assert Corvid::AlternateResourceDetermination.exists?(determination.id)
+    end
+  end
+
   test "eligible verify! supersedes staff answer but keeps determination history" do
     with_tenant(TENANT) do
       check = medicaid_check(status: "not_checked")
@@ -304,6 +413,15 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
     )
   end
 
+  def va_benefits_check(status:)
+    referral = referral_row
+    Corvid::AlternateResourceCheck.create!(
+      prc_referral: referral,
+      resource_type: "va_benefits",
+      status: status
+    )
+  end
+
   def seed_adapter_patient(check)
     Corvid.adapter.add_patient(
       check.prc_referral.case.patient_identifier,
@@ -314,9 +432,10 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
     )
   end
 
-  def stub_verify_eligibility(eligible:, policy_token: nil)
+  def stub_verify_eligibility(eligible:, policy_token: nil, coverage_start: nil)
     response = { eligible: eligible }
     response[:policy_token] = policy_token if policy_token
+    response[:coverage_start] = coverage_start if coverage_start
     Corvid.adapter.define_singleton_method(:verify_eligibility) { |_pid, _type| response }
   end
 
