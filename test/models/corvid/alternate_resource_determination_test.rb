@@ -28,6 +28,7 @@ class Corvid::AlternateResourceDeterminationTest < ActiveSupport::TestCase
       entry_time = Time.zone.parse("2025-06-10 10:00:00 UTC")
 
       travel_to(entry_time) do
+        determination = nil
         assert_difference -> { Corvid::AlternateResourceDetermination.count }, +1 do
           determination = check.record_staff_determination!(
             status: "not_enrolled",
