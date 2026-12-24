@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_ecs_test"
 
   test "populate! creates checklist if none exists" do
@@ -138,7 +140,7 @@ class Corvid::EligibilityChecklistServiceTest < ActiveSupport::TestCase
   private
 
   def create_referral(patient_id: "pt_ecs")
-    c = Corvid::Case.create!(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
-    Corvid::PrcReferral.create!(case: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    c = create_case_row(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: c, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 end

@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 
 module Corvid
   class PrcReferralStatusSyncEnqueueTest < ActiveSupport::TestCase
+    include PrcReferralWorkflowSteps
     include ActiveJob::TestHelper
 
     TENANT = "tnt_sync_enqueue"
@@ -228,22 +230,6 @@ module Corvid
 
     private
 
-    def draft_referral!
-      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-      PrcReferral.create!(
-        case: kase,
-        referral_identifier: "rf_enqueue_#{SecureRandom.hex(4)}",
-        facility_identifier: FACILITY
-      )
-    end
-
-    def referral_in_eligibility_review!
-      referral = draft_referral!
-      referral.submit!
-      referral.begin_eligibility_review!
-      referral.reload
-    end
-
     def referral_in_priority_assignment_for_deferral!
       referral = referral_in_eligibility_review!
       complete_checklist_and_management!(referral)
@@ -261,19 +247,12 @@ module Corvid
       referral.reload
     end
 
+    def draft_referral!
+      super(prefix: "rf_enqueue_", hex: 4)
+    end
+
     def complete_checklist_and_management!(referral)
-      checklist = referral.eligibility_checklist
-      EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
-        fields = EligibilityChecklist::ITEM_FIELDS.fetch(item)
-        kwargs = {}
-        kwargs[:source] = "test_fixture" if fields.key?(:source)
-        kwargs[:by] = "usr_submitter" if fields.key?(:by)
-        checklist.verify_item!(item, **kwargs)
-      end
-      referral.reload
-      referral.request_management_approval!
-      referral.pending_approval_by = "usr_mgr_enqueue"
-      referral.approve_management!
+      super(referral, approver: "usr_mgr_enqueue")
     end
   end
 end

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
+require_relative "../../support/fixture_row_cleanup"
 require "minitest/mock"
 
 # Issue #668: database-level on_provenance failures must not abort the
@@ -8,7 +10,9 @@ require "minitest/mock"
 # on_provenance does not abort the example's database transaction (reload and
 # assertions still run); rows are removed in teardown.
 class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
+  include PrcReferralWorkflowSteps
   include ActiveJob::TestHelper
+  include FixtureRowCleanup
   self.use_transactional_tests = false
 
   TENANT = "tnt_test"
@@ -232,19 +236,9 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
   end
 
   def delete_created_fixture_rows!
-    claim_ids = @created_claim_ids
-    Corvid::ClaimSubmission.unscoped.where(id: claim_ids).delete_all if claim_ids.present?
-
-    ids = @created_referral_ids
-    return if ids.blank?
-
-    Corvid::CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
-    Corvid::AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
-    Corvid::EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
-    case_ids = Corvid::PrcReferral.unscoped.where(id: ids).pluck(:case_id)
-    Corvid::ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
-    Corvid::PrcReferral.unscoped.where(id: ids).delete_all
-    Corvid::Case.unscoped.where(id: case_ids).delete_all
+    delete_created_fixture_rows(
+      referral_ids: @created_referral_ids, claim_ids: @created_claim_ids, patient_notifications: true
+    )
     @created_referral_ids = []
   end
 
@@ -306,29 +300,6 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
       billed_amount: 100.0,
       status: "draft"
     )
-  end
-
-  def authorize_referral!(referral)
-    referral.submit!
-    referral.begin_eligibility_review!
-    checklist = referral.eligibility_checklist
-    Corvid::EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
-      fields = Corvid::EligibilityChecklist::ITEM_FIELDS.fetch(item)
-      kwargs = {}
-      kwargs[:source] = "test_fixture" if fields.key?(:source)
-      kwargs[:by] = "usr_submitter" if fields.key?(:by)
-      checklist.verify_item!(item, **kwargs)
-    end
-    referral.reload
-    referral.request_management_approval!
-    referral.pending_approval_by = "usr_other"
-    referral.approve_management!
-    exhaust_alternate_resources!(referral)
-    referral.verify_alternate_resources!
-    referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
-    referral.complete_priority_assignment!
-    referral.authorize! if referral.may_authorize?
-    referral.reload
   end
 
   def authorized_referral_ready_to_authorize!
