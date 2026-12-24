@@ -6,7 +6,7 @@ module Corvid
   #
   # #program_name is derived from ProgramRegistry. It is not a column: #591
   # classified the stored label as patient PHI, and it duplicated program_code.
-  class CaseProgram < ::ActiveRecord::Base
+  class CaseProgram < Corvid::ApplicationRecord
     self.table_name = "corvid_case_programs"
 
     include TenantScoped

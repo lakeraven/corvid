@@ -9,7 +9,7 @@ module Corvid
   # calls by endpoint.
   #
   # All columns are low-cardinality or opaque identifiers — no PHI at rest.
-  class ApiCallLog < ::ActiveRecord::Base
+  class ApiCallLog < Corvid::ApplicationRecord
     self.table_name = "corvid_api_call_logs"
 
     include TenantScoped

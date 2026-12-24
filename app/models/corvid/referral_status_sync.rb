@@ -7,7 +7,7 @@ module Corvid
   # The idempotency key is prc_referral:<id>:chs_status:<target_status>.
   # The unique index is the only guard. A uniqueness validation would add
   # a racy query before the insert, so this model does not declare one.
-  class ReferralStatusSync < ::ActiveRecord::Base
+  class ReferralStatusSync < Corvid::ApplicationRecord
     self.table_name = "corvid_referral_status_syncs"
 
     include TenantScoped

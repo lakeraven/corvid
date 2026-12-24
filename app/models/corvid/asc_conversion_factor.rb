@@ -6,7 +6,7 @@ module Corvid
   # is loaded. The ASC CF runs roughly 60% of the OPPS CF — same APC ×
   # less money. No wage index is stored here: AscRateProvider takes it
   # from IppsHospitalRate (#369, #370).
-  class AscConversionFactor < ::ActiveRecord::Base
+  class AscConversionFactor < Corvid::ApplicationRecord
     self.table_name = "corvid_asc_conversion_factors"
 
     NATIONAL_LOCALITY = "NATIONAL"

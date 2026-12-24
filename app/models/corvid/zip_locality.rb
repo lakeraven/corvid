@@ -1,7 +1,7 @@
 # ZIP code to CMS locality mapping.
 # Imported from CMS Physician Fee Schedule Locality file.
 module Corvid
-  class ZipLocality < ::ActiveRecord::Base
+  class ZipLocality < Corvid::ApplicationRecord
     self.table_name = "corvid_zip_localities"
 
     validates :zip_code, presence: true, uniqueness: true
