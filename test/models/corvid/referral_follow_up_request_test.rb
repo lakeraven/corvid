@@ -615,6 +615,82 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     end
   end
 
+  # Shape checks at the database (insert_all bypasses model validation). Until
+  # matching check constraints land, the rejection cases below fail and the
+  # boundary acceptance cases pass.
+  DB_REJECTED_TOKENS = [
+    "99214", "A0428", "C50.911", "free text note here", "TX_ABC123", "t_ABC123", "abcde_X", "tx_",
+    "tx_#{'A' * 129}", "tx_ABC_123", "tx_ABC 123", "tx_ABC.123", " tx_ABC123", "tx_ABC123 ", "tx_ABC123\n",
+    "tx_ABC123\nextra"
+  ].freeze
+
+  DB_REJECTED_IDENTIFIERS = [
+    "Dr Synthetic Treating", "front desk", "p" * 65, " pr_960", "pr_960 ", "pr_960\n"
+  ].freeze
+
+  DB_BOUNDARY_TOKENS = [
+    "tx_A", "tx_#{'A' * 128}", "dxc_A", "dxc_#{'A' * 128}", "dx_01HK-8B7Z"
+  ].freeze
+
+  DB_BOUNDARY_IDENTIFIERS = [ "a", "p" * 64, "pr.960-treating_B" ].freeze
+
+  test "the database rejects raw codes, free text and malformed vault tokens on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %i[service_codes_token diagnosis_codes_token].each do |column|
+        DB_REJECTED_TOKENS.each do |value|
+          assert_db_rejects do
+            Corvid::ReferralFollowUpRequest.insert_all([ raw_row(referral, column => value) ])
+          end
+          assert_equal 0, Corvid::ReferralFollowUpRequest.count,
+                         "#{column} #{value.inspect} should not be stored"
+        end
+      end
+    end
+  end
+
+  test "the database rejects free-text or malformed identifiers on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %i[requesting_provider_identifier entered_by_identifier].each do |column|
+        DB_REJECTED_IDENTIFIERS.each do |value|
+          assert_db_rejects do
+            Corvid::ReferralFollowUpRequest.insert_all([ raw_row(referral, column => value) ])
+          end
+          assert_equal 0, Corvid::ReferralFollowUpRequest.count,
+                         "#{column} #{value.inspect} should not be stored"
+        end
+      end
+    end
+  end
+
+  test "the database accepts vault tokens at shape boundaries on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      %i[service_codes_token diagnosis_codes_token].each do |column|
+        DB_BOUNDARY_TOKENS.each do |token|
+          Corvid::ReferralFollowUpRequest.insert_all([ raw_row(referral, column => token) ])
+          assert Corvid::ReferralFollowUpRequest.exists?(column => token),
+                 "expected #{column} #{token.inspect} via insert_all"
+        end
+      end
+    end
+  end
+
+  test "the database accepts identifiers at shape boundaries on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      DB_BOUNDARY_IDENTIFIERS.each do |identifier|
+        Corvid::ReferralFollowUpRequest.insert_all([
+          raw_row(referral, requesting_provider_identifier: identifier, entered_by_identifier: identifier)
+        ])
+        assert Corvid::ReferralFollowUpRequest.exists?(requesting_provider_identifier: identifier,
+                                                         entered_by_identifier: identifier),
+               "expected identifier #{identifier.inspect} via insert_all"
+      end
+    end
+  end
+
   # -- append-only ------------------------------------------------------------
 
   # update/save returns false or raises; either way the row must be unchanged.
