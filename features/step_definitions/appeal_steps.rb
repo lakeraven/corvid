@@ -3,7 +3,15 @@
 # Steps for features/prc/reconsideration_appeals.feature (corvid#487).
 # Synthetic identifiers only.
 
+World(ActiveSupport::Testing::TimeHelpers)
+
+# The scenarios are dated in 2027; a request or decision cannot be in the future.
+Before("@reconsideration_appeals") do
+  travel_to Time.utc(2027, 6, 1)
+end
+
 After("@reconsideration_appeals") do
+  travel_back
   Corvid::AppealDecision.unscoped.delete_all if Corvid.const_defined?(:AppealDecision, false)
   Corvid::Appeal.unscoped.delete_all if Corvid.const_defined?(:Appeal, false)
 end

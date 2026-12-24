@@ -40,6 +40,7 @@ class Corvid::AppealTest < ActiveSupport::TestCase
   end
 
   setup do
+    travel_to Time.utc(2027, 6, 1)
     @recording = RecordingVaultTextGateway.new
     @original_vault = Corvid.configuration.vault_text_gateway
     Corvid.configure { |c| c.vault_text_gateway = @recording }
@@ -460,6 +461,72 @@ class Corvid::AppealTest < ActiveSupport::TestCase
         appeal.decide!(outcome: "reversed", decided_on: Date.new(2027, 3, 2), decided_by_identifier: DECIDER)
       end
       assert_equal "affirmed", appeal.decision.outcome
+    end
+  end
+
+  # -- gate round 1 ------------------------------------------------------------
+
+  test "request! reads the appeal history afresh under a warm query cache" do
+    with_tenant(TENANT) do
+      referral = build_denied_referral
+      Corvid::Appeal.cache do
+        Corvid::Appeal.available_level(referral, false)
+        # Another session's insert does not expire this session's query cache.
+        Corvid::Appeal.connection.raw_connection.exec(<<~SQL)
+          INSERT INTO corvid_appeals (tenant_identifier, prc_referral_id, level, received_on,
+            new_information, recorded_by_identifier, created_at)
+          VALUES ('#{TENANT}', #{referral.id}, 'reconsideration', '2027-02-20', TRUE, '#{STAFF}', NOW())
+        SQL
+        assert_raises(Corvid::Appeal::NotAvailableError) { request!(referral) }
+      end
+    end
+  end
+
+  test "direct create! locks the referral and a decision needs a denied referral" do
+    with_tenant(TENANT) do
+      referral = build_denied_referral
+      appeal = nil
+      statements = capture_sql do
+        appeal = Corvid::Appeal.create!(prc_referral: referral, level: "area_appeal",
+          received_on: Date.new(2027, 2, 20), recorded_by_identifier: STAFF)
+      end
+      assert statements.any? { |sql| sql.match?(/corvid_prc_referrals.*FOR UPDATE/m) }
+
+      attrs = { appeal: appeal, outcome: "affirmed", decided_on: Date.new(2027, 3, 1), decided_by_identifier: DECIDER }
+      referral.update_column(:status, "authorized")
+      assert_raises(ActiveRecord::RecordInvalid) { Corvid::AppealDecision.create!(**attrs) }
+
+      referral.update_column(:status, "denied")
+      statements = capture_sql { Corvid::AppealDecision.create!(**attrs) }
+      assert statements.any? { |sql| sql.match?(/corvid_prc_referrals.*FOR UPDATE/m) }
+    end
+  end
+
+  test "delete is refused on appeals and decisions" do
+    with_tenant(TENANT) do
+      appeal = request!(build_denied_referral)
+      decision = affirm!(appeal)
+      assert_raises(ActiveRecord::ReadOnlyRecord) { decision.delete }
+      assert_raises(ActiveRecord::ReadOnlyRecord) { appeal.delete }
+      assert Corvid::AppealDecision.exists?(decision.id)
+    end
+  end
+
+  test "a request or decision dated in the future is refused" do
+    with_tenant(TENANT) do
+      referral = build_denied_referral
+      assert_raises(ActiveRecord::RecordInvalid) { request!(referral, received_on: Date.current + 2) }
+      appeal = request!(referral)
+      assert_raises(ActiveRecord::RecordInvalid) { affirm!(appeal, decided_on: Date.current + 2) }
+    end
+  end
+
+  test "a notice receipt date before the decision is refused" do
+    with_tenant(TENANT) do
+      decision = affirm!(request!(build_denied_referral), decided_on: Date.new(2027, 3, 1))
+      assert_raises(ArgumentError) { decision.notice(received_on: Date.new(2027, 2, 28)) }
+      assert_raises(ArgumentError) { decision.next_level_deadline(Date.new(2027, 2, 28)) }
+      assert_equal Date.new(2027, 5, 1), decision.next_level_deadline("2027-04-01")
     end
   end
 
