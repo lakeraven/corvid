@@ -19,13 +19,27 @@ class Corvid::ByNameListServiceTest < ActiveSupport::TestCase
 
   def make_case(patient:, status: "active", lifecycle_status: LIFECYCLE, tenant: TENANT)
     with_tenant(tenant) do
-      Corvid::Case.create!(
+      kase = Corvid::Case.create!(
         patient_identifier: patient,
         facility_identifier: FACILITY,
-        status: status,
-        lifecycle_status: lifecycle_status
+        status: status
       )
+      advance_lifecycle(kase, lifecycle_status)
     end
+  end
+
+  # A case is created in intake; reach any later stage through the model's
+  # own transitions.
+  def advance_lifecycle(kase, target)
+    case target
+    when "intake" then nil
+    when "active_followup" then kase.activate!
+    when "closure"
+      kase.activate!
+      kase.begin_closure!
+    else raise ArgumentError, "no transition path to #{target.inspect}"
+    end
+    kase
   end
 
   def make_task(kase, status: "completed", completed_at: nil, tenant: kase.tenant_identifier)
