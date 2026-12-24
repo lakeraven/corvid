@@ -1,0 +1,10 @@
+Decision on your <%= level_label %> request
+
+The denial of your Purchased/Referred Care referral has been <%= outcome %>.
+<% if outcome == "reversed" -%>
+The denial no longer stands. No further appeal is needed.
+<% elsif next_level_label -%>
+If you disagree, you may request an <%= next_level_label %> within <%= response_window_days %> days from the day you receive this notice.
+<% else -%>
+This decision is final. No further appeal is offered.
+<% end -%>
