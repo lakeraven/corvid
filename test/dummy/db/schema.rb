@@ -886,9 +886,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170960) do
     t.index ["prc_referral_id"], name: "index_corvid_referral_follow_up_requests_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_follow_up_requests_tenant_referral"
     t.check_constraint "btrim(diagnosis_codes_token::text) <> ''::text", name: "corvid_follow_up_requests_diagnosis_codes_token_present_check"
+    t.check_constraint "diagnosis_codes_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_follow_up_requests_diagnosis_codes_token_shape_check"
     t.check_constraint "btrim(entered_by_identifier::text) <> ''::text", name: "corvid_follow_up_requests_entered_by_present_check"
+    t.check_constraint "entered_by_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_follow_up_requests_entered_by_shape_check"
     t.check_constraint "btrim(requesting_provider_identifier::text) <> ''::text", name: "corvid_follow_up_requests_provider_present_check"
+    t.check_constraint "requesting_provider_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_follow_up_requests_provider_shape_check"
     t.check_constraint "btrim(service_codes_token::text) <> ''::text", name: "corvid_follow_up_requests_service_codes_token_present_check"
+    t.check_constraint "service_codes_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_follow_up_requests_service_codes_token_shape_check"
     t.check_constraint "source::text = 'staff_entry'::text", name: "corvid_follow_up_requests_source_check"
     t.check_constraint "urgency::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_follow_up_requests_urgency_check"
   end

@@ -6,10 +6,13 @@
 # (ADR 0003 §1, like corvid_claim_submissions.diagnosis_codes_token).
 # Append-only, tenant-scoped. Submitting a request never changes the referral.
 # The database checks cover source and urgency (mirroring the model lists,
-# ADR 0002) and non-blank identifiers and tokens only, so a row written around
-# the model still fails closed on those. Code and token shape, the tenant
-# match with the referral, and append-only are enforced by the model, not the
-# database.
+# ADR 0002), non-blank requesting provider, entering staff and code tokens,
+# and the shape of each: the two identifiers must match the model's
+# IDENTIFIER and the two code tokens its VAULT_TOKEN, so a row written around
+# the model still fails closed on those. The tenant and facility identifier
+# shapes, the codes behind the tokens, submitted_at bounds, the tenant and
+# facility match with the referral, and append-only are enforced by the
+# model, not the database.
 class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   SOURCES = %w[staff_entry].freeze
   URGENCIES = %w[routine urgent asap stat].freeze
@@ -18,6 +21,17 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
     entered_by_identifier: "entered_by",
     service_codes_token: "service_codes_token",
     diagnosis_codes_token: "diagnosis_codes_token"
+  }.freeze
+  # Corvid::ReferralFollowUpRequest::IDENTIFIER and VAULT_TOKEN. Outside
+  # newline-sensitive mode Postgres anchors ^ and $ only at the ends of the
+  # whole string, as \A and \z do in Ruby.
+  IDENTIFIER_PATTERN = "^[A-Za-z0-9._-]{1,64}$"
+  VAULT_TOKEN_PATTERN = "^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$"
+  SHAPE_COLUMNS = {
+    requesting_provider_identifier: [ "provider", IDENTIFIER_PATTERN ],
+    entered_by_identifier: [ "entered_by", IDENTIFIER_PATTERN ],
+    service_codes_token: [ "service_codes_token", VAULT_TOKEN_PATTERN ],
+    diagnosis_codes_token: [ "diagnosis_codes_token", VAULT_TOKEN_PATTERN ]
   }.freeze
 
   def change
@@ -51,6 +65,11 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
       add_check_constraint :corvid_referral_follow_up_requests,
         "btrim(#{column}) <> ''",
         name: "corvid_follow_up_requests_#{label}_present_check"
+    end
+    SHAPE_COLUMNS.each do |column, (label, pattern)|
+      add_check_constraint :corvid_referral_follow_up_requests,
+        "#{column} ~ '#{pattern}'",
+        name: "corvid_follow_up_requests_#{label}_shape_check"
     end
   end
 end
