@@ -300,8 +300,8 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
   end
 
   def apply_https_env_proxy(proxy_url)
-    ENV.delete("http_proxy")
-    ENV.delete("HTTP_PROXY")
+    ENV["http_proxy"] = proxy_url
+    ENV["HTTP_PROXY"] = proxy_url
     ENV["https_proxy"] = proxy_url
     ENV["HTTPS_PROXY"] = proxy_url
     ENV.delete("no_proxy")
