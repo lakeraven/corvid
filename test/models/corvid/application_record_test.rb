@@ -38,7 +38,7 @@ class Corvid::ApplicationRecordTest < ActiveSupport::TestCase
     synthetic_name = "Corvid::SyntheticDirectBaseOffender"
     begin
       stub.define_singleton_method(:name) { synthetic_name }
-      assert_equal [synthetic_name], offender_names([stub])
+      assert_equal [ synthetic_name ], offender_names([ stub ])
     ensure
       stub.singleton_class.remove_method(:name)
     end
