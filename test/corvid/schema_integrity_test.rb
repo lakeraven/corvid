@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "fx_schema_declarations"
 
 # Guards the dummy app's checked-in schema.rb against silent corruption.
 #
@@ -29,6 +30,15 @@ class SchemaIntegrityTest < Minitest::Test
   ENGINE_ROOT = File.expand_path("../..", __dir__)
   SCHEMA_PATH = File.join(ENGINE_ROOT, "test/dummy/db/schema.rb")
   MIGRATION_GLOB = File.join(ENGINE_ROOT, "db/migrate/*.rb")
+
+  def wrap_migration(body)
+    inner = body.strip.lines.map { |l| l.empty? ? l : "  #{l}" }.join
+    <<~RUBY
+      class SynFxSpecMig < ActiveRecord::Migration[8.1]
+      #{inner}
+      end
+    RUBY
+  end
 
   def schema
     @schema ||= File.read(SCHEMA_PATH)
@@ -63,5 +73,169 @@ class SchemaIntegrityTest < Minitest::Test
       "db:migrate loads schema.rb and stamps the recorded version, so these " \
       "migrations will never run and the tables will never exist in CI. " \
       "Regenerate schema.rb from a full migration run."
+  end
+
+  def test_every_migrated_fx_object_is_present_in_schema
+    sources = Dir[MIGRATION_GLOB].sort.map { |path| File.read(path) }
+    missing = FxSchemaDeclarations.missing_fx_in_schema(sources, schema)
+
+    assert_empty missing,
+      "db/migrate declares functions/triggers #{missing.join(', ')} missing from " \
+      "test/dummy/db/schema.rb. CI loads schema.rb only; undeclared triggers never " \
+      "exist in the test database."
+  end
+
+  def test_fx_checker_reports_missing_trigger
+    miss = FxSchemaDeclarations.missing_fx_in_schema(
+      [ wrap_migration("def change\n  create_trigger :syn_alpha_tr, on: :syn_tbl\nend") ],
+      ""
+    )
+    assert_equal %w[syn_alpha_tr], miss
+  end
+
+  def test_fx_checker_reports_missing_function
+    miss = FxSchemaDeclarations.missing_fx_in_schema(
+      [ wrap_migration('def change
+  create_function("syn_beta_fn", sql_definition: "CREATE FUNCTION syn_beta_fn()")
+end') ],
+      ""
+    )
+    assert_equal %w[syn_beta_fn], miss
+  end
+
+  def test_fx_checker_skips_present_objects
+    mig = wrap_migration("def change\n  create_function :syn_gamma_fn\n  create_trigger(:syn_gamma_tr)\nend")
+    sch = "create_function :syn_gamma_fn\ncreate_trigger :syn_gamma_tr"
+    assert_empty FxSchemaDeclarations.missing_fx_in_schema([ mig ], sch)
+  end
+
+  def test_drop_trigger_in_change_removes_requirement
+    one = wrap_migration("def change\n  create_trigger :syn_delta_tr\nend")
+    two = wrap_migration("def change\n  drop_trigger(\"syn_delta_tr\")\nend")
+    assert_empty FxSchemaDeclarations.missing_fx_in_schema([ one, two ], "")
+  end
+
+  def test_name_forms_are_recognized
+    mig = wrap_migration("def change\n  create_function(:syn_kappa_fn)\n  create_trigger :syn_lambda_tr\nend")
+    sch = "create_function :syn_kappa_fn\ncreate_trigger :syn_lambda_tr"
+    miss = FxSchemaDeclarations.missing_fx_in_schema([ mig ], sch)
+    assert_empty miss, "expected both names recognized, got missing: #{miss.inspect}"
+  end
+
+  def test_drop_trigger_in_down_does_not_remove_requirement
+    mig = wrap_migration(<<~RUBY)
+      def up
+        create_trigger :syn_eps_tr
+      end
+      def down
+        drop_trigger :syn_eps_tr
+      end
+    RUBY
+    assert_equal %w[syn_eps_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_commented_declarations_are_ignored
+    mig = wrap_migration("def change\n  # create_trigger :syn_zeta_tr\nend")
+    assert_empty FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_drop_in_down_does_not_cancel_requirement_from_up
+    mig = wrap_migration(<<~RUBY)
+      def up
+        create_trigger :syn_eta_tr
+      end
+      def down
+        drop_trigger :syn_eta_tr
+      end
+    RUBY
+    assert_equal %w[syn_eta_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_drop_then_create_in_same_method_still_requires
+    mig = wrap_migration(<<~RUBY)
+      def change
+        drop_trigger :syn_theta_tr
+        create_trigger :syn_theta_tr, on: :syn_tbl
+      end
+    RUBY
+    assert_equal %w[syn_theta_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_drop_function_in_later_migration_removes_requirement
+    one = wrap_migration("def change\n  create_function :syn_iota_fn\nend")
+    two = wrap_migration("def change\n  drop_function :syn_iota_fn\nend")
+    assert_empty FxSchemaDeclarations.missing_fx_in_schema([ one, two ], "")
+  end
+
+  def test_function_and_trigger_same_name_tracked_separately
+    mig = wrap_migration(<<~RUBY)
+      def change
+        create_function :syn_omicron_nm
+        create_trigger :syn_omicron_nm, on: :syn_tbl
+      end
+    RUBY
+    sch = "create_function :syn_omicron_nm"
+    assert_equal %w[syn_omicron_nm], FxSchemaDeclarations.missing_fx_in_schema([ mig ], sch)
+  end
+
+  def test_interpolation_in_string_not_stripped_as_comment
+    mig = wrap_migration(<<~RUBY)
+      def change
+        lbl = "syn_#{0}_pi_tr"
+        create_trigger :syn_pi_tr, sql_definition: "CREATE TRIGGER syn_pi_tr"
+      end
+    RUBY
+    assert_equal %w[syn_pi_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_redrop_then_recreate_across_migrations
+    a = wrap_migration("def change\n  create_trigger :syn_rho_tr\nend")
+    b = wrap_migration("def change\n  drop_trigger :syn_rho_tr\nend")
+    c = wrap_migration("def change\n  create_trigger :syn_rho_tr, on: :syn_tbl\nend")
+    assert_equal %w[syn_rho_tr], FxSchemaDeclarations.missing_fx_in_schema([ a, b, c ], "")
+  end
+
+  def test_fx_checker_finds_trigger_in_private_helper
+    mig = wrap_migration(<<~RUBY)
+      def change
+        install_trigger
+      end
+
+      private
+
+      def install_trigger
+        create_trigger :syn_helper_tr, on: :syn_tbl
+      end
+    RUBY
+    assert_equal %w[syn_helper_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_fx_checker_finds_trigger_in_self_up
+    mig = wrap_migration(<<~RUBY)
+      def self.up
+        create_trigger :syn_self_up_tr, on: :syn_tbl
+      end
+
+      def self.down
+        drop_trigger :syn_self_up_tr
+      end
+    RUBY
+    assert_equal %w[syn_self_up_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
+  end
+
+  def test_drop_trigger_in_dir_down_does_not_remove_requirement
+    mig = wrap_migration(<<~RUBY)
+      def change
+        reversible do |dir|
+          dir.up do
+            create_trigger :syn_phi_tr, on: :syn_tbl
+          end
+          dir.down do
+            drop_trigger :syn_phi_tr
+          end
+        end
+      end
+    RUBY
+    assert_equal %w[syn_phi_tr], FxSchemaDeclarations.missing_fx_in_schema([ mig ], "")
   end
 end
