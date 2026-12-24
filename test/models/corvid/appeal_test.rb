@@ -447,6 +447,22 @@ class Corvid::AppealTest < ActiveSupport::TestCase
     end
   end
 
+  test "a rejected decision is never readable from the appeal" do
+    with_tenant(TENANT) do
+      appeal = request!(build_denied_referral, new_information: false)
+      assert_raises(ActiveRecord::RecordInvalid) do
+        appeal.decide!(outcome: "reversed", decided_on: Date.new(2027, 3, 1), decided_by_identifier: " ")
+      end
+      assert_nil appeal.decision
+
+      affirm!(appeal, decided_on: Date.new(2027, 3, 1))
+      assert_raises(ActiveRecord::RecordInvalid) do
+        appeal.decide!(outcome: "reversed", decided_on: Date.new(2027, 3, 2), decided_by_identifier: DECIDER)
+      end
+      assert_equal "affirmed", appeal.decision.outcome
+    end
+  end
+
   # -- database constraints ---------------------------------------------------
 
   test "database refuses duplicate level per referral duplicate decision and unknown codes" do
