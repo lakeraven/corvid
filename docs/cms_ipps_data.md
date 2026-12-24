@@ -238,11 +238,12 @@ result; they do not pass it to the providers (#372). Applying a CBSA
 wage index waits on a decision about the labor-related share. The
 providers currently multiply the whole payment by the wage index.
 
-Remaining in this cluster:
-- **#370** — drop the now-unused `wage_index` column from
-  `corvid_opps_conversion_factors` / `corvid_asc_conversion_factors`
-  (kept in this PR to avoid a data-loss migration before #369 is
-  proven in production).
+Done in this cluster:
+- **#370** — the unused `wage_index` column is dropped from
+  `corvid_opps_conversion_factors` / `corvid_asc_conversion_factors`.
+  The conversion-factor CSVs are `locality,conversion_factor`; legacy
+  files with a `wage_index` column are accepted and that column is
+  ignored.
 
 ## ZIP to CBSA crosswalk (#371)
 

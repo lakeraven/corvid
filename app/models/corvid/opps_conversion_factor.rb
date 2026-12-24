@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 module Corvid
-  # CMS OPPS conversion factor and wage index, by calendar year and
-  # locality. Locality "NATIONAL" is the fallback row used when no
-  # locality-specific rate is loaded.
+  # CMS OPPS conversion factor, by calendar year and locality. Locality
+  # "NATIONAL" is the fallback row used when no locality-specific rate
+  # is loaded. No wage index is stored here: OppsRateProvider takes it
+  # from IppsHospitalRate (#369, #370).
   class OppsConversionFactor < ::ActiveRecord::Base
     self.table_name = "corvid_opps_conversion_factors"
 
@@ -12,7 +13,6 @@ module Corvid
     validates :calendar_year, presence: true
     validates :locality, presence: true
     validates :conversion_factor, presence: true, numericality: { greater_than: 0 }
-    validates :wage_index, presence: true, numericality: { greater_than: 0 }
 
     # Single round-trip: load both candidate rows and prefer the
     # locality-specific one when both exist. Mirrors

@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/fixture_row_cleanup"
 
 # Issue #232 / PR #1030: deny_exception_review! must use requires_new: true so a caller
 # that rescues inside its own transaction does not commit a partial deny (referral update
 # without determination).
 module Corvid
   class PrcReferralDenySavepointTest < ActiveSupport::TestCase
+    include FixtureRowCleanup
+
     # Transactional tests nest every inner transaction in a savepoint on the test
     # connection transaction, masking whether deny uses requires_new: true.
     self.use_transactional_tests = false
@@ -166,23 +169,10 @@ module Corvid
     end
 
     def delete_created_fixture_rows!
-      ids = @created_referral_ids
-      if ids.present?
-        Determination.unscoped.where(
-          determinable_type: "Corvid::PrcReferral",
-          determinable_id: ids
-        ).delete_all
-        CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
-        AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
-        EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
-        referral_case_ids = PrcReferral.unscoped.where(id: ids).pluck(:case_id)
-        ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
-        PrcReferral.unscoped.where(id: ids).delete_all
-        all_case_ids = (referral_case_ids + @created_case_ids).uniq
-        Case.unscoped.where(id: all_case_ids).delete_all if all_case_ids.present?
-      elsif @created_case_ids.present?
-        Case.unscoped.where(id: @created_case_ids).delete_all
-      end
+      delete_created_fixture_rows(
+        referral_ids: @created_referral_ids, case_ids: @created_case_ids,
+        determinations: true, patient_notifications: true
+      )
       @created_referral_ids = []
       @created_case_ids = []
     end

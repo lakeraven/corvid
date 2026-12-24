@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 pin C: deferred provenance delivery runs in the tenant context of
 # the decision (TenantContext at hook invocation).
 class Corvid::AlternateResourceProvenanceTenantTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_test"
   OTHER_TENANT = "tnt_other"
   FACILITY = "fac_tenant_prov"
@@ -106,16 +108,9 @@ class Corvid::AlternateResourceProvenanceTenantTest < ActiveSupport::TestCase
   private
 
   def referral_at(facility, identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: PATIENT,
-      facility_identifier: facility
-    )
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: identifier,
-      facility_identifier: facility,
-      tenant_identifier: TENANT
-    )
+    kase = create_case_row(patient_identifier: PATIENT, facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: facility,
+                           tenant_identifier: TENANT)
   end
 
   def build_claim(facility:, referral_identifier:, patient:, service_date:)
