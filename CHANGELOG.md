@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Deferred review queue (#490). `Corvid::DeferredReviewQueue#produce` lists
+  deferred referrals whose estimated cost fits the remaining budget, highest
+  medical priority first, and records an append-only offer for each;
+  `#record_outcome!` records reauthorize or keep_deferred. Neither changes a
+  referral. An unknown balance returns `:balance_unknown`. New tables
+  `corvid_deferred_review_offers` and `corvid_deferred_review_outcomes`.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

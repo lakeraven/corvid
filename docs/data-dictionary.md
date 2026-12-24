@@ -392,6 +392,42 @@ A tenant-scoped referral to a community organisation, codes only; its status is 
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_deferred_review_offers
+
+A deferred PRC referral offered for staff re-review because its estimated cost fit the remaining budget, with the amounts, priority and deferral time as they stood when offered. Append-only; never changes the referral.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| balance_cents | bigint | no |  | value | Remaining budget when offered, in integer subunits, floored. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the cost and balance; locked at write. |
+| deferred_at | timestamp(6) without time zone | yes |  | value | Time of the referral's latest deferred determination when offered; null when none was found. |
+| estimated_cost_cents | bigint | no |  | value | Referral estimated cost in integer subunits when offered; always positive. |
+| facility_identifier | character varying | yes |  | identifier | Facility of the offered referral, when set. |
+| medical_priority | integer | yes |  | value | Recorded medical priority of the referral when offered; null when no priority of 1 or more was recorded. |
+| offered_at | timestamp(6) without time zone | no |  | value | When the offer was made. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The deferred PRC referral that was offered. |
+| reason | character varying | yes |  | code | Why the offer sorts last despite fitting the budget (priority_not_recorded); null otherwise. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the offer belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_deferred_review_outcomes
+
+The staff decision on one deferred review offer (at most one per offer). Append-only; recording it never changes the referral.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| decided_at | timestamp(6) without time zone | no |  | value | When the decision was recorded. |
+| decided_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who decided. |
+| deferred_review_offer_id | bigint | no | corvid_deferred_review_offers.id | identifier | The offer this outcome decides. |
+| facility_identifier | character varying | yes |  | identifier | Facility of the offer, when set. |
+| outcome | character varying | no |  | code | Staff decision on the offer (reauthorize, keep_deferred). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the outcome belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
@@ -1001,6 +1037,7 @@ ZIP code to CMS Physician Fee Schedule locality, from the CMS locality file.
 Columns that carry a disclosed ADR 0003 exception, with the reason.
 
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
+- `corvid_deferred_review_offers.reason`: Not free text. The column holds a closed code set enforced by the corvid_deferred_review_offers_reason_check constraint and model validation (only priority_not_recorded or null), so it cannot carry PHI.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
 - `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.
