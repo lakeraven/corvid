@@ -3,7 +3,9 @@
 module Corvid
   # Registry of programs Corvid can manage. Programs are identified by a
   # string code; each program declares an optional milestone ladder used by
-  # ProgramTemplateService when materializing a case.
+  # ProgramTemplateService when materializing a case, and an optional
+  # vocabulary of life-outcome codes a Corvid::CaseOutcome may carry
+  # (corvid#332).
   #
   # Built-in entries cover the IHS programs the engine ships with. Hosts can
   # register additional programs (CMMI models, state Medicaid initiatives,
@@ -15,13 +17,19 @@ module Corvid
   #     milestones: [
   #       { key: "initial_phq9", description: "Initial PHQ-9", days_after_anchor: 0, required: true },
   #       ...
-  #     ]
+  #     ],
+  #     outcome_codes: %w[housed returned_to_homelessness lost_to_contact]
   #   )
+  #
+  # outcome_codes are lower snake_case (a letter, then letters, digits or
+  # underscores, at most 64 characters), unique within the program, and
+  # stored in order as frozen Strings. Built-in programs declare none, and
+  # an unregistered program has none: no vocabulary permits no outcome.
   #
   # Replaces the previous fixed Case::PROGRAM_TYPES enum so non-IHS programs
   # can enroll without engine forks.
   module ProgramRegistry
-    Entry = Struct.new(:code, :display_name, :milestones, keyword_init: true)
+    Entry = Struct.new(:code, :display_name, :milestones, :outcome_codes, keyword_init: true)
 
     DEFAULTS = [
       {
@@ -61,11 +69,17 @@ module Corvid
 
     REQUIRED_MILESTONE_FIELDS = %i[key description days_after_anchor].freeze
 
+    # Lower snake_case, starting with a letter, 1 to 64 characters. \z, not
+    # $, so a trailing newline is refused.
+    OUTCOME_CODE_FORMAT = /\A[a-z][a-z0-9_]{0,63}\z/
+
+    NO_OUTCOME_CODES = [].freeze
+
     class << self
-      def register(code, display_name:, milestones: [])
+      def register(code, display_name:, milestones: [], outcome_codes: [])
         ensure_loaded
         code = code.to_s
-        @entries[code] = build_entry(code, display_name, milestones)
+        @entries[code] = build_entry(code, display_name, milestones, outcome_codes)
       end
 
       def find(code)
@@ -81,6 +95,13 @@ module Corvid
       def exists?(code)
         ensure_loaded
         @entries.key?(code.to_s)
+      end
+
+      # The frozen outcome vocabulary for a program. An unregistered program
+      # (or nil) has none: an empty list, never "anything goes".
+      def outcome_codes(code)
+        entry = find(code)
+        entry.nil? ? NO_OUTCOME_CODES : entry.outcome_codes
       end
 
       # Drop host registrations and reload defaults. Used by the engine boot
@@ -105,17 +126,47 @@ module Corvid
 
         @entries = {}
         DEFAULTS.each do |attrs|
-          @entries[attrs[:code]] = build_entry(attrs[:code], attrs[:display_name], attrs[:milestones])
+          @entries[attrs[:code]] = build_entry(attrs[:code], attrs[:display_name], attrs[:milestones], [])
         end
         @loaded = true
       end
 
-      def build_entry(code, display_name, milestones)
+      # Everything is validated before the Entry is built, so a refused
+      # registration leaves any existing entry for the code untouched.
+      def build_entry(code, display_name, milestones, outcome_codes)
         Entry.new(
           code: code,
           display_name: display_name,
-          milestones: milestones.map { |m| normalize_milestone(m) }.freeze
+          milestones: milestones.map { |m| normalize_milestone(m) }.freeze,
+          outcome_codes: normalize_outcome_codes(outcome_codes)
         )
+      end
+
+      # An Array of Strings or Symbols, each lower snake_case, no duplicates.
+      # Anything else raises ArgumentError at registration so a host never
+      # ships a vocabulary that silently permits or refuses the wrong codes.
+      def normalize_outcome_codes(outcome_codes)
+        unless outcome_codes.instance_of?(Array)
+          raise ArgumentError, "outcome_codes must be an Array, got #{outcome_codes.class}"
+        end
+
+        codes = outcome_codes.map do |raw|
+          unless raw.instance_of?(String) || raw.instance_of?(Symbol)
+            raise ArgumentError, "outcome code must be a String or Symbol, got #{raw.class}"
+          end
+
+          value = raw.to_s
+          unless OUTCOME_CODE_FORMAT.match?(value)
+            raise ArgumentError, "outcome code #{value.inspect} must be lower snake_case, 1 to 64 characters"
+          end
+
+          value.dup.freeze
+        end
+
+        duplicates = codes.tally.select { |_, count| count > 1 }.keys
+        raise ArgumentError, "duplicate outcome codes: #{duplicates.inspect}" unless duplicates.empty?
+
+        codes.freeze
       end
 
       # Accept symbol- or string-keyed hashes (common when programs come from

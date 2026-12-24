@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
 
 # Issue #668 / PR #689 pin A: EHR sync is narrowed to committed authorize,
 # deny, and defer only. In-progress transitions and cancel must not call
 # update_referral.
 module Corvid
   class PrcReferralEhrSyncScopeTest < ActiveSupport::TestCase
+    include PrcReferralWorkflowSteps
     include ActiveJob::TestHelper
 
     TENANT = "tnt_ehr_scope"
@@ -126,22 +128,6 @@ module Corvid
       updates.select { |(_, params)| params[:chs_approval_status] == "A" }
     end
 
-    def draft_referral!
-      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-      PrcReferral.create!(
-        case: kase,
-        referral_identifier: "rf_ehr_#{SecureRandom.hex(4)}",
-        facility_identifier: FACILITY
-      )
-    end
-
-    def referral_in_eligibility_review!
-      referral = draft_referral!
-      referral.submit!
-      referral.begin_eligibility_review!
-      referral.reload
-    end
-
     def referral_in_priority_assignment_for_deferral!
       referral = referral_in_eligibility_review!
       complete_checklist_and_management!(referral)
@@ -157,25 +143,6 @@ module Corvid
       referral.complete_priority_assignment!
       assert referral.committee_review?, "expected committee_review before authorize"
       referral.reload
-    end
-
-    def complete_checklist_only!(referral)
-      checklist = referral.eligibility_checklist
-      EligibilityChecklist::NON_APPROVAL_ITEMS.each do |item|
-        fields = EligibilityChecklist::ITEM_FIELDS.fetch(item)
-        kwargs = {}
-        kwargs[:source] = "test_fixture" if fields.key?(:source)
-        kwargs[:by] = "usr_submitter" if fields.key?(:by)
-        checklist.verify_item!(item, **kwargs)
-      end
-      referral.reload
-    end
-
-    def complete_checklist_and_management!(referral)
-      complete_checklist_only!(referral)
-      referral.request_management_approval!
-      referral.pending_approval_by = "usr_mgr_other"
-      referral.approve_management!
     end
 
     def referral_before(event)
@@ -209,6 +176,14 @@ module Corvid
       else
         flunk "unhandled event #{event}"
       end
+    end
+
+    def draft_referral!
+      super(prefix: "rf_ehr_", hex: 4)
+    end
+
+    def complete_checklist_and_management!(referral)
+      super(referral, approver: "usr_mgr_other")
     end
   end
 end
