@@ -110,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer, so an environment proxy would have received the bearer token in the
   clear. `https://` requests and an explicit `proxy_uri` behave as before.
   Requests to an IPv6 literal (`http://[::1]:…`) now connect instead of
-  failing to resolve the bracketed host. (#1233)
+  failing to resolve the bracketed host, and so does an IPv6-literal
+  `proxy_uri` (`http://[::1]:…`). (#1233)
 
 ### Changed
 - Postgres CHECK constraints and foreign keys now bound columns that

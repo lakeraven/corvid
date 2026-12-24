@@ -1153,7 +1153,7 @@ module Corvid
         # URI#hostname strips IPv6 brackets, which Net::HTTP cannot resolve;
         # the Host header still comes from the request URI's authority.
         http = if @proxy_uri
-          Net::HTTP::Proxy(@proxy_uri.host, @proxy_uri.port, @proxy_uri.user, @proxy_uri.password)
+          Net::HTTP::Proxy(@proxy_uri.hostname, @proxy_uri.port, @proxy_uri.user, @proxy_uri.password)
             .new(uri.hostname, uri.port)
         elsif uri.scheme == "https"
           Net::HTTP.new(uri.hostname, uri.port)
