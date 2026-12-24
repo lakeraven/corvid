@@ -664,6 +664,26 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database rejects free-text or malformed facility and tenant identifiers on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      (DB_REJECTED_IDENTIFIERS + [ "", nil ]).each do |value|
+        assert_db_rejects do
+          Corvid::ReferralFollowUpRequest.insert_all([ raw_row(referral, facility_identifier: value) ])
+        end
+        assert_equal 0, Corvid::ReferralFollowUpRequest.count,
+                       "facility_identifier #{value.inspect} should not be stored"
+      end
+      (DB_REJECTED_IDENTIFIERS + [ "" ]).each do |value|
+        assert_db_rejects do
+          Corvid::ReferralFollowUpRequest.unscoped.insert_all([ raw_row(referral, tenant_identifier: value) ])
+        end
+        assert_equal 0, Corvid::ReferralFollowUpRequest.unscoped.count,
+                       "tenant_identifier #{value.inspect} should not be stored"
+      end
+    end
+  end
+
   test "the database accepts vault tokens at shape boundaries on insert_all" do
     with_tenant(TENANT) do
       referral = build_referral
@@ -687,6 +707,16 @@ class Corvid::ReferralFollowUpRequestTest < ActiveSupport::TestCase
         assert Corvid::ReferralFollowUpRequest.exists?(requesting_provider_identifier: identifier,
                                                          entered_by_identifier: identifier),
                "expected identifier #{identifier.inspect} via insert_all"
+      end
+      DB_BOUNDARY_IDENTIFIERS.each do |identifier|
+        Corvid::ReferralFollowUpRequest.insert_all([ raw_row(referral, facility_identifier: identifier) ])
+        assert Corvid::ReferralFollowUpRequest.exists?(facility_identifier: identifier),
+               "expected facility_identifier #{identifier.inspect} via insert_all"
+      end
+      DB_BOUNDARY_IDENTIFIERS.each do |identifier|
+        Corvid::ReferralFollowUpRequest.unscoped.insert_all([ raw_row(referral, tenant_identifier: identifier) ])
+        assert Corvid::ReferralFollowUpRequest.unscoped.exists?(tenant_identifier: identifier),
+               "expected tenant_identifier #{identifier.inspect} via insert_all"
       end
     end
   end
