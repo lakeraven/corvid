@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 
 module Corvid
   class ReferralWorkflowTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
+
     TENANT = "tnt_wf"
     FACILITY = "fac_wf"
     PATIENT = "pt-wf-001"
@@ -362,16 +365,6 @@ module Corvid
       assert referral.complete_priority_assignment!
       assert_equal "committee_review", referral.status
       referral
-    end
-
-    def create_all_determined_checks(referral, status_overrides = {})
-      AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-        check = referral.alternate_resource_checks.find_or_initialize_by(resource_type: type)
-        check.status = status_overrides.fetch(type, "not_enrolled")
-        check.save!
-        stamp_alternate_resource_check_current!(check) unless check.not_checked? || check.checking?
-      end
-      referral.alternate_resource_checks.reload
     end
   end
 end
