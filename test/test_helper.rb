@@ -34,7 +34,7 @@ module ActiveSupport
     # (created_at, expires_on_recorded_at) come from it, so travel_to does
     # not move them, and an as_of is placed against it.
     def database_now
-      ActiveRecord::Base.connection.select_value("SELECT clock_timestamp()").in_time_zone
+      ActiveRecord::Base.connection.uncached { ActiveRecord::Base.connection.select_value("SELECT clock_timestamp()") }.in_time_zone
     end
 
     # corvid#328, TEST FIXTURES ONLY: arranges a historical policy by moving
