@@ -30,16 +30,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Staff alternate resource determinations (#1230). When electronic
   eligibility verification returns no answer, staff can record the payer's
   answer with `Corvid::AlternateResourceCheck#record_staff_determination!(status:,
-  source:, recorded_by_identifier:)`. Only `not_enrolled` or `denied` can be
-  recorded, with a source of `payer_phone_call`, `written_denial` or
-  `payer_portal` and a non-blank recorder; anything else is refused and
-  nothing is saved. A check with active coverage (`enrolled`,
-  `pending_enrollment`, `coordinated`) refuses with `ArgumentError`. The
-  check takes the answer as of `recorded_at` with no coverage period or
-  policy token, so the existing per-type freshness rules decide how long it
-  stays current, and a later electronic answer supersedes it. Each
+  source:, recorded_by_identifier:, determined_on:)`. Only `not_enrolled` or
+  `denied` can be recorded, with a source of `payer_phone_call`,
+  `written_denial` or `payer_portal`, a non-blank recorder, and
+  `determined_on`, the day the payer answered, as a `Date` no later than
+  today (a String, Time or DateTime is refused); anything else is refused
+  and nothing is saved. A check with active coverage (`enrolled`,
+  `pending_enrollment`, `coordinated`) refuses with `ArgumentError`, even
+  when stale. The check's `checked_at` becomes the start of `determined_on`
+  with no coverage period or policy token, so the per-type freshness window
+  counts from the payer's answer, not from when staff entered it
+  (`recorded_at`, kept for audit). The latest recorded determination sets
+  the check, and a later electronic answer supersedes it. Each
   determination is kept in the append-only
-  `corvid_alternate_resource_determinations` table.
+  `corvid_alternate_resource_determinations` table. `verify!` and
+  `mark_coordinated!` now apply their write to the row as read under its
+  lock, so a concurrent staff determination is not overwritten from a
+  stale copy; the eligibility lookup itself runs with no lock held.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;

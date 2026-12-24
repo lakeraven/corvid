@@ -68,9 +68,10 @@ corvid_alternate_resource_determinations:
       description: How staff obtained the answer (payer_phone_call, written_denial, payer_portal) (database check).
       code: true
     recorded_by_identifier: Opaque identifier of the staff member who recorded the determination; never blank (database check).
-    recorded_at: When the determination was recorded; the check's checked_at is set to the same instant.
+    recorded_at: When staff entered the determination; kept for audit.
     created_at: Row creation time.
     updated_at: Row last-update time.
+    determined_on: The day the payer gave the answer; not before 2000-01-01 (database check) and not after the day staff recorded it. The check's checked_at is the start of this day, so the freshness window counts from it.
 
 corvid_api_call_logs:
   description: One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).

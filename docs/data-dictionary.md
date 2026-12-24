@@ -67,7 +67,8 @@ Append-only history of payer determinations staff recorded when electronic eligi
 | id | bigint | no |  | identifier | Primary key. |
 | alternate_resource_check_id | bigint | no | corvid_alternate_resource_checks.id | identifier | The alternate resource check this determination answered. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| recorded_at | timestamp(6) without time zone | no |  | value | When the determination was recorded; the check's checked_at is set to the same instant. |
+| determined_on | date | no |  | value | The day the payer gave the answer; not before 2000-01-01 (database check) and not after the day staff recorded it. The check's checked_at is the start of this day, so the freshness window counts from it. |
+| recorded_at | timestamp(6) without time zone | no |  | value | When staff entered the determination; kept for audit. |
 | recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the determination; never blank (database check). |
 | source | character varying | no |  | code | How staff obtained the answer (payer_phone_call, written_denial, payer_portal) (database check). |
 | status | character varying | no |  | code | The payer's answer (not_enrolled, denied); only a negative answer can be recorded (database check). |

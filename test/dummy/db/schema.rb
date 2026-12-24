@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -76,7 +76,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
     t.datetime "recorded_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.date "determined_on", null: false
     t.index ["alternate_resource_check_id"], name: "idx_corvid_ar_determinations_check"
+    t.check_constraint "determined_on >= '2000-01-01'::date", name: "corvid_ar_determinations_determined_on_check"
     t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_ar_determinations_recorder_check"
     t.check_constraint "source::text = ANY (ARRAY['payer_phone_call'::character varying, 'written_denial'::character varying, 'payer_portal'::character varying]::text[])", name: "corvid_ar_determinations_source_check"
     t.check_constraint "status::text = ANY (ARRAY['not_enrolled'::character varying, 'denied'::character varying]::text[])", name: "corvid_ar_determinations_status_check"
