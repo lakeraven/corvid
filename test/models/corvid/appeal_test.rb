@@ -530,6 +530,17 @@ class Corvid::AppealTest < ActiveSupport::TestCase
     end
   end
 
+  test "save(validate: false) does not skip the appeal rules" do
+    with_tenant(TENANT) do
+      referral = build_denied_referral
+      attrs = { prc_referral: referral, level: "director_appeal", received_on: Date.new(2027, 2, 20),
+                recorded_by_identifier: STAFF }
+      assert_not Corvid::Appeal.new(attrs).save(validate: false)
+      assert_raises(ActiveRecord::RecordInvalid) { Corvid::Appeal.new(attrs).save!(validate: false) }
+      assert_equal 0, Corvid::Appeal.count
+    end
+  end
+
   # -- database constraints ---------------------------------------------------
 
   test "database refuses duplicate level per referral duplicate decision and unknown codes" do
