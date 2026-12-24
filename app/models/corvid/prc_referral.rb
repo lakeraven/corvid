@@ -12,6 +12,8 @@ module Corvid
     include TenantScoped
     include CurrencyImmutable
     include Determinable
+    # Dates, units, and dollar cap of an approved authorization (#211).
+    include AuthorizationScope
     include AASM
 
     monetize :estimated_cost_cents, with_model_currency: :currency_iso, allow_nil: true
