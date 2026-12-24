@@ -7,12 +7,12 @@
 # Append-only, tenant-scoped. Submitting a request never changes the referral.
 # The database checks cover source and urgency (mirroring the model lists,
 # ADR 0002), non-blank requesting provider, entering staff and code tokens,
-# and the shape of each: the two identifiers must match the model's
-# IDENTIFIER and the two code tokens its VAULT_TOKEN, so a row written around
-# the model still fails closed on those. The tenant and facility identifier
-# shapes, the codes behind the tokens, submitted_at bounds, the tenant and
-# facility match with the referral, and append-only are enforced by the
-# model, not the database.
+# and the shape of the tenant, facility, requesting provider and entering
+# staff identifiers (the model's IDENTIFIER) and of the two code tokens (its
+# VAULT_TOKEN), so a row written around the model still fails closed on those.
+# Every column is NOT NULL. The codes behind the tokens,
+# submitted_at bounds, the tenant and facility match with the referral, and
+# append-only are enforced by the model, not the database.
 class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   SOURCES = %w[staff_entry].freeze
   URGENCIES = %w[routine urgent asap stat].freeze
@@ -28,6 +28,8 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   IDENTIFIER_PATTERN = "^[A-Za-z0-9._-]{1,64}$"
   VAULT_TOKEN_PATTERN = "^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$"
   SHAPE_COLUMNS = {
+    tenant_identifier: [ "tenant", IDENTIFIER_PATTERN ],
+    facility_identifier: [ "facility", IDENTIFIER_PATTERN ],
     requesting_provider_identifier: [ "provider", IDENTIFIER_PATTERN ],
     entered_by_identifier: [ "entered_by", IDENTIFIER_PATTERN ],
     service_codes_token: [ "service_codes_token", VAULT_TOKEN_PATTERN ],
@@ -37,7 +39,7 @@ class CreateCorvidReferralFollowUpRequests < ActiveRecord::Migration[8.1]
   def change
     create_table :corvid_referral_follow_up_requests do |t|
       t.string :tenant_identifier, null: false
-      t.string :facility_identifier
+      t.string :facility_identifier, null: false
       t.references :prc_referral, null: false,
                     foreign_key: { to_table: :corvid_prc_referrals }
       t.string :requesting_provider_identifier, null: false

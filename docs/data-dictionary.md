@@ -897,7 +897,7 @@ Append-only follow-up requests from a treating provider against a PRC referral, 
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | diagnosis_codes_token | character varying | no |  | token | Vault token for the ICD-10-CM diagnosis codes supporting the request. |
 | entered_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who entered the request. |
-| facility_identifier | character varying | yes |  | identifier | Facility the request belongs to, copied from the referral. |
+| facility_identifier | character varying | no |  | identifier | Facility the request belongs to, copied from the referral. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the request is made against. |
 | requesting_provider_identifier | character varying | no |  | identifier | Opaque identifier of the treating provider making the request. |
 | service_codes_token | character varying | no |  | token | Vault token for the recommended CPT or HCPCS service codes. |
