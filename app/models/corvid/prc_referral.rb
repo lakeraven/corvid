@@ -41,6 +41,9 @@ module Corvid
     # restrict, not destroy: contact attempts are an append-only record of
     # follow-up, so a referral with attempts cannot be deleted from under them.
     has_many :contact_attempts, dependent: :restrict_with_error, class_name: "Corvid::ReferralContactAttempt"
+    # restrict, not destroy: appeals and their decisions are the append-only
+    # record of how a denial was reviewed.
+    has_many :appeals, dependent: :restrict_with_error, class_name: "Corvid::Appeal"
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"

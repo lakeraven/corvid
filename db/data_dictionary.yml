@@ -101,6 +101,37 @@ corvid_api_call_rollups:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_appeal_decisions:
+  description: Append-only written decision on one appeal of a denied PRC referral; at most one per appeal.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the decision belongs to.
+    appeal_id: The appeal decided.
+    outcome:
+      description: Whether the denial stands (affirmed) or is overturned (reversed).
+      code: true
+    decided_on: Date the decision was made; not before the appeal was received.
+    decided_by_identifier: Opaque identifier of the staff member who decided.
+    notice_text: Notice sent to the applicant, rendered from the engine template when the decision was recorded; states the outcome and any next level, no patient details.
+    created_at: Row creation time.
+
+corvid_appeals:
+  description: Append-only requests to review the denial of a PRC referral, one per level per referral (reconsideration, Area or program director appeal, IHS Director appeal).
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the appeal belongs to.
+    facility_identifier: Facility the appeal belongs to, copied from the referral.
+    prc_referral_id: The denied PRC referral under appeal.
+    level:
+      description: Review level requested (reconsideration, area_appeal, director_appeal).
+      code: true
+    received_on: Date the request was received.
+    prior_notice_received_on: Date the applicant received the notice being appealed, when recorded; the deadline is 30 days later, and without it the deadline could not be determined.
+    new_information: Whether the applicant brought new information; only then is reconsideration offered first.
+    grounds_token: Vault token for the applicant's stated grounds, when given.
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the request.
+    created_at: Row creation time.
+
 corvid_asc_conversion_factors:
   description: CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
   columns:

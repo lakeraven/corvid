@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -112,6 +112,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
     t.check_constraint "api_name::text = ANY (ARRAY['pas'::character varying, 'patient_access'::character varying, 'provider_access'::character varying, 'payer_to_payer'::character varying]::text[])", name: "corvid_api_call_rollups_api_name_check"
     t.check_constraint "month >= 1 AND month <= 12", name: "corvid_api_call_rollups_month_check"
     t.check_constraint "total_calls >= 0", name: "corvid_api_call_rollups_total_calls_check"
+  end
+
+  create_table "corvid_appeal_decisions", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.bigint "appeal_id", null: false
+    t.string "outcome", null: false
+    t.date "decided_on", null: false
+    t.string "decided_by_identifier", null: false
+    t.text "notice_text", null: false
+    t.datetime "created_at", null: false
+    t.index ["appeal_id"], name: "index_corvid_appeal_decisions_on_appeal_id", unique: true
+    t.check_constraint "btrim(decided_by_identifier::text) <> ''::text", name: "corvid_appeal_decisions_decided_by_present_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['affirmed'::character varying, 'reversed'::character varying]::text[])", name: "corvid_appeal_decisions_outcome_check"
+  end
+
+  create_table "corvid_appeals", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "level", null: false
+    t.date "received_on", null: false
+    t.date "prior_notice_received_on"
+    t.boolean "new_information", default: false, null: false
+    t.string "grounds_token"
+    t.string "recorded_by_identifier", null: false
+    t.datetime "created_at", null: false
+    t.index ["prc_referral_id", "level"], name: "idx_corvid_appeals_referral_level", unique: true
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_appeals_tenant_referral"
+    t.check_constraint "btrim(recorded_by_identifier::text) <> ''::text", name: "corvid_appeals_recorded_by_present_check"
+    t.check_constraint "level::text = ANY (ARRAY['reconsideration'::character varying, 'area_appeal'::character varying, 'director_appeal'::character varying]::text[])", name: "corvid_appeals_level_check"
+    t.check_constraint "prior_notice_received_on IS NULL OR prior_notice_received_on <= received_on", name: "corvid_appeals_prior_notice_before_received_check"
   end
 
   create_table "corvid_asc_conversion_factors", force: :cascade do |t|
@@ -983,6 +1014,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170916) do
   end
 
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_appeal_decisions", "corvid_appeals", column: "appeal_id"
+  add_foreign_key "corvid_appeals", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_care_team_members", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_case_outcomes", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_case_programs", "corvid_cases", column: "case_id"

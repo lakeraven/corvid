@@ -108,6 +108,39 @@ Monthly count of CMS-0057-F API calls per tenant, api and endpoint, recounted fr
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | year | integer | no |  | value | Calendar year of the counted month. |
 
+## corvid_appeal_decisions
+
+Append-only written decision on one appeal of a denied PRC referral; at most one per appeal.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appeal_id | bigint | no | corvid_appeals.id | identifier | The appeal decided. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| decided_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who decided. |
+| decided_on | date | no |  | value | Date the decision was made; not before the appeal was received. |
+| notice_text | text | no |  | value | Notice sent to the applicant, rendered from the engine template when the decision was recorded; states the outcome and any next level, no patient details. |
+| outcome | character varying | no |  | code | Whether the denial stands (affirmed) or is overturned (reversed). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the decision belongs to. |
+
+## corvid_appeals
+
+Append-only requests to review the denial of a PRC referral, one per level per referral (reconsideration, Area or program director appeal, IHS Director appeal).
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the appeal belongs to, copied from the referral. |
+| grounds_token | character varying | yes |  | token | Vault token for the applicant's stated grounds, when given. |
+| level | character varying | no |  | code | Review level requested (reconsideration, area_appeal, director_appeal). |
+| new_information | boolean | no |  | value | Whether the applicant brought new information; only then is reconsideration offered first. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The denied PRC referral under appeal. |
+| prior_notice_received_on | date | yes |  | value | Date the applicant received the notice being appealed, when recorded; the deadline is 30 days later, and without it the deadline could not be determined. |
+| received_on | date | no |  | value | Date the request was received. |
+| recorded_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who recorded the request. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the appeal belongs to. |
+
 ## corvid_asc_conversion_factors
 
 CMS ASC conversion factor by calendar year and locality; reference data for ASC repricing (the wage index comes from corvid_ipps_hospital_rates).
