@@ -1,10 +1,9 @@
 # frozen_string_literal: true
 
 module Corvid
-  # A request to review the denial of a PRC referral: reconsideration (only with
-  # new information), then an Area or program director appeal, then an IHS
-  # Director appeal, each opening only once the previous level was affirmed.
-  # Grounds are kept as a vault token; the referral's status never changes. The
+  # A request to review a PRC referral's denial: reconsideration (new information
+  # only), Area or program director appeal, then IHS Director, each after an
+  # affirmation. Grounds are a vault token; referral status never changes. The
   # deadline is 30 days from receipt of the prior notice; unknown is never late.
   class Appeal < ::ActiveRecord::Base
     self.table_name = "corvid_appeals"

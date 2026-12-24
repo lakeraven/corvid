@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 
 module Corvid
-  # Append-only rows, strict dates, provenance, and a referral row lock on every
-  # insert. save validates inside its transaction, so the before_validation lock
-  # is held until commit; valid? alone takes and releases it at once.
+  # Append-only rows, strict dates, provenance, and a referral row lock on every insert.
+  # save validates in its transaction, so the lock holds until commit; valid? alone releases it.
   module AppealRecord
     extend ActiveSupport::Concern
 
@@ -43,6 +42,9 @@ module Corvid
     end
 
     private
+
+    # validate: false must not skip the referral lock or the appeal rules.
+    def perform_validations(options = {}) = super(options.merge(validate: true))
 
     def lock_referral_for_insert
       @referral_status = self.class.locked_referral_status(referral_id_for_lock)
