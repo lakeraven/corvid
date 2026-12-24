@@ -16,7 +16,9 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
   READ_WAIT = 2
 
   def setup
-    @env_snapshot = %w[http_proxy HTTP_PROXY no_proxy NO_PROXY].to_h { |key| [ key, ENV[key] ] }
+    @env_snapshot = %w[http_proxy HTTP_PROXY https_proxy HTTPS_PROXY no_proxy NO_PROXY].to_h do |key|
+      [ key, ENV[key] ]
+    end
     @servers = []
     @threads = []
   end
@@ -90,6 +92,65 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
     assert_peer_received_token(peer_bytes)
   end
 
+  # --- requirement B: https honours env proxy ---------------------------------
+
+  def test_https_keeps_environment_proxy
+    proxy_bytes = start_proxy_listener
+    apply_https_env_proxy(@proxy_url)
+
+    adapter = Corvid::Adapters::FhirAdapter.new(
+      base_url: "https://fhir.example.test/fhir",
+      bearer_token: SYNTHETIC_TOKEN,
+      open_timeout: READ_WAIT,
+      read_timeout: READ_WAIT
+    )
+
+    assert_raises(OpenSSL::SSL::SSLError) do
+      adapter.find_patient(PATIENT_ID)
+    end
+
+    wait_for_listener(@proxy_thread)
+    assert_match(/CONNECT fhir\.example\.test:443 HTTP\/1\./i, proxy_bytes)
+    refute_includes proxy_bytes, "Authorization"
+    refute_includes proxy_bytes, SYNTHETIC_TOKEN
+  end
+
+  # --- requirement D: explicit IPv6 loopback proxy_uri ------------------------
+
+  def test_explicit_ipv6_loopback_proxy_uri_over_cleartext_is_usable
+    unless ipv6_loopback_available?
+      skip "IPv6 loopback (::1) is not available on this host"
+    end
+
+    proxy_bytes = start_proxy_listener(bind_host: "::1")
+    _peer_bytes, peer_port = start_peer_listener("127.0.0.1")
+    base_url = "http://127.0.0.1:#{peer_port}#{FHIR_PATH}"
+
+    adapter = Corvid::Adapters::FhirAdapter.new(
+      base_url: base_url,
+      bearer_token: SYNTHETIC_TOKEN,
+      allow_insecure_http: true,
+      proxy_uri: @proxy_url,
+      open_timeout: READ_WAIT,
+      read_timeout: READ_WAIT
+    )
+
+    begin
+      adapter.find_patient(PATIENT_ID)
+    rescue *Corvid::Adapters::FhirAdapter::CLINICAL_READ_ERRORS
+      # Recording proxy returns an empty body; the read may fail after the proxy logs the request.
+    end
+
+    wait_for_listener(@proxy_thread)
+
+    absolute = "http://127.0.0.1:#{peer_port}#{FHIR_PATH}/Patient/#{PATIENT_ID}"
+    assert_match(
+      /GET #{Regexp.escape(absolute)} HTTP\/1\./i,
+      proxy_bytes,
+      "proxy listener must receive absolute URL request"
+    )
+  end
+
   # --- requirement C: explicit non-loopback proxy_uri -------------------------
 
   def test_explicit_non_loopback_proxy_uri_refused_before_any_byte_sent
@@ -145,9 +206,9 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
     )
   end
 
-  def start_proxy_listener
+  def start_proxy_listener(bind_host: "127.0.0.1")
     @proxy_bytes = +""
-    @proxy_url = start_recording_listener(@proxy_bytes, peer: false)
+    @proxy_url = start_recording_listener(@proxy_bytes, bind_host: bind_host, peer: false)
     @proxy_bytes
   end
 
@@ -169,8 +230,12 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
     else
       begin
         read_http_request(client, into)
-        body = peer ? patient_response_body : ""
-        client.write(minimal_http_response(body))
+        if into.start_with?("CONNECT ")
+          client.write("HTTP/1.1 200 Connection established\r\n\r\n")
+        else
+          body = peer ? patient_response_body : ""
+          client.write(minimal_http_response(body))
+        end
       ensure
         client.close
       end
@@ -182,7 +247,13 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
     end
     @threads << thread
 
-    peer ? port : "http://127.0.0.1:#{port}"
+    if peer
+      port
+    elsif bind_host == "::1"
+      "http://[::1]:#{port}"
+    else
+      "http://127.0.0.1:#{port}"
+    end
   end
 
   def read_http_request(io, into, timeout: READ_WAIT)
@@ -224,6 +295,15 @@ class Corvid::Adapters::FhirAdapterEnvProxyTest < Minitest::Test
   def apply_env_proxy(proxy_url)
     ENV["http_proxy"] = proxy_url
     ENV["HTTP_PROXY"] = proxy_url
+    ENV.delete("no_proxy")
+    ENV.delete("NO_PROXY")
+  end
+
+  def apply_https_env_proxy(proxy_url)
+    ENV.delete("http_proxy")
+    ENV.delete("HTTP_PROXY")
+    ENV["https_proxy"] = proxy_url
+    ENV["HTTPS_PROXY"] = proxy_url
     ENV.delete("no_proxy")
     ENV.delete("NO_PROXY")
   end
