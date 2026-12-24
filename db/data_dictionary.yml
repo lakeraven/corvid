@@ -406,6 +406,7 @@ corvid_deferred_review_offers:
     id: Primary key.
     tenant_identifier: Tenant the offer belongs to.
     facility_identifier: Facility of the offered referral, when set.
+    fund_identifier: Facility whose budget the balance was read from; null for the tenant-wide fund.
     prc_referral_id: The deferred PRC referral that was offered.
     estimated_cost_cents: Referral estimated cost in integer subunits when offered; always positive.
     balance_cents: Remaining budget when offered, in integer subunits, floored.

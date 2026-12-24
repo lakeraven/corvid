@@ -44,6 +44,10 @@ module Corvid
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"
+    # restrict, not destroy: offers and their outcomes are an append-only
+    # record of what staff were shown and decided.
+    has_many :deferred_review_offers, dependent: :restrict_with_error,
+      class_name: "Corvid::DeferredReviewOffer"
     # nullify, not destroy: a claim outlives the referral that occasioned it —
     # it has its own lifecycle with the payer and its own financial record.
     has_many :claim_submissions, dependent: :nullify, class_name: "Corvid::ClaimSubmission"

@@ -405,6 +405,7 @@ A deferred PRC referral offered for staff re-review because its estimated cost f
 | deferred_at | timestamp(6) without time zone | yes |  | value | Time of the referral's latest deferred determination when offered; null when none was found. |
 | estimated_cost_cents | bigint | no |  | value | Referral estimated cost in integer subunits when offered; always positive. |
 | facility_identifier | character varying | yes |  | identifier | Facility of the offered referral, when set. |
+| fund_identifier | character varying | yes |  | identifier | Facility whose budget the balance was read from; null for the tenant-wide fund. |
 | medical_priority | integer | yes |  | value | Recorded medical priority of the referral when offered; null when no priority of 1 or more was recorded. |
 | offered_at | timestamp(6) without time zone | no |  | value | When the offer was made. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The deferred PRC referral that was offered. |

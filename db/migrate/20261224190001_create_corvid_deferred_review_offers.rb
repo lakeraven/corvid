@@ -8,6 +8,7 @@ class CreateCorvidDeferredReviewOffers < ActiveRecord::Migration[8.1]
     create_table :corvid_deferred_review_offers do |t|
       t.string :tenant_identifier, null: false
       t.string :facility_identifier
+      t.string :fund_identifier
       t.references :prc_referral, null: false,
                     foreign_key: { to_table: :corvid_prc_referrals }
       t.bigint :estimated_cost_cents, null: false

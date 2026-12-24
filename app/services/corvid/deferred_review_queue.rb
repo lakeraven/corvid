@@ -5,12 +5,15 @@ module Corvid
   # re-review, highest medical priority first, and records staff outcomes.
   # Never writes a referral or determination; reads only the stored
   # medical_priority (nil or below 1 is not recorded and sorts last). A
-  # budget summary that is missing, unparseable, non-finite, or has no
-  # positive total is :balance_unknown. Each cost is compared on its own.
+  # budget summary that is missing, unparseable, non-finite, has no positive
+  # total, or has remaining above total is :balance_unknown. Each cost is
+  # compared on its own. Offers are kept per fund (the service facility, or
+  # nil for the tenant-wide budget).
   class DeferredReviewQueue
     include ExplicitTenantScope
 
     class NotDeferredError < StandardError; end
+    class StaleOfferError < StandardError; end
 
     PRIORITY_NOT_RECORDED = "priority_not_recorded"
     COMPARABLE_CURRENCY = "USD"
@@ -28,15 +31,14 @@ module Corvid
 
     def produce
       guard_ambient_tenant!
-      balance = with_service_tenant { read_balance }
-      return Result.new(status: :balance_unknown, balance: nil, entries: [], not_assessed: []) if balance.nil?
-
       with_service_tenant do
-        PrcReferral.transaction { produce_within_transaction(balance) }
+        PrcReferral.transaction { produce_within_transaction }
       end
     end
 
     # Only the passed offer's id is used; offer and referral are re-read.
+    # Raises StaleOfferError when a newer offer exists in the same fund or
+    # the referral no longer matches what the offer showed.
     def record_outcome!(offer, outcome:, decided_by_identifier:)
       guard_ambient_tenant!
       with_service_tenant do
@@ -45,8 +47,9 @@ module Corvid
           raise CrossTenantAccessError, "deferred review offer not found for this tenant" if stored.nil?
 
           referral = PrcReferral.lock("FOR UPDATE").find_by(id: stored.prc_referral_id)
-          guard_offer_scope!(stored, referral)
+          guard_referral_scope!(referral)
           raise NotDeferredError, "referral is no longer deferred" unless referral.status == "deferred"
+          guard_current_offer!(stored, referral) if stored.outcome.nil?
 
           DeferredReviewOutcome.create!(
             tenant_identifier: tenant,
@@ -68,23 +71,30 @@ module Corvid
 
       total = exact_decimal(summary[:total_budget] || summary[:total])
       remaining = exact_decimal(summary[:remaining])
-      return nil if total.nil? || remaining.nil? || total <= 0
+      return nil if total.nil? || remaining.nil? || total <= 0 || remaining > total
 
       remaining
     rescue Corvid::Adapters::UnsupportedOperation
       nil
     end
 
+    # A Float is rounded to 6 places first, dropping binary noise well below a cent.
     def exact_decimal(value)
       return nil unless value.is_a?(Numeric) || value.is_a?(String)
+      return nil if value.is_a?(Float) && !value.finite?
+
+      value = value.round(6) if value.is_a?(Float)
       decimal = BigDecimal(value.to_s)
       decimal.finite? ? decimal : nil
     rescue ArgumentError, TypeError
       nil
     end
 
-    def produce_within_transaction(balance)
+    def produce_within_transaction
       referrals = locked_deferred_referrals
+      balance = read_balance
+      return Result.new(status: :balance_unknown, balance: nil, entries: [], not_assessed: []) if balance.nil?
+
       deferred_at = latest_deferral_times(referrals)
       entries = []
       not_assessed = []
@@ -124,10 +134,24 @@ module Corvid
     end
 
     def build_entry(referral, deferred_at)
+      priority = recorded_priority(referral)
+      Entry.new(referral: referral, medical_priority: priority, deferred_at: deferred_at,
+                reason: (PRIORITY_NOT_RECORDED unless priority))
+    end
+
+    def recorded_priority(referral)
       priority = referral.read_attribute(:medical_priority)
-      recorded = priority.to_i >= 1
-      Entry.new(referral: referral, medical_priority: (priority if recorded), deferred_at: deferred_at,
-                reason: (PRIORITY_NOT_RECORDED unless recorded))
+      priority if priority.to_i >= 1
+    end
+
+    # What an offer shows staff; it is current while these equal the referral's.
+    def current_facts(referral, deferred_at)
+      { facility_identifier: referral.facility_identifier, estimated_cost_cents: referral.estimated_cost_cents,
+        currency_iso: referral.currency_iso, medical_priority: recorded_priority(referral), deferred_at: deferred_at }
+    end
+
+    def facts_match?(offer, facts)
+      facts.all? { |column, value| offer.public_send(column) == value }
     end
 
     # Recorded priority ascending, then deferred_at (unknown last), then id.
@@ -136,8 +160,9 @@ module Corvid
         entry.deferred_at ? 0 : 1, entry.deferred_at.to_r, entry.referral.id ]
     end
 
-    # Offers are tenant-scoped, so an open offer is reused whichever facility
-    # scope created it. Latest is the highest id; it is open without an outcome.
+    # The latest offer (highest id) in this fund is reused only while it has
+    # no outcome and still shows the referral's current facts.
+    # previous_outcome is the latest decided offer in any fund.
     def attach_offers(entries, balance)
       offers = DeferredReviewOffer.includes(:outcome)
         .where(prc_referral_id: entries.map { |entry| entry.referral.id })
@@ -145,33 +170,40 @@ module Corvid
 
       entries.each do |entry|
         history = offers.fetch(entry.referral.id, [])
-        latest = history.last
+        latest = history.reverse.find { |offer| offer.fund_identifier == facility }
+        facts = current_facts(entry.referral, entry.deferred_at)
         entry.previous_outcome = history.reverse.find(&:outcome)&.outcome&.outcome
-        entry.offer = latest && latest.outcome.nil? ? latest : create_offer(entry, balance)
+        reusable = latest && latest.outcome.nil? && facts_match?(latest, facts)
+        entry.offer = reusable ? latest : create_offer(entry, facts, balance)
       end
     end
 
-    def create_offer(entry, balance)
+    def create_offer(entry, facts, balance)
       DeferredReviewOffer.create!(
+        **facts,
         tenant_identifier: tenant,
-        facility_identifier: entry.referral.facility_identifier,
+        fund_identifier: facility,
         prc_referral_id: entry.referral.id,
-        estimated_cost_cents: entry.referral.estimated_cost_cents,
         balance_cents: (balance * 100).floor,
-        currency_iso: COMPARABLE_CURRENCY,
-        medical_priority: entry.medical_priority,
-        deferred_at: entry.deferred_at,
         reason: entry.reason,
         offered_at: Time.current
       )
     end
 
-    def guard_offer_scope!(offer, referral)
+    def guard_referral_scope!(referral)
       raise CrossTenantAccessError, "referral not found for this tenant" if referral.nil?
-      return unless facility
-      return if offer.facility_identifier == facility && referral.facility_identifier == facility
+      return if facility.nil? || referral.facility_identifier == facility
 
-      raise CrossTenantAccessError, "deferred review offer facility does not match service facility"
+      raise CrossTenantAccessError, "referral facility does not match service facility"
+    end
+
+    def guard_current_offer!(offer, referral)
+      newer = DeferredReviewOffer.where(prc_referral_id: referral.id, fund_identifier: offer.fund_identifier)
+        .where("id > ?", offer.id).exists?
+      facts = current_facts(referral, latest_deferral_times([ referral ])[referral.id])
+      return if !newer && facts_match?(offer, facts)
+
+      raise StaleOfferError, "deferred review offer no longer matches the referral"
     end
   end
 end

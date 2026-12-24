@@ -390,6 +390,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_190001) do
   create_table "corvid_deferred_review_offers", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
+    t.string "fund_identifier"
     t.bigint "prc_referral_id", null: false
     t.bigint "estimated_cost_cents", null: false
     t.bigint "balance_cents", null: false
