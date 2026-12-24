@@ -83,7 +83,7 @@ class Corvid::FxSchemaRoundTripTest < ActiveSupport::TestCase
       migration.up
       migrated = true
       io = StringIO.new
-      ActiveRecord::SchemaDumper.dump(ActiveRecord::Base.connection, io)
+      ActiveRecord::SchemaDumper.dump(ActiveRecord::Base.connection_pool, io)
       dump = io.string
       assert_match(/create_function\s+:?#{fn}/, dump)
       assert_match(/create_trigger\s+:?#{tr}/, dump)
