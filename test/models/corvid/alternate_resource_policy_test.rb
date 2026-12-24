@@ -278,13 +278,16 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
       policy.reload
       as_of = database_now
       before = resolve_at(as_of)
+      assert_equal :none_in_force, before.status,
+        "precondition: backdated expiry is not in force on the date of service at as_of"
+      assert_nil before.policy
 
       assert_refuses_expiry_mutation!(policy) { policy.update!(expires_on: nil) }
 
       after = resolve_at(as_of)
-      assert_equal before.status, after.status
-      assert_equal before.policy, after.policy
-      assert_equal before.reason, after.reason
+      assert_equal :none_in_force, after.status
+      assert_nil after.policy
+      assert_nil after.reason
     end
   end
 
@@ -742,15 +745,23 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       create_policy!(effective_on: Date.new(2025, 1, 1))
 
-      clock_at_resolve = Corvid::AlternateResourcePolicy.database_clock
-      resolution = resolve_at(clock_at_resolve)
-      assert_equal :indeterminate, resolution.status
-      assert_equal :as_of_not_before_database_clock, resolution.reason
-      assert_nil resolution.policy
+      fixed_clock = Time.utc(2025, 6, 15, 12, 0, 0)
+      klass = Corvid::AlternateResourcePolicy.singleton_class
+      original_clock = Corvid::AlternateResourcePolicy.method(:database_clock)
+      klass.define_method(:database_clock) { fixed_clock }
+      begin
+        resolution = resolve_at(fixed_clock)
+        assert_equal :indeterminate, resolution.status
+        assert_equal :as_of_not_before_database_clock, resolution.reason
+        assert_nil resolution.policy
 
-      later = resolve_at(clock_at_resolve + 1.second)
-      assert_equal :indeterminate, later.status
-      assert_equal :as_of_not_before_database_clock, later.reason
+        later = resolve_at(fixed_clock + 1.second)
+        assert_equal :indeterminate, later.status
+        assert_equal :as_of_not_before_database_clock, later.reason
+        assert_nil later.policy
+      ensure
+        klass.define_method(:database_clock, original_clock)
+      end
     end
   end
 
@@ -1342,8 +1353,8 @@ class Corvid::AlternateResourcePolicyTest < ActiveSupport::TestCase
   end
 
   def assert_refuses_expiry_mutation!(policy)
-    frozen_expires = policy.expires_on
-    frozen_recorded = policy.expires_on_recorded_at
+    frozen_expires, frozen_recorded = Corvid::AlternateResourcePolicy.where(id: policy.id)
+      .pick(:expires_on, :expires_on_recorded_at)
     assert_raises(Corvid::AlternateResourcePolicy::ImmutablePolicyError) { yield }
     policy.reload
     assert_equal frozen_expires, policy.expires_on
