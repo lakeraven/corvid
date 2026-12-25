@@ -218,6 +218,52 @@ class Corvid::ProgramRegistryTest < Minitest::Test
     assert milestone.frozen?, "expected milestone hash to be frozen"
   end
 
+  # -- CHR program templates (#105) --------------------------------------------
+
+  CHR_CODES = %w[chr_diabetes_prevention chr_elder_care chr_maternal_health].freeze
+
+  def test_chr_template_codes_constant_lists_exactly_the_three_chr_codes
+    codes = Corvid::ProgramRegistry::CHR_TEMPLATE_CODES
+    assert codes.frozen?, "expected CHR_TEMPLATE_CODES to be frozen"
+    assert_equal CHR_CODES.sort, codes.map(&:to_s).sort
+  end
+
+  def test_chr_templates_are_built_in_after_reset
+    CHR_CODES.each do |code|
+      assert Corvid::ProgramRegistry.exists?(code), "expected built-in CHR template #{code}"
+      entry = Corvid::ProgramRegistry.find(code)
+      refute_empty entry.display_name.to_s.strip, "#{code} needs a display name"
+      refute_empty entry.milestones, "#{code} needs a non-empty milestone ladder"
+    end
+  end
+
+  def test_chr_template_ladders_are_well_formed_and_sorted
+    CHR_CODES.each do |code|
+      entry = Corvid::ProgramRegistry.find(code)
+      refute_nil entry, "expected built-in CHR template #{code}"
+      ladder = entry.milestones
+      refute_empty ladder, code
+      ladder.each do |m|
+        refute_empty m[:key].to_s.strip, "#{code}: blank key #{m.inspect}"
+        refute_empty m[:description].to_s.strip, "#{code}: blank description #{m.inspect}"
+        assert_kind_of Integer, m[:days_after_anchor]
+        assert_operator m[:days_after_anchor], :>=, 0
+        assert_includes [ true, false ], m[:required]
+      end
+      keys = ladder.map { |m| m[:key] }
+      assert_equal keys.uniq, keys, "#{code}: duplicate milestone keys"
+      assert ladder.any? { |m| m[:required] }, "#{code}: needs a required milestone"
+      days = ladder.map { |m| m[:days_after_anchor] }
+      assert_equal days.sort, days, "#{code}: ladder must be sorted by days_after_anchor"
+      assert_equal 0, ladder.first[:days_after_anchor], "#{code}: first milestone must be day 0"
+    end
+  end
+
+  def test_chr_templates_are_dropped_by_clear
+    Corvid::ProgramRegistry.clear!
+    CHR_CODES.each { |code| refute Corvid::ProgramRegistry.exists?(code) }
+  end
+
   # -- reset! / clear! ---------------------------------------------------------
 
   def test_reset_clears_host_registrations_but_restores_defaults

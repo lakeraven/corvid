@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- CHR program templates (#105): `chr_diabetes_prevention`, `chr_elder_care` and
+  `chr_maternal_health` are built in; `ProgramTemplateService.chr_template` looks
+  them up fail-closed, and `create_case` raises `UnknownTemplateError` for a blank
+  or unregistered program before any side effect.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
