@@ -25,8 +25,8 @@ module Corvid
     #
     # Otherwise every readable plan is returned, but only a plan whose
     # payer_identifier equals the inquiry's exactly COUNTS toward the answer,
-    # and only a service date that is a plain `Date` (not a DateTime or Time)
-    # is a date at all:
+    # and only a service date that is a plain `Date` (not a DateTime, a Time,
+    # or a Date with a day fraction) is a date at all:
     #   - coverage exactly "active", a service date, and a counting plan
     #     covers it → active
     #   - coverage exactly "inactive", a service date, at least one counting
@@ -107,11 +107,16 @@ module Corvid
 
       # `plans` are the counting plans only.
       def eligibility_outcome(coverage, plans, service_date)
-        return :undetermined unless service_date.instance_of?(Date) && plans.any?
+        return :undetermined unless plain_date?(service_date) && plans.any?
         return :active if coverage == "active" && covers?(plans, service_date)
         return :inactive if coverage == "inactive" && ended_before?(plans, service_date)
 
         :undetermined
+      end
+
+      # A fractional Date compares later than its own calendar day.
+      def plain_date?(value)
+        value.instance_of?(Date) && value.day_fraction.zero?
       end
 
       # Every plan has a known window, and the date is after the last one
