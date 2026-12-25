@@ -24,13 +24,10 @@ module Corvid
       identifier = prc_referral.referral_identifier
       params = build_update_params(committee_review)
 
-      success = update_ehr(identifier, params)
+      result = update_ehr(identifier, params)
+      return adapter_failure_result(result) unless result.success?
 
-      if success
-        build_success_result(committee_review)
-      else
-        { success: false, error: "Backend update failed" }
-      end
+      build_success_result(committee_review).merge(adapter_result: result)
     rescue => e
       { success: false, error: Corvid.sanitize_phi(e.message) }
     end
@@ -164,8 +161,32 @@ module Corvid
       end
     end
 
+    # Only the exact object true is success. nil, false, and any other
+    # return, including a truthy hash, fail closed.
     def update_ehr(identifier, params)
-      @adapter.update_referral(identifier, params)
+      AdapterResult.from_write(
+        @adapter.update_referral(identifier, params),
+        operation: :update_referral
+      )
+    rescue StandardError => error
+      AdapterResult.from_exception(error, operation: :update_referral)
+    end
+
+    def adapter_failure_result(result)
+      Rails.logger.warn(result.to_log_h)
+      {
+        success: false,
+        error: adapter_failure_error(result),
+        code: result.code,
+        retryable: result.retryable,
+        adapter_result: result
+      }
+    end
+
+    def adapter_failure_error(result)
+      return Corvid.sanitize_phi(result.message.to_s) if result.code == :exception
+
+      "Backend update failed"
     end
 
     def build_success_result(committee_review)
