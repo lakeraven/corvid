@@ -111,6 +111,8 @@ module Corvid
     # adapter defaults to Corvid.adapter. CommitteeReviewSyncService passes
     # its injected adapter so this re-verification does not use the global
     # (ADR 0005). Model callers that omit it stay on Corvid.adapter (#264).
+    # A denied or deferred decision on a referral that cannot take that
+    # event raises AASM::InvalidTransition.
     def apply_to_referral!(adapter: Corvid.adapter)
       return if pending?
 
@@ -124,9 +126,11 @@ module Corvid
     private
 
     # PRC pays last, and only from a state that can authorize. An
-    # already authorized referral is a no-op. Refuse before authorize!,
-    # and if it returns false raise with the blockers, or the state
-    # name when that list is empty, so neither looks like success.
+    # already authorized referral is a no-op. fire! raises
+    # AASM::InvalidTransition when authorize is refused, and returns
+    # false when the record cannot be saved (whiny_persistence is off).
+    # Either way raise with the blockers, or the state name when that
+    # list is empty, so neither looks like success.
     def authorize_exhausted_referral!(adapter:)
       return if prc_referral.authorized?
 
@@ -134,8 +138,18 @@ module Corvid
       blockers = prc_referral.committee_approval_blockers
       raise AuthorizationBlockedError.new(blockers) if blockers.any?
 
-      return if Corvid::ReferralWorkflow.new(prc_referral).fire!(:authorize)
+      authorized = false
+      begin
+        authorized = Corvid::ReferralWorkflow.new(prc_referral).fire!(:authorize)
+      rescue AASM::InvalidTransition
+        authorized = false
+      end
+      return if authorized
 
+      raise_authorization_blocked!
+    end
+
+    def raise_authorization_blocked!
       blockers = prc_referral.committee_approval_blockers
       blockers = [ "referral: #{prc_referral.status}" ] if blockers.empty?
       raise AuthorizationBlockedError.new(blockers)

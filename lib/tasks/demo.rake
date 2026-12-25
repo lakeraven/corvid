@@ -22,10 +22,16 @@ namespace :demo do
       puts "  #{tag} #{label}"
     end
 
-    # Guarded authorization events return false instead of raising.
+    # A refused authorization event raises AASM::InvalidTransition.
     # Say why, using resource type and status only, and let the caller stop.
     def advance_or_report_blockers(referral)
-      return true if yield
+      advanced = false
+      begin
+        advanced = yield
+      rescue AASM::InvalidTransition
+        advanced = false
+      end
+      return true if advanced
 
       beat("authorization_blockers: #{referral.authorization_blockers.join('; ')}", real: true)
       false
