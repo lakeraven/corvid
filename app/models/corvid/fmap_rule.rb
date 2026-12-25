@@ -6,7 +6,7 @@ module Corvid
   # classification may look through: an encounter is always classified
   # under the rules in force on its date of service, so a retrospective
   # audit reproduces historical determinations exactly.
-  class FmapRule < ::ActiveRecord::Base
+  class FmapRule < Corvid::ApplicationRecord
     self.table_name = "corvid_fmap_rules"
 
     CATEGORIES = %w[

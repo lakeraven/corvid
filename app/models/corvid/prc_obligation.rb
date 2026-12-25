@@ -3,7 +3,7 @@
 module Corvid
   # A single PRC obligation imported from an RPMS PRC export file.
   # Mirror of the O-record fields plus source-file provenance.
-  class PrcObligation < ::ActiveRecord::Base
+  class PrcObligation < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_obligations"
 
     include TenantScoped

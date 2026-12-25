@@ -15,7 +15,7 @@ module Corvid
   # to initiated, with no earlier row for this referral and tenant. Any other
   # row is refused until transition! adds the continuation check
   # (corvid#1142).
-  class CommunityReferralTransition < ::ActiveRecord::Base
+  class CommunityReferralTransition < Corvid::ApplicationRecord
     self.table_name = "corvid_community_referral_transitions"
 
     include TenantScoped

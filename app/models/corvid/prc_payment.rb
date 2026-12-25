@@ -3,7 +3,7 @@
 module Corvid
   # A single payment record from a PRC export's P-record. Multiple payments
   # per obligation are typical (split disbursements across check runs).
-  class PrcPayment < ::ActiveRecord::Base
+  class PrcPayment < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_payments"
 
     include TenantScoped

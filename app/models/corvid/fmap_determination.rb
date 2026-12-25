@@ -10,7 +10,7 @@ module Corvid
   # CurrencyImmutable): a stale audit re-export must never quietly
   # disagree with what the claim was assembled from. Corrections append
   # via #supersede_with!, which links the replacement to the original.
-  class FmapDetermination < ::ActiveRecord::Base
+  class FmapDetermination < Corvid::ApplicationRecord
     self.table_name = "corvid_fmap_determinations"
 
     include TenantScoped

@@ -5,7 +5,7 @@ module Corvid
   # weight × hospital base rate × wage index is the IPPS payment
   # estimate for a single discharge under that DRG. Sourced from the
   # CMS IPPS Final Rule tables published annually.
-  class IppsDrgWeight < ::ActiveRecord::Base
+  class IppsDrgWeight < Corvid::ApplicationRecord
     self.table_name = "corvid_ipps_drg_weights"
 
     validates :fiscal_year, presence: true

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class Task < ::ActiveRecord::Base
+  class Task < Corvid::ApplicationRecord
     self.table_name = "corvid_tasks"
 
     include TenantScoped

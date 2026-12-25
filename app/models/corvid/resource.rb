@@ -18,7 +18,7 @@ module Corvid
   # MissingTenantContextError, and a row that belongs to another tenant (or
   # no longer exists) raises ActiveRecord::RecordNotFound. Neither changes
   # anything.
-  class Resource < ::ActiveRecord::Base
+  class Resource < Corvid::ApplicationRecord
     self.table_name = "corvid_resources"
 
     include TenantScoped
