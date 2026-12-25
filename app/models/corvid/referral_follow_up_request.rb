@@ -25,7 +25,7 @@ module Corvid
   #   :referral_facility_undetermined (could not determine), whatever the
   #   request carries; two well-formed facilities that differ are reported as
   #   :referral_facility_mismatch (determined no). Absence of data never matches.
-  class ReferralFollowUpRequest < ::ActiveRecord::Base
+  class ReferralFollowUpRequest < ApplicationRecord
     self.table_name = "corvid_referral_follow_up_requests"
 
     include TenantScoped
