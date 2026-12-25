@@ -16,9 +16,12 @@ class Corvid::Api::V1::ValueSetsControllerHardeningTest < ActionDispatch::Integr
     registry.register(load_code_system("loinc_fixture.json"))
     Corvid.configure { |c| c.terminology_registry = registry }
     Corvid::TenantContext.current_tenant_identifier = TENANT
+    principal = Struct.new(:tenant_identifier).new(TENANT)
+    Corvid.configuration.api_authenticator = ->(_request) { principal }
   end
 
   teardown do
+    Corvid.configuration.api_authenticator = nil
     Corvid.configure { |c| c.terminology_registry = @original_registry }
     Corvid::TenantContext.reset!
   end

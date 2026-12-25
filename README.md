@@ -81,6 +81,22 @@ end
 
 **Background jobs MUST set tenant context explicitly.** Without it, queries against `Corvid::Case`, `Corvid::PrcReferral`, etc. will raise `Corvid::MissingTenantContextError`.
 
+### JSON API authentication
+
+The JSON API under `/corvid/api/v1` refuses every request with 401 until the host configures `api_authenticator`:
+
+```ruby
+Corvid.configure do |c|
+  c.api_authenticator = ->(request) { ... }
+end
+```
+
+The authenticator receives the `ActionDispatch::Request` and returns a principal responding to `tenant_identifier` (a non-empty String), or nil/false to refuse (401). If it raises, or the principal has no usable tenant, the request is refused with 401 and the exception message is not returned. Every 401 carries a `WWW-Authenticate` header. Corvid ships no default authenticator and stores no tokens.
+
+The tenant comes from the principal, not from the caller. The `X-Tenant-Identifier` header is optional; when present it must equal the principal's tenant exactly, or the request is refused with 403.
+
+**Breaking change:** hosts that relied on `X-Tenant-Identifier` alone must configure `api_authenticator`.
+
 ## Architecture
 
 ```

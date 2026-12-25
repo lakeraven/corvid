@@ -58,16 +58,25 @@ def expand_session
   @expand_session ||= ActionDispatch::Integration::Session.new(Rails.application)
 end
 
+# The JSON API authenticates every call (#604). The synthetic principal is set
+# for this request only, so no other scenario inherits an authenticator.
 def post_value_set_expand(parameters)
   Corvid.configure { |c| c.terminology_registry = terminology_registry }
-  expand_session.post(
-    EXPAND_PATH,
-    params: parameters.to_json,
-    headers: {
-      "X-Tenant-Identifier" => TENANT,
-      "Content-Type" => "application/json"
-    }
-  )
+  previous_authenticator = Corvid.configuration.api_authenticator
+  principal = Struct.new(:tenant_identifier).new(TENANT)
+  Corvid.configuration.api_authenticator = ->(_request) { principal }
+  begin
+    expand_session.post(
+      EXPAND_PATH,
+      params: parameters.to_json,
+      headers: {
+        "X-Tenant-Identifier" => TENANT,
+        "Content-Type" => "application/json"
+      }
+    )
+  ensure
+    Corvid.configuration.api_authenticator = previous_authenticator
+  end
   @expand_status = expand_session.response.status
   @expand_body = JSON.parse(expand_session.response.body)
 rescue JSON::ParserError

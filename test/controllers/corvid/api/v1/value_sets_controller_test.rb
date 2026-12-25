@@ -17,9 +17,12 @@ class Corvid::Api::V1::ValueSetsControllerTest < ActionDispatch::IntegrationTest
     registry.register(load_code_system("loinc_fixture.json"))
     Corvid.configure { |c| c.terminology_registry = registry }
     Corvid::TenantContext.current_tenant_identifier = TENANT
+    principal = Struct.new(:tenant_identifier).new(TENANT)
+    Corvid.configuration.api_authenticator = ->(_request) { principal }
   end
 
   teardown do
+    Corvid.configuration.api_authenticator = nil
     Corvid.configure { |c| c.terminology_registry = @original_registry }
     Corvid::TenantContext.reset!
   end
@@ -118,12 +121,26 @@ class Corvid::Api::V1::ValueSetsControllerTest < ActionDispatch::IntegrationTest
     refute outcome.key?("expansion")
   end
 
-  test "expand requires X-Tenant-Identifier header" do
+  test "expand without X-Tenant-Identifier header proceeds under the authenticated principal's tenant" do
+    Corvid::TenantContext.reset!
+
     post EXPAND_PATH,
          params: expand_parameters(url: "#{SNOMED_URL}?fhir_vs=isa/73211009"),
          headers: { "Content-Type" => "application/json" }
 
-    assert_response :bad_request
+    assert_response :success
+    assert_equal "ValueSet", JSON.parse(response.body)["resourceType"]
+  end
+
+  test "expand is refused with 401 when no authenticator is configured" do
+    Corvid.configuration.api_authenticator = nil
+
+    post EXPAND_PATH,
+         params: expand_parameters(url: "#{SNOMED_URL}?fhir_vs=isa/73211009"),
+         headers: headers
+
+    assert_response :unauthorized
+    refute JSON.parse(response.body).key?("expansion")
   end
 
   test "expand returns 422 OperationOutcome for incomplete code system on whole-system include" do

@@ -9,6 +9,8 @@ class Corvid::Api::V1::DecisionsControllerTest < ActionDispatch::IntegrationTest
     Corvid::TenantContext.reset!
     Corvid::PrcEligibilityDecision.unscoped.delete_all
     Corvid::TenantContext.current_tenant_identifier = TENANT
+    principal = Struct.new(:tenant_identifier).new(TENANT)
+    Corvid.configuration.api_authenticator = ->(_request) { principal }
 
     @d1 = Corvid::PrcEligibilityDecision.create!(
       tenant_identifier: TENANT,
@@ -31,6 +33,7 @@ class Corvid::Api::V1::DecisionsControllerTest < ActionDispatch::IntegrationTest
   end
 
   teardown do
+    Corvid.configuration.api_authenticator = nil
     Corvid::TenantContext.reset!
   end
 
@@ -91,9 +94,14 @@ class Corvid::Api::V1::DecisionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "missing tenant header returns 400" do
+  test "missing tenant header proceeds under the authenticated principal's tenant" do
+    Corvid::TenantContext.reset!
+
     get "/corvid/api/v1/decisions", headers: {}
-    assert_response :bad_request
+
+    assert_response :success
+    rows = JSON.parse(response.body)
+    assert_equal [ @d2.id, @d1.id ], rows.map { |row| row["id"] }
   end
 
   test "show returns nil verification_snapshot_hash for legacy row with hash and nil key version" do
