@@ -26,6 +26,7 @@ def clean_corvid_tables!
   Corvid::ClaimSubmission.unscoped.delete_all
   Corvid::BillingTransaction.unscoped.delete_all
   Corvid::EligibilityChecklist.unscoped.delete_all
+  Corvid::AlternateResourcePolicy.unscoped.delete_all
   Corvid::Determination.unscoped.delete_all
   Corvid::PrcEligibilityDecision.unscoped.delete_all
   Corvid::AlternateResourceCheck.unscoped.delete_all
