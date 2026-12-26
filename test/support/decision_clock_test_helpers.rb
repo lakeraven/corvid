@@ -26,9 +26,13 @@ module DecisionClockTestHelpers
     end
   end
 
-  def configure_decision_clock_tenant_only!(tenant:, decision_days: 14, zones: {})
+  def configure_decision_clock_tenant_only!(tenant:, decision_days: nil, zones: {})
     Corvid.configure do |c|
-      c.decision_time_days = { tenant => { "prc" => decision_days } }
+      if decision_days.nil?
+        c.decision_time_days = {}
+      else
+        c.decision_time_days = { tenant => { "prc" => decision_days } }
+      end
       c.facility_time_zones = { tenant => zones }
     end
   end

@@ -297,6 +297,36 @@ module Corvid
 
     private
 
+    def during_workflow_fixture_time
+      return yield if @during_workflow_fixture_time
+
+      @during_workflow_fixture_time = true
+      begin
+        travel_to(denver_local_time(2001, 4, 1, 10, 0, 0)) { yield }
+      ensure
+        @during_workflow_fixture_time = false
+      end
+    end
+
+    def referral_in_eligibility_review!
+      during_workflow_fixture_time { super }
+    end
+
+    def referral_ready_to_authorize!
+      during_workflow_fixture_time { super }
+    end
+
+    def referral_in_priority_assignment_for_deferral!
+      during_workflow_fixture_time do
+        referral = referral_in_eligibility_review!
+        complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
+        exhaust_alternate_resources!(referral)
+        referral.verify_alternate_resources!
+        referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+        referral.reload
+      end
+    end
+
     def delete_created_fixture_rows!
       delete_created_fixture_rows(referral_ids: @created_referral_ids)
       @created_referral_ids = []
@@ -304,15 +334,6 @@ module Corvid
 
     def draft_referral!
       super(prefix: "rf_dc_", track: @created_referral_ids)
-    end
-
-    def referral_in_priority_assignment_for_deferral!
-      referral = referral_in_eligibility_review!
-      complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
-      exhaust_alternate_resources!(referral)
-      referral.verify_alternate_resources!
-      referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
-      referral.reload
     end
 
     def complete_checklist_and_management!(referral, approver: "usr_dc_mgr")

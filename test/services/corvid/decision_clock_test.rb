@@ -186,7 +186,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_tz_edge")
       # 2001-03-05 05:30 UTC is still 2001-03-04 evening in Denver (MST)
-      travel_to Time.utc(2001, 3, 5, 5, 30, 0) { referral.submit! }
+      travel_to(Time.utc(2001, 3, 5, 5, 30, 0)) { referral.submit! }
     end
     result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: Date.new(2001, 3, 4))
     assert_equal :pending, result.status
