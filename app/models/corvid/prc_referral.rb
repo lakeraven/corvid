@@ -644,14 +644,14 @@ module Corvid
     def mark_decision_clock
       new_status = aasm.to_state.to_s
       @submit_mark = true if new_status == "submitted"
-      @decide_mark = true if decision_clock_decided_status?(new_status)
+      @decide_mark = new_status if decision_clock_decided_status?(new_status)
       true
     end
 
     def drop_decision_clock_marks_for(value)
       written = value.to_s
       @submit_mark = false if written == "draft"
-      @decide_mark = false unless decision_clock_decided_status?(written)
+      @decide_mark = false unless written == @decide_mark
     end
 
     def clear_decision_clock_marks
@@ -705,6 +705,8 @@ module Corvid
     end
 
     def hold_decision_clock_rollback(submit, decide)
+      return unless submit || decide
+
       self.class.current_transaction.after_rollback do
         restore_decision_clock_after_rollback(submit, decide)
       end
@@ -713,7 +715,7 @@ module Corvid
     def restore_decision_clock_after_rollback(submit, decide)
       assign_stored_decision_clock_timestamps
       @submit_mark = true if submit && status.to_s != "draft"
-      @decide_mark = true if decide && decision_clock_decided_status?(status)
+      @decide_mark = decide if decide && status.to_s == decide
     end
 
     def decision_clock_decided_status?(status_value)
