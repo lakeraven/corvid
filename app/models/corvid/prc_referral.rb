@@ -24,6 +24,7 @@ module Corvid
     CHS_STATUS_DEFAULT = "P"
     # Authorize, deny, and defer only. In-progress states stay local.
     EHR_SYNCED_STATUSES = %w[authorized denied deferred].freeze
+    DECISION_CLOCK_DECIDED_STATUSES = EHR_SYNCED_STATUSES
 
     belongs_to :case, class_name: "Corvid::Case"
     has_one :eligibility_checklist, dependent: :destroy, class_name: "Corvid::EligibilityChecklist"
@@ -81,6 +82,7 @@ module Corvid
       # update_columns and update_column drop it when they write status.
       # reload, restore_attributes, and dup drop it too.
       after_all_transitions :mark_pending_referral_publication
+      after_all_transitions :mark_pending_decision_clock_stamps
 
       event :submit do
         transitions from: :draft, to: :submitted
@@ -165,9 +167,15 @@ module Corvid
     # tenant. A plain status write never marks a publication. In-progress
     # states are not synced. Cancelled has no CHS code and is not synced.
     # Rollback does not publish; it puts the mark back so a later save
-    # of the same transition publishes once.
+    # of the same transition publishes once. Decision-clock stamps follow
+    # the same rollback restore: a rolled-back save puts back only the
+    # stamp marks that save applied, so a resave of the still-dirty
+    # transition writes submitted_at / decided_at at the persisting save.
     before_save :capture_referral_publication
+    before_save :apply_decision_clock_stamps
     after_save :register_referral_publication
+    after_save :register_decision_clock_stamp_restore
+    after_rollback :revert_unpersisted_decision_clock_timestamps
 
     # Both read the database rather than a loaded association, so attempts
     # recorded after this referral was loaded are counted.
@@ -482,12 +490,16 @@ module Corvid
       note_referral_status_rewrite(value)
       super
       discard_pending_referral_publication_unless_current
+      discard_decision_clock_stamps_unless_current
     end
 
     def write_attribute(attr_name, value)
       note_referral_status_rewrite(value) if attr_name.to_s == "status"
       super
-      discard_pending_referral_publication_unless_current if attr_name.to_s == "status"
+      return unless attr_name.to_s == "status"
+
+      discard_pending_referral_publication_unless_current
+      discard_decision_clock_stamps_unless_current
     end
 
     # update_column calls update_columns. Both skip status= and
@@ -501,19 +513,27 @@ module Corvid
     end
 
     def reload(...)
-      super.tap { reset_referral_publication_mark }
+      super.tap do
+        reset_referral_publication_mark
+        reset_decision_clock_stamp_marks
+      end
     end
 
     # dup copies instance variables, including a mark left by an unsaved
     # event. The copy is a new row and must not publish that event.
+    # Submit and decision times stay with the original row.
     def initialize_dup(other)
       super
       reset_referral_publication_mark
+      reset_decision_clock_stamp_marks
+      self.submitted_at = nil
+      self.decided_at = nil
     end
 
     def restore_attributes(...)
       super
       discard_pending_referral_publication_unless_current
+      discard_decision_clock_stamps_unless_current
     end
 
     private
@@ -604,6 +624,7 @@ module Corvid
       @pending_referral_publication = nil
       @referral_publication_to_register = nil
       @referral_status_rewritten_since_mark = true
+      reset_decision_clock_stamp_marks
     end
 
     def reset_referral_publication_mark
@@ -620,6 +641,116 @@ module Corvid
       @referral_status_rewritten_since_mark = false
       @pending_referral_publication = ehr_synced_status?(new_status) ? new_status : nil
       true
+    end
+
+    # Marks only. Timestamps are applied in before_save so a bang event
+    # whose save fails, or a non-bang event whose status is rewritten
+    # before save, cannot leave a dirty submitted_at or decided_at.
+    # The mark is kept only while status still equals the marked state.
+    def mark_pending_decision_clock_stamps
+      new_status = aasm.to_state.to_s
+      @pending_decision_clock_status = new_status
+      @pending_submitted_at_stamp = new_status == "submitted"
+      @pending_decided_at_stamp = decision_clock_decided_status?(new_status)
+      true
+    end
+
+    def apply_decision_clock_stamps
+      @submitted_at_stamp_applied = false
+      @decided_at_stamp_applied = false
+      discard_decision_clock_stamps_unless_current
+      stamp_submitted_at_if_pending
+      stamp_decided_at_if_pending
+    end
+
+    def stamp_submitted_at_if_pending
+      return unless @pending_submitted_at_stamp
+      return unless submitted_at_in_database.blank?
+
+      self.submitted_at = Time.current
+      @submitted_at_stamp_applied = true
+    end
+
+    def stamp_decided_at_if_pending
+      return unless @pending_decided_at_stamp
+      return unless decided_at_in_database.blank?
+
+      self.decided_at = Time.current
+      @decided_at_stamp_applied = true
+    end
+
+    def discard_decision_clock_stamps_unless_current
+      @pending_submitted_at_stamp = false unless submitted_stamp_still_current?
+      @pending_decided_at_stamp = false unless decided_stamp_still_current?
+    end
+
+    def submitted_stamp_still_current?
+      decision_clock_stamp_still_current?(@pending_submitted_at_stamp)
+    end
+
+    def decided_stamp_still_current?
+      decision_clock_stamp_still_current?(@pending_decided_at_stamp)
+    end
+
+    # Kept only for an AASM change that is still the one about to be
+    # saved: status equals the marked state and differs from the database.
+    # Leaving that state, including a later rewrite back to it, drops the
+    # mark so a plain status write cannot stamp the original event.
+    def decision_clock_stamp_still_current?(pending)
+      pending && status.to_s == @pending_decision_clock_status.to_s &&
+        status.to_s != status_in_database.to_s
+    end
+
+    # after_save runs only after the row is persisted. Rollback of that
+    # save puts back a mark whose stamp was applied, so a later save of
+    # the same dirty transition can stamp again. A committed save clears
+    # the marks for good.
+    def register_decision_clock_stamp_restore
+      submitted = @submitted_at_stamp_applied
+      decided = @decided_at_stamp_applied
+      marked_status = @pending_decision_clock_status
+      reset_decision_clock_stamp_marks
+      return unless submitted || decided
+
+      hold_decision_clock_stamp_marks(submitted, decided, marked_status)
+    end
+
+    def hold_decision_clock_stamp_marks(submitted, decided, marked_status)
+      self.class.current_transaction.after_rollback do
+        restore_pending_decision_clock_stamps(submitted, decided, marked_status)
+      end
+    end
+
+    def restore_pending_decision_clock_stamps(submitted, decided, marked_status)
+      @pending_decision_clock_status = marked_status
+      @pending_submitted_at_stamp = submitted
+      @pending_decided_at_stamp = decided
+    end
+
+    def reset_decision_clock_stamp_marks
+      @pending_decision_clock_status = nil
+      @pending_submitted_at_stamp = false
+      @pending_decided_at_stamp = false
+      @submitted_at_stamp_applied = false
+      @decided_at_stamp_applied = false
+    end
+
+    # A rolled-back or failed persist must not leave a timestamp that a
+    # later save would write. Restore from the row as it stands now.
+    # Stamp marks applied by a rolled-back save are put back afterwards
+    # by the transaction rollback callback.
+    def revert_unpersisted_decision_clock_timestamps
+      reset_decision_clock_stamp_marks
+      return unless persisted?
+
+      stored = self.class.unscoped.where(id: id).pick(:submitted_at, :decided_at)
+      return if stored.nil?
+
+      self.submitted_at, self.decided_at = stored
+    end
+
+    def decision_clock_decided_status?(status_value)
+      DECISION_CLOCK_DECIDED_STATUSES.include?(status_value.to_s)
     end
 
     def publish_committed_referral_status(new_status, provenance_entities, tenant)

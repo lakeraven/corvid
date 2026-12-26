@@ -824,6 +824,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |
 | current_activity | character varying | yes |  | value | Short label of the current workflow activity. |
+| decided_at | timestamp(6) without time zone | yes |  | value | When the referral was authorized, denied, or deferred; null means the decision time is not recorded. |
 | deferred_reason_token | character varying | yes |  | token | Vault token for the deferral reason. |
 | emergency_flag | boolean | yes |  | value | Whether this is an emergency referral subject to the notification window. |
 | estimated_cost_cents | bigint | yes |  | value | Estimated cost in integer cents. |
@@ -845,6 +846,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
 | referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
+| submitted_at | timestamp(6) without time zone | yes |  | value | When the referral was submitted; null means the submit time is not recorded. |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
