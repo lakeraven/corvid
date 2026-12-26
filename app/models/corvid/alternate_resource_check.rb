@@ -11,6 +11,11 @@ module Corvid
     ].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
+    # Append-only history (corvid#1230); a check with any is never destroyed.
+    has_many :staff_determinations,
+      class_name: "Corvid::AlternateResourceDetermination",
+      inverse_of: :alternate_resource_check,
+      dependent: :restrict_with_exception
 
     enum :status, {
       not_checked: "not_checked",
@@ -171,6 +176,11 @@ module Corvid
     # Per ADR 0005, services inject adapter: and pass it through. Model
     # callers still default to Corvid.adapter; decoupling those paths
     # from the global is #264.
+    #
+    # The adapter is called with no lock held. The answer is then applied
+    # to the row as it stands under the lock, so a write made meanwhile
+    # (such as a staff determination) is never overwritten from a stale
+    # in-memory copy.
     def verify!(adapter: Corvid.adapter)
       patient_identifier = prc_referral.case&.patient_identifier
       return false unless patient_identifier
@@ -181,10 +191,16 @@ module Corvid
       # Date or nil. Any other type updates nothing. Absent keys store nil.
       return false unless readable_answer?(result)
 
-      next_status = status_for_eligibility(result)
-      return false if next_status.nil?
+      written = transaction do
+        lock!
+        next_status = status_for_eligibility(result)
+        next false if next_status.nil?
 
-      update!(verification_attributes(result, next_status))
+        update!(verification_attributes(result, next_status))
+        true
+      end
+      return false unless written
+
       record_medicaid_eligibility_group
       true
     end
@@ -192,11 +208,55 @@ module Corvid
     # Record that coordination of benefits for this service is done.
     # Only active enrollment can be coordinated. Coordination is not a new
     # eligibility answer, so checked_at stays at the verification time.
+    # The status is read under the row lock.
     def mark_coordinated!
-      raise ArgumentError, "coverage is not active" unless enrolled?
+      transaction do
+        lock!
+        raise ArgumentError, "coverage is not active" unless enrolled?
 
-      update!(status: :coordinated)
+        update!(status: :coordinated)
+      end
       true
+    end
+
+    # Record a payer's negative answer that staff obtained when electronic
+    # verification was silent (corvid#1230). determined_on is the day the
+    # payer answered; the check takes the answer as of the start of that day
+    # and keeps no coverage period, so the existing freshness rules count
+    # from it. recorded_at is when staff entered it. The latest recorded
+    # determination sets the check, even when its day is older. Active
+    # coverage is never replaced this way, even when stale. An invalid
+    # determination changes nothing.
+    def record_staff_determination!(status:, source:, recorded_by_identifier:, determined_on:)
+      transaction do
+        lock!
+        raise ArgumentError, "active coverage is not replaced by a staff determination" if has_coverage?
+
+        determination = AlternateResourceDetermination.new(
+          alternate_resource_check: self,
+          status: status,
+          source: source,
+          recorded_by_identifier: recorded_by_identifier,
+          determined_on: determined_on,
+          recorded_at: Time.current
+        )
+        determination.validate!
+
+        answered_at = determination.determined_on.in_time_zone.beginning_of_day
+        update!(
+          status: determination.status,
+          checked_at: answered_at,
+          coverage_start: nil,
+          coverage_end: nil,
+          renewal_date: nil,
+          policy_token: nil
+        )
+        # set_checked_at restamps checked_at when the row leaves
+        # not_checked or checking; the answer's day is what counts.
+        update_columns(checked_at: answered_at) if checked_at != answered_at
+        determination.save!
+        determination
+      end
     end
 
     def requires_coordination?

@@ -56,6 +56,23 @@ corvid_alternate_resource_checks:
     renewal_date: Coverage renewal date returned by the eligibility check.
     eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
 
+corvid_alternate_resource_determinations:
+  description: Append-only history of payer determinations staff recorded when electronic eligibility verification returned no answer; the check row carries the current answer. Rows are never updated or deleted.
+  columns:
+    id: Primary key.
+    alternate_resource_check_id: The alternate resource check this determination answered.
+    status:
+      description: The payer's answer (not_enrolled, denied); only a negative answer can be recorded (database check).
+      code: true
+    source:
+      description: How staff obtained the answer (payer_phone_call, written_denial, payer_portal) (database check).
+      code: true
+    recorded_by_identifier: Opaque identifier of the staff member who recorded the determination; never blank (database check).
+    recorded_at: When staff entered the determination; kept for audit.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+    determined_on: The day the payer gave the answer; not before 2000-01-01 (database check) and not after the day staff recorded it. The check's checked_at is the start of this day, so the freshness window counts from it.
+
 corvid_api_call_logs:
   description: One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
   columns:
