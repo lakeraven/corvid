@@ -285,6 +285,34 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     refute_includes ids, b.referral_identifier
   end
 
+  test "cancelled referral submitted after report on date is clock_not_started and omitted from fy cancelled count" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    on_date = Date.new(2001, 11, 1)
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_fy_cx_after_on")
+      travel_to(denver_local_time(2001, 11, 10, 18, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 11, 12, 18, 0, 0)) { referral.cancel! }
+    end
+    result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral.reload, on: on_date)
+    assert_equal :clock_not_started, result.status
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2002, on: on_date)
+    assert_equal 0, report[:counts][:cancelled]
+    refute report[:entries].any? { |e| e[:referral_identifier] == referral.referral_identifier }
+  end
+
+  test "overdue on date before submission omits referral from overdue and undetermined" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_pre_sub")
+      travel_to(denver_local_time(2001, 4, 10, 10, 0, 0)) { referral.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 8))
+    combined = (report[:overdue] + report[:undetermined]).map { |e| e[:referral_identifier] }
+    refute_includes combined, referral.referral_identifier
+  end
+
   test "tenant scope excludes other tenants" do
     configure_decision_clock!(tenant: TENANT, facility: FACILITY)
     Corvid.configuration.decision_time_days = {

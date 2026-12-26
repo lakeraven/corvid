@@ -4,6 +4,7 @@ require "test_helper"
 require_relative "../../support/decision_clock_test_helpers"
 require_relative "../../support/prc_referral_workflow_steps"
 require_relative "../../support/fixture_row_cleanup"
+require_relative "../../support/db_constraint_helpers"
 
 # Issue #1238: submitted_at / decided_at on PRC referrals (columns + AASM stamping).
 module Corvid
@@ -11,6 +12,7 @@ module Corvid
     include DecisionClockTestHelpers
     include PrcReferralWorkflowSteps
     include FixtureRowCleanup
+    include DbConstraintHelpers
 
     self.use_transactional_tests = false
 
@@ -359,6 +361,119 @@ module Corvid
       end
     end
 
+    test "raising mark_denied! uniqueness failure then eligibility_review save keeps decided_at nil" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        other = draft_referral!
+        @created_referral_ids << other.id
+        original_identifier = referral.referral_identifier
+        travel_to(denver_local_time(2001, 4, 3, 18, 0, 0)) do
+          referral.referral_identifier = other.referral_identifier
+          referral.define_singleton_method(:valid?) { |*| true }
+          begin
+            referral.mark_denied!
+          rescue ActiveRecord::ActiveRecordError
+          end
+          if referral.singleton_methods(false).include?(:valid?)
+            referral.singleton_class.send(:remove_method, :valid?)
+          end
+          referral.referral_identifier = original_identifier
+          referral.status = "eligibility_review"
+          referral.save!
+        end
+        assert_nil PrcReferral.unscoped.find(referral.id).decided_at
+        referral.reload
+        assert_equal "eligibility_review", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "non-bang submit failed begin_eligibility_review bang then valid save stamps submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        original_identifier = referral.referral_identifier
+        freeze = denver_local_time(2001, 4, 5, 11, 0, 0)
+        travel_to(freeze) do
+          assert referral.submit
+          referral.referral_identifier = ""
+          refute referral.begin_eligibility_review!
+          referral.referral_identifier = original_identifier
+          referral.save!
+        end
+        referral.reload
+        refute_nil referral.submitted_at
+        assert_in_delta freeze.to_f, referral.submitted_at.to_f, 2.0
+      end
+    end
+
+    test "rolled-back submit! and begin_eligibility_review then save stamps submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 6, 10, 0, 0)
+        travel_to(freeze) do
+          PrcReferral.transaction do
+            referral.submit!
+            referral.begin_eligibility_review
+            raise ActiveRecord::Rollback
+          end
+          referral.save!
+        end
+        referral.reload
+        refute_nil referral.submitted_at
+        assert_in_delta freeze.to_f, referral.submitted_at.to_f, 2.0
+      end
+    end
+
+    test "referral created and submitted in rolled-back transaction persists draft without submitted_at" do
+      with_tenant(TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+        referral = nil
+        travel_to(denver_local_time(2001, 4, 6, 12, 0, 0)) do
+          PrcReferral.transaction do
+            referral = PrcReferral.create!(
+              case: kase,
+              referral_identifier: "rf_dc_rb_create_#{SecureRandom.hex(4)}",
+              facility_identifier: FACILITY
+            )
+            referral.submit!
+            raise ActiveRecord::Rollback
+          end
+        end
+        referral.status = "draft"
+        referral.save!
+        @created_referral_ids << referral.id
+        assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
+      end
+    end
+
+    test "stale instance mark_denied! leaves in-memory decided_at at first denial time" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        a = PrcReferral.find(referral.id)
+        b = PrcReferral.find(referral.id)
+        t1 = denver_local_time(2001, 4, 10, 9, 0, 0)
+        t2 = denver_local_time(2001, 4, 15, 9, 0, 0)
+        travel_to(t1) { b.mark_denied! }
+        travel_to(t2) { a.mark_denied! }
+        assert_in_delta t1.to_f, a.decided_at.to_f, 2.0
+      end
+    end
+
+    test "mark_denied! does not issue exclusive FOR UPDATE on corvid_prc_referrals" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        statements = capture_sql do
+          travel_to(denver_local_time(2001, 4, 26, 9, 0, 0)) { referral.mark_denied! }
+        end
+        assert_no_exclusive_for_update_on_prc_referrals!(statements)
+      end
+    end
+
     test "dup does not copy submitted_at or decided_at" do
       with_tenant(TENANT) do
         referral = referral_in_eligibility_review!
@@ -421,6 +536,15 @@ module Corvid
 
     def complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
       super(referral, approver: approver)
+    end
+
+    def assert_no_exclusive_for_update_on_prc_referrals!(statements)
+      bad = statements.select do |sql|
+        next false unless sql.match?(/corvid_prc_referrals/i)
+
+        sql.match?(/FOR\s+UPDATE\b/i) && !sql.match?(/FOR\s+NO\s+KEY\s+UPDATE/i)
+      end
+      assert_empty bad, "expected no exclusive FOR UPDATE on corvid_prc_referrals, got: #{bad.join('; ')}"
     end
   end
 end
