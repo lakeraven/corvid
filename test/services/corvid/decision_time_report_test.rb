@@ -146,6 +146,84 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     refute report[:overdue].any? { |e| excluded.include?(e[:referral_identifier]) }
   end
 
+  test "overdue undetermined lists decided referral missing decided_at as decision_time_not_recorded" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_no_dec_ts")
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+      referral.update_columns(status: "denied", decided_at: nil)
+      referral.reload
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 21))
+    row = report[:undetermined].find { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute_nil row
+    assert_equal :decision_time_not_recorded, row[:status]
+    refute report[:overdue].any? { |e| e[:referral_identifier] == referral.referral_identifier }
+  end
+
+  test "overdue undetermined lists decided referral without facility zone when decided_at is set" do
+    configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
+    Corvid.configuration.decision_time_days = { TENANT => { "prc" => 14 } }
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_dec_no_tz", facility_identifier: "fac_daily_dec_no_zone")
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 20, 10, 0, 0)) do
+        referral.begin_eligibility_review!
+        referral.mark_denied!
+      end
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT).overdue(on: Date.new(2001, 4, 21))
+    row = report[:undetermined].find { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute_nil row
+    assert_equal :facility_time_zone_not_configured, row[:status]
+    refute report[:overdue].any? { |e| e[:referral_identifier] == referral.referral_identifier }
+  end
+
+  test "overdue with on nil omits undetermined decision time and zone gaps" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    missing_decided_at = no_zone = nil
+    with_tenant(TENANT) do
+      missing_decided_at = build_referral!("rf_daily_nil_on_dec")
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { missing_decided_at.submit! }
+      missing_decided_at.update_columns(status: "denied", decided_at: nil)
+
+      no_zone = build_referral!("rf_daily_nil_on_tz", facility_identifier: "fac_nil_on_zone")
+      travel_to(denver_local_time(2001, 4, 6, 11, 0, 0)) { no_zone.submit! }
+      travel_to(denver_local_time(2001, 4, 20, 11, 0, 0)) do
+        no_zone.begin_eligibility_review!
+        no_zone.mark_denied!
+      end
+    end
+    configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
+    Corvid.configuration.decision_time_days = { TENANT => { "prc" => 14 } }
+
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT).overdue(on: nil)
+    ids = (report[:overdue] + report[:undetermined]).map { |e| e[:referral_identifier] }
+    refute_includes ids, missing_decided_at.referral_identifier
+    refute_includes ids, no_zone.referral_identifier
+  end
+
+  test "overdue on and by_fiscal_year on reject DateTime Time and String" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY)
+    INVALID_CALENDAR_DAY_ARGUMENTS.each do |bad|
+      assert_raises(ArgumentError) { report.overdue(on: bad) }
+      assert_raises(ArgumentError) { report.by_fiscal_year(2001, on: bad) }
+    end
+    assert_kind_of Hash, report.overdue(on: Date.new(2001, 4, 21))
+    assert_kind_of Hash, report.overdue(on: nil)
+    assert_kind_of Hash, report.by_fiscal_year(2001, on: nil)
+  end
+
+  test "by_fiscal_year rejects nil and string fiscal years even with no referrals" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY)
+    assert_raises(ArgumentError) { report.by_fiscal_year(nil) }
+    assert_raises(ArgumentError) { report.by_fiscal_year("2001") }
+  end
+
   test "overdue undetermined includes unconfigured decision time for undecided referrals" do
     configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
     referral = nil

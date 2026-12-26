@@ -40,4 +40,11 @@ module DecisionClockTestHelpers
   def denver_local_time(year, month, day, hour = 12, min = 0, sec = 0)
     ActiveSupport::TimeZone["America/Denver"].local(year, month, day, hour, min, sec)
   end
+
+  # Values that must be rejected wherever decision-clock APIs take an explicit calendar day.
+  INVALID_CALENDAR_DAY_ARGUMENTS = [
+    Time.utc(2001, 4, 15, 12, 0, 0),
+    DateTime.new(2001, 4, 15, 12, 0, 0),
+    "2001-04-15"
+  ].freeze
 end

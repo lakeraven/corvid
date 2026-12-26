@@ -139,6 +139,37 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     assert_nil result.elapsed_days
   end
 
+  test "denied with decided_at before submitted_at is decision_time_not_recorded" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_submitted_referral!(referral_identifier: "rf_dc_bad_dec_ts")
+      submitted_at = denver_local_time(2001, 4, 10, 10, 0, 0)
+      decided_at = denver_local_time(2001, 4, 8, 10, 0, 0)
+      referral.update_columns(status: "denied", submitted_at: submitted_at, decided_at: decided_at)
+      referral.reload
+    end
+    result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: Date.new(2001, 4, 20))
+    assert_equal :decision_time_not_recorded, result.status
+    assert_nil result.elapsed_days
+    refute result.on_time?
+  end
+
+  test "check on rejects DateTime Time and String calendar days" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_submitted_referral!(referral_identifier: "rf_dc_arg_on")
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+    end
+    clock = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY)
+    INVALID_CALENDAR_DAY_ARGUMENTS.each do |bad|
+      assert_raises(ArgumentError) { clock.check(referral, on: bad) }
+    end
+    assert_kind_of Corvid::DecisionClock::Result, clock.check(referral, on: Date.new(2001, 4, 10))
+    assert_kind_of Corvid::DecisionClock::Result, clock.check(referral, on: nil)
+  end
+
   test "decided terminal status without decided_at is decision_time_not_recorded" do
     configure_decision_clock!(tenant: TENANT, facility: FACILITY)
     referral = nil

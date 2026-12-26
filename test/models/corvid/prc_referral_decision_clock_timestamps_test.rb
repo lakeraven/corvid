@@ -276,6 +276,89 @@ module Corvid
       end
     end
 
+    test "stale instance mark_denied! does not move decided_at set by another instance" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        a = PrcReferral.find(referral.id)
+        b = PrcReferral.find(referral.id)
+        t1 = denver_local_time(2001, 4, 10, 9, 0, 0)
+        t2 = denver_local_time(2001, 4, 15, 9, 0, 0)
+        travel_to(t1) { a.mark_denied! }
+        travel_to(t2) { b.mark_denied! }
+        stored = PrcReferral.unscoped.find(referral.id).decided_at
+        refute_nil stored
+        assert_in_delta t1.to_f, stored.to_f, 2.0
+      end
+    end
+
+    test "stale instance submit! does not move submitted_at set by another instance" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        a = PrcReferral.find(referral.id)
+        b = PrcReferral.find(referral.id)
+        t1 = denver_local_time(2001, 4, 6, 10, 0, 0)
+        t2 = denver_local_time(2001, 4, 7, 10, 0, 0)
+        travel_to(t1) { a.submit! }
+        travel_to(t2) { b.submit! }
+        stored = PrcReferral.unscoped.find(referral.id).submitted_at
+        refute_nil stored
+        assert_in_delta t1.to_f, stored.to_f, 2.0
+      end
+    end
+
+    test "non-bang submit begin_eligibility_review and save stamps submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 5, 11, 0, 0)
+        travel_to(freeze) do
+          assert referral.submit
+          referral.begin_eligibility_review
+          referral.save!
+        end
+        referral.reload
+        refute_nil referral.submitted_at
+        assert_in_delta freeze.to_f, referral.submitted_at.to_f, 2.0
+      end
+    end
+
+    test "non-bang submit then draft rewrite before save does not stamp submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 5, 11, 0, 0)) do
+          assert referral.submit
+          referral.status = "draft"
+          referral.save!
+        end
+        assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
+      end
+    end
+
+    test "rolled-back non-bang submit before row is saved then save stamps submit time" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 6, 8, 0, 0)) do
+          ActiveRecord::Base.transaction do
+            referral.update!(estimated_cost: 10)
+            assert referral.submit
+            raise ActiveRecord::Rollback
+          end
+        end
+        refute_equal "submitted", PrcReferral.find(referral.id).status
+        assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
+        save_at = denver_local_time(2001, 4, 7, 9, 0, 0)
+        travel_to(save_at) { referral.save! }
+        referral.reload
+        assert_equal "submitted", referral.status
+        refute_nil referral.submitted_at
+        assert_in_delta save_at.to_f, referral.submitted_at.to_f, 2.0
+      end
+    end
+
     test "dup does not copy submitted_at or decided_at" do
       with_tenant(TENANT) do
         referral = referral_in_eligibility_review!
