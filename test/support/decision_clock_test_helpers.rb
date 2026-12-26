@@ -34,6 +34,6 @@ module DecisionClockTestHelpers
   end
 
   def denver_local_time(year, month, day, hour = 12, min = 0, sec = 0)
-    TZInfo::Timezone.get("America/Denver").local_time(year, month, day, hour, min, sec)
+    ActiveSupport::TimeZone["America/Denver"].local(year, month, day, hour, min, sec)
   end
 end

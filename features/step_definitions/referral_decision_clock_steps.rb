@@ -22,7 +22,7 @@ Given("a PRC referral {string} submitted on {int}-{int}-{int}") do |referral_id,
     referral_identifier: referral_id,
     facility_identifier: @facility
   )
-  travel_to denver_local_time(year, month, day, 10, 0, 0) { @referral.submit! }
+  travel_to(denver_local_time(year, month, day, 10, 0, 0)) { @referral.submit! }
   @referral.reload
 end
 
@@ -30,7 +30,7 @@ Given("the referral is denied on {int}-{int}-{int}") do |_year, _month, _day|
   year = _year
   month = _month
   day = _day
-  travel_to denver_local_time(year, month, day, 11, 0, 0) do
+  travel_to(denver_local_time(year, month, day, 11, 0, 0)) do
     @referral.begin_eligibility_review! if @referral.may_begin_eligibility_review?
     @referral.mark_denied!
   end

@@ -30,7 +30,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_overdue")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     clock = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY)
     result = clock.check(referral, on: OVERDUE_CHECK_DAY)
@@ -49,8 +49,8 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_late")
-      travel_to denver_local_time(2001, 4, 6, 9, 0, 0) { referral.submit! }
-      travel_to denver_local_time(2001, 4, 26, 15, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 9, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 26, 15, 0, 0)) do
         referral.begin_eligibility_review!
         referral.mark_denied!
       end
@@ -71,7 +71,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_no_cfg")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     clock = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY)
     result = clock.check(referral, on: Date.new(2001, 4, 10))
@@ -120,7 +120,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
       referral = create_prc_referral_row(
         kase: kase, referral_identifier: "rf_dc_nil_fac", facility_identifier: nil
       )
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     result = Corvid::DecisionClock.new(tenant: TENANT).check(referral, on: Date.new(2001, 4, 8))
     assert_equal :pending, result.status
@@ -132,7 +132,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_no_tz")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: RECEIVED_DAY)
     assert_equal :facility_time_zone_not_configured, result.status
@@ -157,8 +157,8 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_future_dec")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
-      travel_to denver_local_time(2001, 4, 20, 10, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 20, 10, 0, 0)) do
         referral.begin_eligibility_review!
         referral.mark_denied!
       end
@@ -174,7 +174,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_future_sub")
-      travel_to denver_local_time(2001, 4, 10, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 10, 10, 0, 0)) { referral.submit! }
     end
     result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: Date.new(2001, 4, 8))
     assert_equal :clock_not_started, result.status
@@ -200,7 +200,7 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_readonly")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     snapshot = referral.attributes.slice("status", "submitted_at", "decided_at", "updated_at")
     Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: OVERDUE_CHECK_DAY)
@@ -234,18 +234,18 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     undecided = on_time = late = nil
     with_tenant(TENANT) do
       undecided = build_submitted_referral!(referral_identifier: "rf_dc_bd_und")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { undecided.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { undecided.submit! }
 
       on_time = build_submitted_referral!(referral_identifier: "rf_dc_bd_on")
-      travel_to denver_local_time(2001, 4, 6, 9, 0, 0) { on_time.submit! }
-      travel_to denver_local_time(2001, 4, 20, 11, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 9, 0, 0)) { on_time.submit! }
+      travel_to(denver_local_time(2001, 4, 20, 11, 0, 0)) do
         on_time.begin_eligibility_review!
         on_time.mark_denied!
       end
 
       late = build_submitted_referral!(referral_identifier: "rf_dc_bd_late")
-      travel_to denver_local_time(2001, 4, 6, 8, 0, 0) { late.submit! }
-      travel_to denver_local_time(2001, 4, 21, 11, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 8, 0, 0)) { late.submit! }
+      travel_to(denver_local_time(2001, 4, 21, 11, 0, 0)) do
         late.begin_eligibility_review!
         late.mark_denied!
       end
@@ -275,8 +275,8 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_ontime")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
-      travel_to denver_local_time(2001, 4, 15, 10, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 15, 10, 0, 0)) do
         referral.begin_eligibility_review!
         referral.mark_denied!
       end

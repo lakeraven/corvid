@@ -23,7 +23,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     configure_decision_clock!(tenant: TENANT, facility: FACILITY)
     with_tenant(TENANT) do
       referral = build_referral!("rf_fy_counts")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
     assert_equal 2001, report[:fiscal_year]
@@ -41,9 +41,9 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     out_fy = nil
     with_tenant(TENANT) do
       in_fy = build_referral!("rf_fy_in")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { in_fy.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { in_fy.submit! }
       out_fy = build_referral!("rf_fy_out")
-      travel_to denver_local_time(2000, 9, 30, 23, 0, 0) { out_fy.submit! }
+      travel_to(denver_local_time(2000, 9, 30, 23, 0, 0)) { out_fy.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001, on: Date.new(2001, 5, 1))
     identifiers = report[:entries].map { |e| e[:referral_identifier] }
@@ -56,8 +56,8 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_referral!("rf_fy_late")
-      travel_to denver_local_time(2001, 4, 6, 9, 0, 0) { referral.submit! }
-      travel_to denver_local_time(2001, 4, 26, 15, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 9, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 26, 15, 0, 0)) do
         referral.begin_eligibility_review!
         referral.mark_denied!
       end
@@ -90,7 +90,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     unknown = nil
     with_tenant(TENANT) do
       unknown = build_referral!("rf_fy_tz_unk", facility_identifier: "fac_no_zone_cfg")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { unknown.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { unknown.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT).by_fiscal_year(2001)
     assert_includes report[:time_zone_unknown], unknown.referral_identifier
@@ -102,7 +102,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_referral!("rf_daily_od")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 21))
     row = report[:overdue].find { |e| e[:referral_identifier] == referral.referral_identifier }
@@ -118,7 +118,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
       legacy.update_columns(status: "submitted", submitted_at: nil)
 
       no_zone = build_referral!("rf_daily_no_tz", facility_identifier: "fac_daily_no_zone")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { no_zone.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { no_zone.submit! }
 
       draft = build_referral!("rf_daily_draft")
       cancelled = build_referral!("rf_daily_cx")
@@ -151,7 +151,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_referral!("rf_daily_undet")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 21))
     assert_empty report[:overdue]
@@ -165,8 +165,8 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_referral!("rf_daily_decided")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
-      travel_to denver_local_time(2001, 4, 26, 10, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 26, 10, 0, 0)) do
         referral.begin_eligibility_review!
         referral.mark_denied!
       end
@@ -180,7 +180,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     configure_decision_clock!(tenant: TENANT, facility: FACILITY)
     with_tenant(TENANT) do
       referral = build_referral!("rf_fy_shape")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { referral.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
     report[:entries].each do |entry|
@@ -196,7 +196,7 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       a = build_referral!("rf_fac_a", facility_identifier: FACILITY)
       b = build_referral!("rf_fac_b", facility_identifier: FACILITY_B)
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
         a.submit!
         b.submit!
       end
@@ -220,11 +220,11 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
     local = foreign = nil
     with_tenant(TENANT) do
       local = build_referral!("rf_tenant_local")
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { local.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { local.submit! }
     end
     with_tenant(TENANT_B) do
       foreign = build_referral!("rf_tenant_foreign", tenant_identifier: TENANT_B)
-      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { foreign.submit! }
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) { foreign.submit! }
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
     ids = report[:entries].map { |e| e[:referral_identifier] }

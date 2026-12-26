@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/decision_clock_test_helpers"
 require_relative "../../support/prc_referral_workflow_steps"
 require_relative "../../support/fixture_row_cleanup"
 
 # Issue #1238: submitted_at / decided_at on PRC referrals (columns + AASM stamping).
 module Corvid
   class PrcReferralDecisionClockTimestampsTest < ActiveSupport::TestCase
+    include DecisionClockTestHelpers
     include PrcReferralWorkflowSteps
     include FixtureRowCleanup
 
@@ -30,12 +32,12 @@ module Corvid
         @created_referral_ids << referral.id
         original_identifier = referral.referral_identifier
         referral.referral_identifier = ""
-        travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
           refute referral.submit!
         end
         assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
         referral.referral_identifier = original_identifier
-        travel_to denver_local_time(2001, 4, 7, 10, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 7, 10, 0, 0)) do
           referral.save!
         end
         referral.reload
@@ -50,12 +52,12 @@ module Corvid
         @created_referral_ids << referral.id
         original_identifier = referral.referral_identifier
         referral.referral_identifier = ""
-        travel_to denver_local_time(2001, 4, 26, 9, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 26, 9, 0, 0)) do
           refute referral.mark_denied!
         end
         assert_nil PrcReferral.unscoped.find(referral.id).decided_at
         referral.referral_identifier = original_identifier
-        travel_to denver_local_time(2001, 4, 27, 9, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 27, 9, 0, 0)) do
           referral.save!
         end
         referral.reload
@@ -152,7 +154,7 @@ module Corvid
           referral.mark_denied!
         end
         original = referral.reload.decided_at
-        travel_to denver_local_time(2001, 4, 15, 10, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 15, 10, 0, 0)) do
           referral.save!
         end
         assert_equal original, referral.reload.decided_at
@@ -164,7 +166,7 @@ module Corvid
         referral = draft_referral!
         @created_referral_ids << referral.id
         referral.submit!
-        travel_to denver_local_time(2001, 4, 8, 12, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 8, 12, 0, 0)) do
           referral.cancel!
         end
         referral.reload
@@ -177,7 +179,7 @@ module Corvid
       with_tenant(TENANT) do
         referral = draft_referral!
         @created_referral_ids << referral.id
-        travel_to denver_local_time(2001, 3, 5, 12, 0, 0) do
+        travel_to(denver_local_time(2001, 3, 5, 12, 0, 0)) do
           referral.update!(status: "authorized")
         end
         referral.reload
@@ -193,7 +195,7 @@ module Corvid
         @created_referral_ids << referral.id
         ActiveRecord::Base.transaction do
           PrcReferral.transaction(requires_new: true) do
-            travel_to denver_local_time(2001, 4, 9, 12, 0, 0) do
+            travel_to(denver_local_time(2001, 4, 9, 12, 0, 0)) do
               assert referral.authorize!
             end
             raise ActiveRecord::Rollback
@@ -202,10 +204,60 @@ module Corvid
         refute PrcReferral.find(referral.id).authorized?
         referral.reload
         assert_nil referral.decided_at
-        travel_to denver_local_time(2001, 4, 10, 12, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 10, 12, 0, 0)) do
           referral.save!
         end
         assert_nil referral.reload.decided_at
+      end
+    end
+
+    test "rolled-back authorize! then save without reload stamps decided_at at save time" do
+      with_tenant(TENANT) do
+        referral = referral_ready_to_authorize!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 9, 12, 0, 0)) do
+          ActiveRecord::Base.transaction do
+            PrcReferral.transaction(requires_new: true) do
+              assert referral.authorize!
+              raise ActiveRecord::Rollback
+            end
+          end
+        end
+        refute PrcReferral.find(referral.id).authorized?
+        assert_nil PrcReferral.unscoped.find(referral.id).decided_at
+        save_at = denver_local_time(2001, 4, 10, 14, 0, 0)
+        travel_to(save_at) do
+          referral.save!
+        end
+        referral.reload
+        assert referral.authorized?
+        refute_nil referral.decided_at
+        assert_in_delta save_at.to_f, referral.decided_at.to_f, 2.0
+      end
+    end
+
+    test "rolled-back submit! then save without reload stamps submitted_at at save time" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 6, 9, 0, 0)) do
+          ActiveRecord::Base.transaction do
+            PrcReferral.transaction(requires_new: true) do
+              assert referral.submit!
+              raise ActiveRecord::Rollback
+            end
+          end
+        end
+        refute_equal "submitted", PrcReferral.find(referral.id).status
+        assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
+        save_at = denver_local_time(2001, 4, 7, 11, 0, 0)
+        travel_to(save_at) do
+          referral.save!
+        end
+        referral.reload
+        assert_equal "submitted", referral.status
+        refute_nil referral.submitted_at
+        assert_in_delta save_at.to_f, referral.submitted_at.to_f, 2.0
       end
     end
 
@@ -213,7 +265,7 @@ module Corvid
       with_tenant(TENANT) do
         referral = referral_ready_to_authorize!
         @created_referral_ids << referral.id
-        travel_to denver_local_time(2001, 4, 11, 12, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 11, 12, 0, 0)) do
           assert referral.authorize
           referral.status = "committee_review"
           referral.save!
@@ -228,7 +280,7 @@ module Corvid
       with_tenant(TENANT) do
         referral = referral_in_eligibility_review!
         @created_referral_ids << referral.id
-        travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+        travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
           referral.mark_denied!
         end
         referral.reload
@@ -254,10 +306,6 @@ module Corvid
       super(prefix: "rf_dc_", track: @created_referral_ids)
     end
 
-    def denver_local_time(year, month, day, hour = 12, min = 0, sec = 0)
-      TZInfo::Timezone.get("America/Denver").local_time(year, month, day, hour, min, sec)
-    end
-
     def referral_in_priority_assignment_for_deferral!
       referral = referral_in_eligibility_review!
       complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
@@ -267,7 +315,7 @@ module Corvid
       referral.reload
     end
 
-    def complete_checklist_and_management!(referral, approver:)
+    def complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
       super(referral, approver: approver)
     end
   end
