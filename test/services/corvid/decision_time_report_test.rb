@@ -77,8 +77,10 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
       legacy.update_columns(status: "submitted", submitted_at: nil)
       draft = build_referral!("rf_fy_draft")
       cancelled = build_referral!("rf_fy_cx")
-      cancelled.submit!
-      cancelled.cancel!
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
+        cancelled.submit!
+        cancelled.cancel!
+      end
     end
     report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
     assert_equal 1, report[:clock_not_started]
@@ -122,8 +124,10 @@ class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
 
       draft = build_referral!("rf_daily_draft")
       cancelled = build_referral!("rf_daily_cx")
-      cancelled.submit!
-      cancelled.cancel!
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
+        cancelled.submit!
+        cancelled.cancel!
+      end
     end
     configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
     Corvid.configuration.decision_time_days = { TENANT => { "prc" => 14 } }

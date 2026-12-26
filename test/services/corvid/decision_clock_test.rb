@@ -104,8 +104,10 @@ class Corvid::DecisionClockTest < ActiveSupport::TestCase
     referral = nil
     with_tenant(TENANT) do
       referral = build_submitted_referral!(referral_identifier: "rf_dc_cancel")
-      referral.submit!
-      referral.cancel!
+      travel_to(denver_local_time(2001, 4, 6, 10, 0, 0)) do
+        referral.submit!
+        referral.cancel!
+      end
     end
     result = Corvid::DecisionClock.new(tenant: TENANT, facility: FACILITY).check(referral, on: OVERDUE_CHECK_DAY)
     assert_equal :cancelled, result.status
