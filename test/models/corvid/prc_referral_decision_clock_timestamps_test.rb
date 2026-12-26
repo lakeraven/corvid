@@ -1,0 +1,274 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require_relative "../../support/prc_referral_workflow_steps"
+require_relative "../../support/fixture_row_cleanup"
+
+# Issue #1238: submitted_at / decided_at on PRC referrals (columns + AASM stamping).
+module Corvid
+  class PrcReferralDecisionClockTimestampsTest < ActiveSupport::TestCase
+    include PrcReferralWorkflowSteps
+    include FixtureRowCleanup
+
+    self.use_transactional_tests = false
+
+    TENANT = "tnt_dc_ts"
+    FACILITY = "fac_dc_ts"
+    PATIENT = "pt_dc_ts"
+
+    setup do
+      @created_referral_ids = []
+    end
+
+    teardown do
+      delete_created_fixture_rows!
+    end
+
+    test "failed submit! on invalid record does not persist submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        original_identifier = referral.referral_identifier
+        referral.referral_identifier = ""
+        travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+          refute referral.submit!
+        end
+        assert_nil PrcReferral.unscoped.find(referral.id).submitted_at
+        referral.referral_identifier = original_identifier
+        travel_to denver_local_time(2001, 4, 7, 10, 0, 0) do
+          referral.save!
+        end
+        referral.reload
+        assert_equal "draft", referral.status
+        assert_nil referral.submitted_at
+      end
+    end
+
+    test "failed mark_denied! on invalid record does not persist decided_at after valid save" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        original_identifier = referral.referral_identifier
+        referral.referral_identifier = ""
+        travel_to denver_local_time(2001, 4, 26, 9, 0, 0) do
+          refute referral.mark_denied!
+        end
+        assert_nil PrcReferral.unscoped.find(referral.id).decided_at
+        referral.referral_identifier = original_identifier
+        travel_to denver_local_time(2001, 4, 27, 9, 0, 0) do
+          referral.save!
+        end
+        referral.reload
+        assert_equal "eligibility_review", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "submit! sets submitted_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 6, 10, 0, 0)
+        travel_to freeze do
+          referral.submit!
+        end
+        referral.reload
+        refute_nil referral.submitted_at
+        assert_in_delta freeze.to_f, referral.submitted_at.to_f, 2.0
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "mark_denied! sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 26, 9, 0, 0)
+        travel_to freeze do
+          referral.mark_denied!
+        end
+        referral.reload
+        refute_nil referral.decided_at
+        assert_in_delta freeze.to_f, referral.decided_at.to_f, 2.0
+      end
+    end
+
+    test "non-bang mark_denied followed by save! sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 5, 2, 14, 0, 0)
+        travel_to freeze do
+          assert referral.mark_denied
+          referral.save!
+        end
+        refute_nil referral.reload.decided_at
+      end
+    end
+
+    test "mark_deferred! sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_for_deferral!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 18, 11, 0, 0)
+        travel_to freeze do
+          referral.mark_deferred!
+        end
+        refute_nil referral.reload.decided_at
+      end
+    end
+
+    test "authorize! sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_ready_to_authorize!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 20, 16, 0, 0)
+        travel_to freeze do
+          referral.authorize!
+        end
+        refute_nil referral.reload.decided_at
+      end
+    end
+
+    test "complete_priority_assignment! to authorized sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_for_deferral!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 4, 12, 8, 0, 0)
+        travel_to freeze do
+          assert referral.complete_priority_assignment!
+          assert referral.authorized?
+        end
+        refute_nil referral.reload.decided_at
+      end
+    end
+
+    test "decided_at is not overwritten once set" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        first = denver_local_time(2001, 4, 10, 10, 0, 0)
+        travel_to first do
+          referral.mark_denied!
+        end
+        original = referral.reload.decided_at
+        travel_to denver_local_time(2001, 4, 15, 10, 0, 0) do
+          referral.save!
+        end
+        assert_equal original, referral.reload.decided_at
+      end
+    end
+
+    test "cancel! does not set decided_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        referral.submit!
+        travel_to denver_local_time(2001, 4, 8, 12, 0, 0) do
+          referral.cancel!
+        end
+        referral.reload
+        assert_equal "cancelled", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "plain update! to authorized does not set submitted_at or decided_at" do
+      with_tenant(TENANT) do
+        referral = draft_referral!
+        @created_referral_ids << referral.id
+        travel_to denver_local_time(2001, 3, 5, 12, 0, 0) do
+          referral.update!(status: "authorized")
+        end
+        referral.reload
+        assert_equal "authorized", referral.status
+        assert_nil referral.submitted_at
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "rolled-back authorize does not leave decided_at on a later unrelated save" do
+      with_tenant(TENANT) do
+        referral = referral_ready_to_authorize!
+        @created_referral_ids << referral.id
+        ActiveRecord::Base.transaction do
+          PrcReferral.transaction(requires_new: true) do
+            travel_to denver_local_time(2001, 4, 9, 12, 0, 0) do
+              assert referral.authorize!
+            end
+            raise ActiveRecord::Rollback
+          end
+        end
+        refute PrcReferral.find(referral.id).authorized?
+        referral.reload
+        assert_nil referral.decided_at
+        travel_to denver_local_time(2001, 4, 10, 12, 0, 0) do
+          referral.save!
+        end
+        assert_nil referral.reload.decided_at
+      end
+    end
+
+    test "status rewrite after non-bang authorize before save does not stamp decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_ready_to_authorize!
+        @created_referral_ids << referral.id
+        travel_to denver_local_time(2001, 4, 11, 12, 0, 0) do
+          assert referral.authorize
+          referral.status = "committee_review"
+          referral.save!
+        end
+        referral.reload
+        assert_equal "committee_review", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "dup does not copy submitted_at or decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+          referral.mark_denied!
+        end
+        referral.reload
+        refute_nil referral.submitted_at
+        refute_nil referral.decided_at
+        copy = referral.dup
+        copy.referral_identifier = "dup_dc_#{SecureRandom.hex(4)}"
+        copy.save!
+        @created_referral_ids << copy.id
+        assert_nil copy.submitted_at
+        assert_nil copy.decided_at
+      end
+    end
+
+    private
+
+    def delete_created_fixture_rows!
+      delete_created_fixture_rows(referral_ids: @created_referral_ids)
+      @created_referral_ids = []
+    end
+
+    def draft_referral!
+      super(prefix: "rf_dc_", track: @created_referral_ids)
+    end
+
+    def denver_local_time(year, month, day, hour = 12, min = 0, sec = 0)
+      TZInfo::Timezone.get("America/Denver").local_time(year, month, day, hour, min, sec)
+    end
+
+    def referral_in_priority_assignment_for_deferral!
+      referral = referral_in_eligibility_review!
+      complete_checklist_and_management!(referral, approver: "usr_dc_mgr")
+      exhaust_alternate_resources!(referral)
+      referral.verify_alternate_resources!
+      referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+      referral.reload
+    end
+
+    def complete_checklist_and_management!(referral, approver:)
+      super(referral, approver: approver)
+    end
+  end
+end

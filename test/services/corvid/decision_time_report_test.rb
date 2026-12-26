@@ -1,0 +1,246 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require_relative "../../support/decision_clock_test_helpers"
+require_relative "../../support/case_referral_builders"
+
+class Corvid::DecisionTimeReportTest < ActiveSupport::TestCase
+  include DecisionClockTestHelpers
+  include CaseReferralBuilders
+
+  TENANT = "tnt_dec_rpt"
+  TENANT_B = "tnt_dec_rpt_b"
+  FACILITY = "fac_dec_rpt"
+  FACILITY_B = "fac_dec_rpt_b"
+  PATIENT = "pt_dec_rpt"
+
+  teardown do
+    Corvid.reset_configuration!
+    Corvid::TenantContext.reset!
+  end
+
+  test "by_fiscal_year includes counts for every reportable status with zeros" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_fy_counts")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
+    assert_equal 2001, report[:fiscal_year]
+    DECISION_CLOCK_STATUSES_IN_COUNTS.each do |status|
+      assert report[:counts].key?(status), "expected count key #{status}"
+      assert_kind_of Integer, report[:counts][status]
+    end
+    refute report[:counts].key?(:clock_not_started)
+    refute report[:counts].key?(:facility_time_zone_not_configured)
+  end
+
+  test "by_fiscal_year membership uses submitted_at local date in facility zone" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    in_fy = nil
+    out_fy = nil
+    with_tenant(TENANT) do
+      in_fy = build_referral!("rf_fy_in")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { in_fy.submit! }
+      out_fy = build_referral!("rf_fy_out")
+      travel_to denver_local_time(2000, 9, 30, 23, 0, 0) { out_fy.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001, on: Date.new(2001, 5, 1))
+    identifiers = report[:entries].map { |e| e[:referral_identifier] }
+    assert_includes identifiers, in_fy.referral_identifier
+    refute_includes identifiers, out_fy.referral_identifier
+  end
+
+  test "late denial appears as decided_late in fiscal year report" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_fy_late")
+      travel_to denver_local_time(2001, 4, 6, 9, 0, 0) { referral.submit! }
+      travel_to denver_local_time(2001, 4, 26, 15, 0, 0) do
+        referral.begin_eligibility_review!
+        referral.mark_denied!
+      end
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001, on: Date.new(2001, 4, 26))
+    entry = report[:entries].find { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute_nil entry
+    assert_equal :decided_late, entry[:status]
+    assert_equal 20, entry[:elapsed_days]
+    assert_operator report[:counts][:decided_late], :>=, 1
+  end
+
+  test "clock_not_started counter counts in-scope referrals without submitted_at excluding draft and cancelled" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    with_tenant(TENANT) do
+      legacy = build_referral!("rf_fy_legacy")
+      legacy.update_columns(status: "submitted", submitted_at: nil)
+      draft = build_referral!("rf_fy_draft")
+      cancelled = build_referral!("rf_fy_cx")
+      cancelled.submit!
+      cancelled.cancel!
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
+    assert_equal 1, report[:clock_not_started]
+  end
+
+  test "time_zone_unknown lists submitted referrals whose facility has no zone" do
+    configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
+    Corvid.configuration.decision_time_days = { TENANT => { "prc" => 14 } }
+    unknown = nil
+    with_tenant(TENANT) do
+      unknown = build_referral!("rf_fy_tz_unk", facility_identifier: "fac_no_zone_cfg")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { unknown.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT).by_fiscal_year(2001)
+    assert_includes report[:time_zone_unknown], unknown.referral_identifier
+    refute report[:entries].any? { |e| e[:referral_identifier] == unknown.referral_identifier }
+  end
+
+  test "overdue daily report lists overdue undecided referrals with overdue_by_days" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_od")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 21))
+    row = report[:overdue].find { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute_nil row
+    assert_equal 15, row[:elapsed_days]
+    assert_equal 1, row[:overdue_by_days]
+  end
+
+  test "overdue undetermined includes clock not started and missing zone excluding draft and cancelled" do
+    legacy = no_zone = draft = cancelled = nil
+    with_tenant(TENANT) do
+      legacy = build_referral!("rf_daily_legacy")
+      legacy.update_columns(status: "submitted", submitted_at: nil)
+
+      no_zone = build_referral!("rf_daily_no_tz", facility_identifier: "fac_daily_no_zone")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { no_zone.submit! }
+
+      draft = build_referral!("rf_daily_draft")
+      cancelled = build_referral!("rf_daily_cx")
+      cancelled.submit!
+      cancelled.cancel!
+    end
+    configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
+    Corvid.configuration.decision_time_days = { TENANT => { "prc" => 14 } }
+
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT).overdue(on: Date.new(2001, 4, 21))
+    assert_empty report[:overdue]
+
+    legacy_row = report[:undetermined].find { |e| e[:referral_identifier] == legacy.referral_identifier }
+    refute_nil legacy_row
+    assert_equal :clock_not_started, legacy_row[:status]
+
+    no_zone_row = report[:undetermined].find { |e| e[:referral_identifier] == no_zone.referral_identifier }
+    refute_nil no_zone_row
+    assert_equal :facility_time_zone_not_configured, no_zone_row[:status]
+
+    undet_ids = report[:undetermined].map { |e| e[:referral_identifier] }
+    refute_includes undet_ids, draft.referral_identifier
+    refute_includes undet_ids, cancelled.referral_identifier
+    excluded = [ draft.referral_identifier, cancelled.referral_identifier ]
+    refute report[:overdue].any? { |e| excluded.include?(e[:referral_identifier]) }
+  end
+
+  test "overdue undetermined includes unconfigured decision time for undecided referrals" do
+    configure_decision_clock_tenant_only!(tenant: TENANT, zones: { FACILITY => "America/Denver" })
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_undet")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 21))
+    assert_empty report[:overdue]
+    undet = report[:undetermined].find { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute_nil undet
+    assert_equal :decision_time_not_configured, undet[:status]
+  end
+
+  test "overdue report never lists decided referrals" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    referral = nil
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_daily_decided")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+      travel_to denver_local_time(2001, 4, 26, 10, 0, 0) do
+        referral.begin_eligibility_review!
+        referral.mark_denied!
+      end
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).overdue(on: Date.new(2001, 4, 26))
+    refute report[:overdue].any? { |e| e[:referral_identifier] == referral.referral_identifier }
+    refute report[:undetermined].any? { |e| e[:referral_identifier] == referral.referral_identifier }
+  end
+
+  test "report entries expose only referral_identifier status and elapsed_days" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    with_tenant(TENANT) do
+      referral = build_referral!("rf_fy_shape")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { referral.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
+    report[:entries].each do |entry|
+      assert_equal %i[referral_identifier status elapsed_days].sort, entry.keys.sort
+      refute entry[:referral_identifier].to_s.empty?
+    end
+  end
+
+  test "facility scope excludes other facilities" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY,
+      extra_zones: { FACILITY_B => "America/Denver" })
+    a = b = nil
+    with_tenant(TENANT) do
+      a = build_referral!("rf_fac_a", facility_identifier: FACILITY)
+      b = build_referral!("rf_fac_b", facility_identifier: FACILITY_B)
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) do
+        a.submit!
+        b.submit!
+      end
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
+    ids = report[:entries].map { |e| e[:referral_identifier] }
+    assert_includes ids, a.referral_identifier
+    refute_includes ids, b.referral_identifier
+  end
+
+  test "tenant scope excludes other tenants" do
+    configure_decision_clock!(tenant: TENANT, facility: FACILITY)
+    Corvid.configuration.decision_time_days = {
+      TENANT => { "prc" => 14 },
+      TENANT_B => { "prc" => 14 }
+    }
+    Corvid.configuration.facility_time_zones = {
+      TENANT => { FACILITY => "America/Denver" },
+      TENANT_B => { FACILITY => "America/Denver" }
+    }
+    local = foreign = nil
+    with_tenant(TENANT) do
+      local = build_referral!("rf_tenant_local")
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { local.submit! }
+    end
+    with_tenant(TENANT_B) do
+      foreign = build_referral!("rf_tenant_foreign", tenant_identifier: TENANT_B)
+      travel_to denver_local_time(2001, 4, 6, 10, 0, 0) { foreign.submit! }
+    end
+    report = Corvid::DecisionTimeReport.new(tenant: TENANT, facility: FACILITY).by_fiscal_year(2001)
+    ids = report[:entries].map { |e| e[:referral_identifier] }
+    assert_includes ids, local.referral_identifier
+    refute_includes ids, foreign.referral_identifier
+  end
+
+  private
+
+  def build_referral!(referral_identifier, facility_identifier: FACILITY, tenant_identifier: TENANT)
+    kase = create_case_row(patient_identifier: PATIENT, facility_identifier: facility_identifier)
+    create_prc_referral_row(
+      kase: kase,
+      referral_identifier: referral_identifier,
+      facility_identifier: facility_identifier,
+      tenant_identifier: tenant_identifier
+    )
+  end
+end
