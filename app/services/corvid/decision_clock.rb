@@ -19,6 +19,10 @@ module Corvid
     NO_ELAPSED = %i[
       clock_not_started cancelled facility_time_zone_not_configured decision_time_not_recorded
     ].freeze
+    UNDETERMINED = %i[
+      clock_not_started facility_time_zone_not_configured
+      decision_time_not_configured decision_time_not_recorded
+    ].freeze
 
     Result = Data.define(:status, :label, :elapsed_days, :decision_time_days, :overdue_by_days) do
       def on_time? = status == :decided_on_time
@@ -33,11 +37,18 @@ module Corvid
     end
 
     def check(referral, on: nil)
+      require_on_date!(on)
       guard_referral!(referral)
       with_service_tenant { evaluate(referral, on) }
     end
 
     private
+
+    def require_on_date!(on)
+      return if on.nil? || on.instance_of?(Date)
+
+      raise ArgumentError, "on must be a Date"
+    end
 
     def evaluate(referral, on)
       return result(:clock_not_started) if referral.submitted_at.nil?
@@ -78,7 +89,10 @@ module Corvid
     end
 
     def missing_decision_time?(referral)
-      DECIDED_STATUSES.include?(referral.status.to_s) && referral.decided_at.nil?
+      return false unless DECIDED_STATUSES.include?(referral.status.to_s)
+      return true if referral.decided_at.nil?
+
+      referral.submitted_at.present? && referral.decided_at < referral.submitted_at
     end
 
     def decided_as_of?(referral, on_date, zone)

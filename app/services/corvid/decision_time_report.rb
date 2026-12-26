@@ -9,9 +9,7 @@ module Corvid
       cancelled decision_time_not_recorded decision_time_not_configured pending
       decision_overdue decided_on_time decided_late
     ].freeze
-    UNDETERMINED = %i[
-      clock_not_started facility_time_zone_not_configured decision_time_not_configured
-    ].freeze
+    UNDETERMINED = DecisionClock::UNDETERMINED
     DECIDED = DecisionClock::DECIDED_STATUSES
 
     attr_reader :tenant, :facility
@@ -21,16 +19,31 @@ module Corvid
     end
 
     def by_fiscal_year(fiscal_year, on: nil)
+      require_fiscal_year!(fiscal_year)
+      require_on_date!(on)
       guard_ambient_tenant!
       with_service_tenant { fiscal_year_report(fiscal_year, on) }
     end
 
     def overdue(on: nil)
+      require_on_date!(on)
       guard_ambient_tenant!
       with_service_tenant { overdue_report(on) }
     end
 
     private
+
+    def require_fiscal_year!(fiscal_year)
+      return if fiscal_year.instance_of?(Integer)
+
+      raise ArgumentError, "fiscal_year must be an Integer"
+    end
+
+    def require_on_date!(on)
+      return if on.nil? || on.instance_of?(Date)
+
+      raise ArgumentError, "on must be a Date"
+    end
 
     def clock
       @clock ||= DecisionClock.new(tenant: tenant, facility: facility)
@@ -95,18 +108,23 @@ module Corvid
     end
 
     # A currently decided referral is omitted unless its decision is after
-    # `on`. A decided status with no decided_at, or with no facility zone,
-    # cannot be placed on the timeline, so it is omitted.
+    # `on`. With `on` nil, every decided-status referral stays out of both
+    # lists. With a Date, a decided status that cannot be placed on the
+    # timeline is kept so the clock can report it as undetermined.
     def decided_as_of?(referral, on)
       return false unless DECIDED.include?(referral.status.to_s)
-      return true if referral.decided_at.nil?
+      return true if on.nil?
+      return false unless decided_timeline_placeable?(referral)
 
-      name = zone_name(referral)
-      return true if name.blank?
+      zone = TZInfo::Timezone.get(zone_name(referral))
+      zone.to_local(referral.decided_at.utc).to_date <= on
+    end
 
-      zone = TZInfo::Timezone.get(name)
-      on_date = on || zone.to_local(Time.current.utc).to_date
-      zone.to_local(referral.decided_at.utc).to_date <= on_date
+    def decided_timeline_placeable?(referral)
+      return false if referral.decided_at.nil? || zone_name(referral).blank?
+      return false if referral.submitted_at.present? && referral.decided_at < referral.submitted_at
+
+      true
     end
 
     def zone_name(referral)

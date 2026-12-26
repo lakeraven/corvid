@@ -646,12 +646,14 @@ module Corvid
     # Marks only. Timestamps are applied in before_save so a bang event
     # whose save fails, or a non-bang event whose status is rewritten
     # before save, cannot leave a dirty submitted_at or decided_at.
-    # The mark is kept only while status still equals the marked state.
+    # Later AASM events keep an earlier submit or decide mark so a
+    # chain saved once still stamps. A status rewrite, reload, dup, or
+    # update_columns drops the mark.
     def mark_pending_decision_clock_stamps
       new_status = aasm.to_state.to_s
       @pending_decision_clock_status = new_status
-      @pending_submitted_at_stamp = new_status == "submitted"
-      @pending_decided_at_stamp = decision_clock_decided_status?(new_status)
+      @pending_submitted_at_stamp = true if new_status == "submitted"
+      @pending_decided_at_stamp = true if decision_clock_decided_status?(new_status)
       true
     end
 
@@ -659,21 +661,37 @@ module Corvid
       @submitted_at_stamp_applied = false
       @decided_at_stamp_applied = false
       discard_decision_clock_stamps_unless_current
-      stamp_submitted_at_if_pending
-      stamp_decided_at_if_pending
+      return unless decision_clock_stamp_pending?
+
+      stored_submitted_at, stored_decided_at = locked_stored_decision_clock_timestamps
+      stamp_submitted_at_if_pending(stored_submitted_at)
+      stamp_decided_at_if_pending(stored_decided_at)
     end
 
-    def stamp_submitted_at_if_pending
+    def decision_clock_stamp_pending?
+      @pending_submitted_at_stamp || @pending_decided_at_stamp
+    end
+
+    # Read the committed row under a lock so a stale instance cannot
+    # overwrite a submitted_at or decided_at another save already wrote.
+    def locked_stored_decision_clock_timestamps
+      return [ submitted_at, decided_at ] unless id
+
+      self.class.unscoped.lock.where(id: id).pick(:submitted_at, :decided_at) ||
+        [ submitted_at, decided_at ]
+    end
+
+    def stamp_submitted_at_if_pending(stored_submitted_at)
       return unless @pending_submitted_at_stamp
-      return unless submitted_at_in_database.blank?
+      return if stored_submitted_at.present?
 
       self.submitted_at = Time.current
       @submitted_at_stamp_applied = true
     end
 
-    def stamp_decided_at_if_pending
+    def stamp_decided_at_if_pending(stored_decided_at)
       return unless @pending_decided_at_stamp
-      return unless decided_at_in_database.blank?
+      return if stored_decided_at.present?
 
       self.decided_at = Time.current
       @decided_at_stamp_applied = true
@@ -693,9 +711,9 @@ module Corvid
     end
 
     # Kept only for an AASM change that is still the one about to be
-    # saved: status equals the marked state and differs from the database.
-    # Leaving that state, including a later rewrite back to it, drops the
-    # mark so a plain status write cannot stamp the original event.
+    # saved: status equals the latest marked AASM state and differs from
+    # the database. Leaving that state, including a later rewrite back to
+    # it, drops the mark so a plain status write cannot stamp the event.
     def decision_clock_stamp_still_current?(pending)
       pending && status.to_s == @pending_decision_clock_status.to_s &&
         status.to_s != status_in_database.to_s
@@ -737,10 +755,10 @@ module Corvid
 
     # A rolled-back or failed persist must not leave a timestamp that a
     # later save would write. Restore from the row as it stands now.
-    # Stamp marks applied by a rolled-back save are put back afterwards
-    # by the transaction rollback callback.
+    # Marks applied by that save were already cleared in after_save and
+    # are put back by the transaction rollback callback. Marks from an
+    # event fired after an earlier save in the same transaction stay.
     def revert_unpersisted_decision_clock_timestamps
-      reset_decision_clock_stamp_marks
       return unless persisted?
 
       stored = self.class.unscoped.where(id: id).pick(:submitted_at, :decided_at)
