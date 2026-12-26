@@ -96,6 +96,7 @@ module Corvid
 
         result = clock.check(referral, on: on)
         next if decided_as_of?(referral, on)
+        next if referral.submitted_at.present? && result.status == :clock_not_started
 
         if result.status == :decision_overdue
           overdue_rows << { referral_identifier: referral.referral_identifier,

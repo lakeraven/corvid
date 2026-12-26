@@ -52,12 +52,18 @@ module Corvid
 
     def evaluate(referral, on)
       return result(:clock_not_started) if referral.submitted_at.nil?
-      return result(:cancelled) if referral.status.to_s == "cancelled"
 
       zone = timezone_for(referral)
+      return result(:clock_not_started) if zone && submitted_after?(referral, on, zone)
+      return result(:cancelled) if referral.status.to_s == "cancelled"
       return result(:facility_time_zone_not_configured) if zone.nil?
 
       evaluate_in_zone(referral, on, zone)
+    end
+
+    def submitted_after?(referral, on, zone)
+      on_date = on || local_date(Time.current, zone)
+      local_date(referral.submitted_at, zone) > on_date
     end
 
     def evaluate_in_zone(referral, on, zone)
