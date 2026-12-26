@@ -278,6 +278,69 @@ module Corvid
       end
     end
 
+    test "status rewrite after non-bang mark_deferred to another decided status before save does not stamp decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_for_deferral!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 19, 10, 0, 0)) do
+          assert referral.mark_deferred
+          referral.status = "denied"
+          referral.save!
+        end
+        referral.reload
+        assert_equal "denied", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "status rewrite after non-bang mark_denied to another decided status before save does not stamp decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        travel_to(denver_local_time(2001, 4, 28, 9, 0, 0)) do
+          assert referral.mark_denied
+          referral.status = "authorized"
+          referral.save!
+        end
+        referral.reload
+        assert_equal "authorized", referral.status
+        assert_nil referral.decided_at
+      end
+    end
+
+    test "non-bang mark_denied with same status rewrite before save sets decided_at" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        freeze = denver_local_time(2001, 5, 3, 14, 0, 0)
+        travel_to(freeze) do
+          assert referral.mark_denied
+          referral.status = "denied"
+          referral.save!
+        end
+        referral.reload
+        assert_equal "denied", referral.status
+        refute_nil referral.decided_at
+        assert_in_delta freeze.to_f, referral.decided_at.to_f, 2.0
+      end
+    end
+
+    test "rolled-back save without decision clock event does not select decision clock timestamps" do
+      with_tenant(TENANT) do
+        referral = referral_in_eligibility_review!
+        @created_referral_ids << referral.id
+        statements = capture_sql do
+          travel_to(denver_local_time(2001, 4, 22, 10, 0, 0)) do
+            PrcReferral.transaction do
+              referral.update!(estimated_cost: 12_345)
+              raise ActiveRecord::Rollback
+            end
+          end
+        end
+        assert_no_decision_clock_timestamp_select_on_prc_referrals!(statements)
+      end
+    end
+
     test "stale instance mark_denied! does not move decided_at set by another instance" do
       with_tenant(TENANT) do
         referral = referral_in_eligibility_review!
@@ -545,6 +608,17 @@ module Corvid
         sql.match?(/FOR\s+UPDATE\b/i) && !sql.match?(/FOR\s+NO\s+KEY\s+UPDATE/i)
       end
       assert_empty bad, "expected no exclusive FOR UPDATE on corvid_prc_referrals, got: #{bad.join('; ')}"
+    end
+
+    def assert_no_decision_clock_timestamp_select_on_prc_referrals!(statements)
+      bad = statements.select do |sql|
+        next false unless sql.match?(/corvid_prc_referrals/i)
+        next false unless sql.match?(/SELECT/i)
+
+        sql.match?(/submitted_at/i) && sql.match?(/decided_at/i)
+      end
+      assert_empty bad,
+                   "expected no submitted_at/decided_at SELECT on corvid_prc_referrals, got: #{bad.join('; ')}"
     end
   end
 end
