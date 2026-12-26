@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- PRC referral decision clock (#1238). `corvid_prc_referrals` records
+  nullable `submitted_at` (set on `submit`) and `decided_at` (set when an
+  AASM event lands in authorized, denied, or deferred). Stored values are
+  never overwritten, and a transition that does not persist does not leave
+  a timestamp for a later save. `update!(status:)` and `cancel` set
+  neither. `Corvid.configuration.decision_time_days` and
+  `facility_time_zones` are required to evaluate the clock: a missing
+  zone or decision time is reported as undetermined, never assumed.
+  `Corvid::DecisionClock` reports one referral's standing on a local date.
+  `Corvid::DecisionTimeReport` lists fiscal-year counts and overdue
+  undecided referrals without writing.
 - ZIP-to-CBSA wage-area crosswalk (#371). `corvid_zip_cbsa_crosswalks`
   stores the CMS crosswalk by federal fiscal year (`zip` is five ASCII
   digits; `cbsa` is a five-digit CBSA or a two-digit rural-state code;
