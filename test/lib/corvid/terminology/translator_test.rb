@@ -560,4 +560,97 @@ class Corvid::Terminology::TranslatorTest < ActiveSupport::TestCase
     assert_equal 1, result.matches.size
     assert_equal({ code: "SYN-001", system: SNOMED_SYSTEM, equivalence: "equivalent" }, result.matches.first)
   end
+
+  DIRECTIONAL_EQUIVALENCES = %w[wider narrower subsumes specializes].freeze
+  DIRECTION_FREE_EQUIVALENCES = %w[equivalent equal relatedto inexact].freeze
+
+  test "reverse translation clears directional equivalence on result and each match" do
+    DIRECTIONAL_EQUIVALENCES.each do |equivalence|
+      server = start_server do |req|
+        assert_equal "true", req[:query]["reverse"]
+        body = StubTerminologyServer.parameters_resource(
+          result: true,
+          matches: [
+            { equivalence: equivalence, system: IHS_SYSTEM, code: "SYN-001" }
+          ]
+        )
+        StubTerminologyServer.http_response(200, body)
+      end
+      configure_translate(url: server.base_url)
+
+      result = translate(
+        code: "0000001",
+        system: SNOMED_SYSTEM,
+        target_system: IHS_SYSTEM,
+        reverse: true
+      )
+      assert result.matched?, equivalence
+      assert_equal "SYN-001", result.target, equivalence
+      assert_nil result.equivalence, equivalence
+      assert_equal 1, result.matches.size, equivalence
+      assert_equal({ code: "SYN-001", system: IHS_SYSTEM, equivalence: nil }, result.matches.first, equivalence)
+    end
+  end
+
+  test "reverse translation leaves direction-free equivalence unchanged" do
+    DIRECTION_FREE_EQUIVALENCES.each do |equivalence|
+      server = start_server do |req|
+        assert_equal "true", req[:query]["reverse"]
+        body = StubTerminologyServer.parameters_resource(
+          result: true,
+          matches: [
+            { equivalence: equivalence, system: IHS_SYSTEM, code: "SYN-001" }
+          ]
+        )
+        StubTerminologyServer.http_response(200, body)
+      end
+      configure_translate(url: server.base_url)
+
+      result = translate(
+        code: "0000001",
+        system: SNOMED_SYSTEM,
+        target_system: IHS_SYSTEM,
+        reverse: true
+      )
+      assert result.matched?, equivalence
+      assert_equal "SYN-001", result.target, equivalence
+      assert_equal equivalence, result.equivalence, equivalence
+      assert_equal({ code: "SYN-001", system: IHS_SYSTEM, equivalence: equivalence },
+        result.matches.first, equivalence)
+    end
+  end
+
+  test "forward translation preserves directional equivalence from server" do
+    DIRECTIONAL_EQUIVALENCES.each do |equivalence|
+      server = start_server do |req|
+        refute_includes req[:query], "reverse"
+        body = StubTerminologyServer.parameters_resource(
+          result: true,
+          matches: [
+            { equivalence: equivalence, system: SNOMED_SYSTEM, code: "0000001" }
+          ]
+        )
+        StubTerminologyServer.http_response(200, body)
+      end
+      configure_translate(url: server.base_url)
+
+      result = translate(code: "SYN-001", system: IHS_SYSTEM, target_system: SNOMED_SYSTEM, reverse: false)
+      assert result.matched?, equivalence
+      assert_equal "0000001", result.target, equivalence
+      assert_equal equivalence, result.equivalence, equivalence
+      assert_equal({ code: "0000001", system: SNOMED_SYSTEM, equivalence: equivalence },
+        result.matches.first, equivalence)
+    end
+  end
+
+  test "terminology translate URL with embedded credentials is not_configured with no HTTP call" do
+    server = start_server do |_req|
+      flunk("URL with userinfo must not call the terminology server")
+    end
+    configure_translate(url: "http://user:secret@127.0.0.1:#{server.port}/fhir")
+
+    result = translate(code: "SYN-001", system: IHS_SYSTEM, target_system: SNOMED_SYSTEM)
+    assert_could_not_determine(result, reason: :not_configured)
+    assert_equal 0, server.request_count
+  end
 end
