@@ -18,6 +18,8 @@ module Corvid
         relatedto equivalent equal wider subsumes narrower specializes inexact unmatched disjoint
       ].freeze
       UNUSABLE = %w[unmatched disjoint].freeze
+      # R4 leaves the direction of these server-defined for reverse=true, so reverse calls report nil.
+      DIRECTIONAL = %w[wider narrower subsumes specializes].freeze
 
       UNREACHABLE_ERRORS = [
         SocketError, SystemCallError, IOError, OpenSSL::OpenSSLError, Net::ProtocolError,
@@ -37,7 +39,7 @@ module Corvid
         query[:reverse] = "true" if reverse
         uri.path = "#{uri.path.chomp('/')}/ConceptMap/$translate"
         uri.query = URI.encode_www_form(query)
-        interpret(fetch(uri, timeout), target_system)
+        interpret(fetch(uri, timeout), target_system, reverse)
       end
 
       private
@@ -51,7 +53,7 @@ module Corvid
 
         uri = URI.parse(url)
         return unless uri.is_a?(URI::HTTP) && Translator.present_string?(uri.hostname)
-        return if uri.query || uri.fragment
+        return if uri.query || uri.fragment || uri.userinfo
 
         uri
       rescue URI::Error, EncodingError
@@ -76,11 +78,15 @@ module Corvid
         :unreachable
       end
 
-      def interpret(response, target_system)
+      def interpret(response, target_system, reverse)
         return failure(response) if response.is_a?(Symbol)
         return failure(:http_error) unless response.is_a?(Net::HTTPSuccess)
 
-        Translator::Result.from_matches(parse(response.body.to_s, target_system))
+        matches = parse(response.body.to_s, target_system)
+        if reverse
+          matches.each { |match| match[:equivalence] = nil if DIRECTIONAL.include?(match[:equivalence]) }
+        end
+        Translator::Result.from_matches(matches)
       rescue JSON::ParserError, Malformed
         failure(:malformed_response)
       end
