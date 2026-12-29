@@ -186,7 +186,29 @@ class Corvid::Terminology::TranslatorTest < ActiveSupport::TestCase
     assert result.matched?
     assert_equal "0000001", result.target
     assert_nil result.equivalence
+    assert_equal 2, result.matches.size
+    assert_equal %w[equivalent wider].sort,
+      result.matches.map { |match| match[:equivalence] }.sort
+  end
+
+  test "duplicate identical match entries collapse to one with target and equivalence" do
+    duplicate_match = { equivalence: "equivalent", system: SNOMED_SYSTEM, code: "0000001" }
+    server = start_server do |_req|
+      body = StubTerminologyServer.parameters_resource(
+        result: true,
+        matches: [ duplicate_match, duplicate_match.dup ]
+      )
+      StubTerminologyServer.http_response(200, body)
+    end
+    configure_translate(url: server.base_url)
+
+    result = translate(code: "SYN-001", system: IHS_SYSTEM, target_system: SNOMED_SYSTEM)
+    assert result.matched?
+    assert_equal "0000001", result.target
+    assert_equal "equivalent", result.equivalence
     assert_equal 1, result.matches.size
+    assert_equal({ code: "0000001", system: SNOMED_SYSTEM, equivalence: "equivalent" },
+      result.matches.first)
   end
 
   test "blank inputs are invalid_request with no HTTP call" do
