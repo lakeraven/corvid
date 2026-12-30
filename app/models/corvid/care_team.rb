@@ -36,6 +36,45 @@ module Corvid
       end
     end
 
+    # Refuses (before any write) without a tenant context, or unless this
+    # team's row, read fresh from the database (default scopes ignored, query
+    # cache bypassed), exists and belongs to the current tenant and matches
+    # the in-memory tenant. The guard read takes FOR NO KEY UPDATE on the
+    # team row and runs in the same transaction as the insert, so a
+    # concurrent re-save or delete of the team cannot land between the check
+    # and the new member. FOR NO KEY UPDATE (not FOR UPDATE) because inserting
+    # a member takes FOR KEY SHARE on the team row through the foreign key;
+    # FOR UPDATE conflicts with that and deadlocks two transactions that each
+    # insert a member and then add a CHR, FOR NO KEY UPDATE does not.
+    def add_community_health_representative!(practitioner_identifier:, start_date: nil, end_date: nil)
+      transaction do
+        assert_current_tenant!(lock: true)
+        add_member!(
+          role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE,
+          practitioner_identifier: practitioner_identifier,
+          lead: false,
+          start_date: start_date,
+          end_date: end_date
+        )
+      end
+    end
+
+    # This team's CHRs who have started (start_date unset or not after
+    # today) and not ended. CareTeamMember has no tenant column, so before
+    # any query the team's row is read fresh from the database (default
+    # scopes ignored, query cache bypassed, no lock) and must exist, belong
+    # to the current tenant and match the in-memory tenant; otherwise this
+    # refuses. The query also filters on the current tenant in SQL.
+    def community_health_representatives
+      tenant = assert_current_tenant!
+      care_team_members
+        .joins(:care_team)
+        .where(corvid_care_teams: { tenant_identifier: tenant })
+        .where(role: CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE)
+        .active
+        .where("corvid_care_team_members.start_date IS NULL OR corvid_care_team_members.start_date <= ?", Date.current)
+    end
+
     def remove_member!(practitioner_identifier)
       care_team_members.where(practitioner_identifier: practitioner_identifier).destroy_all
     end
@@ -82,6 +121,43 @@ module Corvid
           }
         end
       }.compact
+    end
+
+    private
+
+    # Fails closed. No tenant context raises MissingTenantContextError.
+    # Otherwise the team's row is read by id from the database, ignoring
+    # default scopes and bypassing the query cache (with a FOR NO KEY UPDATE
+    # row lock when `lock` is true; callers then hold a transaction; see
+    # add_community_health_representative! for why). CrossTenantAccessError
+    # is raised for an unsaved team or a missing row (absence is not a
+    # match), a blank persisted tenant, a persisted tenant other than the
+    # current tenant, or an in-memory tenant that differs from the persisted
+    # one (an unsaved tenant change must not pass). Returns the current tenant.
+    def assert_current_tenant!(lock: false)
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      raise Corvid::MissingTenantContextError, "current_tenant_identifier not set for #{self.class.name}" if tenant.blank?
+
+      persisted_tenant = persisted_tenant_identifier(lock: lock)
+      if persisted_tenant.blank? || persisted_tenant != tenant || tenant_identifier != persisted_tenant
+        raise Corvid::CrossTenantAccessError, "care team does not belong to the current tenant"
+      end
+
+      tenant
+    end
+
+    # The tenant on this team's row as the database holds it now, or nil for
+    # an unsaved team or a missing row. With `lock`, the read takes FOR NO KEY
+    # UPDATE: it blocks a concurrent UPDATE or DELETE of the row until commit
+    # but not the FOR KEY SHARE that a member insert's foreign key takes.
+    def persisted_tenant_identifier(lock:)
+      return nil if id.nil?
+
+      self.class.uncached do
+        relation = self.class.unscoped.where(id: id)
+        relation = relation.lock("FOR NO KEY UPDATE") if lock
+        relation.pick(:tenant_identifier)
+      end
     end
   end
 end

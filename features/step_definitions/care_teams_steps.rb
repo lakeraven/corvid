@@ -273,3 +273,58 @@ Then("the task assignee should be practitioner {string}") do |ien|
   @task.reload
   assert_equal ien, @task.assignee_identifier
 end
+
+# Community health representatives (issue #904)
+
+When("I add a community health representative with practitioner IEN {string}") do |ien|
+  @member = @care_team.add_community_health_representative!(practitioner_identifier: ien)
+end
+
+Given("the care team has a community health representative with practitioner IEN {string}") do |ien|
+  @member = @care_team.add_community_health_representative!(practitioner_identifier: ien)
+end
+
+Given("the care team has a community health representative with practitioner IEN {string} ending {string}") do |ien, end_date|
+  @member = @care_team.add_community_health_representative!(
+    practitioner_identifier: ien,
+    end_date: Date.parse(end_date)
+  )
+end
+
+When("I list the care team's community health representatives") do
+  @chr_members = @care_team.community_health_representatives.to_a
+end
+
+Then("the member should be a community health representative") do
+  assert_equal Corvid::CareTeamMember::COMMUNITY_HEALTH_REPRESENTATIVE, @member.role
+  assert @member.community_health_representative?
+end
+
+Then("the member should not be a community health representative") do
+  refute @member.community_health_representative?
+end
+
+Then("the member should be community-based") do
+  assert @member.community_based?
+end
+
+Then("the member should be determined not to be a clinician") do
+  determination = @member.clinician_determination
+  assert_equal :not_clinician, determination.outcome
+  assert_equal :community_health_representative, determination.reason
+  assert determination.determined_not_clinician?
+  refute determination.undetermined?
+end
+
+Then("the member's clinician status should be undetermined with reason {string}") do |reason|
+  determination = @member.clinician_determination
+  assert_equal :undetermined, determination.outcome
+  assert_equal reason.to_sym, determination.reason
+  assert determination.undetermined?
+  refute determination.determined_not_clinician?
+end
+
+Then("the community health representatives should be practitioner IENs {string}") do |iens|
+  expected = iens.split(",").map(&:strip).sort
+  assert_equal expected, @chr_members.map(&:practitioner_identifier).sort
+end

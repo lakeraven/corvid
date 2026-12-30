@@ -60,6 +60,31 @@ Feature: Integrated care teams
     And "Blue Team" should have 0 active members
 
   # =============================================================================
+  # COMMUNITY HEALTH REPRESENTATIVES
+  # =============================================================================
+
+  Scenario: Add a community health representative to a care team
+    Given a care team "Blue Team" exists
+    When I add a community health representative with practitioner IEN "pr_chr_001"
+    Then the member should be a community health representative
+    And the member should be community-based
+    And the member should be determined not to be a clinician
+
+  Scenario: Clinician status of an unclassified role cannot be determined
+    Given a care team "Blue Team" exists
+    And the care team has a member with role "PCP" and practitioner IEN "pr_chr_002"
+    Then the member should not be a community health representative
+    And the member's clinician status should be undetermined with reason "role_not_classified"
+
+  Scenario: The team's CHR list includes only active community health representatives
+    Given a care team "Blue Team" exists
+    And the care team has a member with role "PCP" and practitioner IEN "pr_chr_002"
+    And the care team has a community health representative with practitioner IEN "pr_chr_001"
+    And the care team has a community health representative with practitioner IEN "pr_chr_003" ending "2023-12-31"
+    When I list the care team's community health representatives
+    Then the community health representatives should be practitioner IENs "pr_chr_001"
+
+  # =============================================================================
   # CASE ASSIGNMENT
   # =============================================================================
 
