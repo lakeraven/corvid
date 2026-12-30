@@ -1,0 +1,31 @@
+# Citation text is a decision for a person and must be quoted from the eCFR, never paraphrased.
+# Member copy: only what the member needs (no provider or cost).
+key: prc_denial_letter_member
+current_version: 1
+versions:
+  1:
+    citation_block: prc_denial_appeal_rights
+    required_fields:
+      - letter_date
+      - recipient_name
+      - requested_service
+      - decision_date
+      - denial_reason
+      - appeal_instructions
+      - appeal_deadline
+    body: |
+      PURCHASED/REFERRED CARE DENIAL
+
+      Date: {{letter_date}}
+      To: {{recipient_name}}
+      Requested service: {{requested_service}}
+
+      On {{decision_date}} the Purchased/Referred Care program decided it cannot pay for the service listed above.
+
+      Reason for denial: {{denial_reason}}
+
+      You have the right to appeal this decision. How to appeal: {{appeal_instructions}}
+
+      Your appeal must be received by {{appeal_deadline}}.
+
+      {{citation_block}}

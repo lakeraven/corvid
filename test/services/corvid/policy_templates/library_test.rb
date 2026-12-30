@@ -75,9 +75,16 @@ class Corvid::PolicyTemplates::LibraryTest < ActiveSupport::TestCase
 
   # -- default library -------------------------------------------------------
 
-  test "default library template_keys lists shipped authorization_expired_notice only" do
+  # The PRC letter templates ship with #929.
+  test "default library template_keys lists exactly the shipped templates" do
     keys = Corvid::PolicyTemplates::Library.default.template_keys
-    assert_equal [ TEMPLATE_KEY ], keys
+    assert_equal [
+      TEMPLATE_KEY,
+      "prc_authorization_letter_member",
+      "prc_authorization_letter_provider",
+      "prc_denial_letter_member",
+      "prc_denial_letter_provider"
+    ], keys
   end
 
   test "default library loads current template version" do
