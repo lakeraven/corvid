@@ -15,9 +15,7 @@ class Corvid::OppsRateProviderTest < ActiveSupport::TestCase
       calendar_year: @cy, locality: "NATIONAL", conversion_factor: 89.169
     )
     # Wage index is sourced from IppsHospitalRate, not from the CF row
-    # itself (#369) — the CF row's wage_index column is unread by the
-    # rate provider (still present in schema; dropped in the #370
-    # follow-up migration).
+    # itself (#369); the CF tables carry no wage_index column (#370).
     Corvid::IppsHospitalRate.create!(
       fiscal_year: @cy, locality: "NATIONAL", base_rate: 6_752.61, wage_index: 1.0
     )
@@ -225,5 +223,17 @@ class Corvid::OppsRateProviderTest < ActiveSupport::TestCase
     Corvid::OppsRateProvider.lookup_for(
       apc_code: "5071", locality: "NATIONAL", date: Date.new(2026, 6, 15)
     ).release_label
+  end
+
+  test "rate_for prices from the IPPS wage index with a CF row that has no wage_index (#370)" do
+    cf = Corvid::OppsConversionFactor.find_by!(calendar_year: @cy, locality: "NATIONAL")
+    refute cf.has_attribute?(:wage_index), "the CF row must carry no wage_index of its own"
+
+    rate = Corvid::OppsRateProvider.rate_for(
+      apc_code: "5071", locality: "01", date: Date.new(2026, 6, 15)
+    )
+    # weight × CF × IPPS wage index for locality 01: 25.4378 × 89.169 × 1.085
+    expected = (BigDecimal("25.4378") * BigDecimal("89.169") * BigDecimal("1.085")).round(2)
+    assert_in_delta expected.to_f, rate, 0.01
   end
 end

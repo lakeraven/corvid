@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class Determination < ::ActiveRecord::Base
+  class Determination < Corvid::ApplicationRecord
     self.table_name = "corvid_determinations"
 
     include TenantScoped

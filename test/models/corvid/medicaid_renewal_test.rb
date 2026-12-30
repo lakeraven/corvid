@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 # corvid#410 (slice 1): append-only Medicaid renewal/redetermination dates per member,
 # tenant-scoped, codes only. Nil renewal_due_on means unknown — never "not due".
 class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   TENANT = "tnt_410"
   OTHER_TENANT = "tnt_410_other"
   FACILITY = "fac_410"
@@ -27,12 +29,6 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
     build_renewal(**attrs).tap(&:save!)
   end
 
-  def assert_db_rejects(&block)
-    assert_raises(ActiveRecord::StatementInvalid) do
-      ActiveRecord::Base.transaction(requires_new: true, &block)
-    end
-  end
-
   def raw_row(overrides = {})
     {
       tenant_identifier: TENANT,
@@ -42,13 +38,6 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
       as_of_on: AS_OF,
       renewal_due_on: Date.new(2026, 8, 1)
     }.merge(overrides)
-  end
-
-  def refused?
-    result = yield
-    result == false
-  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
-    true
   end
 
   # Ruby Date can carry a fractional day (deprecated); parsing must refuse it.
@@ -526,12 +515,12 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
   test "inspect omits patient_identifier and renewal due date" do
     with_tenant(TENANT) do
       patient = "pt_410_insp"
-      due = Date.new(2026, 12, 25)
+      due = Date.new(2001, 3, 17) # past, so no record timestamp can print this day
       renewal = record(patient_identifier: patient, renewal_due_on: due)
       text = renewal.inspect
       refute_includes text, patient
       refute_includes text, due.iso8601
-      refute_includes text, "2026-12-25"
+      refute_includes text, "2001-03-17"
     end
   end
 

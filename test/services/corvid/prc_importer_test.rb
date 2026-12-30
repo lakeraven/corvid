@@ -515,7 +515,6 @@ class Corvid::PrcImporterTest < ActiveSupport::TestCase
         calendar_year: 2026,
         locality: "NATIONAL",
         conversion_factor: 89.169,
-        wage_index: 1.0,
         release_label: "cms_opps_cy2026_final_rule"
       )
 
