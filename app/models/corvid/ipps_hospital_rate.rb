@@ -4,7 +4,7 @@ module Corvid
   # CMS IPPS hospital base rate and wage index, by federal fiscal year
   # and locality. Locality "NATIONAL" is the fallback row used when no
   # locality-specific rate is loaded.
-  class IppsHospitalRate < ::ActiveRecord::Base
+  class IppsHospitalRate < Corvid::ApplicationRecord
     self.table_name = "corvid_ipps_hospital_rates"
 
     NATIONAL_LOCALITY = "NATIONAL"

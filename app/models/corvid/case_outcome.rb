@@ -31,7 +31,7 @@ module Corvid
   #
   # Append-only. A recorded outcome is never edited or deleted; corrections
   # are later work (corvid#332).
-  class CaseOutcome < ::ActiveRecord::Base
+  class CaseOutcome < Corvid::ApplicationRecord
     self.table_name = "corvid_case_outcomes"
 
     include TenantScoped
