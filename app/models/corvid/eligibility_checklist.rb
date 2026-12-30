@@ -110,6 +110,9 @@ module Corvid
 
       if fields.key?(:by)
         raise ArgumentError, "#{item} requires by:" if by.nil?
+        if item == :management_approved && ApproverIdentity.normalize(by).nil?
+          raise ArgumentError, "#{item} requires a non-blank by:"
+        end
       elsif !by.nil?
         raise ArgumentError, "#{item} does not support by:"
       end

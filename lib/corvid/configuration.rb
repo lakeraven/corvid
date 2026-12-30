@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "active_support/json"
+require "tzinfo"
 require "corvid/terminology/expansion_error"
 require "corvid/terminology/registry"
 
@@ -120,6 +121,7 @@ module Corvid
     # Unset leaves every translation undetermined.
     attr_accessor :terminology_translate_url, :terminology_translate_timeout
     attr_reader :policy_template_overrides
+    attr_reader :decision_time_days, :facility_time_zones
 
     def initialize
       @adapter = nil
@@ -137,6 +139,8 @@ module Corvid
       # A later assignment publishes either a frozen Hash or a frozen
       # PrcPolicyParametersRejection, in one write.
       @prc_policy_parameters = nil
+      @decision_time_days = {}.freeze
+      @facility_time_zones = {}.freeze
       @terminology_registry = Terminology::Registry.new
       @terminology_translate_url = nil
       @terminology_translate_timeout = 10
@@ -216,6 +220,20 @@ module Corvid
         # A rejection counts as published only after the recorder has stored it.
         record_prc_policy_parameters_rejection(PRC_POLICY_UNVALIDATED_MESSAGE) unless published
       end
+    end
+
+    # {tenant => {program_code => positive Integer}}. Keys are stringified
+    # and the tree is deep-frozen. A missing tenant or program is
+    # unconfigured, never a default number of days.
+    def decision_time_days=(value)
+      @decision_time_days = validated_decision_time_days(value)
+    end
+
+    # {tenant => {facility or nil => IANA zone name}}. Keys are stringified
+    # except a nil facility key, which stays nil. A missing zone is
+    # unconfigured, never a default time zone.
+    def facility_time_zones=(value)
+      @facility_time_zones = validated_facility_time_zones(value)
     end
 
     def self.default_alternate_resource_check_max_age
@@ -466,6 +484,57 @@ module Corvid
 
     def bounded_prc_policy_key(key)
       key.to_s[0, UNKNOWN_PRC_POLICY_KEY_CHARS].inspect
+    end
+
+    def validated_decision_time_days(value)
+      raise ArgumentError, "decision_time_days must be a Hash" unless value.is_a?(Hash)
+
+      freeze_tenant_map(value) { |_tenant, programs|
+        raise ArgumentError, "decision_time_days tenant entry must be a Hash" unless programs.is_a?(Hash)
+
+        programs.to_h { |program, days|
+          unless days.is_a?(Integer) && days.positive?
+            raise ArgumentError, "decision_time_days must be a positive Integer"
+          end
+
+          [ stringify_config_key(program), days ]
+        }
+      }
+    end
+
+    def validated_facility_time_zones(value)
+      raise ArgumentError, "facility_time_zones must be a Hash" unless value.is_a?(Hash)
+
+      freeze_tenant_map(value) { |_tenant, zones|
+        raise ArgumentError, "facility_time_zones tenant entry must be a Hash" unless zones.is_a?(Hash)
+
+        zones.to_h { |facility, zone|
+          [ stringify_facility_key(facility), validated_iana_zone(zone) ]
+        }
+      }
+    end
+
+    def freeze_tenant_map(value)
+      value.each_with_object({}) { |(tenant, nested), copy|
+        copy[stringify_config_key(tenant)] = yield(tenant, nested).freeze
+      }.freeze
+    end
+
+    def stringify_config_key(key)
+      key.to_s.freeze
+    end
+
+    def stringify_facility_key(key)
+      key.nil? ? nil : stringify_config_key(key)
+    end
+
+    def validated_iana_zone(zone)
+      raise ArgumentError, "facility time zone must be an IANA zone name" unless zone.is_a?(String)
+
+      TZInfo::Timezone.get(zone)
+      zone.frozen? ? zone : zone.dup.freeze
+    rescue TZInfo::InvalidTimezoneIdentifier
+      raise ArgumentError, "unknown facility time zone: #{zone}"
     end
   end
 
