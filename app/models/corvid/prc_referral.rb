@@ -24,6 +24,7 @@ module Corvid
     CHS_STATUS_DEFAULT = "P"
     # Authorize, deny, and defer only. In-progress states stay local.
     EHR_SYNCED_STATUSES = %w[authorized denied deferred].freeze
+    DECISION_CLOCK_DECIDED_STATUSES = EHR_SYNCED_STATUSES
 
     belongs_to :case, class_name: "Corvid::Case"
     has_one :eligibility_checklist, dependent: :destroy, class_name: "Corvid::EligibilityChecklist"
@@ -81,6 +82,7 @@ module Corvid
       # update_columns and update_column drop it when they write status.
       # reload, restore_attributes, and dup drop it too.
       after_all_transitions :mark_pending_referral_publication
+      after_all_transitions :mark_decision_clock
 
       event :submit do
         transitions from: :draft, to: :submitted
@@ -165,9 +167,13 @@ module Corvid
     # tenant. A plain status write never marks a publication. In-progress
     # states are not synced. Cancelled has no CHS code and is not synced.
     # Rollback does not publish; it puts the mark back so a later save
-    # of the same transition publishes once.
+    # of the same transition publishes once. Decision-clock marks are
+    # sticky until a status write drops them; timestamps are written
+    # after the row save, and a rolled-back save restores only the marks
+    # that save consumed.
     before_save :capture_referral_publication
     after_save :register_referral_publication
+    after_save :stamp_decision_clock
 
     # Both read the database rather than a loaded association, so attempts
     # recorded after this referral was loaded are counted.
@@ -482,12 +488,16 @@ module Corvid
       note_referral_status_rewrite(value)
       super
       discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(value)
     end
 
     def write_attribute(attr_name, value)
       note_referral_status_rewrite(value) if attr_name.to_s == "status"
       super
-      discard_pending_referral_publication_unless_current if attr_name.to_s == "status"
+      return unless attr_name.to_s == "status"
+
+      discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(value)
     end
 
     # update_column calls update_columns. Both skip status= and
@@ -501,19 +511,27 @@ module Corvid
     end
 
     def reload(...)
-      super.tap { reset_referral_publication_mark }
+      super.tap do
+        reset_referral_publication_mark
+        clear_decision_clock_marks
+      end
     end
 
     # dup copies instance variables, including a mark left by an unsaved
     # event. The copy is a new row and must not publish that event.
+    # Submit and decision times stay with the original row.
     def initialize_dup(other)
       super
       reset_referral_publication_mark
+      clear_decision_clock_marks
+      self.submitted_at = nil
+      self.decided_at = nil
     end
 
     def restore_attributes(...)
       super
       discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(status)
     end
 
     private
@@ -604,6 +622,7 @@ module Corvid
       @pending_referral_publication = nil
       @referral_publication_to_register = nil
       @referral_status_rewritten_since_mark = true
+      clear_decision_clock_marks
     end
 
     def reset_referral_publication_mark
@@ -620,6 +639,87 @@ module Corvid
       @referral_status_rewritten_since_mark = false
       @pending_referral_publication = ehr_synced_status?(new_status) ? new_status : nil
       true
+    end
+
+    def mark_decision_clock
+      new_status = aasm.to_state.to_s
+      @submit_mark = true if new_status == "submitted"
+      @decide_mark = new_status if decision_clock_decided_status?(new_status)
+      true
+    end
+
+    def drop_decision_clock_marks_for(value)
+      written = value.to_s
+      @submit_mark = false if written == "draft"
+      @decide_mark = false unless written == @decide_mark
+    end
+
+    def clear_decision_clock_marks
+      @submit_mark = false
+      @decide_mark = false
+    end
+
+    def stamp_decision_clock
+      submit = @submit_mark
+      decide = @decide_mark
+      stamp_decision_clock_columns if saved_change_to_status?
+      clear_decision_clock_marks
+      hold_decision_clock_rollback(submit, decide)
+    end
+
+    def stamp_decision_clock_columns
+      now = Time.current
+      stamped = stamp_submitted_at_if_marked(now)
+      stamped = stamp_decided_at_if_marked(now) || stamped
+      assign_stored_decision_clock_timestamps if stamped
+    end
+
+    def stamp_submitted_at_if_marked(now)
+      return false unless @submit_mark && status.to_s != "draft"
+
+      stamp_nil_decision_clock_column(:submitted_at, now)
+      true
+    end
+
+    def stamp_decided_at_if_marked(now)
+      return false unless @decide_mark && decision_clock_decided_status?(status)
+
+      stamp_nil_decision_clock_column(:decided_at, now)
+      true
+    end
+
+    def stamp_nil_decision_clock_column(column, now)
+      self.class.unscoped.where(id: id, column => nil).update_all(column => now)
+    end
+
+    def assign_stored_decision_clock_timestamps
+      stored = stored_decision_clock_timestamps
+      self.submitted_at, self.decided_at = stored
+      clear_attribute_changes(%w[submitted_at decided_at])
+    end
+
+    def stored_decision_clock_timestamps
+      return [ nil, nil ] if new_record? || id.nil?
+
+      self.class.unscoped.where(id: id).pick(:submitted_at, :decided_at) || [ nil, nil ]
+    end
+
+    def hold_decision_clock_rollback(submit, decide)
+      return unless submit || decide
+
+      self.class.current_transaction.after_rollback do
+        restore_decision_clock_after_rollback(submit, decide)
+      end
+    end
+
+    def restore_decision_clock_after_rollback(submit, decide)
+      assign_stored_decision_clock_timestamps
+      @submit_mark = true if submit && status.to_s != "draft"
+      @decide_mark = decide if decide && status.to_s == decide
+    end
+
+    def decision_clock_decided_status?(status_value)
+      DECISION_CLOCK_DECIDED_STATUSES.include?(status_value.to_s)
     end
 
     def publish_committed_referral_status(new_status, provenance_entities, tenant)
