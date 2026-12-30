@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 
 class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+
   TENANT = "tnt_pa_test"
 
   test "service class exists and is callable" do
@@ -289,17 +292,5 @@ class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
       medical_priority: medical_priority,
       flagged_for_review: flagged_for_review
     )
-  end
-
-  def create_all_twelve_unavailable_checks(referral, status_overrides = {})
-    Corvid::AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-      status = status_overrides.fetch(type, "not_enrolled")
-      check = Corvid::AlternateResourceCheck.create!(
-        prc_referral: referral,
-        resource_type: type,
-        status: status
-      )
-      stamp_alternate_resource_check_current!(check) unless %w[not_checked checking].include?(status)
-    end
   end
 end
