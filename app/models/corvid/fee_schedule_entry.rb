@@ -2,7 +2,7 @@
 # Imported quarterly from CMS public data.
 # No PHI — only procedure codes, localities, and rates.
 module Corvid
-  class FeeScheduleEntry < ::ActiveRecord::Base
+  class FeeScheduleEntry < Corvid::ApplicationRecord
     self.table_name = "corvid_fee_schedule_entries"
 
     validates :cpt_code, presence: true

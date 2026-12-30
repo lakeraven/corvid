@@ -6,7 +6,7 @@ module Corvid
   #
   # referral_identifier is an opaque external token (per ADR 0001) — not
   # a Rails FK. Resolved via Corvid.adapter.find_referral.
-  class PrcReferral < ::ActiveRecord::Base
+  class PrcReferral < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_referrals"
 
     include TenantScoped

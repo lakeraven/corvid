@@ -3,7 +3,7 @@
 module Corvid
   # A practitioner a tenant may refer to. specialty_code and accepts_ihs_chs
   # are nil when unknown, and nil is never a match.
-  class NetworkProvider < ::ActiveRecord::Base
+  class NetworkProvider < Corvid::ApplicationRecord
     self.table_name = "corvid_network_providers"
 
     include TenantScoped

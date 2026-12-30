@@ -9,7 +9,7 @@ module Corvid
   # effective run time and never moves backwards. time_zone is the zone the
   # month was bounded in; every period of a tenant shares it, enforced by
   # ApiCallRollupService under the tenant lock.
-  class ApiCallRollupPeriod < ::ActiveRecord::Base
+  class ApiCallRollupPeriod < Corvid::ApplicationRecord
     self.table_name = "corvid_api_call_rollup_periods"
 
     include TenantScoped

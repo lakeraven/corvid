@@ -515,12 +515,12 @@ class Corvid::MedicaidRenewalTest < ActiveSupport::TestCase
   test "inspect omits patient_identifier and renewal due date" do
     with_tenant(TENANT) do
       patient = "pt_410_insp"
-      due = Date.new(2026, 12, 25)
+      due = Date.new(2001, 3, 17) # past, so no record timestamp can print this day
       renewal = record(patient_identifier: patient, renewal_due_on: due)
       text = renewal.inspect
       refute_includes text, patient
       refute_includes text, due.iso8601
-      refute_includes text, "2026-12-25"
+      refute_includes text, "2001-03-17"
     end
   end
 
