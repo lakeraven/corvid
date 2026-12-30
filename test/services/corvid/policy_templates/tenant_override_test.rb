@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "fileutils"
+require_relative "../../../support/policy_template_fixtures"
 
 class Corvid::PolicyTemplates::TenantOverrideTest < ActiveSupport::TestCase
   TENANT_A = "tenant-a"
@@ -9,28 +10,10 @@ class Corvid::PolicyTemplates::TenantOverrideTest < ActiveSupport::TestCase
   TEMPLATE_KEY = "authorization_expired_notice"
   CITATION_KEY = "prc_authorization_expiry"
 
+  include PolicyTemplateFixtures
+
   teardown do
     Corvid.reset_configuration!
-  end
-
-  def valid_fields
-    {
-      notice_date: "2026-03-01",
-      recipient_name: "Test Patient Alpha",
-      authorization_number: "AUTH-0001",
-      expiration_date: "2026-02-15",
-      program_contact: "PRC Contact Line"
-    }
-  end
-
-  def filled_citation_override
-    {
-      "version" => 1,
-      "status" => "filled",
-      "cfr_sections" => [ "42 CFR 136.TEST" ],
-      "retrieved_on" => "2026-12-01",
-      "text" => "SYNTHETIC CITATION TEXT FOR TESTS"
-    }
   end
 
   # -- configuration setter ----------------------------------------------------

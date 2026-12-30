@@ -1,12 +1,16 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 # corvid#976: a referral records each contact attempt (channel + outcome) as an
 # append-only, codes-only row. Recording an attempt never moves the referral's
 # status or fulfilment (that stays with #815). Absence of attempts is absence
 # of data: no count beyond 0 and no latest outcome, never a default.
 class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
+  include DbConstraintHelpers
   TENANT = "tnt_976"
   OTHER_TENANT = "tnt_976_other"
   FACILITY = "fac_976"
@@ -14,8 +18,8 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   T0 = Time.utc(2026, 3, 2, 15, 0, 0)
 
   def build_referral(suffix = "a")
-    kase = Corvid::Case.create!(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: "pt_976_#{suffix}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_976_#{suffix}", facility_identifier: FACILITY)
   end
 
   def record(referral, outcome: "not_reached", channel: "phone", at: T0, **extra)
@@ -23,14 +27,6 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
       { prc_referral: referral, facility_identifier: FACILITY, attempted_at: at, channel: channel,
         outcome: outcome, confirmed_by_identifier: STAFF }.merge(extra)
     )
-  end
-
-  # Runs a statement expected to fail at the database inside a savepoint so the
-  # surrounding test transaction stays usable.
-  def assert_db_rejects(&block)
-    assert_raises(ActiveRecord::StatementInvalid) do
-      ActiveRecord::Base.transaction(requires_new: true, &block)
-    end
   end
 
   def raw_row(referral, overrides = {})
@@ -496,14 +492,6 @@ class Corvid::ReferralContactAttemptTest < ActiveSupport::TestCase
   end
 
   # -- append-only ------------------------------------------------------------
-
-  # update/save returns false or raises; either way the row must be unchanged.
-  def refused?
-    result = yield
-    result == false
-  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
-    true
-  end
 
   test "a recorded attempt cannot be updated" do
     with_tenant(TENANT) do

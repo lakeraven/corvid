@@ -4,7 +4,7 @@ module Corvid
   # Monthly count of API calls per tenant, api and endpoint, written by
   # ApiCallRollupService from corvid_api_call_logs. Counts only; no patient
   # or app identifiers.
-  class ApiCallRollup < ::ActiveRecord::Base
+  class ApiCallRollup < Corvid::ApplicationRecord
     self.table_name = "corvid_api_call_rollups"
 
     include TenantScoped
