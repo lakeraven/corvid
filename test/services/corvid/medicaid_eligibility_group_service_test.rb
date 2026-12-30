@@ -1901,6 +1901,9 @@ class Corvid::MedicaidEligibilityGroupServiceTest < ActiveSupport::TestCase
   # -- ADR 0003: date of birth never persisted or logged ------------------------------
 
   test "record! does not write or log synthetic date of birth" do
+    # Record timestamps appear in the SQL log, so the clock is frozen away from
+    # the date of birth's month and day, which the assertions below refute.
+    travel_to Time.utc(2026, 6, 15, 12)
     with_tenant(TENANT) do
       dob = Date.new(1990, 3, 17)
       iso_dob = dob.iso8601
