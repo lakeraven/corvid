@@ -24,6 +24,7 @@ module Corvid
     CHS_STATUS_DEFAULT = "P"
     # Authorize, deny, and defer only. In-progress states stay local.
     EHR_SYNCED_STATUSES = %w[authorized denied deferred].freeze
+    DECISION_CLOCK_DECIDED_STATUSES = EHR_SYNCED_STATUSES
 
     belongs_to :case, class_name: "Corvid::Case"
     has_one :eligibility_checklist, dependent: :destroy, class_name: "Corvid::EligibilityChecklist"
@@ -41,6 +42,9 @@ module Corvid
     # restrict, not destroy: contact attempts are an append-only record of
     # follow-up, so a referral with attempts cannot be deleted from under them.
     has_many :contact_attempts, dependent: :restrict_with_error, class_name: "Corvid::ReferralContactAttempt"
+    # restrict, not destroy: follow-up requests are an append-only record of
+    # what a treating provider asked for against this referral.
+    has_many :follow_up_requests, dependent: :restrict_with_error, class_name: "Corvid::ReferralFollowUpRequest"
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"
@@ -64,9 +68,11 @@ module Corvid
         .where(corvid_cases: { patient_identifier: patient_identifier })
     }
 
-    # whiny_persistence pinned: aasm 6 flipped its default to true, which would
+    # Both flags are pinned. whiny_transitions: a refused event raises
+    # AASM::InvalidTransition, so a referral never silently fails to advance.
+    # whiny_persistence: aasm 6 flipped its default to true, which would
     # make a bang event on an invalid record raise instead of returning false.
-    aasm column: :status, whiny_transitions: false, whiny_persistence: false do
+    aasm column: :status, whiny_transitions: true, whiny_persistence: false do
       state :draft, initial: true
       state :submitted, :eligibility_review, :management_approval, :alternate_resource_review
       state :priority_assignment, :committee_review, :exception_review
@@ -81,6 +87,7 @@ module Corvid
       # update_columns and update_column drop it when they write status.
       # reload, restore_attributes, and dup drop it too.
       after_all_transitions :mark_pending_referral_publication
+      after_all_transitions :mark_decision_clock
 
       event :submit do
         transitions from: :draft, to: :submitted
@@ -117,20 +124,39 @@ module Corvid
       end
 
       # Re-verify in the event callback, not the guard. Guards are pure and
-      # may_? would otherwise hit the payer on every check. AASM still runs
-      # that callback when no transition leaves the current state, so each
+      # may_? would otherwise hit the payer on every check. AASM runs the
+      # callback even when no transition leaves the current state, so each
       # callback checks from-states (ignoring guards) before any payer call.
-      event :verify_alternate_resources, before: :reverify_before_verify_alternate_resources do
+      #
+      # A bang fire refreshes in before_transaction, outside the transaction
+      # AASM wraps the event in, and marks that event so before does not
+      # refresh again. A refusal rolls AASM's transaction back. The
+      # re-verification evidence is kept only when no enclosing caller
+      # transaction is rolled back. after_transaction runs in an ensure and
+      # always clears the mark, so the next fire re-verifies. A raise inside
+      # before_transaction clears the mark there too: that callback sits
+      # outside the ensure. A non-bang fire never sets the mark. Only before
+      # runs, once, and the guard runs after that refresh.
+      event :verify_alternate_resources,
+            before_transaction: -> { mark_and_reverify(:verify_alternate_resources) },
+            before: -> { reverify_unless_marked(:verify_alternate_resources) },
+            after_transaction: -> { clear_reverification_mark(:verify_alternate_resources) } do
         transitions from: :alternate_resource_review, to: :priority_assignment,
                     guard: :alternate_resources_exhausted?
       end
 
-      event :complete_priority_assignment, before: :reverify_before_complete_priority_assignment do
+      event :complete_priority_assignment,
+            before_transaction: -> { mark_and_reverify(:complete_priority_assignment) },
+            before: -> { reverify_unless_marked(:complete_priority_assignment) },
+            after_transaction: -> { clear_reverification_mark(:complete_priority_assignment) } do
         transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
         transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
       end
 
-      event :authorize, before: :reverify_before_authorize do
+      event :authorize,
+            before_transaction: -> { mark_and_reverify(:authorize) },
+            before: -> { reverify_unless_marked(:authorize) },
+            after_transaction: -> { clear_reverification_mark(:authorize) } do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
                     guard: :alternate_resources_exhausted?
       end
@@ -165,9 +191,13 @@ module Corvid
     # tenant. A plain status write never marks a publication. In-progress
     # states are not synced. Cancelled has no CHS code and is not synced.
     # Rollback does not publish; it puts the mark back so a later save
-    # of the same transition publishes once.
+    # of the same transition publishes once. Decision-clock marks are
+    # sticky until a status write drops them; timestamps are written
+    # after the row save, and a rolled-back save restores only the marks
+    # that save consumed.
     before_save :capture_referral_publication
     after_save :register_referral_publication
+    after_save :stamp_decision_clock
 
     # Both read the database rather than a loaded association, so attempts
     # recorded after this referral was loaded are counted.
@@ -258,9 +288,15 @@ module Corvid
       @pending_approval_by
     end
 
+    # Raises ArgumentError unless the approver is a non-blank String (see
+    # ApproverIdentity), so management approval is never recorded with an
+    # empty approver. Returns the approver as given.
     def pending_approval_by!
-      @pending_approval_by or raise ArgumentError,
-        "pending_approval_by must be set before approve_management!"
+      if ApproverIdentity.normalize(@pending_approval_by).nil?
+        raise ArgumentError, "pending_approval_by must be set before approve_management!"
+      end
+
+      @pending_approval_by
     end
 
     def checklist_items_except_approval_complete?
@@ -268,18 +304,25 @@ module Corvid
     end
 
     # Dual control: the approving manager must not be the person who
-    # submitted the referral. When no submitter was recorded (legacy /
-    # system-submitted referrals) the check is a no-op.
+    # submitted the referral.
+    # - Approver nil (not set yet, e.g. rendering available transitions):
+    #   offered; firing still raises via pending_approval_by! in
+    #   record_management_approval.
+    # - Approver set but not a non-blank String (ApproverIdentity.normalize
+    #   is nil): refused, submitter or not.
+    # - No submitter recorded (legacy / system-submitted referrals): no-op.
+    # - Otherwise refused when the normalised approver equals the normalised
+    #   submitter (Unicode whitespace and zero-width characters removed).
     def approver_distinct_from_submitter?
-      return true if submitted_by_identifier.blank?
-      # During the permitted-events check (e.g. rendering available
-      # transitions) the approver isn't known yet — offer the transition and
-      # enforce dual control when it actually fires, once the caller has set
-      # pending_approval_by. Firing without it still raises via
-      # pending_approval_by! in record_management_approval.
-      return true if pending_approval_by.blank?
+      return true if pending_approval_by.nil?
 
-      pending_approval_by != submitted_by_identifier
+      approver = ApproverIdentity.normalize(pending_approval_by)
+      return false if approver.nil?
+
+      submitter = ApproverIdentity.normalize(submitted_by_identifier)
+      return true if submitter.nil?
+
+      approver != submitter
     end
 
     def management_approved?
@@ -482,12 +525,16 @@ module Corvid
       note_referral_status_rewrite(value)
       super
       discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(value)
     end
 
     def write_attribute(attr_name, value)
       note_referral_status_rewrite(value) if attr_name.to_s == "status"
       super
-      discard_pending_referral_publication_unless_current if attr_name.to_s == "status"
+      return unless attr_name.to_s == "status"
+
+      discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(value)
     end
 
     # update_column calls update_columns. Both skip status= and
@@ -501,19 +548,27 @@ module Corvid
     end
 
     def reload(...)
-      super.tap { reset_referral_publication_mark }
+      super.tap do
+        reset_referral_publication_mark
+        clear_decision_clock_marks
+      end
     end
 
     # dup copies instance variables, including a mark left by an unsaved
     # event. The copy is a new row and must not publish that event.
+    # Submit and decision times stay with the original row.
     def initialize_dup(other)
       super
       reset_referral_publication_mark
+      clear_decision_clock_marks
+      self.submitted_at = nil
+      self.decided_at = nil
     end
 
     def restore_attributes(...)
       super
       discard_pending_referral_publication_unless_current
+      drop_decision_clock_marks_for(status)
     end
 
     private
@@ -604,6 +659,7 @@ module Corvid
       @pending_referral_publication = nil
       @referral_publication_to_register = nil
       @referral_status_rewritten_since_mark = true
+      clear_decision_clock_marks
     end
 
     def reset_referral_publication_mark
@@ -620,6 +676,87 @@ module Corvid
       @referral_status_rewritten_since_mark = false
       @pending_referral_publication = ehr_synced_status?(new_status) ? new_status : nil
       true
+    end
+
+    def mark_decision_clock
+      new_status = aasm.to_state.to_s
+      @submit_mark = true if new_status == "submitted"
+      @decide_mark = new_status if decision_clock_decided_status?(new_status)
+      true
+    end
+
+    def drop_decision_clock_marks_for(value)
+      written = value.to_s
+      @submit_mark = false if written == "draft"
+      @decide_mark = false unless written == @decide_mark
+    end
+
+    def clear_decision_clock_marks
+      @submit_mark = false
+      @decide_mark = false
+    end
+
+    def stamp_decision_clock
+      submit = @submit_mark
+      decide = @decide_mark
+      stamp_decision_clock_columns if saved_change_to_status?
+      clear_decision_clock_marks
+      hold_decision_clock_rollback(submit, decide)
+    end
+
+    def stamp_decision_clock_columns
+      now = Time.current
+      stamped = stamp_submitted_at_if_marked(now)
+      stamped = stamp_decided_at_if_marked(now) || stamped
+      assign_stored_decision_clock_timestamps if stamped
+    end
+
+    def stamp_submitted_at_if_marked(now)
+      return false unless @submit_mark && status.to_s != "draft"
+
+      stamp_nil_decision_clock_column(:submitted_at, now)
+      true
+    end
+
+    def stamp_decided_at_if_marked(now)
+      return false unless @decide_mark && decision_clock_decided_status?(status)
+
+      stamp_nil_decision_clock_column(:decided_at, now)
+      true
+    end
+
+    def stamp_nil_decision_clock_column(column, now)
+      self.class.unscoped.where(id: id, column => nil).update_all(column => now)
+    end
+
+    def assign_stored_decision_clock_timestamps
+      stored = stored_decision_clock_timestamps
+      self.submitted_at, self.decided_at = stored
+      clear_attribute_changes(%w[submitted_at decided_at])
+    end
+
+    def stored_decision_clock_timestamps
+      return [ nil, nil ] if new_record? || id.nil?
+
+      self.class.unscoped.where(id: id).pick(:submitted_at, :decided_at) || [ nil, nil ]
+    end
+
+    def hold_decision_clock_rollback(submit, decide)
+      return unless submit || decide
+
+      self.class.current_transaction.after_rollback do
+        restore_decision_clock_after_rollback(submit, decide)
+      end
+    end
+
+    def restore_decision_clock_after_rollback(submit, decide)
+      assign_stored_decision_clock_timestamps
+      @submit_mark = true if submit && status.to_s != "draft"
+      @decide_mark = decide if decide && status.to_s == decide
+    end
+
+    def decision_clock_decided_status?(status_value)
+      DECISION_CLOCK_DECIDED_STATUSES.include?(status_value.to_s)
     end
 
     def publish_committed_referral_status(new_status, provenance_entities, tenant)
@@ -706,16 +843,53 @@ module Corvid
       check.exhausted_or_unavailable? && !check.current_for?(Date.current, as_of: Time.current)
     end
 
-    def reverify_before_verify_alternate_resources
-      reverify_for_event(:verify_alternate_resources)
+    # Bang fires only. Marks the event, then refreshes once. before skips
+    # when the mark is set. A non-bang fire never calls this, and the bang
+    # check refuses to mark if it does. A raise here drops the mark:
+    # before_transaction is outside the ensure that runs after_transaction.
+    # finished stays nil on that early return, so the ensure does not
+    # treat "never marked" as "marked, then failed".
+    def mark_and_reverify(event_name)
+      return reverify_for_event(event_name) unless bang_firing?
+
+      finished = false
+      mark_reverification_fire(event_name)
+      reverify_for_event(event_name)
+      finished = true
+      true
+    ensure
+      unmark_reverification_fire(event_name) if finished == false
     end
 
-    def reverify_before_complete_priority_assignment
-      reverify_for_event(:complete_priority_assignment)
+    # The before callback. Skips when this fire's bang refresh already
+    # ran. Does not mark, so a non-bang fire cannot leak a skip into the
+    # next one: after_transaction does not run for it.
+    def reverify_unless_marked(event_name)
+      return true if reverification_fire_marked?(event_name)
+
+      reverify_for_event(event_name)
     end
 
-    def reverify_before_authorize
-      reverify_for_event(:authorize)
+    # AASM calls this from the ensure around a bang fire, success or not.
+    def clear_reverification_mark(event_name)
+      unmark_reverification_fire(event_name)
+      true
+    end
+
+    def bang_firing?
+      aasm.current_event.to_s.end_with?("!")
+    end
+
+    def mark_reverification_fire(event_name)
+      (@reverification_fires ||= {})[event_name] = true
+    end
+
+    def reverification_fire_marked?(event_name)
+      @reverification_fires&.[](event_name) == true
+    end
+
+    def unmark_reverification_fire(event_name)
+      @reverification_fires&.delete(event_name)
     end
 
     def reverify_for_event(event_name)
