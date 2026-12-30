@@ -3,7 +3,7 @@
 module Corvid
   # Payment records for copays, balances, and patient responsibility.
   # Payment processing via adapter (Stripe implementation in private repo).
-  class Payment < ::ActiveRecord::Base
+  class Payment < Corvid::ApplicationRecord
     self.table_name = "corvid_payments"
 
     include TenantScoped

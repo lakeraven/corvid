@@ -4,7 +4,7 @@ module Corvid
   # Audit log for all clearinghouse/EDI interactions.
   # Tracks 270/271 eligibility, 837 claims, 276/277 status, 835 remittance.
   # PHI stored via tokens per ADR 0003.
-  class BillingTransaction < ::ActiveRecord::Base
+  class BillingTransaction < Corvid::ApplicationRecord
     self.table_name = "corvid_billing_transactions"
 
     include TenantScoped
