@@ -12,7 +12,7 @@ module Corvid
   #
   # Either ccn or npi must be present — CMS feeds can be keyed by either,
   # and a row with only NPI is a legitimate match target.
-  class AscFacility < ::ActiveRecord::Base
+  class AscFacility < Corvid::ApplicationRecord
     self.table_name = "corvid_asc_facilities"
 
     validates :effective_date, presence: true

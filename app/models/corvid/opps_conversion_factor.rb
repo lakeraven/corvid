@@ -5,7 +5,7 @@ module Corvid
   # "NATIONAL" is the fallback row used when no locality-specific rate
   # is loaded. No wage index is stored here: OppsRateProvider takes it
   # from IppsHospitalRate (#369, #370).
-  class OppsConversionFactor < ::ActiveRecord::Base
+  class OppsConversionFactor < Corvid::ApplicationRecord
     self.table_name = "corvid_opps_conversion_factors"
 
     NATIONAL_LOCALITY = "NATIONAL"

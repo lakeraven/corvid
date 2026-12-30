@@ -33,7 +33,7 @@ module Corvid
   # nothing for a missing, blank, padded, invalid-encoding or non-String
   # identifier. Every read stays within the current tenant and
   # raises MissingTenantContextError without one.
-  class Case < ::ActiveRecord::Base
+  class Case < Corvid::ApplicationRecord
     self.table_name = "corvid_cases"
 
     include TenantScoped

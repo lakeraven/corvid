@@ -14,7 +14,7 @@ module Corvid
   # (with :<request_identifier> appended for documentation_needed). The
   # unique index is the only guard. A uniqueness validation would add a
   # racy query before the insert, so this model does not declare one.
-  class PatientNotification < ::ActiveRecord::Base
+  class PatientNotification < Corvid::ApplicationRecord
     self.table_name = "corvid_patient_notifications"
 
     include TenantScoped

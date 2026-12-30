@@ -116,6 +116,9 @@ module Corvid
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
     attr_accessor :terminology_registry
+    # FHIR base URL of the terminology server behind Terminology::Translator.
+    # Unset leaves every translation undetermined.
+    attr_accessor :terminology_translate_url, :terminology_translate_timeout
     attr_reader :policy_template_overrides
 
     def initialize
@@ -135,6 +138,8 @@ module Corvid
       # PrcPolicyParametersRejection, in one write.
       @prc_policy_parameters = nil
       @terminology_registry = Terminology::Registry.new
+      @terminology_translate_url = nil
+      @terminology_translate_timeout = 10
     end
 
     def inspect
