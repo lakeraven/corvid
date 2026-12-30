@@ -878,6 +878,8 @@ corvid_prc_referrals:
     management_rejected_at: When management rejected the referral.
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
+    submitted_at: When the referral was submitted; null means the submit time is not recorded.
+    decided_at: When the referral was authorized, denied, or deferred; null means the decision time is not recorded.
 
 corvid_provider_credentials:
   description: Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.

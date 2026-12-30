@@ -4,6 +4,7 @@ require "yaml"
 
 require_relative "clearinghouse_client"
 require_relative "edi_835_reader"
+require_relative "fixture_eligibility"
 
 module Corvid
   module Rcm
@@ -48,6 +49,8 @@ module Corvid
     # keeps the caller's own claim objects (as on main), so it reflects later
     # changes the caller makes to them.
     class FixtureClearinghouseClient < ClearinghouseClient
+      include FixtureEligibility
+
       FIXTURE_DIR = File.expand_path("fixtures/835", __dir__)
       ACKNOWLEDGMENT_TABLE = File.expand_path("data/clearinghouse_acknowledgments.yml", __dir__)
 
