@@ -97,13 +97,13 @@ module Corvid
       end
     end
 
-    test "fire! submit from submitted returns false and leaves status submitted" do
+    test "fire! submit from submitted raises and leaves status submitted" do
       with_tenant(TENANT) do
         referral = create_referral_record
         referral.submit!
         workflow = ReferralWorkflow.new(referral)
 
-        refute workflow.fire!(:submit)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:submit) }
         assert_equal "submitted", referral.reload.status
       end
     end
@@ -127,7 +127,7 @@ module Corvid
         referral.begin_eligibility_review!
         workflow = ReferralWorkflow.new(referral)
 
-        refute workflow.fire!(:request_management_approval)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:request_management_approval) }
         assert_equal "eligibility_review", referral.reload.status
       end
     end
@@ -141,7 +141,7 @@ module Corvid
         referral.pending_approval_by = "usr_dual_wf"
         workflow = ReferralWorkflow.new(referral)
 
-        refute workflow.fire!(:approve_management)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:approve_management) }
         assert_equal "management_approval", referral.reload.status
       end
     end
@@ -153,7 +153,7 @@ module Corvid
         referral = referral_in_alternate_resource_review
         workflow = ReferralWorkflow.new(referral)
 
-        refute workflow.fire!(:verify_alternate_resources)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:verify_alternate_resources) }
         assert_equal "alternate_resource_review", referral.reload.status
       end
     end
@@ -167,7 +167,7 @@ module Corvid
         refute referral.alternate_resources_exhausted?
         workflow = ReferralWorkflow.new(referral)
 
-        refute workflow.fire!(:authorize)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:authorize) }
         assert_equal "priority_assignment", referral.reload.status
       end
     end
@@ -254,7 +254,7 @@ module Corvid
 
     # -- characterization: cancel and return ---------------------------------
 
-    test "fire! cancel from authorized returns false" do
+    test "fire! cancel from authorized raises" do
       with_tenant(TENANT) do
         referral = referral_in_priority_assignment
         create_all_determined_checks(referral)
@@ -263,7 +263,7 @@ module Corvid
         assert_equal "authorized", referral.status
 
         workflow = ReferralWorkflow.new(referral)
-        refute workflow.fire!(:cancel)
+        assert_raises(AASM::InvalidTransition) { workflow.fire!(:cancel) }
         assert_equal "authorized", referral.reload.status
       end
     end

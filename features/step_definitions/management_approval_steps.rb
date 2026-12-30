@@ -78,6 +78,17 @@ When("manager {string} approves the referral") do |manager_id|
   @referral.approve_management!
 end
 
+When("manager {string} attempts to approve the referral") do |manager_id|
+  @transition_error = nil
+  @referral.pending_approval_by = manager_id
+  begin
+    @referral.approve_management!
+  rescue AASM::InvalidTransition => e
+    @transition_error = e
+  end
+  @referral.reload
+end
+
 When("manager {string} returns the referral with reason {string}") do |manager_id, reason|
   @referral.rejecting_by = manager_id
   @referral.rejection_reason = reason
@@ -119,4 +130,14 @@ end
 Then("the eligibility checklist should be complete") do
   @checklist.reload
   assert @checklist.complete?, "Expected checklist to be complete but missing: #{@checklist.missing_items}"
+end
+
+Then("the transition should be refused") do
+  assert_kind_of AASM::InvalidTransition, @transition_error,
+                   "expected AASM::InvalidTransition refusal, got #{@transition_error.inspect}"
+end
+
+Then("the transition should not be refused") do
+  assert_nil @transition_error,
+             "expected no transition refusal, got #{@transition_error.inspect}"
 end
