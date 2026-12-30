@@ -5,7 +5,11 @@ module Corvid
   # on cost thresholds, priority, and committee flags.
   class PriorAuthorizationService
     COST_THRESHOLD = 50_000.00
-    NOTIFICATION_WINDOW_HOURS = 72
+    # Shipped default emergency notification window, in hours. Evaluation
+    # reads Corvid.configuration.prc_policy_parameters; this constant is
+    # that default, defined by
+    # Corvid::Configuration::DEFAULT_PRC_POLICY_PARAMETERS.
+    NOTIFICATION_WINDOW_HOURS = Configuration::DEFAULT_PRC_POLICY_PARAMETERS.fetch("notification_window_hours")
 
     AuthorizationResult = Struct.new(
       :authorization_type, :notification_deadline, :compliant,
@@ -54,6 +58,10 @@ module Corvid
       end
 
       def check(service_request)
+        # Read first so an invalid configuration fails every request,
+        # emergency or not, before any authorization result is computed.
+        window_hours = Corvid.configuration.prc_policy_parameters.fetch("notification_window_hours")
+
         urgency = service_request.respond_to?(:urgency) ? service_request.urgency.to_s.upcase : "ROUTINE"
         is_emergent = urgency == "EMERGENT"
         requested_on = service_request.respond_to?(:requested_on) ? service_request.requested_on : Date.current
@@ -64,7 +72,7 @@ module Corvid
         case_manager = service_request.respond_to?(:case_manager_ien) ? service_request.case_manager_ien : nil
 
         if is_emergent
-          check_emergency(requested_on, auth_required)
+          check_emergency(requested_on, auth_required, window_hours)
         else
           check_non_emergency(auth_required, auth_reason, estimated_cost, committee_flag, case_manager, urgency)
         end
@@ -72,13 +80,14 @@ module Corvid
 
       private
 
-      def check_emergency(requested_on, auth_required)
-        deadline = requested_on + 3.days
+      def check_emergency(requested_on, auth_required, window_hours)
+        window_days = window_hours / 24
+        deadline = requested_on + window_days.days
         days_since = (Date.current - requested_on).to_i
-        within_window = days_since <= 3
+        within_window = days_since <= window_days
         needs_retro = !within_window
 
-        messages = [ "72-hour notification window" ]
+        messages = [ "#{window_hours}-hour notification window" ]
         messages << "retroactive authorization required" if needs_retro
 
         AuthorizationResult.new(
