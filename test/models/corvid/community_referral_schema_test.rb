@@ -3,8 +3,8 @@
 require "test_helper"
 
 # corvid#1139 (part of corvid#411): the community referral tables and the
-# database constraints that refuse rows breaking the lifecycle rules. The
-# models are read-only in this slice, so every row here is a raw insert.
+# database constraints that refuse rows breaking the lifecycle rules. Every
+# row here is a raw insert, so only the database decides.
 # Tests are taken from PR #1098 with their assertions unchanged.
 class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
   TENANT = "tnt_411"
@@ -38,9 +38,9 @@ class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
     assert error
   end
 
-  # A referral and its sequence-1 history row, written by raw insert because
-  # the models cannot write in this slice. initiate! replaces this in
-  # corvid#1140.
+  # A referral and its sequence-1 history row, written by raw insert so these
+  # tests depend only on the database. initiate! is tested in
+  # community_referral_initiate_test.rb.
   def initiate(suffix = "a")
     Corvid::CommunityReferral.unscoped.insert_all!([
       raw_referral_row(referral_identifier: "rf_411_#{suffix}", patient_identifier: "pt_411_#{suffix}")
@@ -457,26 +457,15 @@ class Corvid::CommunityReferralSchemaTest < ActiveSupport::TestCase
   end
 
 
-  # -- read-only until corvid#1140 ------------------------------------------
+  # -- bypass writers stay refused (corvid#1140) ------------------------------
 
-  test "neither model can create, change or destroy a row in this slice" do
+  # initiate! opens the models in corvid#1140; plain create is covered in
+  # community_referral_creation_guard_test.rb. Column, counter and instance
+  # delete writes that skip validations stay refused on rows that exist.
+  test "column, counter, touch, destroy and delete writes stay refused on existing rows" do
     with_tenant(TENANT) do
-      assert_raises(ActiveRecord::ReadOnlyRecord) do
-        Corvid::CommunityReferral.create!(
-          referral_identifier: "rf_411_ro", patient_identifier: "pt_411_ro",
-          receiving_organization_identifier: ORG
-        )
-      end
-      assert_equal 0, Corvid::CommunityReferral.unscoped.where(referral_identifier: "rf_411_ro").count
-
       referral = initiate("ro_existing")
       row = Corvid::CommunityReferralTransition.unscoped.find_by!(community_referral_id: referral.id)
-      assert_raises(ActiveRecord::ReadOnlyRecord) do
-        Corvid::CommunityReferralTransition.create!(
-          community_referral: referral, sequence: 2, from_status: "initiated",
-          to_status: "accepted", actor_identifier: STAFF, occurred_at: T0 + 1.hour
-        )
-      end
 
       assert_refused { referral.update(status: "accepted") }
       assert_refused { referral.update_columns(status: "accepted") }

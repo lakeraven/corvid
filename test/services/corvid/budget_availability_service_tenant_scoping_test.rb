@@ -3,8 +3,10 @@
 require "test_helper"
 require_relative "../../support/injected_adapter_stubs"
 require "timeout"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT_A = "tnt_budget_scope_a"
   TENANT_B = "tnt_budget_scope_b"
   FACILITY_A = "fac_budget_scope_a"
@@ -450,15 +452,8 @@ class Corvid::BudgetAvailabilityServiceTenantScopingTest < ActiveSupport::TestCa
   end
 
   def build_referral(facility:, estimated_cost_cents:)
-    Corvid::PrcReferral.create!(
-      case: Corvid::Case.create!(
-        patient_identifier: "pt_#{SecureRandom.hex(3)}",
-        facility_identifier: facility
-      ),
-      referral_identifier: "rf_#{SecureRandom.hex(4)}",
-      facility_identifier: facility,
-      estimated_cost_cents: estimated_cost_cents,
-      currency_iso: "USD"
-    )
+    kase = create_case_row(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility,
+                           estimated_cost_cents: estimated_cost_cents, currency_iso: "USD")
   end
 end

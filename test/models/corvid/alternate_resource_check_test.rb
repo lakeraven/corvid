@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+  include CaseReferralBuilders
   include DbConstraintHelpers
   TENANT = "tnt_arc_test"
 
@@ -1477,15 +1481,11 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_arc_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_arc_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(case: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def build_check(resource_type: "medicare_a")
@@ -1495,19 +1495,6 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
     )
   end
 
-  def create_all_twelve_unavailable_checks(referral, status_overrides = {})
-    Corvid::AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-      status = status_overrides.fetch(type, "not_enrolled")
-      check = Corvid::AlternateResourceCheck.create!(
-        prc_referral: referral,
-        resource_type: type,
-        status: status
-      )
-      # Issue #668: exhaustion defaults to Date.current and requires current checks.
-      stamp_alternate_resource_check_current!(check) unless %w[not_checked checking].include?(status)
-    end
-  end
-
   def assert_exhaustion_agreement(referral)
     service = Corvid::AlternateResourceService.all_exhausted?(referral)
     model = Corvid::AlternateResourceCheck.all_exhausted?(referral)
@@ -1515,11 +1502,7 @@ class Corvid::AlternateResourceCheckTest < ActiveSupport::TestCase
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral,
-      resource_type: "medicaid",
-      status: "checking"
-    )
+    super(prc_referral: create_referral, status: "checking")
   end
 
   def update_eligibility_group_columns!(

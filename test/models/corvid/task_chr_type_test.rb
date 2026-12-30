@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # corvid#901 (slice 1 of #105): CHR work recorded as typed Tasks.
 #
@@ -12,6 +13,7 @@ require "test_helper"
 #
 # All identifiers below are synthetic.
 class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_chr_task_test"
   OTHER_TENANT = "tnt_other"
   CHR_TYPES = %w[home_visit transport outreach education].freeze
@@ -268,11 +270,8 @@ class Corvid::TaskChrTypeTest < ActiveSupport::TestCase
   private
 
   def create_case(patient_identifier: "pt_chr_synthetic_1")
-    Corvid::Case.create!(
-      patient_identifier: patient_identifier,
-      lifecycle_status: "intake",
-      facility_identifier: "fac_chr_synthetic"
-    )
+    create_case_row(patient_identifier: patient_identifier, lifecycle_status: "intake",
+                       facility_identifier: "fac_chr_synthetic")
   end
 
   def create_task(description: "CHR test task", **attrs)

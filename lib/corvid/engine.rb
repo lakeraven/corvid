@@ -3,6 +3,10 @@
 require "rails/engine"
 require "active_job"
 require "aasm"
+# Loaded here because Bundler.require skips gemspec dependencies. Engine
+# migrations pass sql_definition: to create_function / create_trigger so a
+# host app needs no db/functions or db/triggers files.
+require "fx"
 require "money-rails"
 require "ostruct"
 

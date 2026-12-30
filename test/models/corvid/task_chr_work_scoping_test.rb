@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # corvid#901 review-thread amendment: Corvid::Task.record_chr_work! takes its
 # scoping only from the taskable Case.
@@ -20,6 +21,7 @@ require "test_helper"
 #
 # All identifiers below are synthetic.
 class Corvid::TaskChrWorkScopingTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT_A = "tnt_chr_scoping_a"
   TENANT_B = "tnt_chr_scoping_b"
   FACILITY_A = "fac_chr_scoping_a"
@@ -261,10 +263,7 @@ class Corvid::TaskChrWorkScopingTest < ActiveSupport::TestCase
   end
 
   def create_case(patient_identifier: "pt_chr_scoping_synthetic_1", facility_identifier: FACILITY_A)
-    Corvid::Case.create!(
-      patient_identifier: patient_identifier,
-      lifecycle_status: "intake",
-      facility_identifier: facility_identifier
-    )
+    create_case_row(patient_identifier: patient_identifier, lifecycle_status: "intake",
+                       facility_identifier: facility_identifier)
   end
 end
