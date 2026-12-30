@@ -15,12 +15,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0.10"
           bundler-cache: true
       - run: bundle exec rubocop
+      - name: Changelog fragments are valid
+        run: bundle exec rake changelog:check
+      # A PR adds a fragment under changelog.d/ instead of editing CHANGELOG.md
+      # (changelog.d/README.md). Only the release step, which deletes the
+      # fragments it assembles, may change CHANGELOG.md.
+      - name: CHANGELOG.md changes only with assembled fragments
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          if git diff --quiet "$base" HEAD -- CHANGELOG.md; then exit 0; fi
+          if git diff --name-only --diff-filter=D "$base" HEAD -- changelog.d | grep -q .; then exit 0; fi
+          echo "::error file=CHANGELOG.md::Add a fragment under changelog.d/ instead of editing CHANGELOG.md (see changelog.d/README.md)."
+          exit 1
 
   test:
     runs-on: ubuntu-latest
