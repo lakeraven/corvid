@@ -56,6 +56,23 @@ corvid_alternate_resource_checks:
     renewal_date: Coverage renewal date returned by the eligibility check.
     eligibility_group_as_of: When a stated source produced the eligibility group; null when unknown or the source is staff entry or inference.
 
+corvid_alternate_resource_policies:
+  description: Per-tenant, versioned alternate-resource policy registry (corvid#328). A row is in force from effective_on through expires_on; a changed rule is a new version, and expires_on is set once.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the policy belongs to.
+    policy_key: Tenant-chosen key naming the policy; unique with version within a tenant.
+    version: Policy version, greater than zero; a changed rule is a new version.
+    rule_type:
+      description: Alternate-resource rule the policy applies (payer_of_last_resort).
+      code: true
+    effective_on: First date of service the policy applies to.
+    expires_on: Last date of service the policy applies to; null while open-ended.
+    expires_on_recorded_at: When expires_on was recorded, by the database clock and set only by the model (created_at for a policy created with an expiry, else the moment expires_on was set); null exactly when expires_on is null. An expiry recorded after an evaluation moment does not apply to it.
+    lock_version: Optimistic-locking counter, starting at 0; a write from a stale copy of the row is refused, so expires_on cannot be set twice by concurrent writers.
+    created_at: When the policy was recorded, by the database clock; a policy recorded after an evaluation moment does not apply to it.
+    updated_at: Row last-update time.
+
 corvid_api_call_logs:
   description: One usage row per CMS-0057-F API call, kept only for the annual public metrics (no request or response bodies).
   columns:
