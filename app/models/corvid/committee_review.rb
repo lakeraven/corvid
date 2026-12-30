@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class CommitteeReview < ::ActiveRecord::Base
+  class CommitteeReview < Corvid::ApplicationRecord
     self.table_name = "corvid_committee_reviews"
 
     include TenantScoped

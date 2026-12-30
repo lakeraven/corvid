@@ -2,10 +2,13 @@
 
 require "test_helper"
 require "rake"
+require_relative "../../support/fixture_row_cleanup"
 
 # Asserts cms:zip_cbsa:import replaces a full fiscal-year snapshot in one
 # transaction, matching the cms:ipps import task pattern.
 class CmsZipCbsaRakeTest < ActiveSupport::TestCase
+  include FixtureRowCleanup
+
   setup do
     Rails.application.load_tasks if Rake::Task.tasks.empty?
     Rake::Task["cms:zip_cbsa:import"].reenable
@@ -16,12 +19,6 @@ class CmsZipCbsaRakeTest < ActiveSupport::TestCase
   teardown do
     FileUtils.rm_rf(@tmpdir) if @tmpdir
     cleanup_zip_cbsa_crosswalk_rows!
-  end
-
-  def cleanup_zip_cbsa_crosswalk_rows!
-    return unless Corvid.const_defined?(:ZipCbsaCrosswalk, false)
-
-    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
   end
 
   def write_crosswalk_csv(name, body)

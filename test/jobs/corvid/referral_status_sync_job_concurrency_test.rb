@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/fixture_row_cleanup"
 
 module Corvid
   class ReferralStatusSyncJobConcurrencyTest < ActiveSupport::TestCase
     include ActiveJob::TestHelper
+    include FixtureRowCleanup
 
     self.use_transactional_tests = false
 
@@ -255,19 +257,7 @@ module Corvid
     end
 
     def delete_created_fixture_rows!
-      sync_ids = @created_sync_ids
-      ReferralStatusSync.unscoped.where(id: sync_ids).delete_all if sync_ids.present?
-
-      ids = @created_referral_ids
-      return if ids.blank?
-
-      CommitteeReview.unscoped.where(prc_referral_id: ids).delete_all
-      AlternateResourceCheck.unscoped.where(prc_referral_id: ids).delete_all
-      EligibilityChecklist.unscoped.where(prc_referral_id: ids).delete_all
-      case_ids = PrcReferral.unscoped.where(id: ids).pluck(:case_id)
-      ReferralStatusSync.unscoped.where(prc_referral_id: ids).delete_all
-      PrcReferral.unscoped.where(id: ids).delete_all
-      Case.unscoped.where(id: case_ids).delete_all
+      delete_created_fixture_rows(referral_ids: @created_referral_ids, sync_ids: @created_sync_ids)
       @created_sync_ids = []
       @created_referral_ids = []
     end

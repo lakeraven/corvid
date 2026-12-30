@@ -18,7 +18,7 @@ module Corvid
   # hash is being set or changed, so a legacy row can still be updated on
   # other columns. The version is at most
   # SnapshotFingerprint::MAX_VERSION_LENGTH characters.
-  class PrcEligibilityDecision < ::ActiveRecord::Base
+  class PrcEligibilityDecision < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_eligibility_decisions"
 
     include TenantScoped

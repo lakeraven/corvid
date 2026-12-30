@@ -67,14 +67,19 @@ apc_code,relative_weight
 ...
 ```
 
-Conversion factors (NATIONAL only in Phase 1; per-CBSA wage index
-is a Phase 2 add):
+Conversion factors (NATIONAL only). The wage index is not part of
+this file; `OppsRateProvider` takes it from `Corvid::IppsHospitalRate`
+(#369, #370):
 
 ```csv
 # release_label: cms_opps_cy2026_final_rule
-locality,conversion_factor,wage_index
-NATIONAL,91.4150,1.0000
+locality,conversion_factor
+NATIONAL,91.4150
 ```
+
+Legacy conversion-factor files with a third `wage_index` column
+(`locality,conversion_factor,wage_index`) are still accepted; the
+parser ignores that column and never stores it.
 
 The leading `#`-comment line is the `release_label` marker — read by
 `CmsOppsParser` and stripped before parsing.
@@ -98,8 +103,8 @@ bundle exec rails "cms:opps:normalize_addendum_a[${YEAR},/tmp/opps_${YEAR}/508 V
 # 5. Hand-write the conversion factor CSV (single line per year, NATIONAL only)
 cat > /tmp/opps_conversion_factors_CY${YEAR}.csv <<CSV
 # release_label: cms_opps_cy${YEAR}_final_rule
-locality,conversion_factor,wage_index
-NATIONAL,${OPPS_CF},1.0000
+locality,conversion_factor
+NATIONAL,${OPPS_CF}
 CSV
 
 # 6. Upload both to the cms-fee-schedules-v1 release
@@ -203,9 +208,10 @@ chain), the same wage-area table IPPS uses. See
 for how to load real per-CBSA wage index data — it's the same table,
 so loading it once benefits IPPS, OPPS, and ASC pricing together.
 
-The `wage_index` column on `corvid_opps_conversion_factors` is now
-dead weight (unread by the rate provider) but still present in the
-schema; dropping it is #370, sequenced after #369 proves out.
+The `wage_index` column that `corvid_opps_conversion_factors` and
+`corvid_asc_conversion_factors` used to carry was never read by a rate
+provider and was dropped in #370. `corvid_ipps_hospital_rates.wage_index`
+is the only stored wage index.
 
 `PrcOverpaymentAnalyzer` resolves the facility ZIP's CBSA
 (`PrcFacilityDictionary.cbsa_for`) and records it on OPPS and ASC

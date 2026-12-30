@@ -13,9 +13,9 @@ module Corvid
   #
   # Calendar-year boundaries (Jan 1), matching OPPS.
   #
-  # Wage index (#369): sourced from `Corvid::IppsHospitalRate` rather
-  # than `AscConversionFactor#wage_index` — see OppsRateProvider's
-  # docstring for the full rationale (shared wage-area data, FY-keyed
+  # Wage index (#369): sourced from `Corvid::IppsHospitalRate`; the ASC
+  # conversion-factor table carries no wage index (#370). See
+  # OppsRateProvider's docstring for the full rationale (shared wage-area data, FY-keyed
   # lookup, NATIONAL/1.0 fallback chain). Mirrors that provider exactly.
   module AscRateProvider
     SOURCE = :asc_real

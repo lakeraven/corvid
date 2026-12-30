@@ -11,7 +11,7 @@ module Corvid
   # (YYYY-MM-DD). DateTime is a Date subclass and is refused, as are Time,
   # integers, and any other value. amount_cents accepts only a non-negative
   # Integer inside the bigint range, or nil.
-  class IsdeaaCostEntry < ::ActiveRecord::Base
+  class IsdeaaCostEntry < Corvid::ApplicationRecord
     self.table_name = "corvid_isdeaa_cost_entries"
 
     include TenantScoped

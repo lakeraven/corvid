@@ -10,7 +10,11 @@ module Corvid
   #
   # Two file shapes:
   #   HCPCS rates:         `hcpcs_code,payment_indicator,payment_weight`
-  #   Conversion factors:  `locality,conversion_factor,wage_index`
+  #   Conversion factors:  `locality,conversion_factor`
+  #
+  # Legacy conversion-factor files with a third `wage_index` column are
+  # still accepted; that column is ignored (never parsed). The wage index
+  # comes from IppsHospitalRate, not the CF row (#369, #370).
   #
   # Strict numeric parsing (BigDecimal) raises MalformedFileError on
   # garbage like "abc" or "12O.34". This is the guardrail against
@@ -19,7 +23,7 @@ module Corvid
   # row that prices every HCPCS lookup at $0.
   module CmsAscParser
     HCPCS_HEADERS = %w[hcpcs_code payment_weight].freeze
-    CF_HEADERS = %w[locality conversion_factor wage_index].freeze
+    CF_HEADERS = %w[locality conversion_factor].freeze
 
     class MalformedFileError < StandardError; end
 
@@ -45,13 +49,11 @@ module Corvid
         rows.filter_map do |row|
           locality = row["locality"].to_s.strip
           cf_raw = row["conversion_factor"]
-          wage_raw = row["wage_index"]
-          next if locality.empty? && cf_raw.to_s.strip.empty? && wage_raw.to_s.strip.empty?
+          next if locality.empty? && cf_raw.to_s.strip.empty?
           {
             calendar_year: calendar_year,
             locality: locality,
             conversion_factor: parse_decimal(cf_raw, column: "conversion_factor", row: row),
-            wage_index: parse_decimal(wage_raw, column: "wage_index", row: row),
             release_label: release_label
           }
         end

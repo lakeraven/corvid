@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "open3"
 
 # Guards the dummy app's checked-in schema.rb against silent corruption.
 #
@@ -23,15 +24,23 @@ require "minitest/autorun"
 # anyone who ran migrations with json 3.x installed silently rewrote the
 # corvid_prc_eligibility_decisions table into a "Could not dump table" comment.
 #
-# These assertions are pure text checks: no Rails boot and no database, so they
-# still report the real problem when the app itself can no longer boot.
+# Table and dump-marker checks below are pure text (no database). Functions and
+# triggers are compared by replaying migrations and loading schema.rb into scratch
+# databases in a subprocess so these tests still run when Rails cannot boot and
+# lib-only tests are not polluted by loading the dummy app.
 class SchemaIntegrityTest < Minitest::Test
   ENGINE_ROOT = File.expand_path("../..", __dir__)
   SCHEMA_PATH = File.join(ENGINE_ROOT, "test/dummy/db/schema.rb")
   MIGRATION_GLOB = File.join(ENGINE_ROOT, "db/migrate/*.rb")
+  PARITY_SCRIPT = File.expand_path("fx_schema_parity.rb", __dir__)
 
   def schema
     @schema ||= File.read(SCHEMA_PATH)
+  end
+
+  def run_parity(*argv)
+    env = ENV.to_h.merge("RAILS_ENV" => "test")
+    Open3.capture3(env, RbConfig.ruby, PARITY_SCRIPT, *argv)
   end
 
   # The dumper swallows per-table exceptions and leaves a comment in place of
@@ -63,5 +72,26 @@ class SchemaIntegrityTest < Minitest::Test
       "db:migrate loads schema.rb and stamps the recorded version, so these " \
       "migrations will never run and the tables will never exist in CI. " \
       "Regenerate schema.rb from a full migration run."
+  end
+
+  def test_migrated_fx_objects_match_schema_rb
+    stdout, stderr, status = run_parity("check")
+
+    assert_predicate status, :success?,
+      "fx schema parity failed (exit #{status.exitstatus}):\n#{stdout}#{stderr}"
+  end
+
+  def test_parity_reports_trigger_missing_from_schema
+    _stdout, stderr, status = run_parity("prove-missing-trigger")
+
+    refute_predicate status, :success?, "prove-missing-trigger should fail closed"
+    assert_includes stderr, "syn_fx_spec_miss_tr"
+  end
+
+  def test_parity_reports_stale_function_body
+    _stdout, stderr, status = run_parity("prove-stale-function")
+
+    refute_predicate status, :success?, "prove-stale-function should fail closed"
+    assert_includes stderr, "syn_fx_spec_stale_fn"
   end
 end

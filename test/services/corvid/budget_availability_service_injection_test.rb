@@ -1,37 +1,20 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 
 # Per #222 / ADR 0005: BudgetAvailabilityService accepts an `adapter:`
 # kwarg so per-tenant budget routing and per-test fakes can be
 # injected without mutating the global Corvid.adapter.
 class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
+  include InjectedAdapterStubs
+
   TENANT = "tnt_budget_inject"
 
   # Minimal recording fake — every adapter call lands here so we can
   # assert routing went through the injected adapter rather than the
   # global.
-  class RecordingAdapter
-    attr_reader :calls
-
-    def initialize
-      @calls = []
-    end
-
-    def get_budget_summary
-      @calls << [ :get_budget_summary ]
-      { total_budget: 1_000_000.0, obligated: 100_000.0, remaining: 900_000.0 }
-    end
-
-    def create_obligation(referral_identifier, amount, params = {})
-      @calls << [ :create_obligation, referral_identifier, amount, params ]
-      Object.new.tap do |o|
-        def o.success?; true; end
-        def o.failure?; false; end
-        def o.id; "obl_inj"; end
-      end
-    end
-  end
+  RecordingAdapter = InjectedAdapterStubs::BudgetRecordingAdapter
 
   setup do
     @fake = RecordingAdapter.new
@@ -210,18 +193,6 @@ class Corvid::BudgetAvailabilityServiceInjectionTest < ActiveSupport::TestCase
 
       assert result.budget_unavailable?
       refute result.funds_available?
-    end
-  end
-
-  private
-
-  def poison_adapter
-    Object.new.tap do |o|
-      def o.method_missing(name, *_a, **_kw)
-        raise "Corvid.adapter (the global) was used unexpectedly: ##{name}"
-      end
-
-      def o.respond_to_missing?(_n, _p = false); true; end
     end
   end
 end

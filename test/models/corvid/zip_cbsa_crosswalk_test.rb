@@ -1,20 +1,17 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/fixture_row_cleanup"
 
 class Corvid::ZipCbsaCrosswalkTest < ActiveSupport::TestCase
+  include FixtureRowCleanup
+
   setup do
     cleanup_zip_cbsa_crosswalk_rows!
   end
 
   teardown do
     cleanup_zip_cbsa_crosswalk_rows!
-  end
-
-  def cleanup_zip_cbsa_crosswalk_rows!
-    return unless Corvid.const_defined?(:ZipCbsaCrosswalk, false)
-
-    Corvid::ZipCbsaCrosswalk.unscoped.delete_all
   end
 
   test "valid urban row requires fiscal_year, five-digit zip, and five-digit cbsa" do

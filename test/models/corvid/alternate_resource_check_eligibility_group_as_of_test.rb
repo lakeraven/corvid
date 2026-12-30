@@ -1,15 +1,21 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
+require_relative "../../support/db_constraint_helpers"
+require_relative "../../support/case_referral_builders"
 
 # Issue #695: eligibility_group_as_of is set only with stated sources.
 class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+  include CaseReferralBuilders
+  include DbConstraintHelpers
   TENANT = "tnt_test"
   ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK = "corvid_arc_eligibility_group_as_of_stated_source_check"
 
   test "database rejects eligibility_group_as_of with staff_entry source" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
 
       check = create_medicaid_check!
       assert_raises(ActiveRecord::CheckViolation) do
@@ -27,7 +33,7 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
 
   test "database rejects eligibility_group_as_of with inferred source" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
 
       check = create_medicaid_check!
       assert_raises(ActiveRecord::CheckViolation) do
@@ -45,7 +51,7 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
 
   test "database rejects eligibility_group_as_of with null eligibility_group_source" do
     with_tenant(TENANT) do
-      assert check_constraint_exists?(ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
+      assert check_constraint_exists?("corvid_alternate_resource_checks", ELIGIBILITY_GROUP_AS_OF_SOURCE_CHECK)
 
       check = create_medicaid_check!
       assert_nil check.reload.eligibility_group
@@ -75,23 +81,15 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_arc_asof_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_arc_asof_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral
-    Corvid::PrcReferral.create!(case: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral,
-      resource_type: "medicaid",
-      status: "checking"
-    )
+    super(prc_referral: create_referral, status: "checking")
   end
 
   def build_medicaid_check
@@ -100,19 +98,6 @@ class Corvid::AlternateResourceCheckEligibilityGroupAsOfTest < ActiveSupport::Te
       resource_type: "medicaid",
       status: "checking"
     )
-  end
-
-  def check_constraint_exists?(name)
-    sql = <<~SQL.squish
-      SELECT 1
-      FROM pg_constraint c
-      INNER JOIN pg_class t ON c.conrelid = t.oid
-      WHERE t.relname = 'corvid_alternate_resource_checks'
-        AND c.conname = #{ActiveRecord::Base.connection.quote(name)}
-        AND c.contype = 'c'
-      LIMIT 1
-    SQL
-    ActiveRecord::Base.connection.select_value(sql).present?
   end
 
   def update_eligibility_group_as_of_only!(check, eligibility_group_as_of:)

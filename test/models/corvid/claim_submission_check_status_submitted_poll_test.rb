@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #668 / PR #689 pin 1: status polls may record "submitted" (and other
 # sent statuses) on a linked claim that was actually sent, without raising.
 class Corvid::ClaimSubmissionCheckStatusSubmittedPollTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_chk_sub_poll"
   FACILITY = "fac_chk_sub_poll"
   POLL_AT = Time.zone.parse("2025-07-01 12:00:00 UTC")
@@ -44,16 +46,8 @@ class Corvid::ClaimSubmissionCheckStatusSubmittedPollTest < ActiveSupport::TestC
   private
 
   def referral_at(identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: "pt_#{identifier}",
-      facility_identifier: FACILITY
-    )
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: identifier,
-      facility_identifier: FACILITY,
-      tenant_identifier: TENANT
-    )
+    kase = create_case_row(patient_identifier: "pt_#{identifier}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: FACILITY, tenant_identifier: TENANT)
   end
 
   def authorize!(referral)
