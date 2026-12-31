@@ -248,6 +248,20 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     end
   end
 
+  test "UTF-16LE strings on confirmer vault token facility and date fields are refused without raising" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      utf16 = { confirmed_by_identifier: STAFF.encode("UTF-16LE"),
+                barrier_note_token: NOTE_TOKEN.encode("UTF-16LE"),
+                facility_identifier: FACILITY.encode("UTF-16LE"),
+                contacted_on: "2001-03-17".encode("UTF-16LE"),
+                appointment_on: "2001-04-02".encode("UTF-16LE") }
+      assert_nothing_raised do
+        utf16.each { |attr, value| assert_refused_on(referral, attr, attr => value) }
+      end
+    end
+  end
+
   test "contacted_on after tomorrow is refused and tomorrow is accepted" do
     with_tenant(TENANT) do
       referral = build_referral
@@ -327,6 +341,25 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       assert_refused_on(referral, :facility_identifier, facility_identifier: OTHER_FACILITY)
       assert_refused_on(referral, :facility_identifier, facility_identifier: 42)
       assert_refused_on(referral, :facility_identifier, facility_identifier: "")
+    end
+  end
+
+  test "unsaved in-memory referral facility or tenant changes do not let a matching follow-up save" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_equal FACILITY, Corvid::PrcReferral.find(referral.id).facility_identifier
+      assert_equal TENANT, Corvid::PrcReferral.find(referral.id).tenant_identifier
+
+      referral.reload
+      referral.facility_identifier = "fac_else"
+      assert_refused_on(referral, :facility_identifier, facility_identifier: "fac_else")
+      assert_equal FACILITY, Corvid::PrcReferral.find(referral.id).facility_identifier
+
+      referral.reload
+      referral.tenant_identifier = OTHER_TENANT
+      assert_refused_on(referral, :tenant_identifier, tenant_identifier: OTHER_TENANT)
+      assert_equal TENANT, Corvid::PrcReferral.find(referral.id).tenant_identifier
+      assert_equal 0, Corvid::ReferralFollowUp.unscoped.count
     end
   end
 
@@ -478,6 +511,13 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       follow_up = build_follow_up(referral)
       refute follow_up.valid?
       assert_match(/same tenant/i, follow_up.errors[:prc_referral].first)
+    end
+  end
+
+  test "tenant_identifier given as a Symbol is refused on tenant_identifier" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_refused_on(referral, :tenant_identifier, tenant_identifier: TENANT.to_sym)
     end
   end
 end
