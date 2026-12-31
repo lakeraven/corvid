@@ -57,7 +57,7 @@ chain_spec="cursor:composer-2.5 native:fable";          secs_spec=1200
 chain_build="cursor:grok-4.7-high native:sonnet";       secs_build=2400
 chain_build_hard="cursor:grok-4.7-xhigh native:opus";   secs_build_hard=2400
 chain_gate="cursor:composer-2.5 native:fable";          secs_gate=1200
-chain_gate2="codex:gpt-5.6-terra cursor:composer-2.5 native:opus"; secs_gate2=1200
+chain_gate2="codex:default cursor:composer-2.5 native:opus"; secs_gate2=1200
 # build-hard and gate2 both end in native opus, so a caller whose build-hard fell back skips
 # the gate2 fallback rather than have a model review its own build.
 # Reasoning effort for Codex links (--ignore-user-config drops the user's setting).
@@ -119,7 +119,7 @@ provider_codex() { # <model> <secs> <prompt>
   local rc=0 model=()
   [ "$1" = default ] || model=(--model "$1")
   timeout "$2" codex exec --sandbox read-only --skip-git-repo-check --ignore-user-config \
-    --ephemeral -c model_reasoning_effort="$effort_codex" "${model[@]}" "$3" </dev/null || rc=$?
+    --ephemeral -c model_reasoning_effort="$effort_codex" ${model[@]+"${model[@]}"} "$3" </dev/null || rc=$?
   # Codex reports a signed-out CLI, a refused model or a provider error with exit 1, which hands
   # the role on. A timeout (124), a signal (128+n) or any other exit is a real failure.
   [ "$rc" -ne 1 ] || rc=75
