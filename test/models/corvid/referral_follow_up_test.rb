@@ -17,8 +17,11 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
   FACILITY = "fac_1202"
   STAFF = "staff-tok-1"
   NOTE_TOKEN = "nt_01SYNTHETIC"
+  OTHER_FACILITY = "fac_1202_other"
   CONTACT_ON = Date.new(2001, 3, 17)
   APPOINTMENT_ON = Date.new(2001, 4, 2)
+  # Not valid UTF-8; built at runtime so the source stays clean.
+  INVALID_UTF8 = "2001-03-1\xFF".dup.force_encoding("UTF-8")
 
   teardown do
     Corvid::ReferralFollowUp.unscoped.delete_all if Corvid.const_defined?(:ReferralFollowUp)
@@ -27,6 +30,11 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
   def build_referral(suffix = "a", **attrs)
     kase = create_case_row(patient_identifier: "pt_1202_#{suffix}", facility_identifier: FACILITY)
     create_prc_referral_row(kase: kase, referral_identifier: "ref-001", facility_identifier: FACILITY, **attrs)
+  end
+
+  def build_referral_without_facility(suffix = "nf")
+    kase = create_case_row(patient_identifier: "pt_1202_#{suffix}")
+    create_prc_referral_row(kase: kase, referral_identifier: "ref-nf-#{suffix}")
   end
 
   def valid_attrs(referral, **overrides)
@@ -52,6 +60,19 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     follow_up = build_follow_up(referral, **overrides)
     count_before = Corvid::ReferralFollowUp.unscoped.count
     refute follow_up.save, "#{overrides.inspect} should be refused"
+    assert follow_up.errors[attr].any?, "expected error on #{attr}, got #{follow_up.errors.to_hash}"
+    assert_equal count_before, Corvid::ReferralFollowUp.unscoped.count
+  end
+
+  # Assigns a mutable String of free text, reads the attribute once, then
+  # replaces the original object with a valid value; save must refuse the row.
+  def assert_mutated_string_refused(referral, attr, free_text, valid_value)
+    mutable = +free_text
+    follow_up = build_follow_up(referral, attr => mutable)
+    follow_up.public_send(attr)
+    mutable.replace(valid_value)
+    count_before = Corvid::ReferralFollowUp.unscoped.count
+    refute follow_up.save, "in-place mutation of #{attr} should be refused"
     assert follow_up.errors[attr].any?, "expected error on #{attr}, got #{follow_up.errors.to_hash}"
     assert_equal count_before, Corvid::ReferralFollowUp.unscoped.count
   end
@@ -195,6 +216,38 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     end
   end
 
+  test "contacted_on refuses Time, DateTime and TimeWithZone, only Date or ISO string" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      travel_to(Time.zone.local(2001, 3, 17, 12)) do
+        [ Time.zone.local(2001, 3, 17, 9), DateTime.new(2001, 3, 17, 9), Time.current ].each do |bad|
+          assert_refused_on(referral, :contacted_on, contacted_on: bad)
+        end
+      end
+    end
+  end
+
+  test "appointment_on refuses Time, DateTime and TimeWithZone, only Date or ISO string" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      [ Time.zone.local(2099, 1, 1, 9), DateTime.new(2099, 1, 1, 9), Time.current ].each do |bad|
+        assert_refused_on(referral, :appointment_on, appointment_on: bad)
+      end
+    end
+  end
+
+  test "invalid UTF-8 in contacted_on, appointment_on or tenant_identifier is refused without raising" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      refute INVALID_UTF8.valid_encoding?, "fixture: must be invalid UTF-8"
+      assert_nothing_raised do
+        assert_refused_on(referral, :contacted_on, contacted_on: INVALID_UTF8.dup)
+        assert_refused_on(referral, :appointment_on, appointment_on: INVALID_UTF8.dup)
+        assert_refused_on(referral, :tenant_identifier, tenant_identifier: INVALID_UTF8.dup)
+      end
+    end
+  end
+
   test "contacted_on after tomorrow is refused and tomorrow is accepted" do
     with_tenant(TENANT) do
       referral = build_referral
@@ -242,6 +295,51 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     end
   end
 
+  test "in-place mutation of barrier_note_token, confirmer or facility after read is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_mutated_string_refused(referral, :barrier_note_token, "patient could not get a ride", NOTE_TOKEN)
+      assert_mutated_string_refused(referral, :confirmed_by_identifier, "app result, nobody confirmed", STAFF)
+      assert_mutated_string_refused(referral, :facility_identifier, "Main St clinic", FACILITY)
+    end
+  end
+
+  # -- facility_identifier ----------------------------------------------------
+
+  test "facility_identifier stays nil when omitted and matches the referral when given" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      omitted = record(referral)
+      assert_nil omitted.facility_identifier
+
+      explicit_nil = record(referral, contacted_on: Date.new(2001, 3, 18), facility_identifier: nil)
+      assert_nil explicit_nil.facility_identifier
+
+      matched = record(referral, contacted_on: Date.new(2001, 3, 19), facility_identifier: FACILITY)
+      assert_equal FACILITY, matched.facility_identifier
+    end
+  end
+
+  test "a malformed, mismatched or non-String facility is refused" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_refused_on(referral, :facility_identifier, facility_identifier: "Main St clinic")
+      assert_refused_on(referral, :facility_identifier, facility_identifier: OTHER_FACILITY)
+      assert_refused_on(referral, :facility_identifier, facility_identifier: 42)
+      assert_refused_on(referral, :facility_identifier, facility_identifier: "")
+    end
+  end
+
+  test "any facility_identifier is refused when the referral has no facility" do
+    with_tenant(TENANT) do
+      referral = build_referral_without_facility
+      assert_nil referral.facility_identifier, "fixture: referral must have no facility"
+      [ nil, FACILITY, "Main St clinic", OTHER_FACILITY, "", 42 ].each do |value|
+        assert_refused_on(referral, :facility_identifier, facility_identifier: value)
+      end
+    end
+  end
+
   # -- database constraints ---------------------------------------------------
 
   test "the database rejects unknown channel outcome barrier code and blank confirmer" do
@@ -261,6 +359,24 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       referral = build_referral
       Corvid::ReferralFollowUp.insert_all!([ raw_row(referral) ])
       assert_equal 1, Corvid::ReferralFollowUp.count
+    end
+  end
+
+  test "the database rejects free-text vault token, confirmer and facility on insert_all" do
+    with_tenant(TENANT) do
+      referral = build_referral
+      assert_db_rejects do
+        Corvid::ReferralFollowUp.insert_all!([ raw_row(referral, barrier_note_token: "free text") ])
+      end
+      [ "app result, nobody confirmed", "\t" ].each do |value|
+        assert_db_rejects do
+          Corvid::ReferralFollowUp.insert_all!([ raw_row(referral, confirmed_by_identifier: value) ])
+        end
+      end
+      assert_db_rejects do
+        Corvid::ReferralFollowUp.insert_all!([ raw_row(referral, facility_identifier: "free text") ])
+      end
+      assert_equal 0, Corvid::ReferralFollowUp.count
     end
   end
 
