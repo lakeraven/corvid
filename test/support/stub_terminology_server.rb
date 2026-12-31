@@ -148,13 +148,25 @@ module StubTerminologyServer
       end
       uri = URI.parse("http://127.0.0.1#{target}")
       query = uri.query ? URI.decode_www_form(uri.query).to_h : {}
+      body = read_request_body(client, headers)
       {
         method: method,
         path: uri.path,
         query: query,
         target: target,
-        headers: headers
+        headers: headers,
+        body: body
       }
+    end
+
+    def read_request_body(client, headers)
+      length = headers["content-length"]
+      return "" if length.nil? || length.empty?
+
+      bytes = length.to_i
+      return "" if bytes <= 0
+
+      client.read(bytes) || ""
     end
   end
 

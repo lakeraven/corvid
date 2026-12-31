@@ -193,6 +193,10 @@ rake cms:snapshot:export       # regenerate db/seeds/cms_fee_schedules.csv.gz
 
 Each `cms:import` writes a `Corvid::CmsFeeScheduleRelease` record capturing the source file checksum and parser version, so the provenance of every imported year is auditable.
 
+## IHS code table load
+
+Run `rake corvid:terminology:load[/path/to/table.csv,tribe]` on a local file; the loader never downloads a table. It uses `terminology_translate_url` and `terminology_translate_timeout`. Supported tables: `area`, `community`, `county`, `facility`, `service-unit`, `services-rendered-by-provider`, `tribe`. After "could-not-publish (outcome_unknown)" the server may or may not hold the version, so run the load again (it reports "unchanged" if it is there).
+
 ## Architectural decisions
 
 | ADR | Topic |
