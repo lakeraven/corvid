@@ -1,20 +1,17 @@
 # frozen_string_literal: true
 
-# corvid#1202: one row per staff-recorded follow-up on a PRC referral,
-# holding codes only (channel, outcome, optional appointment date and
-# barrier codes) plus a vault token for any barrier note. Rows are
-# append-only. Recording a follow-up never changes the referral's status
-# or fulfilment: PrcReferral has no guarded transition to a scheduled
-# state yet. Database checks cover channel, outcome, the barrier-code
-# subset, a present confirmer, and the shape of the confirmer and (when
-# not null) facility identifier and barrier-note vault token.
+# corvid#1202: one append-only row per staff follow-up on a PRC referral,
+# codes only plus a vault token for any barrier note. Recording one never
+# changes the referral's status or fulfilment. Checks cover channel,
+# outcome, barrier codes, a present confirmer, and confirmer, facility
+# (when set) and vault-token shape.
 class CreateCorvidReferralFollowUps < ActiveRecord::Migration[8.1]
   CHANNELS = %w[staff_call outreach_app portal].freeze
   OUTCOMES = %w[reached not_reached declined].freeze
   BARRIER_CODES = %w[transport cost unaware other].freeze
-  # Corvid::ReferralFollowUp::IDENTIFIER and VAULT_TOKEN. Outside
-  # newline-sensitive mode Postgres anchors ^ and $ only at the ends of the
-  # whole string, as \A and \z do in Ruby.
+  # Same as ReferralFollowUp::IDENTIFIER / VAULT_TOKEN. Outside
+  # newline-sensitive mode Postgres ^ and $ match the whole string, as
+  # Ruby \A and \z do.
   IDENTIFIER_PATTERN = "^[A-Za-z0-9._-]{1,64}$"
   VAULT_TOKEN_PATTERN = "^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$"
 
