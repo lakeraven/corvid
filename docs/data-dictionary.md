@@ -909,6 +909,26 @@ Append-only follow-up requests from a treating provider against a PRC referral, 
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 | urgency | character varying | no |  | code | Requested urgency (routine, urgent, asap, stat). |
 
+## corvid_referral_follow_ups
+
+Append-only staff follow-ups on a PRC referral, codes only; recording one never changes the referral's status or fulfilment.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appointment_on | date | yes |  | value | Appointment date arranged during the follow-up, when one was. |
+| barrier_codes | character varying[] | no |  | code | Barrier codes recorded on the follow-up (transport, cost, unaware, other); empty when none were named. The database refuses an unknown code or a NULL element. |
+| barrier_note_token | character varying | yes |  | token | Vault token for a barrier note, when one was recorded. |
+| channel | character varying | no |  | code | How contact was made (staff_call, outreach_app, portal). |
+| confirmed_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who confirmed the follow-up. |
+| contacted_on | date | no |  | value | Day the follow-up contact was made. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the follow-up belongs to, when set. |
+| outcome | character varying | no |  | code | What happened (reached, not_reached, declined). |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the follow-up is about. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the follow-up belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_fulfilment_reports
 
 Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.

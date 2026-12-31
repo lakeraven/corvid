@@ -41,6 +41,7 @@ def clean_corvid_tables!
   Corvid::ReferralContactAttempt.unscoped.delete_all
   Corvid::AfterHoursIntake.unscoped.delete_all
   Corvid::ReferralFollowUpRequest.unscoped.delete_all
+  Corvid::ReferralFollowUp.unscoped.delete_all
   Corvid::MedicaidRenewal.unscoped.delete_all
   Corvid::Resource.unscoped.delete_all
   Corvid::ProviderCredential.unscoped.delete_all
