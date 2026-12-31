@@ -35,10 +35,10 @@ module Corvid
       end
 
       def self.base_uri(url)
-        return unless url.is_a?(String) && url.valid_encoding? && !url.strip.empty?
+        return unless Translator.present_string?(url)
 
         uri = URI.parse(url)
-        host_ok = uri.hostname.is_a?(String) && uri.hostname.valid_encoding? && !uri.hostname.strip.empty?
+        host_ok = Translator.present_string?(uri.hostname)
         return unless uri.is_a?(URI::HTTP) && host_ok
         return if uri.query || uri.fragment || uri.userinfo
 

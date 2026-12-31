@@ -52,7 +52,7 @@ module Corvid
       end
 
       def read_local_file(path)
-        return unless path.is_a?(String) && !path.match?(/\A[A-Za-z][A-Za-z0-9+.-]*:/) && File.file?(path)
+        return unless path.is_a?(String) && !path.match?(/\A[A-Za-z][A-Za-z0-9+.-]+:/) && File.file?(path)
 
         File.binread(path)
       rescue SystemCallError, IOError
@@ -77,13 +77,14 @@ module Corvid
       end
 
       def read_row(line, width, indexes, seen)
-        return [ nil, :control_character ] if line.match?(/[\r\n]/)
+        return [ nil, :control_character ] if line.match?(/[^\P{Cc}\t]|[\u2028\u2029]/)
 
         fields = line.split(",", -1)
         return [ nil, :field_count ] unless fields.size == width
 
         code = fields[indexes[0]]
-        return [ nil, :invalid_code ] if code.empty? || code != code.strip || code.include?("  ")
+        return [ nil, :control_character ] if code.include?("\t")
+        return [ nil, :invalid_code ] if invalid_code?(code)
         return [ nil, :duplicate_code ] if seen[code]
 
         display = fields[indexes[1]].strip
@@ -95,12 +96,16 @@ module Corvid
         [ { "code" => code, "display" => display, "property" => [ { "code" => "status", "valueCode" => status } ] }, nil ]
       end
 
+      def invalid_code?(code)
+        code.empty? || code != code.strip || code.include?("  ") || code.match?(/[\p{Space}&&[^ ]]/)
+      end
+
       def code_system(table, version, loaded_at, concepts)
         { "resourceType" => "CodeSystem", "url" => "https://lakeraven.com/fhir/CodeSystem/ihs-scb-#{table}",
           "version" => version, "status" => "active", "content" => "complete", "date" => loaded_at.utc.iso8601,
           "publisher" => "Indian Health Service", "name" => "IHS-SCB-#{table}", "title" => "IHS SCB #{table}",
           "description" => "IHS Standard Code Book table #{table} (SHA-256 #{version})", "count" => concepts.size,
-          "property" => STATUS_PROPERTY, "concept" => concepts }
+          "property" => STATUS_PROPERTY, "concept" => concepts, "caseSensitive" => true }
       end
 
       def refuse(error, source_rows = nil)
