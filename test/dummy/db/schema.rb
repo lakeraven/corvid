@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -901,6 +901,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_140000) do
     t.check_constraint "urgency::text = ANY (ARRAY['routine'::character varying, 'urgent'::character varying, 'asap'::character varying, 'stat'::character varying]::text[])", name: "corvid_follow_up_requests_urgency_check"
   end
 
+  create_table "corvid_referral_follow_ups", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.date "contacted_on", null: false
+    t.string "channel", null: false
+    t.string "outcome", null: false
+    t.date "appointment_on"
+    t.string "barrier_codes", default: [], null: false, array: true
+    t.string "barrier_note_token"
+    t.string "confirmed_by_identifier", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_referral_follow_ups_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_referral_follow_ups_tenant_referral"
+    t.check_constraint "barrier_codes <@ ARRAY['transport'::character varying, 'cost'::character varying, 'unaware'::character varying, 'other'::character varying] AND array_position(barrier_codes, NULL::character varying) IS NULL", name: "corvid_referral_follow_ups_barrier_codes_check"
+    t.check_constraint "barrier_note_token IS NULL OR barrier_note_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_referral_follow_ups_barrier_note_token_shape_check"
+    t.check_constraint "btrim(confirmed_by_identifier::text) <> ''::text", name: "corvid_referral_follow_ups_confirmed_by_present_check"
+    t.check_constraint "channel::text = ANY (ARRAY['staff_call'::character varying, 'outreach_app'::character varying, 'portal'::character varying]::text[])", name: "corvid_referral_follow_ups_channel_check"
+    t.check_constraint "confirmed_by_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_referral_follow_ups_confirmed_by_shape_check"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_referral_follow_ups_facility_shape_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['reached'::character varying, 'not_reached'::character varying, 'declined'::character varying]::text[])", name: "corvid_referral_follow_ups_outcome_check"
+  end
+
   create_table "corvid_referral_fulfilment_reports", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -1034,6 +1058,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_140000) do
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_follow_up_requests", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_referral_follow_ups", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_status_syncs", "corvid_prc_referrals", column: "prc_referral_id"
 end

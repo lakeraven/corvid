@@ -942,6 +942,29 @@ corvid_referral_follow_up_requests:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_referral_follow_ups:
+  description: Append-only staff follow-ups on a PRC referral, codes only; recording one never changes the referral's status or fulfilment.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the follow-up belongs to.
+    facility_identifier: Facility the follow-up belongs to, when set; must match the referral's facility.
+    prc_referral_id: The PRC referral the follow-up is about.
+    contacted_on: Day the follow-up contact was made.
+    channel:
+      description: How contact was made (staff_call, outreach_app, portal).
+      code: true
+    outcome:
+      description: What happened (reached, not_reached, declined).
+      code: true
+    appointment_on: Appointment date arranged during the follow-up, when one was.
+    barrier_codes:
+      description: Barrier codes recorded on the follow-up (transport, cost, unaware, other); empty when none were named. The database refuses an unknown code or a NULL element.
+      code: true
+    barrier_note_token: Vault token for a barrier note, when one was recorded.
+    confirmed_by_identifier: Opaque identifier of the staff member who confirmed the follow-up.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_fulfilment_reports:
   description: Append-only external reports of whether a PRC referral's care was delivered; the latest report wins.
   columns:
