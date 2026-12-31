@@ -16,13 +16,14 @@ Feature: Load IHS Standard Code Book tables into the terminology server
     And the terminology server received an SCB CodeSystem with 4 concepts and 1 retired concept
     And the published SCB CodeSystem version is the file SHA-256
 
-  Scenario: Reloading the identical file publishes no new version
+  Scenario: Reloading the identical file after a successful load is unchanged with no second PUT
     Given a synthetic SCB tribe table file with three active and one inactive row
-    And the SCB terminology server already holds the same tribe CodeSystem version
+    And the SCB terminology server accepts CodeSystem PUT requests
+    And the table was already loaded
     When I run corvid terminology load for table "tribe"
     Then the SCB load exits successfully
     And the SCB load result is "unchanged"
-    And the terminology server received no SCB CodeSystem PUT request
+    And exactly one SCB CodeSystem PUT request reached the terminology server across both loads
 
   @terminology_scb_load_refusal
   Scenario Outline: Refused tables are not published

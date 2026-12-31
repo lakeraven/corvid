@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "open3"
 require "rake"
 require_relative "../../test/support/stub_terminology_server"
 require_relative "../../test/support/scb_table_fixture_helper"
@@ -11,7 +10,6 @@ module ScbLoadSteps
 
   TASK_NAME = "corvid:terminology:load"
   RAKE_PATH = Corvid::Engine.root.join("lib/tasks/corvid_terminology.rake").to_s
-  TRIBE_URL = "https://lakeraven.com/fhir/CodeSystem/ihs-scb-tribe"
 
   def scb_saved_config
     @scb_saved_config ||= {}
@@ -57,6 +55,20 @@ module ScbLoadSteps
 
   def scb_load_output
     @scb_load_output or raise "SCB load not run yet"
+  end
+
+  def invoke_scb_load!(table)
+    path = scb_table_path
+    out = err = nil
+    status = 0
+    Rake::Task[TASK_NAME].reenable
+    begin
+      out, err = capture_io { Rake::Task[TASK_NAME].invoke(path, table) }
+    rescue SystemExit => e
+      status = e.status
+    end
+    Rake::Task[TASK_NAME].reenable
+    [ out.to_s + err.to_s, status ]
   end
 end
 
@@ -125,43 +137,27 @@ Given("an SCB table file for slug {string} with defect {string}") do |_slug, def
 end
 
 Given("the SCB terminology server accepts CodeSystem PUT requests") do
+  stored = []
+  @scb_stored_codesystems = stored
   server = scb_server
   server.on_request do |req|
     case req[:method]
     when "GET"
-      StubTerminologyServer.http_response(200, { "resourceType" => "Bundle", "entry" => [] })
+      entries = stored.map { |resource| { "resource" => resource } }
+      StubTerminologyServer.http_response(200, { "resourceType" => "Bundle", "entry" => entries })
     when "PUT"
-      StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      resource = JSON.parse(req[:body])
+      stored << resource
+      StubTerminologyServer.http_response(201, resource)
     else
       StubTerminologyServer.http_response(405, { "error" => "method" })
     end
   end
 end
 
-Given("the SCB terminology server already holds the same tribe CodeSystem version") do
-  path = scb_table_path
-  payload = scb_table_payload
-  version = sha256_hex(payload)
-  parse_result = Corvid::Terminology::ScbTableParser.parse(path, table: "tribe", loaded_at: LOADED_AT)
-  concepts = parse_result.code_system.fetch("concept")
-  server = scb_server
-  server.on_request do |req|
-    assert_equal "GET", req[:method]
-    body = {
-      "resourceType" => "Bundle",
-      "entry" => [
-        {
-          "resource" => {
-            "resourceType" => "CodeSystem",
-            "url" => TRIBE_URL,
-            "version" => version,
-            "concept" => concepts
-          }
-        }
-      ]
-    }
-    StubTerminologyServer.http_response(200, body)
-  end
+Given("the table was already loaded") do
+  _output, status = invoke_scb_load!("tribe")
+  assert_equal 0, status, "initial SCB load must succeed before reload scenario"
 end
 
 Given("the SCB terminology server answers CodeSystem PUT with HTTP 500") do
@@ -177,15 +173,7 @@ Given("the SCB terminology server answers CodeSystem PUT with HTTP 500") do
 end
 
 When("I run corvid terminology load for table {string}") do |table|
-  path = scb_table_path
-  env = { "RAILS_ENV" => "test" }
-  command = [
-    "bundle", "exec", "rake", "#{TASK_NAME}[#{path},#{table}]"
-  ]
-  dummy_root = Corvid::Engine.root.join("test/dummy").to_s
-  @scb_load_output, err, status = Open3.capture3(env, *command, chdir: dummy_root)
-  @scb_load_output = @scb_load_output + err
-  @scb_load_status = status.exitstatus
+  @scb_load_output, @scb_load_status = invoke_scb_load!(table)
 end
 
 Then("the SCB load exits successfully") do
@@ -228,6 +216,11 @@ end
 Then("the terminology server received no SCB CodeSystem PUT request") do
   put_reqs = scb_requests.select { |r| r[:method] == "PUT" }
   assert_empty put_reqs
+end
+
+Then("exactly one SCB CodeSystem PUT request reached the terminology server across both loads") do
+  put_reqs = scb_requests.select { |r| r[:method] == "PUT" }
+  assert_equal 1, put_reqs.size
 end
 
 Then('the SCB load report mentions refusal {string}') do |reason|

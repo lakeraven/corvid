@@ -176,10 +176,27 @@ class Corvid::Terminology::ScbTableParserTest < ActiveSupport::TestCase
 
   test "LF-only line endings inside file are control_character" do
     path = File.join(@tmpdir, "lf_inside.csv")
-    File.binwrite(path, "#{TRIBE_HEADER}\n901,Synthetic Tribe Alpha,Active\r\n")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n901,Synthetic Tribe\nAlpha,Active\r\n")
     result = parse(path, table: "tribe")
     refute result.ok?
     assert_equal [ [ 2, :control_character ] ], result.rejected
+  end
+
+  test "bare CR inside description is control_character" do
+    path = File.join(@tmpdir, "cr_inside.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n901,Synthetic Tribe\rAlpha,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :control_character ] ], result.rejected
+  end
+
+  test "invalid UTF-8 in file is refused as invalid_encoding" do
+    path = File.join(@tmpdir, "invalid_utf8.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n901,Synthetic Tribe\xFF,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_includes result.errors, :invalid_encoding
+    assert_nil result.code_system
   end
 
   test "UTF-8 BOM is ignored" do
