@@ -37,9 +37,12 @@ module Corvid
       private
 
       def parse_lines(lines, bytes, table, columns, loaded_at)
-        header = lines.first.to_s.split(",", -1)
-        indexes = required_indexes(header, columns)
+        header_line = lines.first.to_s
         data = lines.drop(1)
+        return header_control(data.size) if control_character?(header_line)
+
+        header = header_line.split(",", -1)
+        indexes = required_indexes(header, columns)
         return refuse(:missing_column, data.size) unless indexes
         return refuse(:no_rows, 0) if data.empty?
 
@@ -77,7 +80,7 @@ module Corvid
       end
 
       def read_row(line, width, indexes, seen)
-        return [ nil, :control_character ] if line.match?(/[^\P{Cc}\t]|[\u2028\u2029]/)
+        return [ nil, :control_character ] if control_character?(line)
 
         fields = line.split(",", -1)
         return [ nil, :field_count ] unless fields.size == width
@@ -87,8 +90,10 @@ module Corvid
         return [ nil, :invalid_code ] if invalid_code?(code)
         return [ nil, :duplicate_code ] if seen[code]
 
-        display = fields[indexes[1]].strip
-        return [ nil, :blank_description ] if display.empty?
+        display = fields[indexes[1]]
+        return [ nil, :blank_description ] if display.gsub(/[\p{Space}\p{Cf}]/, "").empty?
+
+        display = display.strip
 
         status = { "active" => "active", "inactive" => "retired" }[fields[indexes[2]].downcase]
         return [ nil, :unknown_status ] unless status
@@ -97,7 +102,17 @@ module Corvid
       end
 
       def invalid_code?(code)
-        code.empty? || code != code.strip || code.include?("  ") || code.match?(/[\p{Space}&&[^ ]]/)
+        code.empty? || code != code.strip || code.include?("  ") || !code.unicode_normalized?(:nfc) ||
+          code.match?(/[\p{Space}&&[^ ]]|\p{Cf}/)
+      end
+
+      def control_character?(text)
+        text.match?(/[^\P{Cc}\t]|[\u2028\u2029]/)
+      end
+
+      def header_control(source_rows)
+        Result.new(ok: false, code_system: nil, source_rows:, loaded: 0, errors: [],
+                   rejected: [ [ 1, :control_character ] ])
       end
 
       def code_system(table, version, loaded_at, concepts)

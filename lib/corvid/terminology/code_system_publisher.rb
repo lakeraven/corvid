@@ -37,7 +37,7 @@ module Corvid
 
         matches = matching_systems(entries, code_system)
         return fail_with(:ambiguous) if matches.size > 1
-        return fail_with(:malformed_response) if matches.empty? && next_page?(bundle)
+        return fail_with(:malformed_response) if next_page?(bundle)
         return Result.new(status: :unchanged, reason: nil) if matches.one? && same_copy?(matches.first, code_system)
 
         put(base, timeout, code_system)
@@ -63,7 +63,8 @@ module Corvid
       def echoed_system?(body, code_system)
         resource = JSON.parse(body)
         resource.is_a?(Hash) && resource["resourceType"] == "CodeSystem" &&
-          resource["url"] == code_system["url"] && resource["version"] == code_system["version"]
+          resource["url"] == code_system["url"] && resource["version"] == code_system["version"] &&
+          same_copy?(resource, code_system)
       rescue JSON::ParserError
         false
       end
@@ -104,8 +105,10 @@ module Corvid
       def concept_key(concept)
         return [] unless concept.is_a?(Hash)
 
-        status = Array(concept["property"]).find { |prop| prop.is_a?(Hash) && prop["code"] == "status" }
-        [ concept["code"], concept["display"], status && status["valueCode"] ]
+        statuses = Array(concept["property"]).filter_map do |prop|
+          prop["valueCode"] if prop.is_a?(Hash) && prop["code"] == "status"
+        end
+        [ concept["code"], concept["display"], statuses, concept_keys(concept["concept"]) ]
       end
 
       def resource_uri(base, code_system)
