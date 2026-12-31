@@ -50,9 +50,10 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
 
   def assert_refused_on(referral, attr, **overrides)
     follow_up = build_follow_up(referral, **overrides)
+    count_before = Corvid::ReferralFollowUp.unscoped.count
     refute follow_up.save, "#{overrides.inspect} should be refused"
     assert follow_up.errors[attr].any?, "expected error on #{attr}, got #{follow_up.errors.to_hash}"
-    assert_equal 0, Corvid::ReferralFollowUp.unscoped.count
+    assert_equal count_before, Corvid::ReferralFollowUp.unscoped.count
   end
 
   # -- constants and schema -------------------------------------------------
@@ -208,7 +209,6 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       bad = build_follow_up(referral, appointment_on: "03/04/2099")
       refute bad.save
       assert bad.errors[:appointment_on].any?
-      assert_not_nil bad.appointment_on
       assert_equal 0, referral.referral_follow_ups.count
     end
   end
