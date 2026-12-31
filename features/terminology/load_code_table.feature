@@ -15,6 +15,8 @@ Feature: Load IHS Standard Code Book tables into the terminology server
     And the SCB load result is "published"
     And the terminology server received an SCB CodeSystem with 4 concepts and 1 retired concept
     And the published SCB CodeSystem version is the file SHA-256
+    And the SCB CodeSystem GET search used no-cache and matching url and version
+    And the SCB CodeSystem PUT used Prefer return representation
 
   Scenario: Reloading the identical file after a successful load is unchanged with no second PUT
     Given a synthetic SCB tribe table file with three active and one inactive row
@@ -48,4 +50,12 @@ Feature: Load IHS Standard Code Book tables into the terminology server
     When I run corvid terminology load for table "tribe"
     Then the SCB load exits with failure
     And the SCB load result is "could-not-publish (http_error)"
+    And the SCB load report shows loaded concepts 0
+
+  Scenario: PUT HTTP 200 without CodeSystem echo fails closed as outcome unknown
+    Given a synthetic SCB tribe table file with three active and one inactive row
+    And the SCB terminology server answers CodeSystem PUT with HTTP 200 OperationOutcome
+    When I run corvid terminology load for table "tribe"
+    Then the SCB load exits with failure
+    And the SCB load result is "could-not-publish (outcome_unknown)"
     And the SCB load report shows loaded concepts 0

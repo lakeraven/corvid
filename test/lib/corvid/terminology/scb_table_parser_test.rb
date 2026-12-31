@@ -47,6 +47,7 @@ class Corvid::Terminology::ScbTableParserTest < ActiveSupport::TestCase
     assert_includes cs["description"].to_s, "tribe"
     assert_includes cs["description"].to_s, cs["version"]
     assert_equal 4, cs["count"]
+    assert_equal true, cs["caseSensitive"]
     assert_equal(
       [ { "code" => "status", "uri" => "http://hl7.org/fhir/concept-properties#status", "type" => "code" } ],
       cs["property"]
@@ -231,6 +232,64 @@ class Corvid::Terminology::ScbTableParserTest < ActiveSupport::TestCase
     result = parse(path, table: "tribe")
     refute result.ok?
     assert_equal [ [ 6, :duplicate_code ] ], result.rejected
+  end
+
+  test "tab in code is control_character" do
+    path = File.join(@tmpdir, "tab_code.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n90\t1,Synthetic Tribe Tab,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :control_character ] ], result.rejected
+  end
+
+  test "NUL in code is control_character" do
+    path = File.join(@tmpdir, "nul_code.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n90\x001,Synthetic Tribe Nul,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :control_character ] ], result.rejected
+  end
+
+  test "non-breaking space in code is invalid_code" do
+    nbsp = "\u00A0"
+    cases = [
+      [ "#{nbsp}901", "leading nbsp" ],
+      [ "901#{nbsp}", "trailing nbsp" ],
+      [ "90#{nbsp}1", "inner nbsp" ]
+    ]
+    cases.each_with_index do |(code, label), idx|
+      path = File.join(@tmpdir, "nbsp_#{idx}.csv")
+      File.binwrite(path, "#{TRIBE_HEADER}\r\n#{code},Synthetic Tribe #{label},Active\r\n")
+      result = parse(path, table: "tribe")
+      refute result.ok?, label
+      assert_equal [ [ 2, :invalid_code ] ], result.rejected
+    end
+  end
+
+  test "other Unicode whitespace in code is invalid_code" do
+    path = File.join(@tmpdir, "em_space_code.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n90\u20031,Synthetic Tribe Em Space,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :invalid_code ] ], result.rejected
+  end
+
+  test "form feed in data row is control_character" do
+    path = File.join(@tmpdir, "form_feed.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n901,Synthetic\u000CTribe,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :control_character ] ], result.rejected
+  end
+
+  test "U+2028 or U+2029 in data row is control_character" do
+    [ "\u2028", "\u2029" ].each_with_index do |sep, idx|
+      path = File.join(@tmpdir, "line_sep_#{idx}.csv")
+      File.binwrite(path, "#{TRIBE_HEADER}\r\n901,Synthetic#{sep}Tribe,Active\r\n")
+      result = parse(path, table: "tribe")
+      refute result.ok?
+      assert_equal [ [ 2, :control_character ] ], result.rejected
+    end
   end
 
   test "invalid code cases" do

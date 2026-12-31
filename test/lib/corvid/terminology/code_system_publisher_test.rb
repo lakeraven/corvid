@@ -70,15 +70,23 @@ class Corvid::Terminology::CodeSystemPublisherTest < ActiveSupport::TestCase
     { "resourceType" => "Bundle", "type" => "searchset", "entry" => entries }
   end
 
-  def code_system_entry(concepts, url: IHS_TRIBE_URL, version: @version)
-    {
-      "resource" => {
-        "resourceType" => "CodeSystem",
-        "url" => url,
-        "version" => version,
-        "concept" => concepts
-      }
+  def code_system_entry(concepts, url: IHS_TRIBE_URL, version: @version,
+                        status: "active", content: "complete")
+    resource = {
+      "resourceType" => "CodeSystem",
+      "url" => url,
+      "version" => version,
+      "concept" => concepts
     }
+    resource["status"] = status unless status == :omit
+    resource["content"] = content unless content == :omit
+    { "resource" => resource }
+  end
+
+  def publish_expecting_put(server)
+    result = publish
+    assert_equal 2, server.request_count
+    result
   end
 
   test "not configured returns could_not_publish without HTTP" do
@@ -276,5 +284,247 @@ class Corvid::Terminology::CodeSystemPublisherTest < ActiveSupport::TestCase
     result = publish
     assert_equal :could_not_publish, result.status
     assert_equal :timeout, result.reason
+  end
+
+  test "GET search sends Cache-Control no-cache and url version query matching CodeSystem" do
+    server = start_server do |req|
+      assert_equal "GET", req[:method]
+      assert_equal "no-cache", req[:headers]["cache-control"]
+      assert_equal IHS_TRIBE_URL, req[:query]["url"]
+      assert_equal @version, req[:query]["version"]
+      StubTerminologyServer.http_response(200, search_bundle([]))
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "GET search non-200 success without PUT includes 203" do
+    server = start_server do |req|
+      assert_equal "GET", req[:method]
+      StubTerminologyServer.http_response(203, search_bundle([]))
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :http_error, result.reason
+    assert_equal 1, server.request_count
+  end
+
+  test "GET search non-200 success without PUT includes 206" do
+    server = start_server do |req|
+      StubTerminologyServer.http_response(206, search_bundle([]))
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :http_error, result.reason
+    assert_equal 1, server.request_count
+  end
+
+  test "search Bundle with next link and no matching entry is malformed_response without PUT" do
+    body = {
+      "resourceType" => "Bundle",
+      "type" => "searchset",
+      "entry" => [],
+      "link" => [ { "relation" => "next", "url" => "http://127.0.0.1/fhir/CodeSystem?_page=2" } ]
+    }
+    server = start_server do |req|
+      assert_equal "GET", req[:method]
+      StubTerminologyServer.http_response(200, body)
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :malformed_response, result.reason
+    assert_equal 1, server.request_count
+  end
+
+  test "stored copy missing status and content triggers PUT not unchanged" do
+    concepts = @code_system["concept"]
+    entry = code_system_entry(concepts, status: :omit, content: :omit)
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ entry ]))
+      when "PUT"
+        assert_equal "return=representation", req[:headers]["prefer"]
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "stored copy with retired status triggers PUT" do
+    concepts = @code_system["concept"]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(
+          200,
+          search_bundle([ code_system_entry(concepts, status: "retired") ])
+        )
+      when "PUT"
+        StubTerminologyServer.http_response(200, JSON.parse(req[:body]))
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "stored copy with content not-present triggers PUT" do
+    concepts = @code_system["concept"]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(
+          200,
+          search_bundle([ code_system_entry(concepts, content: "not-present") ])
+        )
+      when "PUT"
+        StubTerminologyServer.http_response(200, JSON.parse(req[:body]))
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "reordered concepts on server is unchanged when status and content match" do
+    concepts = @code_system["concept"]
+    reordered = concepts.reverse
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ code_system_entry(reordered) ]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :unchanged, result.status
+    assert_equal 1, server.request_count
+  end
+
+  test "server concept extras ignored for unchanged comparison" do
+    concepts = @code_system["concept"].map do |c|
+      c.merge("designation" => [ { "language" => "en", "value" => "extra" } ])
+    end
+    server = start_server do |req|
+      StubTerminologyServer.http_response(200, search_bundle([ code_system_entry(concepts) ]))
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :unchanged, result.status
+    assert_equal 1, server.request_count
+  end
+
+  test "PUT sends Prefer return representation" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        assert_equal "return=representation", req[:headers]["prefer"]
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "PUT 201 with matching CodeSystem body is published" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        put_body = JSON.parse(req[:body])
+        echoed = put_body.merge("id" => "server-assigned")
+        StubTerminologyServer.http_response(201, echoed)
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  %w[OperationOutcome html empty wrong_version].each do |variant|
+    test "PUT 200 without valid CodeSystem echo yields outcome_unknown (#{variant})" do
+      server = start_server do |req|
+        case req[:method]
+        when "GET"
+          StubTerminologyServer.http_response(200, search_bundle([]))
+        when "PUT"
+          body = case variant
+          when "OperationOutcome"
+                   { "resourceType" => "OperationOutcome", "issue" => [] }
+          when "html"
+                   "<html><body>synthetic</body></html>"
+          when "empty"
+                   ""
+          when "wrong_version"
+                   @code_system.merge("version" => "b" * 64)
+          end
+          content_type = variant == "html" ? "text/html" : "application/fhir+json"
+          StubTerminologyServer.http_response(200, body, content_type: content_type)
+        end
+      end
+      configure_server(url: server.base_url)
+
+      result = publish_expecting_put(server)
+      assert_equal :could_not_publish, result.status
+      assert_equal :outcome_unknown, result.reason
+    end
+  end
+
+  test "hang on PUT after successful GET yields outcome_unknown not timeout" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        sleep
+      end
+    end
+    configure_server(url: server.base_url, timeout: 0.2)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :outcome_unknown, result.reason
+    assert_operator server.request_count, :>=, 2
+  end
+
+  test "PUT connection dropped after GET succeeds yields outcome_unknown" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        nil
+      end
+    end
+    configure_server(url: server.base_url, timeout: 2)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :outcome_unknown, result.reason
+    assert_equal 2, server.request_count
   end
 end

@@ -174,6 +174,18 @@ Given("the SCB terminology server answers CodeSystem PUT with HTTP 500") do
   end
 end
 
+Given("the SCB terminology server answers CodeSystem PUT with HTTP 200 OperationOutcome") do
+  server = scb_server
+  server.on_request do |req|
+    case req[:method]
+    when "GET"
+      StubTerminologyServer.http_response(200, { "resourceType" => "Bundle", "entry" => [] })
+    when "PUT"
+      StubTerminologyServer.http_response(200, { "resourceType" => "OperationOutcome", "issue" => [] })
+    end
+  end
+end
+
 When("I run corvid terminology load for table {string}") do |table|
   @scb_load_output, @scb_load_status = invoke_scb_load!(table)
 end
@@ -202,11 +214,30 @@ Then("the terminology server received an SCB CodeSystem with {int} concepts and 
   put_reqs = scb_requests.select { |r| r[:method] == "PUT" }
   assert_equal 1, put_reqs.size
   body = JSON.parse(put_reqs.first[:body])
+  assert_equal true, body["caseSensitive"]
   assert_equal count, body.fetch("concept").size
   retired = body.fetch("concept").count do |c|
     c.fetch("property").any? { |p| p["valueCode"] == "retired" }
   end
   assert_equal retired_count, retired
+end
+
+Then("the SCB CodeSystem GET search used no-cache and matching url and version") do
+  get_reqs = scb_requests.select { |r| r[:method] == "GET" }
+  refute_empty get_reqs
+  get_reqs.each do |req|
+    assert_equal "no-cache", req[:headers]["cache-control"]
+    assert_equal "https://lakeraven.com/fhir/CodeSystem/ihs-scb-tribe", req[:query]["url"]
+    assert_equal sha256_hex(scb_table_payload), req[:query]["version"]
+  end
+end
+
+Then("the SCB CodeSystem PUT used Prefer return representation") do
+  put_reqs = scb_requests.select { |r| r[:method] == "PUT" }
+  refute_empty put_reqs
+  put_reqs.each do |req|
+    assert_equal "return=representation", req[:headers]["prefer"]
+  end
 end
 
 Then("the published SCB CodeSystem version is the file SHA-256") do
