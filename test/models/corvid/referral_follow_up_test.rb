@@ -83,7 +83,9 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       assert names.none? { |n| n != "barrier_note_token" && n.include?(word) },
              "column containing #{word.inspect} in #{names.inspect}"
     end
-    refute Corvid::ReferralFollowUp.new.respond_to?(:barrier_note)
+    with_tenant(TENANT) do
+      refute Corvid::ReferralFollowUp.new.respond_to?(:barrier_note)
+    end
   end
 
   test "required columns are NOT NULL and facility, appointment and note token are nullable" do
