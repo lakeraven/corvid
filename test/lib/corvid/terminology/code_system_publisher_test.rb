@@ -288,11 +288,17 @@ class Corvid::Terminology::CodeSystemPublisherTest < ActiveSupport::TestCase
 
   test "GET search sends Cache-Control no-cache and url version query matching CodeSystem" do
     server = start_server do |req|
-      assert_equal "GET", req[:method]
-      assert_equal "no-cache", req[:headers]["cache-control"]
-      assert_equal IHS_TRIBE_URL, req[:query]["url"]
-      assert_equal @version, req[:query]["version"]
-      StubTerminologyServer.http_response(200, search_bundle([]))
+      case req[:method]
+      when "GET"
+        assert_equal "no-cache", req[:headers]["cache-control"]
+        assert_equal IHS_TRIBE_URL, req[:query]["url"]
+        assert_equal @version, req[:query]["version"]
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
     end
     configure_server(url: server.base_url)
 
