@@ -330,6 +330,17 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     end
   end
 
+  test "a referral without a facility still accepts a follow-up with no facility_identifier" do
+    with_tenant(TENANT) do
+      referral = build_referral_without_facility
+      assert_nil referral.facility_identifier
+      follow_up = build_follow_up(referral)
+      assert follow_up.save, follow_up.errors.full_messages.inspect
+      assert_equal 1, Corvid::ReferralFollowUp.count
+      assert_nil follow_up.facility_identifier
+    end
+  end
+
   test "any facility_identifier is refused when the referral has no facility" do
     with_tenant(TENANT) do
       referral = build_referral_without_facility
