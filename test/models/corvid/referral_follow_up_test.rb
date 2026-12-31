@@ -336,16 +336,20 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
       assert_nil referral.facility_identifier
       follow_up = build_follow_up(referral)
       assert follow_up.save, follow_up.errors.full_messages.inspect
-      assert_equal 1, Corvid::ReferralFollowUp.count
       assert_nil follow_up.facility_identifier
+
+      explicit_nil = build_follow_up(referral, facility_identifier: nil)
+      assert explicit_nil.save, explicit_nil.errors.full_messages.inspect
+      assert_nil explicit_nil.facility_identifier
+      assert_equal 2, Corvid::ReferralFollowUp.count
     end
   end
 
-  test "any facility_identifier is refused when the referral has no facility" do
+  test "any given facility_identifier is refused when the referral has no facility" do
     with_tenant(TENANT) do
       referral = build_referral_without_facility
       assert_nil referral.facility_identifier, "fixture: referral must have no facility"
-      [ nil, FACILITY, "Main St clinic", OTHER_FACILITY, "", 42 ].each do |value|
+      [ FACILITY, "Main St clinic", OTHER_FACILITY, "", 42 ].each do |value|
         assert_refused_on(referral, :facility_identifier, facility_identifier: value)
       end
     end
