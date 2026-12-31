@@ -27,7 +27,7 @@ Feature: Load IHS Standard Code Book tables into the terminology server
 
   @terminology_scb_load_refusal
   Scenario Outline: Refused tables are not published
-    Given an SCB table file for slug "tribe" with defect <defect>
+    Given an SCB table file for slug "tribe" with defect "<defect>"
     And the SCB terminology server accepts CodeSystem PUT requests
     When I run corvid terminology load for table "tribe"
     Then the SCB load exits with failure

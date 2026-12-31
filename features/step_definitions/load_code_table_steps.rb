@@ -62,10 +62,12 @@ module ScbLoadSteps
     out = err = nil
     status = 0
     Rake::Task[TASK_NAME].reenable
-    begin
-      out, err = capture_io { Rake::Task[TASK_NAME].invoke(path, table) }
-    rescue SystemExit => e
-      status = e.status
+    out, err = capture_io do
+      begin
+        Rake::Task[TASK_NAME].invoke(path, table)
+      rescue SystemExit => e
+        status = e.status
+      end
     end
     Rake::Task[TASK_NAME].reenable
     [ out.to_s + err.to_s, status ]
@@ -101,15 +103,15 @@ Given("an SCB load stub terminology server") do
 end
 
 Given("SCB rake tasks are loaded") do
-  raise "missing #{RAKE_PATH}" unless File.exist?(RAKE_PATH)
+  raise "missing #{ScbLoadSteps::RAKE_PATH}" unless File.exist?(ScbLoadSteps::RAKE_PATH)
 
   Rails.application.load_tasks if Rake::Task.tasks.empty?
-  Rake::Task[TASK_NAME].reenable
+  Rake::Task[ScbLoadSteps::TASK_NAME].reenable
 end
 
 Given("a synthetic SCB tribe table file with three active and one inactive row") do
   path = File.join(@scb_tmpdir, "tribe_valid.csv")
-  payload = write_scb_crlf(path, TRIBE_VALID_ROWS)
+  payload = write_scb_crlf(path, ScbTableFixtureHelper::TRIBE_VALID_ROWS)
   @scb_table_path = path
   @scb_table_payload = payload
 end
@@ -117,21 +119,21 @@ end
 Given("an SCB table file for slug {string} with defect {string}") do |_slug, defect|
   path = File.join(@scb_tmpdir, "defect_#{defect.tr(' ', '_')}.csv")
   payload = case defect
-            when "html page"
-              body = "<html><body>synthetic</body></html>\r\n"
-              File.binwrite(path, body)
-              body
-            when "missing code column"
-              body = rows_to_payload([ "Tribe,Active Flag", "Synthetic Tribe Alpha,Active" ])
-              File.binwrite(path, body)
-              body
-            when "duplicate code"
-              write_scb_crlf(path, TRIBE_VALID_ROWS + [ "901,Synthetic Tribe Dup,Active" ])
-            when "short row"
-              write_scb_crlf(path, TRIBE_VALID_ROWS + [ "905,Synthetic Tribe Epsilon" ])
-            else
-              raise "unknown SCB defect #{defect.inspect}"
-            end
+  when "html page"
+    body = "<html><body>synthetic</body></html>\r\n"
+    File.binwrite(path, body)
+    body
+  when "missing code column"
+    body = rows_to_payload([ "Tribe,Active Flag", "Synthetic Tribe Alpha,Active" ])
+    File.binwrite(path, body)
+    body
+  when "duplicate code"
+    write_scb_crlf(path, ScbTableFixtureHelper::TRIBE_VALID_ROWS + [ "901,Synthetic Tribe Dup,Active" ])
+  when "short row"
+    write_scb_crlf(path, ScbTableFixtureHelper::TRIBE_VALID_ROWS + [ "905,Synthetic Tribe Epsilon" ])
+  else
+    raise "unknown SCB defect #{defect.inspect}"
+  end
   @scb_table_path = path
   @scb_table_payload = payload
 end

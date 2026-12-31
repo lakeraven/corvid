@@ -59,10 +59,12 @@ class CorvidTerminologyRakeTest < ActiveSupport::TestCase
   def invoke_load!(path, table)
     out = err = nil
     status = 0
-    begin
-      out, err = capture_io { Rake::Task[TASK_NAME].invoke(path, table) }
-    rescue SystemExit => e
-      status = e.status
+    out, err = capture_io do
+      begin
+        Rake::Task[TASK_NAME].invoke(path, table)
+      rescue SystemExit => e
+        status = e.status
+      end
     end
     Rake::Task[TASK_NAME].reenable
     [ out, err, status ]
