@@ -80,7 +80,8 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     names = Corvid::ReferralFollowUp.column_names
     refute_includes names, "barrier_note"
     %w[notes note reason comment description detail text].each do |word|
-      assert names.none? { |n| n.include?(word) }, "column containing #{word.inspect} in #{names.inspect}"
+      assert names.none? { |n| n != "barrier_note_token" && n.include?(word) },
+             "column containing #{word.inspect} in #{names.inspect}"
     end
     refute Corvid::ReferralFollowUp.new.respond_to?(:barrier_note)
   end
@@ -93,7 +94,10 @@ class Corvid::ReferralFollowUpTest < ActiveSupport::TestCase
     %w[facility_identifier appointment_on barrier_note_token].each do |c|
       assert_equal true, cols.fetch(c).null, "#{c} should be nullable"
     end
-    assert_equal [], Corvid::ReferralFollowUp.columns_hash.fetch("barrier_codes").default
+    assert_equal false, cols.fetch("barrier_codes").null, "barrier_codes should be NOT NULL"
+    with_tenant(TENANT) do
+      assert_equal [], Corvid::ReferralFollowUp.new.barrier_codes
+    end
   end
 
   # -- recording ------------------------------------------------------------
