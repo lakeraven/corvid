@@ -917,8 +917,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.index ["prc_referral_id"], name: "index_corvid_referral_follow_ups_on_prc_referral_id"
     t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_referral_follow_ups_tenant_referral"
     t.check_constraint "barrier_codes <@ ARRAY['transport'::character varying, 'cost'::character varying, 'unaware'::character varying, 'other'::character varying] AND array_position(barrier_codes, NULL::character varying) IS NULL", name: "corvid_referral_follow_ups_barrier_codes_check"
+    t.check_constraint "barrier_note_token IS NULL OR barrier_note_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_referral_follow_ups_barrier_note_token_shape_check"
     t.check_constraint "btrim(confirmed_by_identifier::text) <> ''::text", name: "corvid_referral_follow_ups_confirmed_by_present_check"
     t.check_constraint "channel::text = ANY (ARRAY['staff_call'::character varying, 'outreach_app'::character varying, 'portal'::character varying]::text[])", name: "corvid_referral_follow_ups_channel_check"
+    t.check_constraint "confirmed_by_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_referral_follow_ups_confirmed_by_shape_check"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_referral_follow_ups_facility_shape_check"
     t.check_constraint "outcome::text = ANY (ARRAY['reached'::character varying, 'not_reached'::character varying, 'declined'::character varying]::text[])", name: "corvid_referral_follow_ups_outcome_check"
   end
 

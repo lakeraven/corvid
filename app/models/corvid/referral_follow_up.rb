@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "active_record/connection_adapters/postgresql_adapter"
+
 module Corvid
   # One staff-recorded follow-up on a PRC referral (corvid#1202): when
   # contact was made, by which channel, the outcome, an optional
@@ -15,11 +17,19 @@ module Corvid
   #
   # Inputs fail closed. A value is checked as given (a non-String, a
   # locale date, an Integer or a boolean is refused, never cast into
-  # validity). contacted_on must be a Date or an ISO-8601 date, not after
-  # tomorrow. appointment_on, when present, must parse as an ISO-8601
-  # date. barrier_codes, when unset, stays empty; an assigned nil,
-  # non-Array, non-String, unknown, duplicate, or in-place mutated list
-  # is refused. A blank or missing confirmer is refused.
+  # validity) and every String column check also holds for the value that
+  # would be saved, so mutating a String after it has been read cannot
+  # slip an earlier value past validation. contacted_on and
+  # appointment_on accept only a Date or an ISO-8601 date String;
+  # contacted_on may not be after tomorrow. barrier_codes, when unset,
+  # stays empty; an assigned nil, non-Array, non-String, unknown,
+  # duplicate, or in-place mutated list is refused. A blank or missing
+  # confirmer is refused. facility_identifier is optional; when omitted or
+  # nil it never blocks a follow-up. When given it must be a String identifier
+  # equal to the referral's facility. A given facility on a referral with
+  # no usable facility is reported as could not be determined; two
+  # well-formed facilities that differ do not match. Invalid UTF-8 is
+  # refused and never raises.
   class ReferralFollowUp < Corvid::ApplicationRecord
     self.table_name = "corvid_referral_follow_ups"
 
@@ -42,8 +52,21 @@ module Corvid
     # month-first readings.
     ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
 
-    # Raw values a date column may be assigned besides an ISO String.
-    DATE_TYPES = [ ::Date, ::Time, ::DateTime, ::ActiveSupport::TimeWithZone ].freeze
+    # The adapter's date type, except that a String with invalid encoding
+    # casts to nil. The adapter's cast runs a regexp on a String, and
+    # Active Record reads the cast outside validation (when a failed save
+    # rolls back), so such a String must not reach it. The raw value stays,
+    # so validation still refuses it.
+    class DateType < ::ActiveRecord::ConnectionAdapters::PostgreSQL::OID::Date
+      def cast_value(value)
+        return if value.is_a?(::String) && !value.valid_encoding?
+
+        super
+      end
+    end
+
+    attribute :contacted_on, DateType.new
+    attribute :appointment_on, DateType.new
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
 
@@ -55,6 +78,7 @@ module Corvid
     validate :barrier_codes_listed
     validate :barrier_note_token_well_formed
     validate :confirmer_well_formed
+    validate :facility_matches_referral
     validate :prc_referral_in_same_tenant
 
     before_update { throw(:abort) }
@@ -69,18 +93,29 @@ module Corvid
       def vault_token?(value) = matches?(VAULT_TOKEN, value)
     end
 
+    # TenantScoped's presence check calls String#blank?, which raises on invalid
+    # UTF-8; report such a tenant as blank here instead.
+    def read_attribute_for_validation(attr)
+      value = super
+      return nil if attr.to_sym == :tenant_identifier && value.is_a?(::String) && !value.valid_encoding?
+
+      value
+    end
+
     private
 
     def raw(attr) = read_attribute_before_type_cast(attr)
 
-    # Checked on the raw value, so a Symbol is not cast into the list.
+    # Checked on the raw value so a Symbol is not cast into the list, and
+    # on the saved value so a mutation after read is refused.
     def channel_and_outcome_listed
-      errors.add(:channel, :inclusion) unless CHANNELS.include?(raw(:channel))
-      errors.add(:outcome, :inclusion) unless OUTCOMES.include?(raw(:outcome))
+      { channel: CHANNELS, outcome: OUTCOMES }.each do |attr, list|
+        errors.add(attr, :inclusion) unless list.include?(raw(attr)) && list.include?(self[attr])
+      end
     end
 
     def iso_date_string?(value)
-      return false unless value.is_a?(::String) && value.match?(ISO_DATE)
+      return false unless value.is_a?(::String) && value.valid_encoding? && ISO_DATE.match?(value)
 
       ::Date.iso8601(value)
       true
@@ -89,13 +124,11 @@ module Corvid
     end
 
     def date_input?(value)
-      return true if iso_date_string?(value)
-
-      DATE_TYPES.any? { |type| value.is_a?(type) }
+      value.instance_of?(::Date) || iso_date_string?(value)
     end
 
-    # nil is left to the presence check. A String must be an ISO-8601 date
-    # that casts; any other raw value must already be a date or time.
+    # nil is left to the presence check. Only a Date or an ISO-8601 date
+    # String that casts is accepted.
     def contacted_on_iso_date
       value = raw(:contacted_on)
       return if value.nil?
@@ -111,8 +144,8 @@ module Corvid
       errors.add(:contacted_on, "cannot be after tomorrow")
     end
 
-    # nil means no appointment. Garbage is refused rather than stored as
-    # if no appointment were given.
+    # nil means no appointment. Only a Date or an ISO-8601 date String is
+    # accepted; garbage is refused rather than stored as if none were given.
     def appointment_on_parseable
       value = raw(:appointment_on)
       return if value.nil?
@@ -138,18 +171,47 @@ module Corvid
     end
 
     def barrier_note_token_well_formed
-      value = raw(:barrier_note_token)
-      return if value.nil?
+      raw_value = raw(:barrier_note_token)
+      saved = barrier_note_token
+      return if raw_value.nil? && saved.nil?
+      return if self.class.vault_token?(raw_value) && self.class.vault_token?(saved)
 
-      errors.add(:barrier_note_token, "must be a vault token") unless self.class.vault_token?(value)
+      errors.add(:barrier_note_token, "must be a vault token")
     end
 
     def confirmer_well_formed
-      value = raw(:confirmed_by_identifier)
+      identifier_required(:confirmed_by_identifier, raw(:confirmed_by_identifier))
+      identifier_required(:confirmed_by_identifier, confirmed_by_identifier)
+    end
+
+    # Optional. nil on both the raw and saved value means no facility was
+    # given, whether it was omitted or assigned nil. When given, the raw
+    # and saved values must both be identifiers equal to the referral's
+    # facility. A missing referral facility never matches a given value.
+    def facility_matches_referral
+      raw_value = raw(:facility_identifier)
+      saved = facility_identifier
+      return if raw_value.nil? && saved.nil?
+
+      identifier_required(:facility_identifier, raw_value)
+      identifier_required(:facility_identifier, saved)
+
+      expected = prc_referral&.facility_identifier
+      unless self.class.identifier?(expected)
+        return errors.add(:facility_identifier, :referral_facility_undetermined,
+                          message: "could not be determined: the referral has no usable facility")
+      end
+      return unless [ raw_value, saved ].any? { |value| self.class.identifier?(value) && value != expected }
+
+      errors.add(:facility_identifier, :referral_facility_mismatch,
+                 message: "does not match the referral's facility")
+    end
+
+    def identifier_required(attr, value)
       if !value.is_a?(::String) || (value.valid_encoding? && value.strip.empty?)
-        errors.add(:confirmed_by_identifier, :blank)
+        errors.add(attr, :blank)
       elsif !self.class.identifier?(value)
-        errors.add(:confirmed_by_identifier, :invalid)
+        errors.add(attr, :invalid)
       end
     end
 

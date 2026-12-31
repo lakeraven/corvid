@@ -923,7 +923,7 @@ Append-only staff follow-ups on a PRC referral, codes only; recording one never 
 | confirmed_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who confirmed the follow-up. |
 | contacted_on | date | no |  | value | Day the follow-up contact was made. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
-| facility_identifier | character varying | yes |  | identifier | Facility the follow-up belongs to, when set. |
+| facility_identifier | character varying | yes |  | identifier | Facility the follow-up belongs to, when set; must match the referral's facility. |
 | outcome | character varying | no |  | code | What happened (reached, not_reached, declined). |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the follow-up is about. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the follow-up belongs to. |

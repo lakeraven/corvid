@@ -947,7 +947,7 @@ corvid_referral_follow_ups:
   columns:
     id: Primary key.
     tenant_identifier: Tenant the follow-up belongs to.
-    facility_identifier: Facility the follow-up belongs to, when set.
+    facility_identifier: Facility the follow-up belongs to, when set; must match the referral's facility.
     prc_referral_id: The PRC referral the follow-up is about.
     contacted_on: Day the follow-up contact was made.
     channel:

@@ -5,11 +5,18 @@
 # barrier codes) plus a vault token for any barrier note. Rows are
 # append-only. Recording a follow-up never changes the referral's status
 # or fulfilment: PrcReferral has no guarded transition to a scheduled
-# state yet.
+# state yet. Database checks cover channel, outcome, the barrier-code
+# subset, a present confirmer, and the shape of the confirmer and (when
+# not null) facility identifier and barrier-note vault token.
 class CreateCorvidReferralFollowUps < ActiveRecord::Migration[8.1]
   CHANNELS = %w[staff_call outreach_app portal].freeze
   OUTCOMES = %w[reached not_reached declined].freeze
   BARRIER_CODES = %w[transport cost unaware other].freeze
+  # Corvid::ReferralFollowUp::IDENTIFIER and VAULT_TOKEN. Outside
+  # newline-sensitive mode Postgres anchors ^ and $ only at the ends of the
+  # whole string, as \A and \z do in Ruby.
+  IDENTIFIER_PATTERN = "^[A-Za-z0-9._-]{1,64}$"
+  VAULT_TOKEN_PATTERN = "^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$"
 
   def change
     create_table :corvid_referral_follow_ups do |t|
@@ -44,6 +51,15 @@ class CreateCorvidReferralFollowUps < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_referral_follow_ups,
       "btrim(confirmed_by_identifier) <> ''",
       name: "corvid_referral_follow_ups_confirmed_by_present_check"
+    add_check_constraint :corvid_referral_follow_ups,
+      "confirmed_by_identifier ~ '#{IDENTIFIER_PATTERN}'",
+      name: "corvid_referral_follow_ups_confirmed_by_shape_check"
+    add_check_constraint :corvid_referral_follow_ups,
+      "facility_identifier IS NULL OR facility_identifier ~ '#{IDENTIFIER_PATTERN}'",
+      name: "corvid_referral_follow_ups_facility_shape_check"
+    add_check_constraint :corvid_referral_follow_ups,
+      "barrier_note_token IS NULL OR barrier_note_token ~ '#{VAULT_TOKEN_PATTERN}'",
+      name: "corvid_referral_follow_ups_barrier_note_token_shape_check"
   end
 
   private
