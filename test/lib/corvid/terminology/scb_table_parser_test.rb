@@ -356,4 +356,55 @@ class Corvid::Terminology::ScbTableParserTest < ActiveSupport::TestCase
     assert_equal 0, result.loaded
     assert_nil result.code_system
   end
+
+  # Round-2 review (#437) — expected to fail until invisible-char and header checks land.
+
+  test "round2 P1 description of only invisible characters is blank_description" do
+    [ "\u00A0", "\u200B" ].each_with_index do |invisible, idx|
+      path = File.join(@tmpdir, "invisible_desc_#{idx}.csv")
+      File.binwrite(path, "#{TRIBE_HEADER}\r\n901,#{invisible},Active\r\n")
+      result = parse(path, table: "tribe")
+      refute result.ok?, "expected refusal for invisible description #{idx}"
+      assert_equal [ [ 2, :blank_description ] ], result.rejected
+    end
+  end
+
+  test "round2 P2 Unicode format characters and non-NFC code are invalid_code" do
+    format_cases = [
+      [ "90\uFEFF1", "bom inside code" ],
+      [ "90\u200B1", "zero width space" ],
+      [ "90\u00AD1", "soft hyphen" ],
+      [ "90\u202E1", "rtl override" ]
+    ]
+    format_cases.each_with_index do |(code, label), idx|
+      path = File.join(@tmpdir, "format_code_#{idx}.csv")
+      File.binwrite(path, "#{TRIBE_HEADER}\r\n#{code},Synthetic Tribe #{label},Active\r\n")
+      result = parse(path, table: "tribe")
+      refute result.ok?, label
+      assert_equal [ [ 2, :invalid_code ] ], result.rejected
+    end
+
+    nfd_code = "cafe\u0301"
+    path = File.join(@tmpdir, "nfd_code.csv")
+    File.binwrite(path, "#{TRIBE_HEADER}\r\n#{nfd_code},Synthetic Tribe NFD,Active\r\n")
+    result = parse(path, table: "tribe")
+    refute result.ok?
+    assert_equal [ [ 2, :invalid_code ] ], result.rejected
+  end
+
+  test "round2 P3 header row control character or bare LF in extra column is rejected on line 1" do
+    [
+      [ "Syn\u0007thetic", "bell in header column" ],
+      [ "Col\u000AName", "bare LF in header column" ]
+    ].each_with_index do |(extra_header, label), idx|
+      path = File.join(@tmpdir, "header_control_#{idx}.csv")
+      File.binwrite(
+        path,
+        "Code,Tribe,Active Flag,#{extra_header}\r\n901,Synthetic Tribe Alpha,Active,note\r\n"
+      )
+      result = parse(path, table: "tribe")
+      refute result.ok?, label
+      assert_equal [ [ 1, :control_character ] ], result.rejected
+    end
+  end
 end

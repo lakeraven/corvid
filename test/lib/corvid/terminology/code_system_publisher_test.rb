@@ -533,4 +533,235 @@ class Corvid::Terminology::CodeSystemPublisherTest < ActiveSupport::TestCase
     assert_equal :outcome_unknown, result.reason
     assert_equal 2, server.request_count
   end
+
+  # Round-2 review (#437) Group A — expected to fail until echo/search parity is tightened.
+
+  %w[missing_concept empty_concept not_present_content].each do |echo_variant|
+    test "round2 A1 PUT 201 echo with matching url and version but incomplete copy is outcome_unknown (#{echo_variant})" do
+      server = start_server do |req|
+        case req[:method]
+        when "GET"
+          StubTerminologyServer.http_response(200, search_bundle([]))
+        when "PUT"
+          put_body = JSON.parse(req[:body])
+          echoed = put_body.merge("id" => "server-assigned")
+          echoed = echoed.dup.tap { |h| h.delete("concept") } if echo_variant == "missing_concept"
+          echoed = echoed.merge("concept" => []) if echo_variant == "empty_concept"
+          echoed = echoed.merge("content" => "not-present") if echo_variant == "not_present_content"
+          StubTerminologyServer.http_response(201, echoed)
+        else
+          flunk "unexpected #{req[:method]}"
+        end
+      end
+      configure_server(url: server.base_url)
+
+      result = publish_expecting_put(server)
+      assert_equal :could_not_publish, result.status
+      assert_equal :outcome_unknown, result.reason
+    end
+  end
+
+  test "round2 A2 search with one identical match and next link is malformed_response without PUT" do
+    concepts = @code_system["concept"]
+    body = search_bundle([ code_system_entry(concepts) ])
+    body["link"] = [ { "relation" => "next", "url" => "http://127.0.0.1/fhir/CodeSystem?_page=2" } ]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, body)
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :malformed_response, result.reason
+    assert_equal 1, server.request_count
+  end
+
+  test "round2 A3 stored concept with nested concept array is not unchanged" do
+    concepts = @code_system["concept"].map(&:dup)
+    concepts.first["concept"] = [ { "code" => "nested", "display" => "Synthetic nested" } ]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ code_system_entry(concepts) ]))
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "round2 A3 stored concept with duplicate status properties is not unchanged" do
+    concepts = @code_system["concept"].map(&:dup)
+    concepts.first["property"] = [
+      { "code" => "status", "valueCode" => "active" },
+      { "code" => "status", "valueCode" => "retired" }
+    ]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ code_system_entry(concepts) ]))
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  # Round-2 review (#437) Group B — pins current behaviour.
+
+  test "round2 B1 stored copy with flipped concept status triggers PUT not unchanged" do
+    concepts = @code_system["concept"].deep_dup
+    concepts.first["property"] = [ { "code" => "status", "valueCode" => "retired" } ]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ code_system_entry(concepts) ]))
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "round2 B2 decoys with same url other version and other url same version yield PUT" do
+    concepts = @code_system["concept"]
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        body = search_bundle(
+          [
+            code_system_entry(concepts, version: "b" * 64),
+            code_system_entry(concepts, url: "http://example.org/synthetic-other")
+          ]
+        )
+        StubTerminologyServer.http_response(200, body)
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "round2 B3 searchset Bundle without entry key is empty and publishes" do
+    body = { "resourceType" => "Bundle", "type" => "searchset" }
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, body)
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
+
+  test "round2 B4 search Bundle entry not an array is malformed_response without PUT" do
+    body = { "resourceType" => "Bundle", "type" => "searchset", "entry" => { "resource" => {} } }
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, body)
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish
+    assert_equal :could_not_publish, result.status
+    assert_equal :malformed_response, result.reason
+    assert_equal 1, server.request_count
+  end
+
+  test "round2 B5 PUT 202 is http_error" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        StubTerminologyServer.http_response(202, @code_system)
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :could_not_publish, result.status
+    assert_equal :http_error, result.reason
+  end
+
+  test "round2 B6 PUT echo with different url is outcome_unknown" do
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([]))
+      when "PUT"
+        echoed = @code_system.merge("url" => "http://example.org/synthetic-other")
+        StubTerminologyServer.http_response(201, echoed)
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :could_not_publish, result.status
+    assert_equal :outcome_unknown, result.reason
+  end
+
+  test "round2 B7 non-CodeSystem entry with matching url and version is ignored for match" do
+    foreign = {
+      "resource" => {
+        "resourceType" => "Organization",
+        "url" => IHS_TRIBE_URL,
+        "version" => @version,
+        "name" => "Synthetic decoy"
+      }
+    }
+    server = start_server do |req|
+      case req[:method]
+      when "GET"
+        StubTerminologyServer.http_response(200, search_bundle([ foreign ]))
+      when "PUT"
+        StubTerminologyServer.http_response(201, JSON.parse(req[:body]))
+      else
+        flunk "unexpected #{req[:method]}"
+      end
+    end
+    configure_server(url: server.base_url)
+
+    result = publish_expecting_put(server)
+    assert_equal :published, result.status
+  end
 end
