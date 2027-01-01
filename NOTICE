@@ -1,4 +1,15 @@
 corvid
 Copyright Lakeraven, LLC
 
-This product is licensed under the Apache License, Version 2.0. See LICENSE.
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3 only, as
+published by the Free Software Foundation. See LICENSE.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+details.
+
+Versions of this repository before the change to AGPL-3.0-only were published
+under the MIT License and then the Apache License, Version 2.0, and code from
+those versions remains available under them.

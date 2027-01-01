@@ -12,7 +12,7 @@ Gem::Specification.new do |spec|
   spec.description = "EHR-agnostic Rails engine for managing service authorization workflows, " \
                      "referral tracking, eligibility verification, and budget obligations. " \
                      "PHI-tokenized at rest. Works with any FHIR R4 server via pluggable adapters."
-  spec.license     = "Apache-2.0"
+  spec.license     = "AGPL-3.0-only"
   spec.metadata    = {
     "homepage_uri"      => "https://github.com/lakeraven/corvid",
     "source_code_uri"   => "https://github.com/lakeraven/corvid",

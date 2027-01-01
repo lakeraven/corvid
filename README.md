@@ -233,4 +233,5 @@ bundle exec rake test
 
 ## License
 
-Apache-2.0. See `LICENSE` and `NOTICE`.
+AGPL-3.0-only. See `LICENSE` and `NOTICE`. Earlier versions were released under MIT and
+then Apache-2.0, and remain available under those licenses.
