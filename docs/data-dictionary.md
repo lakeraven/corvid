@@ -870,6 +870,37 @@ Append-only credentialing fact for a provider with a payer. A null npi_verified_
 | tenant_identifier | character varying | no |  | identifier | Tenant the credential belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_provider_portal_events
+
+Append-only actions by a receiving organisation on a PRC referral addressed to it; codes and vault tokens only.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| action | character varying | no |  | code | What happened (view, accept, decline, appointment, seen, attach). |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| document_token | character varying | yes |  | token | Vault token for a returned document, when one was attached. |
+| item_kind | character varying | yes |  | code | Kind of returned item (consult_note, discharge_summary), when the action attached one. |
+| network_provider_id | bigint | no | corvid_network_providers.id | identifier | The receiving network provider that performed the action. |
+| occurred_on | date | yes |  | value | Day the appointment or seen event applies to, when one was recorded. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the action is about. |
+| reason_token | character varying | yes |  | token | Vault token for an accept or decline reason, when one was recorded. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the event belongs to. |
+| user_identifier | character varying | no |  | identifier | Opaque identifier of the portal user who performed the action. |
+
+## corvid_referral_addresses
+
+The one receiving network provider a PRC referral is addressed to. A second address for the same referral is refused.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| network_provider_id | bigint | no | corvid_network_providers.id | identifier | The receiving network provider the referral is addressed to. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral that is addressed; unique, so a referral has at most one receiving organisation. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the address belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_referral_contact_attempts
 
 Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
