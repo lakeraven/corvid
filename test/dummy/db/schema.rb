@@ -196,11 +196,16 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_100000) do
     t.datetime "updated_at", null: false
     t.index ["tenant_identifier", "provider_token"], name: "idx_corvid_census_entries_tenant_provider"
     t.index ["tenant_identifier", "stay_identifier"], name: "idx_corvid_census_entries_tenant_stay", unique: true
+    t.check_constraint "admitted_on >= '1900-01-01'::date", name: "corvid_census_entries_admitted_on_check"
     t.check_constraint "coverage_token IS NULL OR coverage_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_census_entries_coverage_token_shape_check"
     t.check_constraint "discharged_on IS NULL OR discharged_on >= admitted_on", name: "corvid_census_entries_discharge_on_or_after_admit_check"
+    t.check_constraint "discharged_on IS NULL OR discharged_on >= '1900-01-01'::date", name: "corvid_census_entries_discharged_on_check"
+    t.check_constraint "facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_census_entries_facility_identifier_shape_check"
     t.check_constraint "patient_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_census_entries_patient_token_shape_check"
-    t.check_constraint "provider_token::text ~ '^[a-z]{2,4}[_-][A-Za-z0-9_-]{1,128}$'::text AND provider_token::text ~ '[0-9]'::text", name: "corvid_census_entries_provider_token_shape_check"
+    t.check_constraint "provider_token::text ~ '^[a-z]{2,4}[_-][A-Za-z0-9_-]{1,128}$'::text AND provider_token::text ~ '[0-9]'::text AND provider_token::text !~ '^[a-z]{2,4}[_-][0-9]{10}$'::text", name: "corvid_census_entries_provider_token_shape_check"
     t.check_constraint "role::text = ANY (ARRAY['attending'::character varying, 'consulting'::character varying]::text[])", name: "corvid_census_entries_role_check"
+    t.check_constraint "stay_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text AND stay_identifier::text ~ '[A-Za-z]'::text", name: "corvid_census_entries_stay_identifier_shape_check"
+    t.check_constraint "unit IS NULL OR unit::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_census_entries_unit_shape_check"
   end
 
   create_table "corvid_care_team_members", force: :cascade do |t|

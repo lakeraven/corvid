@@ -24,8 +24,9 @@ module Corvid
       def for_provider(provider_token, on:)
         require_present_tenant!
         raise ArgumentError, "malformed" unless CensusEntry.provider_token?(provider_token)
+        raise ArgumentError, "malformed" unless CensusEntry.query_date?(on)
 
-        date = parse_date(on) || raise(ArgumentError, "malformed")
+        date = parse_date(on)
         CensusEntry.where(provider_token: provider_token).where(admitted_on: ..date)
           .where("discharged_on IS NULL OR discharged_on >= ?", date)
       end
@@ -45,7 +46,7 @@ module Corvid
         return :unknown_event_type unless %i[admit discharge].include?(event[:type])
         return :unexpected_field unless allowed_keys?(event)
         return :missing_stay_identifier if stay_missing?(event[:stay_identifier])
-        :invalid_stay_identifier unless CensusEntry.identifier?(event[:stay_identifier])
+        :invalid_stay_identifier unless CensusEntry.stay_identifier?(event[:stay_identifier])
       end
 
       def allowed_keys?(event)
@@ -65,7 +66,7 @@ module Corvid
       def admit_field_reason(event)
         return :invalid_provider_token unless CensusEntry.provider_token?(event[:provider_token])
         return :invalid_facility_identifier unless CensusEntry.identifier?(event[:facility_identifier])
-        return :invalid_admitted_on unless CensusEntry.date_input?(event[:admitted_on])
+        return :invalid_admitted_on unless CensusEntry.event_date?(event[:admitted_on])
         return :invalid_role unless role_value(event[:role])
         return :invalid_patient_token unless CensusEntry.vault_token?(event[:patient_token])
         return :invalid_unit unless optional?(:identifier?, event[:unit])
@@ -98,7 +99,7 @@ module Corvid
         applied(entry)
       rescue ActiveRecord::RecordNotUnique
         existing = CensusEntry.find_by(stay_identifier: attrs[:stay_identifier])
-        existing ? reconcile_admit(existing, attrs) : refuse(:conflicting_admit)
+        existing ? reconcile_admit(existing, attrs) : refuse(:stay_undetermined)
       end
 
       def reconcile_admit(entry, attrs)
@@ -106,7 +107,7 @@ module Corvid
       end
 
       def apply_discharge(event)
-        return refuse(:invalid_discharged_on) unless CensusEntry.date_input?(event[:discharged_on])
+        return refuse(:invalid_discharged_on) unless CensusEntry.event_date?(event[:discharged_on])
 
         facility = event[:facility_identifier]
         return refuse(:invalid_facility_identifier) unless optional?(:identifier?, facility)
@@ -114,6 +115,8 @@ module Corvid
         persist_discharge(event[:stay_identifier], parse_date(event[:discharged_on]), facility)
       end
 
+      # A discharge with no admitted stay is refused (:unknown_stay) and
+      # nothing is recorded, so the caller must redeliver it after the admit.
       def persist_discharge(stay, discharged_on, facility)
         CensusEntry.transaction do
           entry = CensusEntry.lock.find_by(stay_identifier: stay)
