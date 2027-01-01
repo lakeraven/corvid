@@ -302,6 +302,72 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     refute_includes error.message, plan.group_number
   end
 
+  def test_active_refuses_without_a_plan_having_both_coverage_start_date_and_non_blank_payer
+    evidence_date = Date.new(2001, 3, 17)
+    distinct_payer = "PAYER-SYN-EVID-7702"
+    all_nil = Corvid::Rcm::EligibilityPlan.new(
+      payer_identifier: nil, plan_name: "SYN-PLAN-ALL-NIL-7703", group_number: nil,
+      coverage_start: nil, coverage_end: nil
+    )
+    half_start_only = synthetic_plan_for_active(
+      payer_identifier: nil, coverage_start: evidence_date, plan_name: "SYN-HALF-START-7704"
+    )
+    half_payer_only = synthetic_plan_for_active(
+      coverage_start: nil, payer_identifier: distinct_payer, plan_name: "SYN-HALF-PAYER-7705"
+    )
+    plan_sets = [
+      [ all_nil ],
+      [ synthetic_plan_for_active(coverage_start: nil) ],
+      [ synthetic_plan_for_active(coverage_start: "") ],
+      [ synthetic_plan_for_active(payer_identifier: nil, coverage_start: evidence_date) ],
+      [ synthetic_plan_for_active(payer_identifier: "", coverage_start: evidence_date) ],
+      [ synthetic_plan_for_active(payer_identifier: "   ", coverage_start: evidence_date) ],
+      [ half_start_only, half_payer_only ]
+    ]
+
+    plan_sets.each do |plans|
+      refusal = assert_raises(ArgumentError, "plans #{plans.map(&:plan_name).inspect}") do
+        Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: plans, errors: [])
+      end
+      assert_match(/plan/i, refusal.message)
+      assert_active_plan_refusal_does_not_leak_plan_values(refusal.message, plans)
+    end
+  end
+
+  def test_active_builds_with_usable_plan_beside_plan_with_nil_coverage_start
+    usable = synthetic_plan_for_active
+    no_start = synthetic_plan_for_active(
+      coverage_start: nil, payer_identifier: nil, plan_name: "SYN-PLAN-NO-START-7706"
+    )
+    response = Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ usable, no_start ], errors: [])
+
+    assert_predicate response, :active?
+    assert_equal [ usable, no_start ], response.plans
+    assert_empty response.errors
+  end
+
+  def test_active_refuses_when_errors_empty_lies_with_an_aaa_error_present
+    plan = synthetic_plan_for_active
+    aaa = synthetic_aaa_error
+    deceptive_errors = DeceptiveEmptyErrorsArray.new([ aaa ])
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: deceptive_errors)
+    end
+    assert_match(/error/i, refusal.message)
+    refute_includes refusal.message, "72"
+    refute_includes refusal.message, aaa.description
+    refute_includes refusal.message, plan.plan_name
+    refute_includes refusal.message, plan.group_number
+  end
+
+  def test_active_refuses_when_plans_any_lies_with_an_empty_plans_list
+    deceptive_plans = DeceptiveNonemptyPlansArray.new([])
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: deceptive_plans, errors: [])
+    end
+    assert_match(/plan/i, refusal.message)
+  end
+
   def test_undetermined_and_inactive_need_no_plan
     assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :inactive, plans: [], errors: []), :inactive?
     assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :undetermined, plans: [], errors: []),
@@ -444,5 +510,33 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
 
     assert_predicate status, :success?, stderr
     assert_equal "ok", stdout
+  end
+
+  def assert_active_plan_refusal_does_not_leak_plan_values(message, plans)
+    plans.each do |plan|
+      refute_includes message, plan.plan_name if plan.plan_name
+      refute_includes message, plan.group_number if plan.group_number
+      payer = plan.payer_identifier
+      next unless payer.is_a?(String) && !payer.strip.empty?
+
+      refute_includes message, payer
+    end
+  end
+
+  # Arrays that lie about emptiness must not bypass :active evidence checks.
+  class DeceptiveEmptyErrorsArray < Array
+    def empty?
+      true
+    end
+  end
+
+  class DeceptiveNonemptyPlansArray < Array
+    def any?(*)
+      true
+    end
+
+    def all?(*)
+      true
+    end
   end
 end
