@@ -23,11 +23,14 @@ module Corvid
     # Draft has not been sent. Error has not been sent unless the row
     # already stores a claim_identifier: the adapter identified the claim.
     # submitted_at alone does not make an error row sent. A plain save
-    # cannot move a PRC-linked claim from an unsent status into a sent
-    # status, cannot set status to "submitted" from any status, and cannot
-    # write claim_identifier or submitted_at on an unsent linked claim.
-    # The stored prc_referral_id counts as linked even when this save
-    # clears the association. A plain save also cannot attach a claim
+    # cannot move a PRC-linked claim, or a claim that names a referral,
+    # from an unsent status into a sent status, cannot set status to
+    # "submitted" from any status, and cannot write claim_identifier or
+    # submitted_at on an unsent held claim. The stored prc_referral_id
+    # counts as linked even when this save clears the association. The
+    # current or stored referral_identifier counts as naming a referral,
+    # even when this save blanks the identifier or the identifier matches
+    # nothing at this facility. A plain save also cannot attach a claim
     # that already carries sent markers or a sent status to a referral.
     # An already-sent unlinked claim is not resolved when referral_identifier
     # is unchanged. For that skip, stored claim_identifier, stored
@@ -96,7 +99,7 @@ module Corvid
     before_save :schedule_submission_provenance
 
     validate :submission_status_requires_gate, on: :update
-    validate :unsent_linked_claim_cannot_gain_sent_markers, on: :update
+    validate :unsent_held_claim_cannot_gain_sent_markers, on: :update
     validate :cannot_attach_ungated_sent_claim, on: :update
 
     scope :by_status, ->(status) { where(status: status) }
@@ -298,17 +301,21 @@ module Corvid
       self.denied_at ||= Time.current if status == "denied"
     end
 
-    # PRC-linked claims: a plain save cannot enter "submitted" from any
-    # stored status, and cannot leave an unsent row — draft, or error
-    # without a claim_identifier — for a sent status. The link is the
-    # resolved prc_referral_id or the one still stored on the row, so
-    # unlinking in the same save does not step around the gate. submit!
-    # and mark_submitted! are the gated writers. An error that already
-    # has a claim_identifier was sent; check_status!, payment, or
-    # remittance may move it, including back to "submitted". Moves
-    # between sent statuses stay open whether or not submitted_at was
-    # stamped. Creating a row already sent is a historical import and
-    # is not validated here.
+    # PRC-linked claims and claims that name a referral: a plain save
+    # cannot enter "submitted" from any stored status, and cannot leave
+    # an unsent row — draft, or error without a claim_identifier — for a
+    # sent status. The link is the resolved prc_referral_id or the one
+    # still stored on the row, so unlinking in the same save does not
+    # step around the gate. Naming a referral is the current or stored
+    # referral_identifier, including one that matches nothing at this
+    # facility, so blanking it in the same save does not step around
+    # the gate either. submit! and mark_submitted! are the gated writers.
+    # An error that already has a claim_identifier was sent;
+    # check_status!, payment, or remittance may move it, including back
+    # to "submitted". Moves between sent statuses stay open whether or
+    # not submitted_at was stamped. Creating a row already sent is a
+    # historical import and is not validated here. Claims that name no
+    # referral stay open to a plain save.
     def submission_status_requires_gate
       return if @submission_through_gate || status_poll_of_sent_claim?
       return unless guarded_status_transition?
@@ -331,7 +338,7 @@ module Corvid
     end
 
     def guarded_status_transition?
-      linked_prc_claim? && will_save_change_to_status? && submission_transition_blocked?
+      referral_hold_applies? && will_save_change_to_status? && submission_transition_blocked?
     end
 
     def submission_transition_blocked?
@@ -356,27 +363,38 @@ module Corvid
       status_in_database == "error" && claim_identifier_in_database.present?
     end
 
-    # An unsent linked claim may gain claim_identifier or submitted_at
+    # An unsent held claim may gain claim_identifier or submitted_at
     # only through save_through_submission_gate!. A plain save that writes
     # either marker is rejected, whether or not it also changes other
     # attributes. Editing referral_identifier can clear prc_referral_id
-    # before validation; the stored link still counts. submit! and
-    # mark_submitted! are the only writers.
-    def unsent_linked_claim_cannot_gain_sent_markers
+    # before validation; the stored link still counts. Blanking
+    # referral_identifier in the same save still counts as naming a
+    # referral. submit! and mark_submitted! are the only writers.
+    def unsent_held_claim_cannot_gain_sent_markers
       return if @submission_through_gate
-      return unless linked_unsent_claim? && sent_marker_changing?
+      return unless held_unsent_claim? && sent_marker_changing?
 
       add_sent_marker_errors
     end
 
-    def linked_unsent_claim?
-      linked_prc_claim? && unsent_status_in_database?
+    def held_unsent_claim?
+      referral_hold_applies? && unsent_status_in_database?
     end
 
     # The resolved id is the link this save would store. The database id
     # is the link the row already has. An unlink leaves only the latter.
+    # A current or stored referral_identifier also holds the claim, even
+    # when that identifier matches no referral at this facility.
+    def referral_hold_applies?
+      linked_prc_claim? || named_referral?
+    end
+
     def linked_prc_claim?
       prc_referral_id.present? || prc_referral_id_in_database.present?
+    end
+
+    def named_referral?
+      referral_identifier.present? || referral_identifier_in_database.present?
     end
 
     # Attaching a referral to a claim that already carries sent markers
@@ -531,7 +549,7 @@ module Corvid
     end
 
     def referral_for_alternate_resource_gate
-      resolve_prc_referral_from_identifier if referral_identifier.present?
+      resolve_prc_referral_from_identifier if prc_referral.blank? && referral_identifier.present?
       prc_referral
     end
 
