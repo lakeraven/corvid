@@ -164,7 +164,8 @@ module Corvid
         return [ nil, "could not determine", result ] if cents.nil?
         return [ nil, "no positive rate", result ] unless cents.positive?
 
-        [ cents, nil, result ]
+        reason = cah_unavailable_reason(obligation)
+        reason ? [ nil, reason, result ] : [ cents, nil, result ]
       end
 
       def analyze(obligation)
@@ -186,20 +187,33 @@ module Corvid
         return mapped if mapped
         return "could not determine" unless result.recovery_confidence.to_s == "clear"
         return "currency not priced" unless obligation.currency_iso.to_s == "USD"
-        return "pricing not adjudication-grade" unless pfs_adjudication_grade?(obligation, result)
+        return "pricing not adjudication-grade" unless pfs_adjudication_grade?(result)
         return "no cited release" if result.rate_source_release.to_s.strip.empty?
         return "no rate for year" if pfs_prior_year?(obligation, result)
 
         nil
       end
 
-      def pfs_adjudication_grade?(obligation, result)
+      def pfs_adjudication_grade?(result)
         # The analyzer documents its hospital formulas as screening estimates priced on the NATIONAL wage row.
         return false unless result.payment_system.to_s == "pfs"
         return false unless result.rate_source.to_s == "real"
-        return false if result.rate_source_release.to_s.downcase.start_with?("stub")
 
-        !CahFacility.applies?(vendor_id: obligation.vendor_id, on: obligation.service_date)
+        !result.rate_source_release.to_s.downcase.start_with?("stub")
+      end
+
+      def cah_unavailable_reason(obligation)
+        vendor_id = obligation.vendor_id.to_s.strip
+        return "CAH status unknown" if vendor_id.empty? || !cah_registry_present?
+        return "pricing not adjudication-grade" if CahFacility.applies?(vendor_id: vendor_id, on: obligation.service_date)
+
+        nil
+      end
+
+      def cah_registry_present?
+        return @cah_registry_present if defined?(@cah_registry_present)
+
+        @cah_registry_present = CahFacility.exists?
       end
 
       def pfs_prior_year?(obligation, result)
