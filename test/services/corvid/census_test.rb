@@ -124,6 +124,73 @@ class Corvid::CensusTest < ActiveSupport::TestCase
     end
   end
 
+  test "for_provider raises ArgumentError when on is before 1900-01-01 or after 9999-12-31 at call time" do
+    with_tenant(TENANT) { assert_applied(apply(admit_event), count_after: 1) }
+    with_tenant(TENANT) do
+      assert_raises(ArgumentError) { Corvid::Census.for_provider(PROVIDER, on: Date.new(1899, 12, 31)) }
+      assert_raises(ArgumentError) { Corvid::Census.for_provider(PROVIDER, on: Date.new(9_999_999, 1, 1)) }
+    end
+  end
+
+  test "event dates must be from 1900-01-01 through tomorrow refused without raising or writing" do
+    floor = Date.new(1900, 1, 1)
+    tomorrow = Date.current.next_day
+    bad_admits = [ "0000-01-01", "1899-12-31", Date.new(-1, 1, 1), Date.new(9_999_999, 1, 1), Date.current + 2 ]
+    count_before = census_count
+    with_tenant(TENANT) do
+      assert_nothing_raised do
+        bad_admits.each { |d| assert_refused(apply(admit_event(admitted_on: d)), :invalid_admitted_on, count_before) }
+        assert_applied(apply(admit_event(admitted_on: floor, stay_identifier: "stay-floor")), count_after: count_before + 1)
+        assert_applied(apply(admit_event(admitted_on: tomorrow, stay_identifier: "stay-tmrw")), count_after: count_before + 2)
+      end
+    end
+  end
+
+  test "discharge dates must be from 1900-01-01 through tomorrow and a good discharge follows a refused far future" do
+    bad = [ "0000-01-01", "1899-12-31", Date.current + 2, Date.new(9_999_999, 1, 1) ]
+    with_tenant(TENANT) do
+      assert_applied(apply(admit_event), count_after: 1)
+      count_before = census_count
+      assert_nothing_raised do
+        bad.each { |d| assert_refused(apply(discharge_event(discharged_on: d)), :invalid_discharged_on, count_before) }
+      end
+      assert_applied(apply(discharge_event), count_after: count_before)
+    end
+  end
+
+  test "stay_identifier without a letter is invalid_stay_identifier on admit and discharge" do
+    count_before = census_count
+    with_tenant(TENANT) do
+      %w[1234567890 2001-0317].each do |stay|
+        assert_refused(apply(admit_event(stay_identifier: stay)), :invalid_stay_identifier, count_before)
+      end
+      assert_applied(apply(admit_event), count_after: 1)
+      count_before = census_count
+      assert_refused(apply(discharge_event(stay_identifier: "1234567890")), :invalid_stay_identifier, count_before)
+    end
+  end
+
+  test "provider_token that is prefix separator and exactly ten digits is invalid_provider_token" do
+    count_before = census_count
+    with_tenant(TENANT) do
+      %w[npi-1234567890 pr_1234567890].each do |tok|
+        assert_refused(apply(admit_event(provider_token: tok)), :invalid_provider_token, count_before)
+      end
+      assert_applied(apply(admit_event), count_after: 1)
+    end
+  end
+
+  test "non-blank tenant identifier with slash and space admits lists and discharges like any tenant" do
+    odd_tenant = "tnt/a 1163"
+    stay = "stay-slash-1163"
+    with_tenant(odd_tenant) do
+      assert_applied(apply(admit_event(stay_identifier: stay)), count_after: 1)
+      assert_equal 1, Corvid::Census.for_provider(PROVIDER, on: ADMITTED_ON).size
+      assert_applied(apply(discharge_event(stay_identifier: stay)), count_after: 1)
+    end
+    Corvid::CensusEntry.unscoped.where(tenant_identifier: odd_tenant).delete_all
+  end
+
   # -- event shape refusals -------------------------------------------------
 
   test "non-Hash event is invalid_event and writes nothing" do

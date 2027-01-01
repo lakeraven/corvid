@@ -178,6 +178,38 @@ class Corvid::CensusEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "admitted_on and discharged_on must be from 1900-01-01 through tomorrow" do
+    tomorrow = Date.current.next_day
+    with_tenant(TENANT) do
+      assert create_entry(admitted_on: Date.new(1900, 1, 1), stay_identifier: "stay-1900").persisted?
+      assert create_entry(admitted_on: tomorrow, stay_identifier: "stay-tmrw").persisted?
+      [ "0000-01-01", "1899-12-31", Date.new(-1, 1, 1), Date.new(9_999_999, 1, 1), Date.current + 2 ].each do |bad|
+        assert_refused(:admitted_on, admitted_on: bad, stay_identifier: "stay-bad-#{bad.hash.abs}")
+      end
+      [ "1899-12-31", Date.current + 2 ].each do |bad|
+        assert_refused(:discharged_on, discharged_on: bad, stay_identifier: "stay-dc-#{bad.hash.abs}")
+      end
+      assert create_entry(stay_identifier: "stay-dc-ok", discharged_on: tomorrow).persisted?
+    end
+  end
+
+  test "stay_identifier must contain at least one letter" do
+    with_tenant(TENANT) do
+      %w[1234567890 2001-0317].each do |stay|
+        assert_refused(:stay_identifier, stay_identifier: stay)
+      end
+    end
+  end
+
+  test "provider_token refuses lowercase prefix separator and exactly ten digits" do
+    with_tenant(TENANT) do
+      %w[npi-1234567890 pr_1234567890].each do |tok|
+        assert_refused(:provider_token, provider_token: tok, stay_identifier: "stay-#{tok.hash.abs}")
+      end
+      assert create_entry(provider_token: "prov-tok-1", stay_identifier: "stay-pt-ok").persisted?
+    end
+  end
+
   test "discharged_on before admitted_on is refused on the model" do
     with_tenant(TENANT) do
       assert_refused(:discharged_on, discharged_on: ADMITTED_ON - 1)
@@ -229,6 +261,18 @@ class Corvid::CensusEntryTest < ActiveSupport::TestCase
       assert_db_rejects do
         Corvid::CensusEntry.insert_all!([ raw_row(discharged_on: ADMITTED_ON - 1) ])
       end
+      assert_equal 0, Corvid::CensusEntry.count
+    end
+  end
+
+  test "the database rejects stay without letter spaces in identifiers ten-digit provider token and 1899 admit" do
+    with_tenant(TENANT) do
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(stay_identifier: "1234567890") ]) }
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(stay_identifier: "stay 001") ]) }
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(facility_identifier: "FAC A") ]) }
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(unit: "3 W") ]) }
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(provider_token: "npi-1234567890") ]) }
+      assert_db_rejects { Corvid::CensusEntry.insert_all!([ raw_row(admitted_on: Date.new(1899, 12, 31)) ]) }
       assert_equal 0, Corvid::CensusEntry.count
     end
   end
