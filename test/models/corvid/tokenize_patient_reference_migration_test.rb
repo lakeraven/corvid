@@ -5,7 +5,10 @@ require "test_helper"
 # Issue #1256: patient_dfn on corvid_prc_obligations becomes patient_identifier via vault.
 class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCase
   TENANT = "tnt_pt_tok_migrate"
+  TENANT_A = "tnt_pt_tok_migrate_a"
+  TENANT_B = "tnt_pt_tok_migrate_b"
   FACILITY = "SEA"
+  FACILITY_ANC = "ANC"
   OBL_WITH_DFN = "OBL-2001-MIG-RESOLVED"
   OBL_UNRESOLVED = "OBL-2001-MIG-MISSING"
 
@@ -45,21 +48,44 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
 
   def ensure_post_migration_shape!
     conn = Corvid::PrcObligation.connection
-    return if conn.column_exists?(:corvid_prc_obligations, :patient_identifier) &&
-              !conn.column_exists?(:corvid_prc_obligations, :patient_dfn)
+    table = :corvid_prc_obligations
+    if conn.column_exists?(table, :patient_identifier) && !conn.column_exists?(table, :patient_dfn)
+      Corvid::PrcObligation.reset_column_information
+      Corvid::TenantContext.reset!
+      return
+    end
 
-    if defined?(TokenizePatientReferenceOnCorvidPrcObligations) && conn.column_exists?(:corvid_prc_obligations, :patient_dfn)
-      adapter = Corvid::Adapters::MockAdapter.new
-      Corvid.configure { |c| c.adapter = adapter }
-      with_tenant(TENANT) do
-        ActiveRecord::Migration.suppress_messages { TokenizePatientReferenceOnCorvidPrcObligations.new.migrate(:up) }
+    if conn.column_exists?(table, :patient_dfn) && migration_paths.any?
+      begin
+        path = migration_paths.first
+        require path unless defined?(TokenizePatientReferenceOnCorvidPrcObligations)
+        migration = TokenizePatientReferenceOnCorvidPrcObligations.new
+        adapter = Corvid::Adapters::MockAdapter.new
+        Corvid.configure { |c| c.adapter = adapter }
+        Corvid::TenantContext.reset!
+        ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      rescue StandardError
+        # Migration absent or failed mid-run; force post-migration DDL below.
       end
+      conn = Corvid::PrcObligation.connection
+    end
+
+    unless conn.column_exists?(table, :patient_identifier)
+      ActiveRecord::Base.connection.add_column table, :patient_identifier, :string
+    end
+    if conn.column_exists?(table, :patient_dfn)
+      ActiveRecord::Base.connection.remove_column table, :patient_dfn
     end
     Corvid::PrcObligation.reset_column_information
+    Corvid::TenantContext.reset!
   end
 
   setup do
     restore_pre_migration_shape!
+  end
+
+  teardown do
+    ensure_post_migration_shape!
   end
 
   test "up tokenizes patient_dfn through vault into patient_identifier and drops patient_dfn" do
@@ -246,7 +272,55 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
     end
   end
 
-  ensure
-    ensure_post_migration_shape!
+  test "up tokenizes each row under its own tenant and facility with no tenant context set" do
+    migration = require_migration!
+    adapter = Corvid::Adapters::MockAdapter.new
+    Corvid.configure { |c| c.adapter = adapter }
+
+    shared_patient_number = "12345"
+    row_specs = [
+      { tenant: TENANT_A, facility: FACILITY, obligation_id: "OBL-2001-MIG-MT-A-SEA" },
+      { tenant: TENANT_A, facility: FACILITY_ANC, obligation_id: "OBL-2001-MIG-MT-A-ANC" },
+      { tenant: TENANT_B, facility: FACILITY, obligation_id: "OBL-2001-MIG-MT-B-SEA" }
+    ]
+    expected_tokens = {}
+
+    row_specs.each do |spec|
+      Corvid::TenantContext.with_tenant(spec[:tenant]) do
+        Corvid::PrcObligation.create!(
+          facility_identifier: spec[:facility],
+          obligation_id: spec[:obligation_id],
+          patient_dfn: shared_patient_number,
+          vendor_id: "VEND-MIG-MT",
+          procedure_code: "OFFICE_VISIT_EST",
+          service_date: Date.new(2001, 3, 17),
+          status: "A",
+          billed_amount_cents: 15_000,
+          paid_amount_cents: 15_000,
+          savings_cents: 0,
+          balance_cents: 0,
+          currency_iso: "USD",
+          fiscal_year: 2001,
+          source_file: "migrate_multi_tenant.prc",
+          imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+        )
+        expected_tokens[spec[:obligation_id]] =
+          adapter.resolve_patient(facility: spec[:facility], local_id: shared_patient_number)
+      end
+    end
+
+    tokens = expected_tokens.values
+    assert_equal 3, tokens.uniq.length, "expected three distinct vault tokens for the shared patient number"
+
+    Corvid::TenantContext.reset!
+    ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+    Corvid::PrcObligation.reset_column_information
+
+    assert_nil Corvid::TenantContext.current_tenant_identifier
+
+    row_specs.each do |spec|
+      row = Corvid::PrcObligation.find_by!(obligation_id: spec[:obligation_id])
+      assert_equal expected_tokens[spec[:obligation_id]], row.patient_identifier
+    end
   end
 end

@@ -1,3 +1,4 @@
+@tokenized_patient_reference
 Feature: Tokenized patient reference on PRC obligations
   ADR 0003 requires Corvid never persist RPMS patient numbers (DFNs).
   PRC import must vault-tokenize patient references on corvid_prc_obligations.
