@@ -3,6 +3,7 @@
 module Corvid
   module ProviderPortal
     # Receiving-organisation PRC referral operations. Views carry no patient data.
+    # The audit row is durable before data is returned only when the host calls outside its own transaction.
     class Referrals
       include ExplicitTenantScope
 
@@ -58,10 +59,9 @@ module Corvid
         guard_ambient_tenant!
         require_reason!(reason)
         mutate(referral_id, "decline") do |referral|
-          report = record_report!(referral, "not_delivered", reason)
-          raise "fulfilment detail token missing" if report.detail_token.blank?
-
-          write_event!(referral, "decline", reason_token: report.detail_token)
+          token = store_reason(referral, reason, :fulfilment_detail)
+          record_report!(referral, "not_delivered", token)
+          write_event!(referral, "decline", reason_token: token)
         end
       end
 
@@ -85,7 +85,7 @@ module Corvid
       def attach_returned_item(referral_id, kind:, document_token:)
         guard_ambient_tenant!
         require_item!(kind, document_token)
-        mutate(referral_id, "attach") { |r| write_event!(r, "attach", item_kind: kind, document_token: document_token) }
+        mutate(referral_id, "attach", document_token: document_token) { |r| write_event!(r, "attach", item_kind: kind, document_token: document_token) }
       end
 
       private
@@ -94,11 +94,11 @@ module Corvid
         with_service_tenant { ensure_provider!; yield }
       end
 
-      def mutate(referral_id, action)
+      def mutate(referral_id, action, document_token: nil)
         in_portal do
           PrcReferral.transaction(requires_new: true) do
             referral = visible!(referral_id, lock: true)
-            refuse_action!(referral, action)
+            refuse_action!(referral, action, document_token: document_token)
             yield referral
             view_for(referral)
           end
@@ -127,14 +127,16 @@ module Corvid
         referral
       end
 
-      def refuse_action!(referral, action)
+      def refuse_action!(referral, action, document_token: nil)
         events = org_events(referral)
-        raise Refused if events.exists?(action: "decline")
-        raise Refused if action == "accept" && events.exists?(action: "accept")
-        raise Refused if action == "seen" && events.exists?(action: "seen")
+        raise Refused, "referral already declined" if events.exists?(action: "decline")
+        raise Refused, "referral already accepted" if action == "accept" && events.exists?(action: "accept")
+        raise Refused, "referral already recorded as seen" if action == "seen" && events.exists?(action: "seen")
+        raise Refused, "document already attached" if action == "attach" && events.exists?(action: "attach", document_token: document_token)
         return unless action == "decline"
 
-        raise Refused if events.exists?(action: "seen") || ReferralFulfilment.status(referral) == "delivered"
+        raise Refused, "cannot decline: referral already recorded as seen" if events.exists?(action: "seen")
+        raise Refused, "cannot decline: referral already reported delivered" if ReferralFulfilment.status(referral) == "delivered"
       end
 
       def write_views!(referrals)
@@ -162,26 +164,27 @@ module Corvid
         ProviderPortalEvent.where(prc_referral_id: referral.id, network_provider_id: network_provider_id).order(:id)
       end
 
-      def store_reason(referral, reason)
+      def store_reason(referral, reason, kind = :reason)
         return if reason.nil?
 
-        VaultTextGateway.new(adapter: adapter).store(case_token: referral.case_id.to_s, kind: :reason, text: reason)
+        VaultTextGateway.new(adapter: adapter).store(case_token: referral.case_id.to_s, kind: kind, text: reason)
       end
 
-      def record_report!(referral, outcome, detail = nil)
+      def record_report!(referral, outcome, detail_token = nil)
         ReferralFulfilment.record_external_report!(
-          referral, source: "receiving_specialist", outcome: outcome, reported_at: Time.current, detail: detail
+          referral, source: "receiving_specialist", outcome: outcome, reported_at: Time.current, detail_token: detail_token
         )
       end
 
       def require_reason!(reason)
-        ok = reason.instance_of?(String) && reason.valid_encoding? && !reason.strip.empty?
+        ok = reason.instance_of?(String) && reason.valid_encoding? && !reason.blank?
         raise ArgumentError, "reason must be a non-blank String" unless ok
       end
 
       def require_item!(kind, document_token)
         raise ArgumentError, "kind is invalid" unless kind.instance_of?(String) && KINDS.include?(kind)
         raise ArgumentError, "document_token is invalid" unless ReferralFollowUp.vault_token?(document_token)
+        raise ArgumentError, "document_token is not a document" if document_token.start_with?("pt_", "pr_", "rf_")
       end
 
       def parse_on!(on)

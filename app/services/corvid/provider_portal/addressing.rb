@@ -37,13 +37,13 @@ module Corvid
       end
 
       def insert!(rid, pid)
-        raise Refused if ReferralAddress.unscoped.exists?(prc_referral_id: rid)
+        raise Refused, "referral already addressed" if ReferralAddress.unscoped.exists?(prc_referral_id: rid)
 
         ReferralAddress.transaction(requires_new: true) do
           ReferralAddress.create!(tenant_identifier: tenant, prc_referral_id: rid, network_provider_id: pid)
         end
       rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
-        raise Refused
+        raise Refused, "referral already addressed"
       end
     end
   end

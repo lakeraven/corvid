@@ -8,6 +8,9 @@ module Corvid
 
     include TenantScoped
 
+    has_many :referral_addresses, dependent: :restrict_with_error, class_name: "Corvid::ReferralAddress"
+    has_many :provider_portal_events, dependent: :restrict_with_error, class_name: "Corvid::ProviderPortalEvent"
+
     # POSIX [[:space:]], including tab and Unicode spaces. String#strip in
     # this Ruby is limited to ASCII whitespace, so a value of only those
     # characters would otherwise be stored as a known code. A String that

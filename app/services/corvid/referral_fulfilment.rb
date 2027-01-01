@@ -21,7 +21,7 @@ module Corvid
       # overwrites or merges with a prior report — the full reporting
       # history stays auditable, and #status always reflects whichever
       # report is most recent by reported_at.
-      def record_external_report!(referral, source:, outcome:, reported_at:, detail: nil)
+      def record_external_report!(referral, source:, outcome:, reported_at:, detail: nil, detail_token: nil)
         Corvid::ReferralFulfilmentReport.create!(
           tenant_identifier: referral.tenant_identifier,
           facility_identifier: referral.facility_identifier,
@@ -29,7 +29,7 @@ module Corvid
           source: source,
           outcome: outcome,
           reported_at: reported_at,
-          detail_token: store_detail(referral, detail)
+          detail_token: detail_token.nil? ? store_detail(referral, detail) : detail_token
         )
       end
 
