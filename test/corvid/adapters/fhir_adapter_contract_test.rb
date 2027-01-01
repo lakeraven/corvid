@@ -153,6 +153,32 @@ class Corvid::Adapters::FhirAdapterContractTest < Minitest::Test
                  "a failed fhir_update must leave the stored referral unchanged"
   end
 
+  def test_verify_eligibility_cancelled_medicaid_then_active_through_harness_search
+    adapter = Corvid::Adapters::FhirAdapterContractHarness.new
+    fixtures = FhirAdapterContractFixtures
+    patient_id = "pt-contract-cancelled-then-active"
+    adapter.add_resource(fixtures.patient_resource(patient_id, "TEST", "PATIENT MULTI"))
+    adapter.add_resource(
+      {
+        "resourceType" => "Coverage",
+        "id" => "cov_contract_cancelled_medicaid",
+        "status" => "cancelled",
+        "beneficiary" => { "reference" => "Patient/#{patient_id}" },
+        "type" => { "coding" => [ { "code" => "MCDSC" } ] },
+        "payor" => [ { "display" => "TEST OLD MEDICAID" } ],
+        "subscriberId" => "TEST-POLICY-OLD",
+        "period" => { "start" => "2001-01-01", "end" => "2001-12-31" }
+      }
+    )
+    adapter.add_resource(fixtures.coverage_resource("cov_contract_active_medicaid", patient_id))
+
+    result = adapter.verify_eligibility(patient_id, "medicaid")
+    assert_instance_of Hash, result
+    assert_equal true, result[:eligible],
+                 "cancelled Medicaid before an in-period active Medicaid must be covered"
+    assert_equal "TEST PAYER", result[:payer_name]
+  end
+
   def setup
     @adapter = Corvid::Adapters::FhirAdapterContractHarness.new
   end

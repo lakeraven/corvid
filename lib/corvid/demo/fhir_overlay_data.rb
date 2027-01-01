@@ -145,7 +145,7 @@ module Corvid
           "beneficiary" => { "reference" => "Patient/#{patient_id}" },
           "subscriberId" => "TRIB-#{patient_id}",
           "payor" => [ { "display" => "Example Tribal Health Program" } ],
-          "period" => { "start" => "2026-01-01", "end" => "2026-12-31" }
+          "period" => { "start" => "2026-01-01" }
         }
       end
 

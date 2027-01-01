@@ -167,8 +167,10 @@ module Corvid
         # :as_of is not verified_at, which is when a check ran.
         #
         # A nil, empty, or whitespace-only resource_type returns nil
-        # (undetermined) and never selects a coverage. A real resource
-        # type returns its matching coverage. Absence never verifies
+        # (undetermined) and never selects a coverage. Every matching
+        # Coverage counts: any active in-period match is eligible; no
+        # match, or an unreadable source with none covering, is nil.
+        # nil is no answer, never not enrolled. Absence never verifies
         # (42 CFR 136.61).
         def verify_eligibility(patient_identifier, resource_type)
           raise UnsupportedOperation.new("#{self.class}#verify_eligibility not implemented", port: :ehr, operation: :verify_eligibility)

@@ -513,18 +513,10 @@ module Corvid
       # ----------------------------------------------------------------------
 
       def verify_eligibility(patient_identifier, resource_type)
-        bundle = fhir_search("Coverage", beneficiary: "Patient/#{patient_identifier}")
-        coverage = coverage_for_resource_type(extract_entries(bundle), resource_type)
-        return nil unless coverage
+        return nil if resource_type.to_s.strip.empty?
 
-        {
-          eligible: coverage["status"] == "active",
-          payer_name: coverage.dig("payor", 0, "display"),
-          policy_number: coverage["subscriberId"],
-          coverage_start: parse_period_date(coverage.dig("period", "start"), :start),
-          coverage_end: parse_period_date(coverage.dig("period", "end"), :end),
-          as_of: coverage_answer_as_of(coverage)
-        }
+        bundle = fhir_search("Coverage", beneficiary: "Patient/#{patient_identifier}")
+        eligibility_answer(scan_eligibility_coverages(bundle, resource_type))
       end
 
       # ----------------------------------------------------------------------
@@ -1395,12 +1387,6 @@ module Corvid
         resource["resourceType"] == "OperationOutcome" && blocking_outcome?(resource)
       end
 
-      def extract_entries(bundle)
-        return [] unless bundle.is_a?(Hash) && bundle["entry"].is_a?(Array)
-
-        bundle["entry"].filter_map { |e| e["resource"] }
-      end
-
       def blank_patient_identifier?(patient_identifier)
         patient_identifier.nil? || patient_identifier.to_s.strip.empty?
       end
@@ -1468,21 +1454,168 @@ module Corvid
         nil
       end
 
-      # A nil, empty, or whitespace-only resource_type is undetermined:
-      # nil, never the first coverage. A requested type that matches
-      # nothing is unknown — never another type's coverage.
-      def coverage_for_resource_type(coverages, resource_type)
-        return nil if resource_type.to_s.strip.empty?
-
-        coverages.find { |coverage| coverage_type_matches?(coverage, resource_type) }
+      def coverage_type_matches?(coverage, resource_type)
+        requested = resource_type.to_s
+        mapped = COVERAGE_TYPE_MAP[requested]
+        coverage_type_codes(coverage).any? { |code| code == requested || code == mapped }
       end
 
-      def coverage_type_matches?(coverage, resource_type)
-        type_code = coverage.dig("type", "coding", 0, "code")
-        return false if type_code.nil? || type_code.to_s.empty?
+      # Readable when at least one coding has a non-empty String code.
+      def coverage_type_readable?(coverage)
+        coverage_type_codes(coverage).any?
+      end
 
-        requested = resource_type.to_s
-        type_code == requested || type_code == COVERAGE_TYPE_MAP[requested]
+      def coverage_type_codes(coverage)
+        coding = coverage_type_coding(coverage)
+        return [] unless coding
+
+        coding.filter_map { |entry| coverage_coding_code(entry) }
+      end
+
+      def coverage_type_coding(coverage)
+        return unless coverage.is_a?(Hash)
+
+        type = coverage["type"]
+        return unless type.is_a?(Hash) && type["coding"].is_a?(Array)
+
+        type["coding"]
+      end
+
+      def coverage_coding_code(coding)
+        return unless coding.is_a?(Hash)
+
+        code = coding["code"]
+        code if code.is_a?(String) && !code.empty?
+      end
+
+      def scan_eligibility_coverages(bundle, resource_type)
+        scan = { matching: [], unreadable: false }
+        entries = bundle.is_a?(Hash) && bundle["entry"].is_a?(Array) ? bundle["entry"] : []
+        entries.each { |entry| record_eligibility_entry(scan, entry, resource_type) }
+        scan
+      end
+
+      def record_eligibility_entry(scan, entry, resource_type)
+        unless entry.is_a?(Hash) && entry.key?("resource")
+          scan[:unreadable] = true
+          return
+        end
+
+        resource = entry["resource"]
+        scan[:unreadable] = true unless resource.is_a?(Hash)
+        return unless resource.is_a?(Hash)
+
+        scan[:unreadable] = true if blocking_list_outcome?(resource)
+        classified = classify_eligibility_coverage(resource, resource_type)
+        scan[:unreadable] = true if classified == :unreadable
+        scan[:matching] << classified if classified.is_a?(Hash)
+      end
+
+      def classify_eligibility_coverage(resource, resource_type)
+        status = resource["status"]
+        return if status == "entered-in-error"
+
+        return :unreadable if resource["resourceType"] == "Coverage" && !coverage_type_readable?(resource)
+        return unless coverage_type_matches?(resource, resource_type)
+
+        return :unreadable unless %w[active cancelled draft].include?(status)
+
+        matching_coverage_row(resource, status)
+      end
+
+      def matching_coverage_row(resource, status)
+        return { resource: resource, status: status } unless status == "active"
+
+        bounds = active_coverage_period_bounds(resource)
+        return :unreadable if bounds == :unreadable
+
+        bounds.merge(resource: resource, status: status, covering: coverage_bounds_include_today?(bounds))
+      end
+
+      def active_coverage_period_bounds(coverage)
+        return { start: nil, end: nil } if coverage["period"].nil?
+        return :unreadable unless coverage["period"].is_a?(Hash)
+
+        start_bound = read_period_bound(coverage["period"]["start"], :start)
+        end_bound = read_period_bound(coverage["period"]["end"], :end)
+        return :unreadable if [ start_bound, end_bound ].include?(:unreadable)
+        return :unreadable if start_bound && end_bound && start_bound > end_bound
+
+        { start: start_bound, end: end_bound }
+      end
+
+      def read_period_bound(value, bound)
+        return if value.nil?
+        return :unreadable unless value.is_a?(String)
+
+        fhir_period_bound(value, bound) || :unreadable
+      end
+
+      def fhir_period_bound(value, bound)
+        match = FHIR_DATETIME.match(value)
+        return unless match
+        return fhir_full_period_date(match) if match[:day]
+
+        range = partial_date_range(match[:month] ? "#{match[:year]}-#{match[:month]}" : match[:year])
+        bound == :start ? range.first : range.last
+      end
+
+      def fhir_full_period_date(match)
+        date = calendar_date(match)
+        date unless date == :unknown
+      end
+
+      def coverage_bounds_include_today?(bounds)
+        today = Date.current
+        (bounds[:start].nil? || bounds[:start] <= today) && (bounds[:end].nil? || bounds[:end] >= today)
+      end
+
+      def eligibility_answer(scan)
+        covering = scan[:matching].select { |row| row[:covering] }
+        return covering_eligibility_answer(covering) if covering.any?
+        return if scan[:unreadable] || scan[:matching].empty?
+
+        ineligible_eligibility_answer(scan[:matching])
+      end
+
+      def covering_eligibility_answer(covering)
+        chosen = covering.find { |row| row[:start] } || covering.first
+        eligibility_result(chosen[:resource], true, chosen[:start], chosen[:end])
+      end
+
+      def ineligible_eligibility_answer(matching)
+        active = matching.select { |row| row[:status] == "active" }
+        return ineligible_from_coverage(matching.first[:resource]) if active.empty?
+
+        starts = active.map { |row| row[:start] }
+        ends = active.map { |row| row[:end] }
+        start_date = starts.any?(&:nil?) ? nil : starts.min
+        end_date = ends.any?(&:nil?) ? nil : ends.max
+        return if start_date.nil? && end_date.nil? && active.size > 1
+
+        eligibility_result(active.first[:resource], false, start_date, end_date)
+      end
+
+      def ineligible_from_coverage(coverage)
+        period = coverage["period"]
+        dates = period.is_a?(Hash) ? [ parse_period_date(period["start"], :start), parse_period_date(period["end"], :end) ] : [ nil, nil ]
+        eligibility_result(coverage, false, *dates)
+      end
+
+      def eligibility_result(coverage, eligible, coverage_start, coverage_end)
+        {
+          eligible: eligible, payer_name: coverage_payer_name(coverage),
+          policy_number: coverage["subscriberId"], coverage_start: coverage_start,
+          coverage_end: coverage_end, as_of: coverage_answer_as_of(coverage)
+        }
+      end
+
+      def coverage_payer_name(coverage)
+        payors = coverage["payor"]
+        return unless payors.is_a?(Array)
+
+        payor = payors.first
+        payor["display"] if payor.is_a?(Hash)
       end
 
       def find_extension(resource, url)
