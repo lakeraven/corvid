@@ -64,6 +64,21 @@ class Corvid::DenialWorkItemOpeningTest < ActiveSupport::TestCase
     end
   end
 
+  test "paid line with invalid UTF-8 adjustment codes processes and marks the claim paid" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-BADUTF")
+      assert_nothing_raised do
+        process_lines(claim, [
+          { paid_amount: 400.0, status: "paid",
+            adjustment_codes: [ "\xFF\xFE".dup.force_encoding("UTF-8"),
+                                "CO-45:\xFF".dup.force_encoding("UTF-8") ] }
+        ], remittance_identifier: "REM-DWI-BADUTF")
+      end
+
+      assert_equal "paid", claim.reload.status
+    end
+  end
+
   test "an item whose claim belongs to another tenant is refused" do
     foreign_claim = with_tenant(OTHER_TENANT) { create_claim("CLM-DWI-XTENANT") }
 

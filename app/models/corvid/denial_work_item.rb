@@ -11,7 +11,7 @@ module Corvid
     STATUSES = %w[open closed].freeze
     OUTCOMES = %w[denied needs_human_review].freeze
     ASSIGNEE = /\A[A-Za-z0-9._-]{1,64}\z/
-    CODE_SHAPE = /\A(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}\d{1,4}\z/
+    CODE_SHAPE = /\A(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}\d{1,3}\z/
 
     class AssignmentRefused < StandardError; end
 

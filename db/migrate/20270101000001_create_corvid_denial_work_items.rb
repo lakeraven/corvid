@@ -7,7 +7,7 @@
 class CreateCorvidDenialWorkItems < ActiveRecord::Migration[8.1]
   STATUSES = %w[open closed].freeze
   OUTCOMES = %w[denied needs_human_review].freeze
-  CODE_ELEMENT = "(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,4}"
+  CODE_ELEMENT = "(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,3}"
 
   def change
     create_table :corvid_denial_work_items do |t|
