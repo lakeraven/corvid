@@ -214,10 +214,11 @@ module Corvid
     # sticky until a status write drops them; timestamps are written
     # after the row save, and a rolled-back save restores only the marks
     # that save consumed.
-    # A save that persists an AASM transition into authorized or
-    # committee_review re-checks the locked review and aborts when it
-    # is not current. Direct update!(status:) is not an event and skips
-    # this check.
+    # A sticky flag is set when an AASM event targets authorized or
+    # committee_review. before_save re-checks the locked review whenever
+    # that flag is set and this save changes status to authorized or
+    # committee_review, and aborts when the review is not current.
+    # Direct update!(status:) is not an event and skips this check.
     before_save :enforce_priority_review_for_authorization_save
     before_save :capture_referral_publication
     after_save :register_referral_publication
@@ -299,12 +300,16 @@ module Corvid
     # row. With no current tenant the lookup uses this instance's
     # tenant_identifier. Transition guards pass lock: true so the
     # row stays locked until the enclosing AASM transaction commits.
-    # Reads leave lock false.
+    # Reads leave lock false. A locked read is also not current when
+    # the row's status is no longer priority_assignment or
+    # committee_review, so a stale instance cannot authorize a row
+    # another writer has already decided.
     def priority_review_current?(lock: false)
       return false if unsaved_priority_review_change?
 
       row = prc_referral_row(lock: lock)
       return false unless row && review_fields_complete?(row)
+      return false if lock && !PRIORITY_REVIEW_STATUSES.include?(row.status.to_s)
       return false unless row.reviewed_medical_priority == row.medical_priority
 
       medical_priority == row.reviewed_medical_priority
@@ -580,7 +585,6 @@ module Corvid
       super
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(value)
-      discard_priority_review_authorization_unless_current
     end
 
     def write_attribute(attr_name, value)
@@ -590,7 +594,6 @@ module Corvid
 
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(value)
-      discard_priority_review_authorization_unless_current
     end
 
     # update_column calls update_columns. Both skip status= and
@@ -600,7 +603,6 @@ module Corvid
       wrote_status = attributes.key?(:status) || attributes.key?("status")
       result = super
       drop_referral_publication_mark if wrote_status
-      @priority_review_authorization_status = nil if wrote_status
       result
     end
 
@@ -608,7 +610,7 @@ module Corvid
       super.tap do
         reset_referral_publication_mark
         clear_decision_clock_marks
-        @priority_review_authorization_status = nil
+        @priority_review_authorization_pending = false
       end
     end
 
@@ -619,7 +621,7 @@ module Corvid
       super
       reset_referral_publication_mark
       clear_decision_clock_marks
-      @priority_review_authorization_status = nil
+      @priority_review_authorization_pending = false
       self.submitted_at = nil
       self.decided_at = nil
       clear_priority_review_columns
@@ -629,7 +631,6 @@ module Corvid
       super
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(status)
-      discard_priority_review_authorization_unless_current
     end
 
     private
@@ -756,8 +757,7 @@ module Corvid
 
     def mark_priority_review_authorization
       new_status = aasm.to_state.to_s
-      @priority_review_authorization_status =
-        PRIORITY_REVIEW_SAVE_STATUSES.include?(new_status) ? new_status : nil
+      @priority_review_authorization_pending = true if PRIORITY_REVIEW_SAVE_STATUSES.include?(new_status)
       true
     end
 
@@ -1070,7 +1070,7 @@ module Corvid
     end
 
     def priority_review_missing_for_authorization?
-      return false unless PRIORITY_REVIEW_STATUSES.include?(status.to_s)
+      return false unless PRIORITY_REVIEW_STATUSES.include?(status_in_database.to_s)
 
       !priority_review_current?
     end
@@ -1086,16 +1086,9 @@ module Corvid
     end
 
     def persisting_priority_review_authorization?
-      marked = @priority_review_authorization_status
-      return false if marked.nil?
-
-      status.to_s == marked && status.to_s != status_in_database.to_s
-    end
-
-    def discard_priority_review_authorization_unless_current
-      return if persisting_priority_review_authorization?
-
-      @priority_review_authorization_status = nil
+      @priority_review_authorization_pending &&
+        will_save_change_to_status? &&
+        PRIORITY_REVIEW_SAVE_STATUSES.include?(status.to_s)
     end
 
     # Return nil when a current tenant is set and differs from this
