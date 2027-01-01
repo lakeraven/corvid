@@ -10,18 +10,16 @@ module Corvid
   # means "awaiting_report", full stop, not "assume delivered" and not
   # "assume not delivered".
   #
-  # Per ADR 0005, adapter access would normally be injected; this service
-  # only reaches the adapter for the vault token round-trip (store_text /
-  # fetch_text), which — like PrcReferral's reason/rationale tokens —
-  # uses the Corvid.adapter global directly rather than per-instance
-  # injection, since there's no per-call adapter swap requirement here.
+  # Detail text is stored through Corvid.vault_text_gateway so a failed
+  # store raises StoreError rather than a token the report could persist.
+  # Fetch of a stored token stays on ReferralFulfilmentReport#detail.
   class ReferralFulfilment
     class << self
       # Record one external report. Each call appends a row; it never
       # overwrites or merges with a prior report — the full reporting
       # history stays auditable, and #status always reflects whichever
       # report is most recent by reported_at.
-      def record_external_report!(referral, source:, outcome:, reported_at:, detail: nil, detail_token: nil)
+      def record_external_report!(referral, source:, outcome:, reported_at:, detail: nil)
         Corvid::ReferralFulfilmentReport.create!(
           tenant_identifier: referral.tenant_identifier,
           facility_identifier: referral.facility_identifier,
@@ -29,7 +27,7 @@ module Corvid
           source: source,
           outcome: outcome,
           reported_at: reported_at,
-          detail_token: detail_token.nil? ? store_detail(referral, detail) : detail_token
+          detail_token: store_detail(referral, detail)
         )
       end
 
@@ -73,7 +71,7 @@ module Corvid
       def store_detail(referral, detail)
         return nil if detail.blank?
 
-        Corvid.adapter.store_text(
+        Corvid.vault_text_gateway.store(
           case_token: referral.case&.id&.to_s || "unknown",
           kind: :fulfilment_detail,
           text: detail

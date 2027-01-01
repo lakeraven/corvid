@@ -10,14 +10,15 @@ module Corvid
       NOT_FOUND = "referral not found"
       KINDS = %w[consult_note discharge_summary].freeze
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
+      YEAR_RANGE = 1900..9999
       RESPONSES = { "accept" => "accepted", "decline" => "declined" }.freeze
       View = Data.define(:referral_id, :referral_identifier, :fulfilment_status,
                          :response, :appointment_on, :returned_items)
       Item = Data.define(:kind, :document_token)
 
-      attr_reader :tenant, :facility, :network_provider_id, :user_identifier, :adapter
+      attr_reader :tenant, :facility, :network_provider_id, :user_identifier
 
-      def initialize(tenant:, network_provider_id:, user_identifier:, adapter: Corvid.adapter)
+      def initialize(tenant:, network_provider_id:, user_identifier:)
         raise MissingTenantContextError, "tenant is required" if tenant.blank?
         raise ArgumentError, "tenant must be a String" unless tenant.instance_of?(String)
 
@@ -28,7 +29,6 @@ module Corvid
         guard_ambient_tenant!
         @network_provider_id = network_provider_id
         @user_identifier = user_identifier
-        @adapter = adapter
       end
 
       def list
@@ -59,9 +59,8 @@ module Corvid
         guard_ambient_tenant!
         require_reason!(reason)
         mutate(referral_id, "decline") do |referral|
-          token = store_reason(referral, reason, :fulfilment_detail)
-          record_report!(referral, "not_delivered", token)
-          write_event!(referral, "decline", reason_token: token)
+          report = record_report!(referral, "not_delivered", reason)
+          write_event!(referral, "decline", reason_token: report.detail_token)
         end
       end
 
@@ -133,6 +132,7 @@ module Corvid
         raise Refused, "referral already accepted" if action == "accept" && events.exists?(action: "accept")
         raise Refused, "referral already recorded as seen" if action == "seen" && events.exists?(action: "seen")
         raise Refused, "document already attached" if action == "attach" && events.exists?(action: "attach", document_token: document_token)
+        raise Refused, "cannot record seen: referral already reported not delivered" if action == "seen" && ReferralFulfilment.status(referral) == "not_delivered"
         return unless action == "decline"
 
         raise Refused, "cannot decline: referral already recorded as seen" if events.exists?(action: "seen")
@@ -164,15 +164,15 @@ module Corvid
         ProviderPortalEvent.where(prc_referral_id: referral.id, network_provider_id: network_provider_id).order(:id)
       end
 
-      def store_reason(referral, reason, kind = :reason)
+      def store_reason(referral, reason)
         return if reason.nil?
 
-        VaultTextGateway.new(adapter: adapter).store(case_token: referral.case_id.to_s, kind: kind, text: reason)
+        Corvid.vault_text_gateway.store(case_token: referral.case_id.to_s, kind: :reason, text: reason)
       end
 
-      def record_report!(referral, outcome, detail_token = nil)
+      def record_report!(referral, outcome, detail = nil)
         ReferralFulfilment.record_external_report!(
-          referral, source: "receiving_specialist", outcome: outcome, reported_at: Time.current, detail_token: detail_token
+          referral, source: "receiving_specialist", outcome: outcome, reported_at: Time.current, detail: detail
         )
       end
 
@@ -184,14 +184,19 @@ module Corvid
       def require_item!(kind, document_token)
         raise ArgumentError, "kind is invalid" unless kind.instance_of?(String) && KINDS.include?(kind)
         raise ArgumentError, "document_token is invalid" unless ReferralFollowUp.vault_token?(document_token)
-        raise ArgumentError, "document_token is not a document" if document_token.start_with?("pt_", "pr_", "rf_")
+        raise ArgumentError, "document_token is not a document" unless document_token.start_with?("dc_")
       end
 
       def parse_on!(on)
-        return on if on.instance_of?(Date)
-        raise ArgumentError, "on is not a valid date" unless on.instance_of?(String) && on.valid_encoding? && ISO_DATE.match?(on)
+        date = on if on.instance_of?(Date)
+        unless date
+          raise ArgumentError, "on is not a valid date" unless on.instance_of?(String) && on.valid_encoding? && ISO_DATE.match?(on)
 
-        Date.iso8601(on)
+          date = Date.iso8601(on)
+        end
+        raise ArgumentError, "on is not a valid date" unless YEAR_RANGE.cover?(date.year)
+
+        date
       rescue Date::Error
         raise ArgumentError, "on is not a valid date"
       end
