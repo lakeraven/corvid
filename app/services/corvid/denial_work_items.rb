@@ -69,7 +69,10 @@ module Corvid
       else
         utf8(raw).split(":", 2)
       end
-      ParsedCode.new(token: utf8(token).strip.upcase, **read_code_amount(amount, claim))
+      token = utf8(token).strip.upcase
+      return ParsedCode.new(token: token, cents: nil, unreadable: true) unless CODE_SHAPE.match?(token)
+
+      ParsedCode.new(token: token, **read_code_amount(amount, claim))
     end
 
     def read_code_amount(amount, claim)
