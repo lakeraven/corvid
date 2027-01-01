@@ -397,6 +397,163 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "identifier-less denial with duplicate CO-197 tokens opens one item and reprocessing adds none" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-1")
+      remittance = denial_remittance(
+        remittance_identifier: "REM-IGNORED",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00", "CO-197" ]
+      ).except(:remittance_identifier)
+
+      assert_nothing_raised { call_processor([ remittance ], adapter: HistoryAdapter.new(history: [])) }
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "per-code amount too large to represent routes to human_review without raising" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-2")
+      assert_nothing_raised do
+        process_denial(
+          claim_identifier: claim.claim_identifier,
+          remittance_identifier: "REM-DWI-REVFIND-2",
+          paid_amount: 0,
+          status: "denied",
+          adjustment_codes: [ "CO-197:99999999999999999999.00" ]
+        )
+      end
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "paid line with invalid UTF-8 adjustment codes processes and marks the claim paid" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-3")
+      invalid_codes = [ "\xFF\xFE".b, "CO-45:\xFF".b ]
+
+      assert_nothing_raised do
+        process_denial(
+          claim_identifier: claim.claim_identifier,
+          remittance_identifier: "REM-DWI-REVFIND-3",
+          paid_amount: 400,
+          status: "paid",
+          adjustment_codes: invalid_codes
+        )
+      end
+
+      assert_equal "paid", claim.reload.status
+    end
+  end
+
+  test "denied line with full paid_amount and a code without money routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-4")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-4",
+        paid_amount: 400,
+        status: "denied",
+        adjustment_codes: [ "CO-197" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "coded denial amounts exceeding billed with stated adjustment_amount routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-5")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-5",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_amount: 400.0,
+        adjustment_codes: [ "CO-197:$900.00", "CO-45" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "balanced denial with CAS and RARC remark codes routes to authorization" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-6")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-6",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_amount: 400.0,
+        adjustment_codes: [ "CO-197", "N130" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "authorization", item.work_queue
+      assert_equal "denied", item.outcome
+      assert_equal %w[CO-197 N130].sort, item.adjustment_codes.sort
+    end
+  end
+
+  test "identifier-less remittances differing only by payer_name open separate work items" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-7")
+      line = {
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      }
+      remittance_a = {
+        payer_name: "Synthetic Payer Alpha",
+        payment_date: PAYMENT_DATE,
+        total_paid: 0,
+        line_items: [ line ]
+      }
+      remittance_b = remittance_a.deep_dup.merge(payer_name: "Synthetic Payer Beta")
+
+      call_processor([ remittance_a ], adapter: HistoryAdapter.new(history: []))
+      call_processor([ remittance_b ], adapter: HistoryAdapter.new(history: []))
+      assert_equal 2, Corvid::DenialWorkItem.where(claim_submission: claim).count
+
+      call_processor([ remittance_a ], adapter: HistoryAdapter.new(history: []))
+      assert_equal 2, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "malformed adjustment tokens with overlong digit runs are dropped and route to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-8")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-8",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00", "MR1234", "6789" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+      assert_equal %w[CO-197], item.adjustment_codes
+      refute_includes item.adjustment_codes, "MR1234"
+      refute_includes item.adjustment_codes, "6789"
+    end
+  end
+
   private
 
   def call_processor(remittances, adapter:)
