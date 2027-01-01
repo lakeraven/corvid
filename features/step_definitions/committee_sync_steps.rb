@@ -29,6 +29,7 @@ Given("the referral is in committee review state") do
   # Force into committee review (need high cost or flagged)
   @referral.update!(estimated_cost: 100_000)
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.complete_priority_assignment!
   assert_equal "committee_review", @referral.status
 end

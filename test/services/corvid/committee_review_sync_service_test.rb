@@ -230,6 +230,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = create_referral
       referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 75_000)
+      record_priority_review!(referral)
       Corvid.adapter.add_referral(referral.referral_identifier, patient_identifier: "pt_crs", status: "committee_review", estimated_cost: 75_000, emergent: false, urgent: false, chs_approval_status: "P", service_requested: "TEST")
 
       exhaust_alternate_resources!(referral)
@@ -548,6 +549,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = create_referral
       referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 75_000)
+      record_priority_review!(referral)
       Corvid.adapter.add_referral(referral.referral_identifier, patient_identifier: "pt_crs", status: "committee_review", estimated_cost: 75_000, emergent: false, urgent: false, chs_approval_status: "P", service_requested: "TEST")
 
       conditions = [
@@ -575,6 +577,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = create_referral
       referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 75_000)
+      record_priority_review!(referral)
       Corvid.adapter.add_referral(referral.referral_identifier, patient_identifier: "pt_crs", status: "committee_review", estimated_cost: 75_000, emergent: false, urgent: false, chs_approval_status: "P", service_requested: "TEST")
 
       attendees = [
@@ -637,6 +640,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
   def create_approved_review(approved_amount: 50_000, exhaust: true)
     referral = create_referral
     referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: approved_amount)
+    record_priority_review!(referral)
     # Seed the referral in the mock adapter so update_referral can find it
     Corvid.adapter.add_referral(
       referral.referral_identifier,
@@ -660,6 +664,7 @@ class Corvid::CommitteeReviewSyncServiceTest < ActiveSupport::TestCase
   def create_approved_review_in_committee_review(approved_amount: 50_000)
     referral = create_referral
     referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: approved_amount)
+    record_priority_review!(referral)
     Corvid.adapter.add_referral(
       referral.referral_identifier,
       patient_identifier: "pt_crs",

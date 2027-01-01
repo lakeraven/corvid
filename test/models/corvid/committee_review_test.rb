@@ -465,6 +465,7 @@ class Corvid::CommitteeReviewTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = create_referral
       referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 50_000)
+      record_priority_review!(referral)
       exhaust_alternate_resources!(referral)
       referral.define_singleton_method(:authorize!) { false }
       review = create_review(
@@ -485,6 +486,7 @@ class Corvid::CommitteeReviewTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       referral = create_referral
       referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 50_000)
+      record_priority_review!(referral)
       exhaust_alternate_resources!(referral)
       exhaustion_calls = 0
       referral.define_singleton_method(:alternate_resources_exhausted?) do

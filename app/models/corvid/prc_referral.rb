@@ -60,10 +60,12 @@ module Corvid
     validates :referral_identifier, presence: true
     validates :referral_identifier, uniqueness: { scope: [ :tenant_identifier, :facility_identifier ] }
 
-    # MedicalPriorityService writes only this. Null until a priority is assigned.
+    # MedicalPriorityService writes this. Null until a priority is assigned.
     # Same set as corvid_prc_referrals_priority_system_check (ADR 0002).
     PRIORITY_SYSTEMS = %w[corvid_v1].freeze
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
+    PRIORITY_REVIEW_BLOCKER = "medical priority not reviewed"
+    PRIORITY_REVIEW_STATUSES = %w[priority_assignment committee_review].freeze
 
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
@@ -154,8 +156,8 @@ module Corvid
             before_transaction: -> { mark_and_reverify(:complete_priority_assignment) },
             before: -> { reverify_unless_marked(:complete_priority_assignment) },
             after_transaction: -> { clear_reverification_mark(:complete_priority_assignment) } do
-        transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
-        transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
+        transitions from: :priority_assignment, to: :committee_review, guard: :reviewed_requires_committee?
+        transitions from: :priority_assignment, to: :authorized, guard: :reviewed_resources_exhausted?
       end
 
       event :authorize,
@@ -163,7 +165,7 @@ module Corvid
             before: -> { reverify_unless_marked(:authorize) },
             after_transaction: -> { clear_reverification_mark(:authorize) } do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
-                    guard: :alternate_resources_exhausted?
+                    guard: :reviewed_resources_exhausted?
       end
 
       event :mark_denied do
@@ -248,9 +250,11 @@ module Corvid
     # patient, payer, and policy data never appear here (ADR 0003).
     def authorization_blockers
       by_type = alternate_resource_checks.reload.index_by(&:resource_type)
-      AlternateResourceCheck::RESOURCE_TYPES.filter_map do |type|
+      blockers = AlternateResourceCheck::RESOURCE_TYPES.filter_map do |type|
         blocker_for(type, by_type[type])
-      end.sort
+      end
+      blockers << PRIORITY_REVIEW_BLOCKER if priority_review_missing_for_authorization?
+      blockers.sort
     end
 
     # Why a committee approval must not authorize. An authorized
@@ -263,10 +267,23 @@ module Corvid
     def committee_approval_blockers
       return [] if authorized?
       return [ "referral: #{status}" ] unless event_can_leave_state?(:authorize)
-      return authorization_blockers unless alternate_resources_exhausted?
+
+      blockers = authorization_blockers
+      return blockers if blockers.any?
       return [] if may_authorize?
 
       [ "referral: #{status}" ]
+    end
+
+    # Review is current only when the locked database row has a complete
+    # review whose priority matches both the row and this instance.
+    # Locking holds the row until the enclosing AASM transaction commits.
+    def priority_review_current?
+      row = locked_prc_referral_row
+      return false unless row && review_fields_complete?(row)
+      return false unless row.reviewed_medical_priority == row.medical_priority
+
+      medical_priority == row.reviewed_medical_priority
     end
 
     def requires_committee?
@@ -283,6 +300,14 @@ module Corvid
 
     def committee_threshold
       CommitteeEligibilityPolicy.site_threshold
+    end
+
+    def reviewed_requires_committee?
+      priority_review_current? && requires_committee?
+    end
+
+    def reviewed_resources_exhausted?
+      priority_review_current? && alternate_resources_exhausted?
     end
 
     # Transient attribute for the manager who approved. Set before
@@ -568,6 +593,7 @@ module Corvid
       clear_decision_clock_marks
       self.submitted_at = nil
       self.decided_at = nil
+      clear_priority_review_columns
     end
 
     def restore_attributes(...)
@@ -996,6 +1022,33 @@ module Corvid
 
     def record_deferred_determination
       record_determination!(outcome: "deferred", decision_method: "automated")
+    end
+
+    def priority_review_missing_for_authorization?
+      return false unless PRIORITY_REVIEW_STATUSES.include?(status.to_s)
+
+      !priority_review_current?
+    end
+
+    def locked_prc_referral_row
+      return if new_record? || id.nil?
+
+      self.class.unscoped.lock.find_by(id: id)
+    end
+
+    def review_fields_complete?(row)
+      ApproverIdentity.normalize(row.priority_reviewed_by_identifier).present? &&
+        row.priority_reviewed_at.present? &&
+        row.priority_review_rationale_token.present? &&
+        row.reviewed_medical_priority.present?
+    end
+
+    def clear_priority_review_columns
+      self.automatic_medical_priority = nil
+      self.reviewed_medical_priority = nil
+      self.priority_reviewed_by_identifier = nil
+      self.priority_reviewed_at = nil
+      self.priority_review_rationale_token = nil
     end
   end
 end

@@ -145,6 +145,7 @@ class Corvid::AlternateResourceProvenanceTenantTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 3, estimated_cost: 75_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     assert referral.committee_review?
     referral.reload
@@ -169,6 +170,7 @@ class Corvid::AlternateResourceProvenanceTenantTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral, date_of_service: Date.new(2025, 6, 10), as_of: Time.zone.parse("2025-06-15 12:00:00 UTC"))
     referral.verify_alternate_resources! if referral.may_verify_alternate_resources?
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment! if referral.may_complete_priority_assignment?
     referral.authorize! if referral.may_authorize?
     referral.reload

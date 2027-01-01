@@ -42,6 +42,7 @@ module Corvid
       with_tenant(TENANT) do
         travel_to Time.zone.parse("2025-07-01 12:00:00 UTC") do
           referral = referral_ready_for_priority_completion
+          record_priority_review!(referral)
           Corvid.adapter.define_singleton_method(:update_referral) do |identifier, params|
             updates << [ identifier, params.dup ]
             true

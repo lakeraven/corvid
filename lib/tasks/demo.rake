@@ -186,6 +186,13 @@ namespace :demo do
       banner("5. Obligation / budget check")
       referral.update!(estimated_cost: 8_500.00, medical_priority: 2)
       beat("Estimated cost set to $8,500.00 (below $50,000 committee-review threshold)", real: true)
+      Corvid::MedicalPriorityService.review(
+        referral,
+        priority: 2,
+        reviewer: "usr-demo-priority-reviewer",
+        rationale: "SYNTHETIC_DEMO_PRIORITY_REVIEW_RATIONALE"
+      )
+      beat("Medical priority 2 reviewed by usr-demo-priority-reviewer", real: true)
 
       result = Corvid::BudgetAvailabilityService.check(referral)
       beat("Budget summary from adapter: remaining=$#{'%.2f' % result.remaining_budget} " \

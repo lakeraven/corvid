@@ -166,6 +166,7 @@ Given("a referral in committee review state") do
   @referral.verify_alternate_resources!
   @referral.update!(estimated_cost: 100_000)
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.complete_priority_assignment!
   assert_equal "committee_review", @referral.status
 end

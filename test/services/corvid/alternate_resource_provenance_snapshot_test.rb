@@ -116,6 +116,7 @@ class Corvid::AlternateResourceProvenanceSnapshotTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.update_column(:status, "priority_assignment")
     referral.reload
@@ -139,6 +140,7 @@ class Corvid::AlternateResourceProvenanceSnapshotTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources! if referral.may_verify_alternate_resources?
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment! if referral.may_complete_priority_assignment?
     referral.authorize! if referral.may_authorize?
     referral.reload

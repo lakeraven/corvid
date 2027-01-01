@@ -138,6 +138,7 @@ module Corvid
       with_tenant(TENANT) do
         referral = referral_in_priority_assignment_for_deferral!
         @created_referral_ids << referral.id
+        record_priority_review!(referral)
         freeze = denver_local_time(2001, 4, 12, 8, 0, 0)
         travel_to freeze do
           assert referral.complete_priority_assignment!

@@ -263,6 +263,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       travel_to Time.zone.parse("2025-06-15 12:00:00 UTC") do
         referral = referral_ready_for_committee_authorization!
+        record_priority_review!(referral)
         Corvid.adapter.define_singleton_method(:update_referral) do |identifier, params|
           updates << [ identifier, params.dup ]
           true
@@ -359,6 +360,7 @@ class Corvid::AlternateResourceProvenanceTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.update_column(:status, "priority_assignment")
     referral.reload

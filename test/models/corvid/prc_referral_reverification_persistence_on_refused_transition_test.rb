@@ -50,6 +50,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert_equal "priority_assignment", referral.status
 
           medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
@@ -75,6 +76,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert_equal "priority_assignment", referral.status
 
           medicaid = referral.alternate_resource_checks.find_by!(resource_type: "medicaid")
