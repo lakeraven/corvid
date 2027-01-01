@@ -9,7 +9,7 @@ module Corvid
   # nothing in the claim/billing path writes to this table (a claim
   # arriving is never proof that care happened — that inversion is the
   # defect #595 exists to close).
-  class ReferralFulfilmentReport < ::ActiveRecord::Base
+  class ReferralFulfilmentReport < Corvid::ApplicationRecord
     self.table_name = "corvid_referral_fulfilment_reports"
 
     include TenantScoped

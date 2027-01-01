@@ -1,42 +1,19 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 require "timeout"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT_A = "tnt_elig_scope_a"
   TENANT_B = "tnt_elig_scope_b"
   FACILITY_A = "fac_elig_scope_a"
   FACILITY_B = "fac_elig_scope_b"
   AMBIENT_TENANT = "tnt_elig_ambient"
 
-  class RecordingAdapter
-    attr_reader :calls
-
-    def initialize
-      @calls = []
-    end
-
-    def verify_tribal_enrollment(patient_id)
-      @calls << [ :verify_tribal_enrollment, patient_id ]
-      { enrolled: true, confidence: :verified }
-    end
-
-    def verify_identity_documents(patient_id)
-      @calls << [ :verify_identity_documents, patient_id ]
-      { ssn_present: true, dob_present: true }
-    end
-
-    def verify_residency(patient_id)
-      @calls << [ :verify_residency, patient_id ]
-      { on_reservation: true }
-    end
-
-    def get_coverages(patient_id)
-      @calls << [ :get_coverages, patient_id ]
-      [ { plan: "Test" } ]
-    end
-  end
+  RecordingAdapter = InjectedAdapterStubs::EligibilityRecordingAdapter
 
   class RaisingEnrollmentAdapter < RecordingAdapter
     def verify_tribal_enrollment(_patient_id)
@@ -460,14 +437,8 @@ class Corvid::EligibilityChecklistServiceTenantScopingTest < ActiveSupport::Test
   end
 
   def build_referral(facility:)
-    Corvid::PrcReferral.create!(
-      case: Corvid::Case.create!(
-        patient_identifier: "pt_#{SecureRandom.hex(3)}",
-        facility_identifier: facility
-      ),
-      referral_identifier: "rf_#{SecureRandom.hex(4)}",
-      facility_identifier: facility
-    )
+    kase = create_case_row(patient_identifier: "pt_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: facility)
   end
 
   def build_referral_with_checklist(facility:)

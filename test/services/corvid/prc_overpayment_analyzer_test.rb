@@ -110,7 +110,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::OppsConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 70.0, wage_index: 1.0
+      conversion_factor: 70.0
     )
 
     summary = analyze_single_obligation(procedure: "OUTPATIENT_TEST", paid: 5_000)
@@ -137,7 +137,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::OppsConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 70.0, wage_index: 1.0, release_label: "stub_v1"
+      conversion_factor: 70.0, release_label: "stub_v1"
     )
 
     summary = analyze_single_obligation(procedure: "OUTPATIENT_TEST", paid: 5_000)
@@ -263,7 +263,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::OppsConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 70.0, wage_index: 1.0, release_label: ""
+      conversion_factor: 70.0, release_label: ""
     )
 
     result = analyze_single_obligation(
@@ -290,7 +290,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::AscConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 42.0, wage_index: 1.0, release_label: ""
+      conversion_factor: 42.0, release_label: ""
     )
     Corvid::AscFacility.create!(
       ccn: "ASC-VENDOR-1", effective_date: Date.new(2009, 1, 1)
@@ -336,7 +336,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::AscConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 42.0, wage_index: 1.0, release_label: "cms_asc_2009"
+      conversion_factor: 42.0, release_label: "cms_asc_2009"
     )
     Corvid::AscFacility.create!(
       ccn: "ASC-VENDOR-1", effective_date: Date.new(2009, 1, 1)
@@ -365,7 +365,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::OppsConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 70.0, wage_index: 1.0, release_label: "cms_opps_2009"
+      conversion_factor: 70.0, release_label: "cms_opps_2009"
     )
     # ASC registry has a different CCN — current vendor not in it.
     Corvid::AscFacility.create!(
@@ -394,7 +394,7 @@ class Corvid::PrcOverpaymentAnalyzerTest < ActiveSupport::TestCase
     )
     Corvid::OppsConversionFactor.create!(
       calendar_year: 2009, locality: "NATIONAL",
-      conversion_factor: 70.0, wage_index: 1.0, release_label: "cms_opps_2009"
+      conversion_factor: 70.0, release_label: "cms_opps_2009"
     )
 
     summary = analyze_single_obligation(

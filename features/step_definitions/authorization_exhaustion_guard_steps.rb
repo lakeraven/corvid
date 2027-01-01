@@ -1,7 +1,13 @@
 # frozen_string_literal: true
 
 When("the Referral Specialist attempts to verify alternate resources") do
-  @verify_alternate_resources_result = @referral.verify_alternate_resources!
+  @transition_error = nil
+  begin
+    @verify_alternate_resources_result = @referral.verify_alternate_resources!
+  rescue AASM::InvalidTransition => e
+    @transition_error = e
+    @verify_alternate_resources_result = false
+  end
   @referral.reload
 end
 

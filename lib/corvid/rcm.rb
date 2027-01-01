@@ -7,6 +7,7 @@ require_relative "rcm/remittance"
 require_relative "rcm/edi_835_reader"
 require_relative "rcm/adjustment_reason_codes"
 require_relative "rcm/remittance_classifier"
+require_relative "rcm/eligibility"
 require_relative "rcm/clearinghouse_client"
 require_relative "rcm/fixture_clearinghouse_client"
 require_relative "rcm/scrub_ruleset"
@@ -26,6 +27,7 @@ module Corvid
   #   ChargeBuilder / ChargeSet                 — finished encounter to lines
   #   Scrubber + ScrubRuleset                   — versioned scrub rules as data
   #   ClearinghouseClient                       — the EDI seam, including later 277CA
+  #   EligibilityInquiry / EligibilityResponse  — 270/271 values, unknown is never no
   #   FixtureClearinghouseClient                — synthetic 835s and canned acknowledgments
   #   Edi835Reader                              — X12 835 -> ClaimResponse shapes
   #   AdjustmentReasonCodes                     — CARC/RARC mapping as data
@@ -49,7 +51,7 @@ module Corvid
   #   - work queues as durable objects rather than routing destinations
   #   - collections-fee accrual and invoicing
   #   - live clearinghouse transport
-  #   - eligibility 270/271 adapter and carve-out routing
+  #   - a live eligibility 270/271 adapter and carve-out routing
   #
   # Two distinctions the whole module is built around, kept in separate files
   # so they cannot blur:

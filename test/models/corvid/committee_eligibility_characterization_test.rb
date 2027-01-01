@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::CommitteeEligibilityCharacterizationTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_elig_char"
   FACILITY = "fac_elig_char"
 
@@ -287,15 +289,10 @@ class Corvid::CommitteeEligibilityCharacterizationTest < ActiveSupport::TestCase
   private
 
   def build_referral(estimated_cost: nil, medical_priority: nil, flagged_for_review: false)
-    kase = Corvid::Case.create!(patient_identifier: "pt_elig_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
-    Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: "rf_#{SecureRandom.hex(4)}",
-      facility_identifier: FACILITY,
-      estimated_cost: estimated_cost,
-      medical_priority: medical_priority,
-      flagged_for_review: flagged_for_review
-    )
+    kase = create_case_row(patient_identifier: "pt_elig_#{SecureRandom.hex(3)}", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_#{SecureRandom.hex(4)}", facility_identifier: FACILITY,
+                           estimated_cost: estimated_cost, medical_priority: medical_priority,
+                           flagged_for_review: flagged_for_review)
   end
 
   def with_adapter_site_params(site_params)

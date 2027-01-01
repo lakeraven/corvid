@@ -69,8 +69,9 @@ end
 
 Then("the referral cannot be cancelled") do
   refute @referral.may_cancel?, "expected cancel to be disallowed from #{@referral.status}"
-  # whiny_transitions: false — firing is a no-op that leaves the state intact.
-  refute @referral.cancel!, "expected cancel! to no-op from terminal #{@referral.status}"
+  status_before = @referral.status
+  assert_raises(AASM::InvalidTransition) { @referral.cancel! }
+  assert_equal status_before, @referral.reload.status
 end
 
 When("the referral is authorized") do

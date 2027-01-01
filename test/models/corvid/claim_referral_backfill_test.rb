@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 require Rails.root.join("..", "..", "db", "migrate",
   "20261006000003_add_prc_referral_reference_to_corvid_claim_submissions").to_s
 
@@ -10,6 +11,7 @@ require Rails.root.join("..", "..", "db", "migrate",
 # rows, so the two paths can disagree, and the backfill is the one that runs
 # unsupervised.
 class Corvid::ClaimReferralBackfillTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_backfill"
 
   setup do
@@ -150,12 +152,8 @@ class Corvid::ClaimReferralBackfillTest < ActiveSupport::TestCase
   end
 
   def referral_at(facility, identifier)
-    kase = Corvid::Case.create!(
-      patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility
-    )
-    Corvid::PrcReferral.create!(
-      case: kase, referral_identifier: identifier, facility_identifier: facility
-    )
+    kase = create_case_row(patient_identifier: "pt_#{identifier}_#{SecureRandom.hex(3)}", facility_identifier: facility)
+    create_prc_referral_row(kase: kase, referral_identifier: identifier, facility_identifier: facility)
   end
 
   # See claim_referral_link_test.rb: the database permits this row even though
