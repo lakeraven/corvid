@@ -9,6 +9,8 @@ module Corvid
     include ActiveJob::TestHelper
     include ActiveSupport::Testing::TimeHelpers
 
+    self.use_transactional_tests = false
+
     TENANT = "tnt_pvd_notice"
     FACILITY = "fac_pvd_notice"
     PATIENT = "pt_pvd_notice"
@@ -29,6 +31,15 @@ module Corvid
 
       def deliver!(_mail)
         raise Net::SMTPFatalError, "synthetic smtp failure"
+      end
+    end
+
+    class BouncingDuringHandoffDeliveryMethod
+      def initialize(_settings = {})
+      end
+
+      def deliver!(mail)
+        Corvid::ReferralDeliveryPort.record_bounce!(message_id: mail.message_id)
       end
     end
 
@@ -54,6 +65,7 @@ module Corvid
       ActionMailer::Base.deliveries.clear
       clear_enqueued_jobs
       Corvid.reset_configuration!
+      clean_corvid_tables!
     end
 
     test "deliver! returns nil when provider_notice is not configured" do
@@ -204,6 +216,45 @@ module Corvid
         assert_equal 0, ReferralDelivery.count
         assert_empty ActionMailer::Base.deliveries
       end
+    end
+
+    test "deliver! raises Refused inside joinable false transaction and sends nothing" do
+      configure_provider_notice!
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        assert_raises(ReferralDeliveryPort::Refused) {
+          ActiveRecord::Base.transaction(joinable: false) do
+            ReferralDeliveryPort.deliver!(referral)
+          end
+        }
+        assert_equal 0, ReferralDelivery.count
+        assert_empty ActionMailer::Base.deliveries
+      end
+    end
+
+    test "deliver! keeps bounce that arrives during mail handoff" do
+      captured_token = nil
+      configure_provider_notice!(link_url: ->(token:, tenant:) {
+        captured_token = token
+        "https://portal.example.test/invitations/#{token}"
+      })
+      ActionMailer::Base.add_delivery_method :bounce_during_handoff, BouncingDuringHandoffDeliveryMethod
+      previous_delivery_method = ActionMailer::Base.delivery_method
+      ActionMailer::Base.delivery_method = :bounce_during_handoff
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        delivery = ReferralDeliveryPort.deliver!(referral)
+
+        assert_equal "bounced", delivery.reload.status
+        assert_not_nil delivery.bounced_at
+        refute_equal "sent", delivery.status
+
+        assert_raises(ReferralDeliveryPort::Refused) {
+          ReferralDeliveryPort.redeem!(token: captured_token, email: RECEIVING_CONTACT)
+        }
+      end
+    ensure
+      ActionMailer::Base.delivery_method = previous_delivery_method if defined?(previous_delivery_method)
     end
 
     test "deliver! sends again after failed bounced or expired delivery" do

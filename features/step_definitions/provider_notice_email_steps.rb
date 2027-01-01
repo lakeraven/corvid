@@ -11,6 +11,7 @@ SENDING_PROGRAM = "Synthetic PRC Notice Program"
 
 After("@provider_notice_email") do
   ActionMailer::Base.deliveries.clear
+  Corvid.configuration.provider_notice = nil
 end
 
 def provider_notice_config(contact_email: "receiving@example.test")
