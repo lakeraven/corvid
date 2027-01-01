@@ -396,16 +396,16 @@ class Corvid::CompensationPlanTest < ActiveSupport::TestCase
 
     with_tenant(OTHER_TENANT) do
       assert_equal :none_in_force, Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
-      assert_equal :none_in_force, Corvid::CompensationPlan.unscoped do
+      assert_equal(:none_in_force, Corvid::CompensationPlan.unscoped {
         Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
-      end
+      })
       assert_equal :none_in_force, relation.in_force(iso_provider, on: EFFECTIVE_V1)
     end
 
     with_tenant(TENANT) do
-      assert_equal plan, Corvid::CompensationPlan.unscoped do
+      assert_equal(plan, Corvid::CompensationPlan.unscoped {
         Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
-      end
+      })
     end
   end
 
