@@ -101,3 +101,30 @@ Feature: Medical priority assignment
     Given the service request urgency is nil
     When medical priority is assessed
     Then the priority level should be 3
+
+  # =============================================================================
+  # MEDICAL PRIORITY REVIEW (#1241)
+  # =============================================================================
+
+  Rule: Medical priority review before authorization
+
+    Background:
+      Given a referral in priority assignment with automatic medical priority 2
+
+    Scenario: Automatic priority alone does not authorize
+      When priority assignment is completed without a review
+      Then the referral should not be authorized
+      And authorization should be blocked with "medical priority not reviewed"
+
+    Scenario: Reviewer confirms priority 2 with a rationale
+      When a reviewer confirms medical priority 2 with a rationale
+      Then the referral should record priority review metadata for priority 2
+      And priority assignment may complete to authorized
+
+    Scenario: Reviewer sets priority 3 with a rationale
+      When a reviewer confirms medical priority 3 with a rationale
+      Then the referral should have medical priority 3 and automatic medical priority 2
+
+    Scenario: Rationale is required for priority review
+      When a reviewer attempts to confirm medical priority 2 without a rationale
+      Then the priority review should be refused

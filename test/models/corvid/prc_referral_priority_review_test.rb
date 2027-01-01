@@ -1,0 +1,616 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
+
+module Corvid
+  class PrcReferralPriorityReviewTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
+
+    TENANT = "tnt_pri_rev"
+    OTHER_TENANT = "tnt_pri_rev_other"
+    FACILITY = "fac_pri_rev"
+    PATIENT = "pt_pri_rev_001"
+    REVIEWER = "usr_reviewer"
+    REVIEW_TIME = Time.zone.local(2001, 3, 17, 12, 0, 0)
+    RATIONALE_TEXT = "SYNTHETIC_PRIORITY_REVIEW_RATIONALE_ALPHA"
+    VAULT_TOKEN = "nt_priority_review_001"
+    BLOCKER = "medical priority not reviewed"
+
+    BLANK_STRINGS = {
+      "empty" => "", "spaces" => "   ", "tab_newline" => "\t\n",
+      "nbsp" => "\u00A0",
+      "ideographic_space" => "\u3000",
+      "zero_width_space" => "\u200B"
+    }.freeze
+    NON_STRING_VALUES = {
+      "false" => false, "empty_array" => [], "integer" => 42
+    }.freeze
+    INVALID_REVIEWERS = BLANK_STRINGS.merge(NON_STRING_VALUES).freeze
+    INVALID_RATIONALES = INVALID_REVIEWERS
+    INVALID_PRIORITIES = {
+      "nil" => nil, "zero" => 0, "four" => 4, "string_two" => "2"
+    }.freeze
+
+    REVIEW_COLUMNS = %i[
+      priority_reviewed_by_identifier
+      priority_reviewed_at
+      reviewed_medical_priority
+      priority_review_rationale_token
+    ].freeze
+
+    class RecordingVaultTextGateway
+      attr_reader :calls
+
+      def initialize(store_token: VAULT_TOKEN, raise_on_store: nil)
+        @calls = []
+        @store_token = store_token
+        @raise_on_store = raise_on_store
+      end
+
+      def store(case_token:, kind:, text:)
+        @calls << [ :store, case_token, kind, text ]
+        raise @raise_on_store if @raise_on_store
+
+        @store_token
+      end
+
+      def fetch(_token)
+        nil
+      end
+
+      def dereference(_token)
+        nil
+      end
+    end
+
+    setup do
+      Corvid.adapter.reset! if Corvid.adapter.respond_to?(:reset!)
+      @recording_vault = RecordingVaultTextGateway.new
+    end
+
+  # -- acceptance: automatic priority alone does not authorize ---------------
+
+    test "automatic priority alone blocks complete_priority_assignment and authorize" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+
+        refute priority_review_current?(referral)
+        refute referral.may_complete_priority_assignment?
+        refute referral.may_authorize?
+        assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+        assert_raises(AASM::InvalidTransition) { referral.authorize! }
+
+        assert_includes referral.authorization_blockers, BLOCKER
+        assert_includes referral.committee_approval_blockers, BLOCKER
+        assert_equal "priority_assignment", referral.status
+      end
+    end
+
+  # -- acceptance: confirm priority 2 with rationale ---------------------------
+
+    test "review records reviewer time priority token and allows authorization" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          travel_to(REVIEW_TIME) do
+            referral = referral_in_priority_assignment_automatic_urgent
+
+            assert MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+
+            referral.reload
+            assert_equal 2, referral.medical_priority
+            assert_equal 2, referral.automatic_medical_priority
+            assert_equal 2, referral.reviewed_medical_priority
+            assert_equal REVIEWER, referral.priority_reviewed_by_identifier
+            assert_equal REVIEW_TIME, referral.priority_reviewed_at
+            assert_equal VAULT_TOKEN, referral.priority_review_rationale_token
+
+            assert_equal 1, @recording_vault.calls.size
+            _op, case_token, kind, text = @recording_vault.calls.first
+            assert_equal referral.case_id.to_s, case_token
+            assert_equal :priority_review_rationale, kind
+            assert_equal RATIONALE_TEXT, text
+
+            referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+            assert referral.may_complete_priority_assignment?
+            assert referral.complete_priority_assignment!
+            assert_equal "authorized", referral.status
+          end
+        end
+      end
+    end
+
+  # -- acceptance: reviewer sets priority 3 keeps automatic 2 ----------------
+
+    test "review at priority 3 records 3 and retains automatic priority 2" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          travel_to(REVIEW_TIME) do
+            referral = referral_in_priority_assignment_automatic_urgent
+
+            assert MedicalPriorityService.review(
+              referral,
+              priority: 3,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+
+            referral.reload
+            assert_equal 3, referral.medical_priority
+            assert_equal 2, referral.automatic_medical_priority
+            assert_equal 3, referral.reviewed_medical_priority
+          end
+        end
+      end
+    end
+
+  # -- acceptance: rationale required ----------------------------------------
+
+    test "review without rationale is refused and writes nothing" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          snapshot = review_snapshot(referral)
+
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(referral, priority: 2, reviewer: REVIEWER, rationale: nil)
+          end
+          assert_kind_of ArgumentError, error
+          referral.reload
+          assert_equal snapshot, review_snapshot(referral)
+          assert_empty @recording_vault.calls
+        end
+      end
+    end
+
+  # -- assign sets automatic_medical_priority --------------------------------
+
+    test "assign sets automatic_medical_priority alongside medical_priority" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_without_assign
+        seed_urgent_service_request(referral)
+
+        assert_equal 2, MedicalPriorityService.assign(referral)
+        referral.reload
+        assert_equal 2, referral.medical_priority
+        assert_equal 2, referral.automatic_medical_priority
+      end
+    end
+
+  # -- transitions from committee_review require review ----------------------
+
+    test "authorize from committee_review without review raises InvalidTransition" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        referral.update!(status: "committee_review", estimated_cost: 75_000)
+        exhaust_alternate_resources!(referral)
+
+        refute referral.may_authorize?
+        assert_raises(AASM::InvalidTransition) { referral.authorize! }
+        assert_includes referral.authorization_blockers, BLOCKER
+      end
+    end
+
+    test "complete_priority_assignment to committee_review without review raises InvalidTransition" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        referral.update!(flagged_for_review: true, estimated_cost: 5_000)
+
+        refute referral.may_complete_priority_assignment?
+        assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+      end
+    end
+
+  # -- review current only while medical_priority matches reviewed ------------
+
+    test "review invalidated when assign changes medical priority from urgency" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          assert priority_review_current?(referral)
+
+          stub_routine_service_request(referral)
+          MedicalPriorityService.assign(referral)
+          referral.reload
+          assert_equal 3, referral.medical_priority
+          assert_equal 2, referral.automatic_medical_priority
+          refute priority_review_current?(referral)
+          refute referral.may_complete_priority_assignment?
+          assert_includes referral.authorization_blockers, BLOCKER
+        end
+      end
+    end
+
+    test "review invalidated when EHR cache refresh changes medical priority" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          assert priority_review_current?(referral)
+
+          Corvid.adapter.add_referral(
+            referral.referral_identifier,
+            patient_identifier: PATIENT,
+            status: "pending",
+            estimated_cost: 5_000,
+            emergent: false,
+            urgent: false,
+            medical_priority_level: 3,
+            chs_approval_status: "P",
+            service_requested: "TEST"
+          )
+          referral.refresh_medical_priority_from_rcis!
+          referral.reload
+          assert_equal 3, referral.medical_priority
+          refute priority_review_current?(referral)
+          assert_includes referral.authorization_blockers, BLOCKER
+        end
+      end
+    end
+
+    test "review invalidated when medical priority changes in memory only" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          assert priority_review_current?(referral)
+
+          referral.medical_priority = 1
+          refute priority_review_current?(referral)
+          refute referral.may_complete_priority_assignment?
+        end
+      end
+    end
+
+  # -- partial review columns never count ------------------------------------
+
+    test "partial review columns never satisfy authorization guards" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        base = {
+          priority_reviewed_by_identifier: REVIEWER,
+          priority_reviewed_at: REVIEW_TIME,
+          reviewed_medical_priority: 2,
+          priority_review_rationale_token: VAULT_TOKEN
+        }
+
+        REVIEW_COLUMNS.each do |column|
+          attrs = base.merge(column => nil)
+          referral.update_columns(attrs)
+          referral.reload
+          refute priority_review_current?(referral)
+          refute referral.may_complete_priority_assignment?
+        end
+      end
+    end
+
+  # -- invalid reviewer and rationale ----------------------------------------
+
+    INVALID_REVIEWERS.each do |label, value|
+      test "review refuses #{label} reviewer and writes nothing" do
+        with_vault(@recording_vault) do
+          with_tenant(TENANT) do
+            referral = referral_in_priority_assignment_automatic_urgent
+            snapshot = review_snapshot(referral)
+
+            assert_raises(MedicalPriorityService::ReviewRefused) do
+              MedicalPriorityService.review(
+                referral,
+                priority: 2,
+                reviewer: value,
+                rationale: RATIONALE_TEXT
+              )
+            end
+            referral.reload
+            assert_equal snapshot, review_snapshot(referral)
+            assert_empty @recording_vault.calls
+          end
+        end
+      end
+    end
+
+    INVALID_RATIONALES.each do |label, value|
+      test "review refuses #{label} rationale and writes nothing" do
+        with_vault(@recording_vault) do
+          with_tenant(TENANT) do
+            referral = referral_in_priority_assignment_automatic_urgent
+            snapshot = review_snapshot(referral)
+
+            assert_raises(MedicalPriorityService::ReviewRefused) do
+              MedicalPriorityService.review(
+                referral,
+                priority: 2,
+                reviewer: REVIEWER,
+                rationale: value
+              )
+            end
+            referral.reload
+            assert_equal snapshot, review_snapshot(referral)
+            assert_empty @recording_vault.calls
+          end
+        end
+      end
+    end
+
+  # -- invalid priority ------------------------------------------------------
+
+    INVALID_PRIORITIES.each do |label, value|
+      test "review refuses priority #{label}" do
+        with_vault(@recording_vault) do
+          with_tenant(TENANT) do
+            referral = referral_in_priority_assignment_automatic_urgent
+            snapshot = review_snapshot(referral)
+
+            assert_raises(MedicalPriorityService::ReviewRefused) do
+              MedicalPriorityService.review(
+                referral,
+                priority: value,
+                reviewer: REVIEWER,
+                rationale: RATIONALE_TEXT
+              )
+            end
+            referral.reload
+            assert_equal snapshot, review_snapshot(referral)
+            assert_empty @recording_vault.calls
+          end
+        end
+      end
+    end
+
+  # -- state and tenant guards -----------------------------------------------
+
+    test "review refused outside priority_assignment and committee_review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          draft = create_referral_record
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(draft, priority: 2, reviewer: REVIEWER, rationale: RATIONALE_TEXT)
+          end
+
+          authorized = referral_in_priority_assignment_automatic_urgent
+          review_priority!(authorized, priority: 2)
+          authorized.update!(flagged_for_review: false, estimated_cost: 5_000)
+          authorized.complete_priority_assignment!
+          assert_equal "authorized", authorized.status
+
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(authorized, priority: 2, reviewer: REVIEWER, rationale: RATIONALE_TEXT)
+          end
+          assert_empty @recording_vault.calls
+        end
+      end
+    end
+
+    test "review refused from another tenant context" do
+      with_vault(@recording_vault) do
+        referral = nil
+        with_tenant(TENANT) { referral = referral_in_priority_assignment_automatic_urgent }
+
+        with_tenant(OTHER_TENANT) do
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(referral, priority: 2, reviewer: REVIEWER, rationale: RATIONALE_TEXT)
+          end
+        end
+        referral.reload
+        refute priority_review_current?(referral)
+        assert_empty @recording_vault.calls
+      end
+    end
+
+    test "review refused with no tenant context" do
+      with_vault(@recording_vault) do
+        referral = nil
+        with_tenant(TENANT) { referral = referral_in_priority_assignment_automatic_urgent }
+
+        assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(referral, priority: 2, reviewer: REVIEWER, rationale: RATIONALE_TEXT)
+        end
+        referral.reload
+        refute priority_review_current?(referral)
+        assert_empty @recording_vault.calls
+      end
+    end
+
+  # -- vault store failure ---------------------------------------------------
+
+    test "vault StoreError leaves review columns unset" do
+      failing = RecordingVaultTextGateway.new(
+        raise_on_store: VaultTextGateway::StoreError.new("store failed")
+      )
+      with_vault(failing) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          snapshot = review_snapshot(referral)
+
+          assert_raises(VaultTextGateway::StoreError) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+          end
+          referral.reload
+          assert_equal snapshot, review_snapshot(referral)
+        end
+      end
+    end
+
+  # -- re-review retains original automatic priority ---------------------------
+
+    test "re-review keeps automatic_medical_priority as the first automatic value" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          assert_equal 2, referral.automatic_medical_priority
+
+          review_priority!(referral, priority: 3)
+          referral.reload
+          assert_equal 2, referral.automatic_medical_priority
+          assert_equal 3, referral.reviewed_medical_priority
+        end
+      end
+    end
+
+  # -- dup and deny/defer paths ------------------------------------------------
+
+    test "dup of a reviewed referral is not reviewed" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          assert priority_review_current?(referral)
+
+          copy = referral.dup
+          copy.referral_identifier = "rf_dup_#{SecureRandom.hex(4)}"
+          copy.save!
+          REVIEW_COLUMNS.each do |column|
+            assert_nil copy.public_send(column), "expected #{column} unset on dup"
+          end
+          refute priority_review_current?(copy)
+        end
+      end
+    end
+
+    test "mark_denied from priority_assignment without review succeeds" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        assert referral.mark_denied!
+        assert_equal "denied", referral.status
+      end
+    end
+
+    test "mark_deferred from priority_assignment without review succeeds" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        assert referral.mark_deferred!
+        assert_equal "deferred", referral.status
+      end
+    end
+
+    private
+
+    def with_vault(gateway)
+      previous = Corvid.configuration.vault_text_gateway
+      Corvid.configure { |c| c.vault_text_gateway = gateway }
+      yield
+    ensure
+      Corvid.configure { |c| c.vault_text_gateway = previous }
+    end
+
+    def review_priority!(referral, priority:)
+      MedicalPriorityService.review(
+        referral,
+        priority: priority,
+        reviewer: REVIEWER,
+        rationale: RATIONALE_TEXT
+      )
+    end
+
+    def review_snapshot(referral)
+      REVIEW_COLUMNS.index_with { |column| referral.public_send(column) }
+        .merge(
+          medical_priority: referral.medical_priority,
+          automatic_medical_priority: referral.automatic_medical_priority
+        )
+    end
+
+    def priority_review_current?(referral)
+      referral.priority_reviewed_by_identifier.present? &&
+        referral.priority_reviewed_at.present? &&
+        referral.reviewed_medical_priority.present? &&
+        referral.priority_review_rationale_token.present? &&
+        referral.medical_priority == referral.reviewed_medical_priority
+    end
+
+    def create_referral_record
+      kase = Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+      PrcReferral.create!(
+        case: kase,
+        referral_identifier: "rf_#{SecureRandom.hex(4)}",
+        facility_identifier: FACILITY,
+        estimated_cost: 5_000
+      )
+    end
+
+    def seed_adapter(referral, urgent: true, medical_priority_level: nil)
+      Corvid.adapter.add_referral(
+        referral.referral_identifier,
+        patient_identifier: PATIENT,
+        status: "pending",
+        estimated_cost: referral.estimated_cost || 5_000,
+        emergent: false,
+        urgent: urgent,
+        medical_priority_level: medical_priority_level,
+        chs_approval_status: "P",
+        service_requested: "TEST"
+      )
+    end
+
+    def seed_urgent_service_request(referral)
+      seed_adapter(referral, urgent: true)
+      referral.instance_variable_set(:@service_request, nil)
+    end
+
+    def stub_routine_service_request(referral)
+      sr = OpenStruct.new(emergent?: false, urgent?: false, medical_priority_level: nil)
+      referral.define_singleton_method(:service_request) { sr }
+    end
+
+    def complete_non_approval_checklist!(referral)
+      checklist = referral.eligibility_checklist || referral.create_eligibility_checklist!(
+        tenant_identifier: referral.tenant_identifier,
+        facility_identifier: referral.facility_identifier
+      )
+
+      checklist.verify_item!(:application_complete, by: "clerk_1")
+      checklist.verify_item!(:identity_verified, source: "manual")
+      checklist.verify_item!(:insurance_verified, source: "manual")
+      checklist.verify_item!(:residency_verified, source: "manual")
+      checklist.verify_item!(:enrollment_verified, source: "manual")
+      checklist.verify_item!(:clinical_necessity_documented, source: "manual")
+    end
+
+    def referral_in_alternate_resource_review
+      referral = create_referral_record
+      seed_adapter(referral)
+      referral.submit!
+      referral.begin_eligibility_review!
+      complete_non_approval_checklist!(referral)
+      referral.request_management_approval!
+      referral.pending_approval_by = "pr_mgr"
+      referral.approve_management!
+      assert_equal "alternate_resource_review", referral.status
+      referral
+    end
+
+    def referral_in_priority_assignment_without_assign
+      referral = referral_in_alternate_resource_review
+      create_all_determined_checks(referral)
+      assert referral.verify_alternate_resources!
+      assert_equal "priority_assignment", referral.status
+      referral
+    end
+
+    def referral_in_priority_assignment_automatic_urgent
+      referral = referral_in_priority_assignment_without_assign
+      seed_urgent_service_request(referral)
+      assert_equal 2, MedicalPriorityService.assign(referral)
+      referral.reload
+      referral
+    end
+
+  end
+end
