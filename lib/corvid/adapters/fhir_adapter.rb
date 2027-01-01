@@ -1455,21 +1455,37 @@ module Corvid
       end
 
       def coverage_type_matches?(coverage, resource_type)
-        type_code = coverage_type_code(coverage)
-        return false unless type_code.is_a?(String) && !type_code.empty?
-
         requested = resource_type.to_s
-        type_code == requested || type_code == COVERAGE_TYPE_MAP[requested]
+        mapped = COVERAGE_TYPE_MAP[requested]
+        coverage_type_codes(coverage).any? { |code| code == requested || code == mapped }
       end
 
-      def coverage_type_code(coverage)
+      # Readable when at least one coding has a non-empty String code.
+      def coverage_type_readable?(coverage)
+        coverage_type_codes(coverage).any?
+      end
+
+      def coverage_type_codes(coverage)
+        coding = coverage_type_coding(coverage)
+        return [] unless coding
+
+        coding.filter_map { |entry| coverage_coding_code(entry) }
+      end
+
+      def coverage_type_coding(coverage)
         return unless coverage.is_a?(Hash)
 
         type = coverage["type"]
         return unless type.is_a?(Hash) && type["coding"].is_a?(Array)
 
-        first = type["coding"][0]
-        first["code"] if first.is_a?(Hash)
+        type["coding"]
+      end
+
+      def coverage_coding_code(coding)
+        return unless coding.is_a?(Hash)
+
+        code = coding["code"]
+        code if code.is_a?(String) && !code.empty?
       end
 
       def scan_eligibility_coverages(bundle, resource_type)
@@ -1480,8 +1496,10 @@ module Corvid
       end
 
       def record_eligibility_entry(scan, entry, resource_type)
-        scan[:unreadable] = true unless entry.is_a?(Hash)
-        return unless entry.is_a?(Hash) && entry.key?("resource")
+        unless entry.is_a?(Hash) && entry.key?("resource")
+          scan[:unreadable] = true
+          return
+        end
 
         resource = entry["resource"]
         scan[:unreadable] = true unless resource.is_a?(Hash)
@@ -1494,9 +1512,7 @@ module Corvid
       end
 
       def classify_eligibility_coverage(resource, resource_type)
-        code = coverage_type_code(resource)
-        readable_type = code.is_a?(String) && !code.empty?
-        return :unreadable if resource["resourceType"] == "Coverage" && !readable_type
+        return :unreadable if resource["resourceType"] == "Coverage" && !coverage_type_readable?(resource)
         return unless coverage_type_matches?(resource, resource_type)
 
         status = resource["status"]
@@ -1537,10 +1553,15 @@ module Corvid
       def fhir_period_bound(value, bound)
         match = FHIR_DATETIME.match(value)
         return unless match
-        return (date = calendar_date(match)) == :unknown ? nil : date if match[:day]
+        return fhir_full_period_date(match) if match[:day]
 
         range = partial_date_range(match[:month] ? "#{match[:year]}-#{match[:month]}" : match[:year])
         bound == :start ? range.first : range.last
+      end
+
+      def fhir_full_period_date(match)
+        date = calendar_date(match)
+        date unless date == :unknown
       end
 
       def coverage_bounds_include_today?(bounds)

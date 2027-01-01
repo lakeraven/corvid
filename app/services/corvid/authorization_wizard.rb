@@ -239,11 +239,10 @@ module Corvid
       @alternate_resources.each do |type, resource|
         next unless resource[:status] == :not_checked
 
-        status = enrollment_status_from(Corvid.adapter.verify_eligibility(patient_identifier, type))
+        result = Corvid.adapter.verify_eligibility(patient_identifier, type)
+        status = enrollment_status_from(result)
         if status
-          resource[:status] = status
-          resource[:checked_at] = Time.current
-          @undetermined_resource_types.delete(type)
+          record_wizard_enrollment(type, resource, result, status)
         else
           @undetermined_resource_types.add(type)
         end
@@ -444,14 +443,42 @@ module Corvid
       @warnings << "#{UNDETERMINED_ELIGIBILITY_WARNING_PREFIX} for #{count} alternate resource(s); they remain unverified"
     end
 
+    def record_wizard_enrollment(type, resource, result, status)
+      resource[:status] = status
+      resource[:checked_at] = Time.current
+      keep_not_enrolled_coverage_dates(resource, result) if status == :not_enrolled
+      @undetermined_resource_types.delete(type)
+    end
+
+    def keep_not_enrolled_coverage_dates(resource, result)
+      resource[:coverage_start] = result[:coverage_start]
+      resource[:coverage_end] = result[:coverage_end]
+    end
+
     # Symbol key only: a string-keyed or error hash is an unanswered lookup.
+    # eligible: false with a coverage bound that is neither nil nor an exact
+    # Date is unreadable, so the resource stays :not_checked.
     def enrollment_status_from(result)
       return unless result.is_a?(Hash)
 
       case result[:eligible]
       when true then :enrolled
-      when false then :not_enrolled
+      when false then not_enrolled_if_dates_readable(result)
       end
+    end
+
+    def not_enrolled_if_dates_readable(result)
+      :not_enrolled if readable_not_enrolled_coverage_dates?(result)
+    end
+
+    # Nil and a missing key are nil. DateTime is a Date subclass and is
+    # not an exact Date, so it makes the answer unreadable.
+    def readable_not_enrolled_coverage_dates?(result)
+      exact_date_or_nil?(result[:coverage_start]) && exact_date_or_nil?(result[:coverage_end])
+    end
+
+    def exact_date_or_nil?(value)
+      value.nil? || value.instance_of?(Date)
     end
 
     def create_alternate_resource_checks
@@ -459,7 +486,9 @@ module Corvid
         @prc_referral.alternate_resource_checks.create!(
           resource_type: type,
           status: resource[:status],
-          checked_at: resource[:checked_at]
+          checked_at: resource[:checked_at],
+          coverage_start: resource[:coverage_start],
+          coverage_end: resource[:coverage_end]
         )
       end
     end
