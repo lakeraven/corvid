@@ -72,4 +72,7 @@ def clean_corvid_tables!
   # No foreign keys. Deleted with the other tenant tables so a row left by
   # one example is not visible to the next.
   Corvid::NetworkProvider.unscoped.delete_all
+  if Corvid.const_defined?(:CensusEntry, false)
+    Corvid::CensusEntry.unscoped.delete_all
+  end
 end
