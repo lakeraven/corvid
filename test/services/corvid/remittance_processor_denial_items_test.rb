@@ -732,6 +732,71 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "identifier-less remittances same payer and date with CO-197 then unreadable code amount open two items" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-18")
+      adapter = HistoryAdapter.new(history: [])
+      shared = { payer_name: "Test Payer", payment_date: PAYMENT_DATE, total_paid: 0 }
+      first_remittance = shared.merge(
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_amount: 400.0, adjustment_codes: [ "CO-197" ] }
+        ]
+      )
+      second_remittance = shared.merge(
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_amount: 400.0, adjustment_codes: [ "CO-197:abc" ] }
+        ]
+      )
+
+      call_processor([ first_remittance ], adapter: adapter)
+      call_processor([ second_remittance ], adapter: adapter)
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim).order(:id)
+      assert_equal 2, items.count
+      assert_equal "authorization", items.first.work_queue
+      assert_equal "denied", items.first.outcome
+      assert_equal %w[CO-197], items.first.adjustment_codes
+      assert_equal "human_review", items.second.work_queue
+      assert_equal "needs_human_review", items.second.outcome
+    end
+  end
+
+  test "identifier-less remittances same payer and date with CO-197 then unshaped free text open two items" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-19")
+      note = "see note for member"
+      adapter = HistoryAdapter.new(history: [])
+      shared = { payer_name: "Test Payer", payment_date: PAYMENT_DATE, total_paid: 0 }
+      first_remittance = shared.merge(
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_amount: 400.0, adjustment_codes: [ "CO-197" ] }
+        ]
+      )
+      second_remittance = shared.merge(
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_amount: 400.0, adjustment_codes: [ "CO-197", note ] }
+        ]
+      )
+
+      call_processor([ first_remittance ], adapter: adapter)
+      call_processor([ second_remittance ], adapter: adapter)
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim).order(:id)
+      assert_equal 2, items.count
+      assert_equal "authorization", items.first.work_queue
+      assert_equal "denied", items.first.outcome
+      review_item = items.second
+      assert_equal "human_review", review_item.work_queue
+      assert_equal "needs_human_review", review_item.outcome
+      refute_includes review_item.adjustment_codes, note
+      refute review_item.attributes.values.any? { |value| value.to_s.include?(note) }
+    end
+  end
+
   private
 
   def call_processor(remittances, adapter:)
