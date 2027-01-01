@@ -1,0 +1,68 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "date"
+require "money"
+require "corvid/claims/inbound_claim"
+require "corvid/claims/inbound_claim_line"
+require "corvid/claims/other_payer_payment"
+
+class Corvid::Claims::InboundClaimTest < Minitest::Test
+  SERVICE_FROM = Date.new(2001, 3, 17)
+  LINE = Corvid::Claims::InboundClaimLine.new(
+    line_number: 1,
+    procedure_code: "99213",
+    units: 1,
+    service_date_from: SERVICE_FROM,
+    service_date_to: SERVICE_FROM,
+    billed_amount: Money.new(12_500, "USD")
+  )
+
+  def build(**overrides)
+    defaults = {
+      tenant_identifier: "tnt_claim_test",
+      source_file_token: "sf_01SYNTHETIC001",
+      claim_control_token: "cc_01SYNTHETIC001",
+      patient_token: :unmatched,
+      billing_provider_npi: "1234567890",
+      claim_type: :professional,
+      lines: [ LINE ]
+    }
+    Corvid::Claims::InboundClaim.new(**defaults.merge(overrides))
+  end
+
+  def test_claim_type_must_be_professional_or_institutional
+    assert_raises(ArgumentError) { build(claim_type: :dental) }
+  end
+
+  def test_patient_token_is_unmatched_symbol_or_vault_token
+    assert_raises(ArgumentError) { build(patient_token: nil) }
+    assert_raises(ArgumentError) { build(patient_token: "unmatched") }
+    assert build(patient_token: :unmatched)
+    assert build(patient_token: "pt_01SYNTHETIC001")
+  end
+
+  def test_invalid_token_shape_raises_without_echoing_value
+    rejected = "BADTOKEN"
+    error = assert_raises(ArgumentError) { build(claim_control_token: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_lines_and_other_payer_payments_are_frozen
+    claim = build(
+      other_payer_payments: [
+        Corvid::Claims::OtherPayerPayment.new(payer_token: "py_01SYNTHETIC001", paid_amount: nil)
+      ]
+    )
+    assert_predicate claim.lines, :frozen?
+    assert_predicate claim.other_payer_payments, :frozen?
+  end
+
+  def test_other_payer_paid_amount_nil_means_not_reported
+    payment = Corvid::Claims::OtherPayerPayment.new(
+      payer_token: "py_01SYNTHETIC001",
+      paid_amount: nil
+    )
+    assert_nil payment.paid_amount
+  end
+end

@@ -17,7 +17,8 @@ class Corvid::Adapters::PortsTest < Minitest::Test
       get_coverages list_claims verify_eligibility verify_tribal_enrollment
       verify_identity_documents verify_residency
     ],
-    vault: %i[store_text fetch_text dereference dereference_many],
+    vault: %i[store_text fetch_text dereference dereference_many resolve_patient store_blob],
+    claims_intake: %i[fetch_inbound_claims send_acknowledgment send_remittance],
     clearinghouse: %i[
       submit_claim check_claim_status fetch_remittances
       check_eligibility_detailed search_payers
@@ -36,24 +37,26 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     vault: :Vault,
     clearinghouse: :Clearinghouse,
     payments: :Payments,
-    budget: :Budget
+    budget: :Budget,
+    claims_intake: :ClaimsIntake
   }.freeze
 
-  EXPECTED_OPERATION_COUNT = 40
+  EXPECTED_OPERATION_COUNT = 45
 
   # One operation per port whose Ports default raises, with the arguments
   # to call it with.
   RAISING_DEFAULTS = {
     ehr: [ :find_patient, [ "pt_probe" ] ],
-    vault: [ :fetch_text, [ "tok_probe" ] ],
+    vault: [ :resolve_patient, [ { "name" => "TEST PATIENT PROBE" } ] ],
     clearinghouse: [ :search_payers, [ "probe" ] ],
     payments: [ :refund_payment, [ "pay_probe" ] ],
-    budget: [ :release_obligation, [ "ob_probe" ] ]
+    budget: [ :release_obligation, [ "ob_probe" ] ],
+    claims_intake: [ :fetch_inbound_claims, [], { since: nil } ]
   }.freeze
 
   LIB_DIR = File.expand_path("../../../lib", __dir__)
 
-  def test_expected_operations_table_has_forty_distinct_operations
+  def test_expected_operations_table_has_forty_five_distinct_operations
     all = EXPECTED_OPERATIONS.values.flatten
     assert_equal EXPECTED_OPERATION_COUNT, all.size
     assert_equal all.size, all.uniq.size
@@ -112,13 +115,13 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     all = Corvid::Adapters::Ports::ALL
     assert_instance_of Hash, all
     assert_predicate all, :frozen?, "Ports::ALL must be frozen"
-    assert_equal %i[budget clearinghouse ehr payments vault], all.keys.sort
+    assert_equal %i[budget clearinghouse claims_intake ehr payments vault], all.keys.sort
     EXPECTED_MODULE_NAMES.each do |port, constant|
       assert_same Corvid::Adapters::Ports.const_get(constant), all.fetch(port)
     end
   end
 
-  def test_operations_is_the_sorted_list_of_all_forty
+  def test_operations_is_the_sorted_list_of_all_forty_five
     operations = Corvid::Adapters::Ports.operations
     assert_instance_of Array, operations
     assert_equal EXPECTED_OPERATION_COUNT, operations.size

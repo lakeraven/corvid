@@ -91,6 +91,10 @@ module AdapterContractTests
     get_outstanding_obligations
     get_site_params
     submit_claim
+    fetch_inbound_claims
+    send_acknowledgment
+    send_remittance
+    store_blob
   ].freeze
 
   DECLINED_UNKNOWN_IDENTIFIER_CHECKS = {
@@ -129,7 +133,8 @@ module AdapterContractTests
     verify_eligibility: "unknown patient must not return eligible: true",
     verify_identity_documents: "unknown patient reports all identity fields absent",
     verify_residency: "unknown patient reports not on reservation",
-    verify_tribal_enrollment: "unknown patient is enrolled nil (undetermined), never :verified confidence"
+    verify_tribal_enrollment: "unknown patient is enrolled nil (undetermined), never :verified confidence",
+    resolve_patient: "unregistered or partial demographics yield :unmatched, never a guessed token"
   }.freeze
 
   CONTRACT_CALLS = {
@@ -195,7 +200,14 @@ module AdapterContractTests
     end,
     verify_identity_documents: ->(seed) { [ [ seed[:patient_identifier] ], {} ] },
     verify_residency: ->(seed) { [ [ seed[:patient_identifier] ], {} ] },
-    verify_tribal_enrollment: ->(seed) { [ [ seed[:patient_identifier] ], {} ] }
+    verify_tribal_enrollment: ->(seed) { [ [ seed[:patient_identifier] ], {} ] },
+    fetch_inbound_claims: ->(_seed) { [ [], { since: nil } ] },
+    send_acknowledgment: ->(_seed) { [ [ Object.new, :accepted ], {} ] },
+    send_remittance: ->(_seed) { [ [ [] ], {} ] },
+    resolve_patient: lambda do |_seed|
+      [ [ { "name" => "TEST PATIENT 001", "date_of_birth" => "2001-03-17", "member_id" => "MBR-CONTRACT-001" } ], {} ]
+    end,
+    store_blob: ->(_seed) { [ [], { kind: :source_file, bytes: "SYNTHETIC_CONTRACT_BYTES" } ] }
   }.freeze
 
   FIND_REFERENCE_CLASS = {
@@ -437,6 +449,11 @@ module AdapterContractTests
         assert_billing_mutation_success(result, :claim_identifier, method_name)
       when :process_payment
         assert_billing_mutation_success(result, :payment_identifier, method_name)
+      when :resolve_patient
+        assert_equal :unmatched, result,
+                     "resolve_patient(seeded demographics without registration) must be :unmatched"
+      when :store_blob
+        assert_vault_blob_token(result)
       end
     end
 
@@ -488,6 +505,9 @@ module AdapterContractTests
         assert_check_claim_status_shape(status)
       when :process_payment
         assert_refund_success(adapter.refund_payment(result[:payment_identifier]))
+      when :store_blob
+        assert_equal "SYNTHETIC_CONTRACT_BYTES", adapter.fetch_text(result),
+                     "fetch_text must return bytes stored by store_blob"
       end
     end
 
@@ -860,6 +880,10 @@ module AdapterContractTests
       when :verify_residency
         result = adapter.verify_residency(seed[:unknown_patient_identifier])
         assert_residency_unknown(result)
+      when :resolve_patient
+        assert_equal :unmatched, adapter.resolve_patient(nil)
+        assert_equal :unmatched, adapter.resolve_patient({})
+        assert_equal :unmatched, adapter.resolve_patient({ "name" => "TEST CONTRACT NO MATCH" })
       end
     end
 
@@ -993,6 +1017,13 @@ module AdapterContractTests
         assert_billing_mutation_shape(result, id_key: :payment_identifier)
       when :refund_payment
         assert_billing_mutation_shape(result, id_key: :refund_identifier)
+      when :fetch_inbound_claims
+        assert_instance_of Array, result
+        result.each { |claim| assert_inbound_claim_shape(claim) }
+      when :resolve_patient
+        assert_resolve_patient_shape(result)
+      when :store_blob
+        assert_vault_blob_token(result)
       else
         flunk("no shape assertion for implemented method #{method_name}")
       end
@@ -1168,6 +1199,26 @@ module AdapterContractTests
     def assert_time_like(value)
       assert value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone) || value.is_a?(DateTime),
              "verified_at must be Time, ActiveSupport::TimeWithZone, or DateTime, got #{value.class}"
+    end
+
+    VAULT_BLOB_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
+
+    def assert_vault_blob_token(value)
+      assert_instance_of String, value
+      assert_match(VAULT_BLOB_TOKEN, value, "store_blob must return a vault-shaped token")
+    end
+
+    def assert_resolve_patient_shape(value)
+      if value == :unmatched
+        assert_equal :unmatched, value
+      else
+        assert_vault_blob_token(value)
+      end
+    end
+
+    def assert_inbound_claim_shape(value)
+      assert_equal Corvid::Claims::InboundClaim, value.class,
+                   "fetch_inbound_claims must return InboundClaim instances"
     end
   end
 end

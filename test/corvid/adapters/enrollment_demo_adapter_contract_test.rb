@@ -6,6 +6,7 @@ require "active_support/all"
 require "corvid/adapters/enrollment_demo_adapter"
 require_relative "../../support/adapter_contract_tests"
 require_relative "../../support/port_contract_tests"
+require_relative "../../support/claims_intake_contract_docs"
 
 class Corvid::Adapters::EnrollmentDemoAdapterContractTest < Minitest::Test
   include AdapterContractTests
@@ -16,7 +17,7 @@ class Corvid::Adapters::EnrollmentDemoAdapterContractTest < Minitest::Test
   end
 
   def contract_unsupported
-    {}
+    CLAIMS_INTAKE_CONTRACT_UNSUPPORTED
   end
 
   IN_MEMORY_NO_FAILED_SEARCH_REASON =
