@@ -206,6 +206,8 @@ module Corvid
         vendor_id = obligation.vendor_id.to_s.strip
         return "CAH status unknown" if vendor_id.empty? || !cah_registry_present?
         return "pricing not adjudication-grade" if CahFacility.applies?(vendor_id: vendor_id, on: obligation.service_date)
+        return "CAH status unknown" if vendor_id.match?(/\A\d{10}\z/) &&
+          Corvid::NpiCcnCrosswalk.ccns_for(npi: vendor_id, on: obligation.service_date).empty?
 
         nil
       end
