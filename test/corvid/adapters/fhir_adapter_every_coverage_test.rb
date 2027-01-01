@@ -207,8 +207,8 @@ class Corvid::Adapters::FhirAdapterEveryCoverageTest < Minitest::Test
 
   def test_verify_eligibility_multiple_active_out_of_period_all_unbounded_on_one_side_is_nil
     bundle = bundle_for(
-      medicaid_coverage("cov_no_end", status: "active", period: { "start" => "2001-01-01" }),
-      medicaid_coverage("cov_no_start", status: "active", period: { "end" => "2001-03-17" })
+      medicaid_coverage("cov_no_start", status: "active", period: { "end" => "2001-03-17" }),
+      medicaid_coverage("cov_no_end", status: "active", period: { "start" => "2999-03-17" })
     )
     assert_nil verify(bundle)
   end
@@ -303,6 +303,57 @@ class Corvid::Adapters::FhirAdapterEveryCoverageTest < Minitest::Test
       result = @adapter.verify_eligibility(PATIENT, "medicaid")
       assert_equal false, result[:eligible]
     end
+  end
+
+  def test_verify_eligibility_cancelled_medicaid_plus_incomplete_operation_outcome_is_nil
+    bundle = {
+      "resourceType" => "Bundle",
+      "entry" => [
+        { "resource" => medicaid_coverage("cov_cancelled_only", status: "cancelled", period: IN_PERIOD) },
+        { "resource" => {
+          "resourceType" => "OperationOutcome",
+          "issue" => [ { "severity" => "error", "code" => "incomplete" } ]
+        } }
+      ]
+    }
+    @adapter.stub(:fhir_search, bundle) do
+      assert_nil @adapter.verify_eligibility(PATIENT, "medicaid")
+    end
+  end
+
+  def test_verify_eligibility_active_in_period_medicaid_plus_incomplete_operation_outcome_is_eligible
+    bundle = {
+      "resourceType" => "Bundle",
+      "entry" => [
+        { "resource" => medicaid_coverage("cov_active", status: "active", period: IN_PERIOD) },
+        { "resource" => {
+          "resourceType" => "OperationOutcome",
+          "issue" => [ { "severity" => "error", "code" => "incomplete" } ]
+        } }
+      ]
+    }
+    @adapter.stub(:fhir_search, bundle) do
+      result = @adapter.verify_eligibility(PATIENT, "medicaid")
+      assert_equal true, result[:eligible]
+    end
+  end
+
+  def test_verify_eligibility_sole_active_in_period_medicaid_string_payor_is_eligible_without_payer_name
+    cov = medicaid_coverage("cov_string_payor", status: "active", period: IN_PERIOD)
+    cov["payor"] = "not-a-reference-array"
+    bundle = bundle_for(cov)
+    result = verify(bundle)
+    assert_equal true, result[:eligible]
+    assert_nil result[:payer_name]
+  end
+
+  def test_verify_eligibility_sole_active_in_period_medicaid_non_hash_payor_element_is_eligible_without_payer_name
+    cov = medicaid_coverage("cov_bad_payor_elem", status: "active", period: IN_PERIOD)
+    cov["payor"] = [ "x" ]
+    bundle = bundle_for(cov)
+    result = verify(bundle)
+    assert_equal true, result[:eligible]
+    assert_nil result[:payer_name]
   end
 
   private
