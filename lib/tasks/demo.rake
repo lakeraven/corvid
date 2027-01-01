@@ -70,6 +70,8 @@ namespace :demo do
         Corvid::ReferralFulfilmentReport.where(id: report_ids).delete_all if report_ids.any?
         # Rebuilding a demo tenant is the one legitimate reason to discard them.
         Corvid::ReferralStatusSync.where(prc_referral_id: old_case.prc_referrals.select(:id)).delete_all
+        Corvid::ProviderPortalEvent.where(prc_referral_id: old_case.prc_referrals.select(:id)).delete_all
+        Corvid::ReferralAddress.where(prc_referral_id: old_case.prc_referrals.select(:id)).delete_all
         old_case.destroy!
       end
 

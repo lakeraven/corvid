@@ -152,7 +152,7 @@ module Corvid
       end
 
       def view_for(referral)
-        events = org_events(referral).to_a
+        events = org_events(referral).where.not(action: "view").to_a
         last = events.reverse.find { |e| RESPONSES.key?(e.action) }
         View.new(referral_id: referral.id, referral_identifier: referral.referral_identifier,
                  fulfilment_status: ReferralFulfilment.status(referral), response: last && RESPONSES[last.action],
