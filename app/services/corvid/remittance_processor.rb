@@ -77,15 +77,16 @@ module Corvid
         return
       end
 
-      apply_batch(claims, remittances_by_claim(batch + history), batch_keys(batch), result)
+      apply_batch(claims, remittances_by_claim(batch + history), batch_keys(batch), batch, result)
     end
 
-    def apply_batch(claims, index, keys, result)
+    def apply_batch(claims, index, keys, batch, result)
       ClaimSubmission.transaction do
         claims.each do |claim|
           remittances = index.fetch(claim.claim_identifier.to_s.strip, [])
           tally(result, apply_claim(claim, remittances, keys))
         end
+        DenialWorkItems.open_from_batch(claims, batch)
       end
     end
 

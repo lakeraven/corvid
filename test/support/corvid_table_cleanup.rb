@@ -23,6 +23,7 @@ def clean_corvid_tables!
   Corvid::ApiCallRollup.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollup, false)
   Corvid::ApiCallRollupPeriod.unscoped.delete_all if Corvid.const_defined?(:ApiCallRollupPeriod, false)
   Corvid::Payment.unscoped.delete_all
+  Corvid::DenialWorkItem.unscoped.delete_all if Corvid.const_defined?(:DenialWorkItem, false)
   Corvid::ClaimSubmission.unscoped.delete_all
   Corvid::BillingTransaction.unscoped.delete_all
   Corvid::EligibilityChecklist.unscoped.delete_all

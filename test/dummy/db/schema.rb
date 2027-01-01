@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -385,6 +385,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.check_constraint "btrim(referral_identifier::text) <> ''::text", name: "corvid_community_referrals_referral_id_present"
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_community_referrals_tenant_present"
     t.check_constraint "status::text = ANY (ARRAY['initiated'::character varying, 'accepted'::character varying, 'scheduled'::character varying, 'delivered'::character varying, 'outcome_recorded'::character varying, 'declined'::character varying, 'unable_to_reach'::character varying]::text[])", name: "corvid_community_referrals_status_check"
+  end
+
+  create_table "corvid_denial_work_items", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "claim_submission_id", null: false
+    t.string "work_queue", null: false
+    t.string "outcome", null: false
+    t.string "status", default: "open", null: false
+    t.string "adjustment_codes", default: [], null: false, array: true
+    t.bigint "billed_amount_cents"
+    t.bigint "paid_amount_cents"
+    t.bigint "adjustment_amount_cents"
+    t.bigint "patient_responsibility_cents"
+    t.string "currency_iso", limit: 3, null: false
+    t.string "remittance_digest", null: false
+    t.string "assigned_to_identifier"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["claim_submission_id"], name: "index_corvid_denial_work_items_on_claim_submission_id"
+    t.index ["tenant_identifier", "claim_submission_id", "remittance_digest"], name: "idx_corvid_dwi_tenant_claim_digest", unique: true
+    t.index ["tenant_identifier", "work_queue", "status", "created_at"], name: "idx_corvid_dwi_tenant_queue_status_created"
+    t.check_constraint "array_position(adjustment_codes, NULL::character varying) IS NULL AND (COALESCE(cardinality(adjustment_codes), 0) = 0 OR array_to_string(adjustment_codes, ','::text) ~ '^(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,3}(,(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,3})*$'::text)", name: "corvid_denial_work_items_adjustment_codes_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['denied'::character varying, 'needs_human_review'::character varying]::text[])", name: "corvid_denial_work_items_outcome_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying]::text[])", name: "corvid_denial_work_items_status_check"
   end
 
   create_table "corvid_determinations", force: :cascade do |t|
@@ -1045,6 +1070,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_community_referral_transitions", "corvid_community_referrals", column: "community_referral_id"
+  add_foreign_key "corvid_denial_work_items", "corvid_claim_submissions", column: "claim_submission_id"
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"

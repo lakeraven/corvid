@@ -392,6 +392,30 @@ A tenant-scoped referral to a community organisation, codes only; its status is 
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_denial_work_items
+
+One denial or human-review work item opened from a remittance for a claim; codes only, and an unstated amount stays null.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| adjustment_amount_cents | bigint | yes |  | value | Adjustment total the codes explain, in integer cents; null when no amount was stated. |
+| adjustment_codes | character varying[] | no |  | code | Shaped CARC/RARC codes from the remittance; free text is never stored. |
+| assigned_to_identifier | character varying | yes |  | identifier | Opaque identifier of the staff member the item is assigned to, when assigned. |
+| billed_amount_cents | bigint | yes |  | value | Claim billed amount in integer cents when the claim stated one; null when the claim had no billed amount. |
+| claim_submission_id | bigint | no | corvid_claim_submissions.id | identifier | The claim this remittance named. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of every amount on the row. |
+| facility_identifier | character varying | yes |  | identifier | Facility the work item belongs to, when set. |
+| outcome | character varying | no |  | code | Routing outcome stored on the item (denied, needs_human_review). |
+| paid_amount_cents | bigint | yes |  | value | Amount the remittance paid, in integer cents; null when no line stated a paid amount. |
+| patient_responsibility_cents | bigint | yes |  | value | Patient responsibility in integer cents; null when no line stated it. |
+| remittance_digest | character varying | no |  | value | SHA-256 of the remittance identifier, or of a canonical form of this claim's codes, amounts, status and payment date when the remittance has no identifier. |
+| status | character varying | no |  | code | Work-item state (open, closed). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the work item belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| work_queue | character varying | no |  | code | Queue the remittance codes routed the item to. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
