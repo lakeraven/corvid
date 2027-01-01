@@ -150,4 +150,39 @@ class Corvid::Claims::InboundClaimTest < Minitest::Test
     assert_equal "sf_01SYNTHETIC001", claim.source_file_token
     assert_equal "cc_01SYNTHETIC001", claim.claim_control_token
   end
+
+  def test_raises_when_line_billed_amounts_and_other_payer_paid_amounts_use_multiple_currencies
+    eur_payment = Corvid::Claims::OtherPayerPayment.new(
+      payer_token: "py_01SYNTHETIC002",
+      paid_amount: Money.new(500, "EUR")
+    )
+    assert_raises(ArgumentError) { build(other_payer_payments: [ eur_payment ]) }
+
+    eur_line = Corvid::Claims::InboundClaimLine.new(
+      line_number: 2,
+      procedure_code: "99214",
+      units: 1,
+      service_date_from: SERVICE_FROM,
+      service_date_to: SERVICE_FROM,
+      billed_amount: Money.new(10_000, "EUR")
+    )
+    assert_raises(ArgumentError) { build(lines: [ LINE, eur_line ]) }
+  end
+
+  def test_rejects_line_that_is_subclass_of_inbound_claim_line
+    subclass_line = Class.new(Corvid::Claims::InboundClaimLine).new(
+      line_number: 1,
+      procedure_code: "99213",
+      units: 1,
+      service_date_from: SERVICE_FROM,
+      service_date_to: SERVICE_FROM,
+      billed_amount: Money.new(12_500, "USD")
+    )
+    assert_raises(ArgumentError) { build(lines: [ subclass_line ]) }
+  end
+
+  def test_patient_matched_is_false_for_unmatched_and_true_for_vault_token
+    refute_predicate build(patient_token: :unmatched), :patient_matched?
+    assert_predicate build(patient_token: "pt_01SYNTHETIC001"), :patient_matched?
+  end
 end

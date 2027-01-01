@@ -1,6 +1,6 @@
 @claims @inbound
 Feature: Inbound normalized claims
-  Vendor-neutral inbound claim values must carry vault tokens only, never raw demographics or codes.
+  Identifying fields are vault tokens; diagnosis codes never appear raw; procedure codes are stored as codes.
 
   Scenario: An unsupported operation fails closed
     Given the claims intake adapter does not implement send_remittance
