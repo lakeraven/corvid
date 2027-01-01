@@ -362,6 +362,125 @@ class Corvid::CompensationPlanTest < ActiveSupport::TestCase
       assert_equal before, plan_row_count
     end
   end
+
+  test "a not-yet-effective plan created under another tenant cannot be removed cross-tenant or without tenant context" do
+    plan = nil
+    plan_id = nil
+    component_id = nil
+    with_tenant(TENANT) do
+      plan = create_plan!(provider_token: "prov-iso-destroy", version: 100, effective_on: NOT_YET_EFFECTIVE)
+      plan_id = plan.id
+      component_id = plan.components.first.id
+    end
+
+    with_tenant(OTHER_TENANT) do
+      assert refused? { plan.destroy }
+      assert refused? { plan.delete }
+    end
+
+    assert_raises(Corvid::MissingTenantContextError) { plan.destroy }
+    assert_raises(Corvid::MissingTenantContextError) { plan.delete }
+
+    assert Corvid::CompensationPlan.unscoped.exists?(plan_id)
+    assert Corvid::CompensationPlanComponent.unscoped.exists?(component_id)
+  end
+
+  test "in_force never returns another tenant plan from unscoped or a relation built under that tenant" do
+    plan = nil
+    relation = nil
+    iso_provider = "prov-iso-in-force"
+    with_tenant(TENANT) do
+      plan = create_plan!(provider_token: iso_provider, version: 1, effective_on: EFFECTIVE_V1)
+      relation = Corvid::CompensationPlan.where(version: 1)
+    end
+
+    with_tenant(OTHER_TENANT) do
+      assert_equal :none_in_force, Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
+      assert_equal :none_in_force, Corvid::CompensationPlan.unscoped do
+        Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
+      end
+      assert_equal :none_in_force, relation.in_force(iso_provider, on: EFFECTIVE_V1)
+    end
+
+    with_tenant(TENANT) do
+      assert_equal plan, Corvid::CompensationPlan.unscoped do
+        Corvid::CompensationPlan.in_force(iso_provider, on: EFFECTIVE_V1)
+      end
+    end
+  end
+
+  test "a component for a held plan under another tenant context is invalid on tenant_identifier" do
+    plan = nil
+    with_tenant(TENANT) do
+      plan = create_plan!(provider_token: "prov-iso-component", version: 101, effective_on: NOT_YET_EFFECTIVE)
+    end
+
+    with_tenant(OTHER_TENANT) do
+      component = Corvid::CompensationPlanComponent.new(
+        tenant_identifier: TENANT, compensation_plan: plan, currency_iso: "USD",
+        kind: "per_encounter", amount_cents: 50_00
+      )
+      refute component.save
+      assert component.errors[:tenant_identifier].any?
+    end
+  end
+
+  test "the database refuses a raw plan insert with non-finite effective_on" do
+    with_tenant(TENANT) do
+      conn = ActiveRecord::Base.connection
+      now = Time.current
+      %w[infinity -infinity].each do |bad_on|
+        assert_db_rejects do
+          ActiveRecord::Base.transaction do
+            plan_id = conn.select_value(<<~SQL.squish)
+              INSERT INTO corvid_compensation_plans
+                (tenant_identifier, provider_token, version, effective_on, currency_iso, created_at, updated_at)
+              VALUES (#{conn.quote(TENANT)}, #{conn.quote("prov-eff-#{bad_on.tr('-', 'neg')}")}, 1,
+                      #{conn.quote(bad_on)}::date, 'USD', #{conn.quote(now)}, #{conn.quote(now)})
+              RETURNING id
+            SQL
+            Corvid::CompensationPlanComponent.unscoped.insert!(
+              { compensation_plan_id: plan_id, tenant_identifier: TENANT, currency_iso: "USD",
+                kind: "base_salary", amount_cents: 100_00, period: "monthly",
+                created_at: now, updated_at: now }
+            )
+          end
+        end
+      end
+    end
+  end
+
+  test "the database refuses a raw component insert with NaN wrvu decimals" do
+    with_tenant(TENANT) do
+      now = Time.current
+      component_base = {
+        tenant_identifier: TENANT, currency_iso: "USD", kind: "wrvu_rate",
+        created_at: now, updated_at: now
+      }
+      assert_db_rejects do
+        ActiveRecord::Base.transaction do
+          plan = Corvid::CompensationPlan.create!(
+            provider_token: "prov-nan-rate", version: 102, effective_on: NOT_YET_EFFECTIVE,
+            components: [ base_salary_component ]
+          )
+          Corvid::CompensationPlanComponent.unscoped.insert!(
+            component_base.merge(compensation_plan_id: plan.id, rate_per_wrvu: "NaN", wrvu_threshold: 0)
+          )
+        end
+      end
+      assert_db_rejects do
+        ActiveRecord::Base.transaction do
+          plan = Corvid::CompensationPlan.create!(
+            provider_token: "prov-nan-threshold", version: 103, effective_on: NOT_YET_EFFECTIVE,
+            components: [ base_salary_component ]
+          )
+          Corvid::CompensationPlanComponent.unscoped.insert!(
+            component_base.merge(compensation_plan_id: plan.id, rate_per_wrvu: 1, wrvu_threshold: "NaN")
+          )
+        end
+      end
+    end
+  end
 end
 
 # Component insert must share the plan's create transaction (non-transactional wrapper).
