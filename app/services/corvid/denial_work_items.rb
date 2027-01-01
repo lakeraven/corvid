@@ -8,7 +8,7 @@ module Corvid
   class DenialWorkItems
     CODE_SHAPE = DenialWorkItem::CODE_SHAPE
     RARC_SHAPE = /\A(?:M|MA|N)\d{1,3}\z/
-    MAX_CODE_CENTS = 10**15
+    MAX_CODE_CENTS = 10**12
     LINE_AMOUNTS = %i[paid_amount adjustment_amount denied_amount patient_responsibility].freeze
     LINE_MONEY = %i[adjustment_amount denied_amount patient_responsibility].freeze
     OPEN_OUTCOMES = %i[denied needs_human_review].freeze
@@ -90,8 +90,8 @@ module Corvid
     def consistent?(line)
       codes = carcs(line)
       return false if line.codes.any? && codes.empty?
-      return false if missing_money?(line, codes) || stated_over_line?(line, codes)
-      return explained_kinds?(line, codes) unless codes.all? { |code| !code.cents.nil? }
+      return false if missing_money?(line, codes)
+      return partial_kinds_fit?(line, codes) unless codes.all? { |code| !code.cents.nil? }
 
       stated_adj = !line.amounts[:adjustment_amount].nil? || !line.amounts[:denied_amount].nil?
       adj_ok = !stated_adj || non_pr_cents(line) == adj_denied_cents(line)
@@ -103,21 +103,18 @@ module Corvid
       codes.any? && codes.any? { |code| code.cents.nil? } && !line_money?(line)
     end
 
-    def stated_over_line?(line, codes)
-      stated = codes.select { |code| !code.cents.nil? }
-      return false if stated.empty? || stated.size == codes.size || !line_money?(line)
-
-      stated.sum(&:cents) > line_total_cents(line)
+    def partial_kinds_fit?(line, codes)
+      kind_fit?(codes, false, adj_denied_cents(line)) &&
+        kind_fit?(codes, true, line.amounts[:patient_responsibility] || 0)
     end
 
-    def explained_kinds?(line, codes)
-      adj_ok = !adj_denied_cents(line).nonzero? || codes.any? { |code| !pr?(code) }
-      pr = line.amounts[:patient_responsibility] || 0
-      adj_ok && (!pr.nonzero? || codes.any? { |code| pr?(code) })
+    def kind_fit?(codes, patient, figure)
+      group = codes.select { |code| pr?(code) == patient }
+      stated = group.filter_map(&:cents)
+      group.size == stated.size ? stated.sum == figure : stated.sum <= figure
     end
 
     def line_money?(line) = LINE_MONEY.any? { |field| !line.amounts[field].nil? }
-    def line_total_cents(line) = LINE_MONEY.sum { |field| line.amounts[field] || 0 }
 
     def build_claim(claim, lines, determined)
       denied = lines.any? { |line| line.status == "denied" }
