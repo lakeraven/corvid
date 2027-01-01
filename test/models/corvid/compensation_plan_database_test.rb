@@ -17,16 +17,20 @@ class Corvid::CompensationPlanDatabaseTest < ActiveSupport::TestCase
     Corvid::CompensationPlanComponent.new(kind: "base_salary", amount_cents: 100_00, period: "monthly")
   end
 
-  def create_plan!(provider_token: PROVIDER, version: 1, effective_on: FUTURE)
+  def adjustment_component
+    Corvid::CompensationPlanComponent.new(kind: "fixed_adjustment", amount_cents: 1)
+  end
+
+  def create_plan!(provider_token: PROVIDER, version: 1, effective_on: FUTURE, components: nil)
     Corvid::CompensationPlan.create!(
       provider_token: provider_token, version: version, effective_on: effective_on,
-      components: [ base_salary_component ]
+      components: components || [ base_salary_component ]
     )
   end
 
   def lock_date
     ActiveRecord::Base.connection.select_value(
-      "SELECT ((now() AT TIME ZONE 'UTC') + interval '14 hours')::date"
+      "SELECT ((clock_timestamp() AT TIME ZONE 'UTC') + interval '14 hours')::date"
     ).to_date
   end
 
@@ -52,15 +56,13 @@ class Corvid::CompensationPlanDatabaseTest < ActiveSupport::TestCase
       }
       insert_component!(attrs)
       assert_db_rejects { insert_component!(attrs.merge(tenant_identifier: OTHER_TENANT)) }
-
-      insert_component!(attrs)
-      assert_db_rejects { insert_component!(attrs.merge(currency_iso: "EUR")) }
+      assert_db_rejects { insert_component!(attrs.merge(kind: "per_shift", currency_iso: "EUR")) }
     end
   end
 
   test "per-kind CHECK refuses raw bad rows" do
     with_tenant(TENANT) do
-      plan = create_plan!
+      plan = create_plan!(components: [ adjustment_component ])
       base = {
         compensation_plan_id: plan.id, tenant_identifier: TENANT, currency_iso: "USD",
         created_at: Time.current, updated_at: Time.current
@@ -92,9 +94,9 @@ class Corvid::CompensationPlanDatabaseTest < ActiveSupport::TestCase
       assert_db_rejects { Corvid::CompensationPlan.unscoped.where(id: locked.id).delete_all }
       assert Corvid::CompensationPlan.unscoped.exists?(locked.id)
 
-      Corvid::CompensationPlanComponent.unscoped.where(compensation_plan_id: open.id).delete_all
       Corvid::CompensationPlan.unscoped.where(id: open.id).delete_all
       assert_not Corvid::CompensationPlan.unscoped.exists?(open.id)
+      assert_not Corvid::CompensationPlanComponent.unscoped.exists?(compensation_plan_id: open.id)
     end
   end
 end

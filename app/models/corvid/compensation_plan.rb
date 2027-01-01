@@ -11,17 +11,21 @@ module Corvid
     include CurrencyImmutable
 
     PROVIDER_TOKEN = /\A[A-Za-z0-9._-]{1,64}\z/
+    CURRENCY_ISO = /\A[A-Z]{3}\z/
     ISO_DATE = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\z/
+    MAX_VERSION = 2_147_483_647
 
     has_many :components, class_name: "Corvid::CompensationPlanComponent",
-             inverse_of: :compensation_plan, dependent: :destroy
+             inverse_of: :compensation_plan
 
     validates_associated :components
     validates :provider_token, :version, :effective_on, presence: true
-    validates :version, uniqueness: { scope: [ :tenant_identifier, :provider_token ] }
+    validates :version, uniqueness: { scope: [ :tenant_identifier, :provider_token ] },
+              if: :version_in_storage_range?
     validate :provider_token_well_formed, :version_is_positive_integer,
              :effective_on_is_date_or_iso, :tenant_matches_context,
-             :at_least_one_component, :unique_component_kinds
+             :at_least_one_component, :unique_component_kinds,
+             :currency_iso_three_uppercase_letters
 
     before_validation { Corvid::TenantContext.require_tenant! }
     before_save { Corvid::TenantContext.require_tenant! }
@@ -30,8 +34,8 @@ module Corvid
     class << self
       def in_force(provider_token, on:)
         raise ArgumentError, "on must be a Date" unless on.instance_of?(::Date)
-        unless provider_token.is_a?(::String) && !provider_token.strip.empty?
-          raise ArgumentError, "provider_token must be a non-blank String"
+        unless provider_token.is_a?(::String) && PROVIDER_TOKEN.match?(provider_token)
+          raise ArgumentError, "provider_token must match PROVIDER_TOKEN"
         end
 
         Corvid::TenantContext.require_tenant!
@@ -51,15 +55,12 @@ module Corvid
       private
 
       def latest_in_force_plan(provider_token, on)
-        scope = where(provider_token: provider_token).where(effective_on: ..on)
-        latest = scope.maximum(:effective_on)
-        return :none_in_force if latest.nil?
-
-        plans = scope.where(effective_on: latest).to_a
+        plans = where(provider_token: provider_token, effective_on: ..on)
+                .order(effective_on: :desc).limit(2).to_a
         return :none_in_force if plans.empty?
-        return plans.first if plans.one?
+        return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
 
-        :ambiguous
+        plans.first
       end
     end
 
@@ -71,8 +72,12 @@ module Corvid
     end
 
     def version_is_positive_integer
+      errors.add(:version, "must be a positive Integer") unless version_in_storage_range?
+    end
+
+    def version_in_storage_range?
       raw = version_before_type_cast
-      errors.add(:version, "must be a positive Integer") unless raw.instance_of?(::Integer) && raw.positive?
+      raw.instance_of?(::Integer) && raw.positive? && raw <= MAX_VERSION
     end
 
     def effective_on_is_date_or_iso
@@ -100,6 +105,14 @@ module Corvid
       return if kinds.tally.none? { |kind, count| kind != "fixed_adjustment" && count > 1 }
 
       errors.add(:components, "may include at most one component per kind except fixed_adjustment")
+    end
+
+    def currency_iso_three_uppercase_letters
+      raw = currency_iso_before_type_cast
+      return if raw.blank?
+      return if raw.is_a?(::String) && CURRENCY_ISO.match?(raw)
+
+      errors.add(:currency_iso, "must be three uppercase letters")
     end
   end
 end

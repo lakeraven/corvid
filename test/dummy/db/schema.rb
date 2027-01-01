@@ -390,7 +390,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   create_table "corvid_compensation_plan_components", force: :cascade do |t|
     t.bigint "compensation_plan_id", null: false
     t.string "tenant_identifier", null: false
-    t.string "currency_iso", limit: 3, default: "USD", null: false
+    t.string "currency_iso", limit: 3, null: false
     t.string "kind", null: false
     t.bigint "amount_cents"
     t.string "period"
@@ -399,10 +399,12 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.decimal "collections_fraction", precision: 7, scale: 6
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index ["compensation_plan_id", "kind"], name: "idx_corvid_compensation_plan_components_plan_kind", unique: true, where: "((kind)::text <> 'fixed_adjustment'::text)"
     t.index ["compensation_plan_id"], name: "idx_corvid_compensation_plan_components_plan"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_compensation_plan_components_tenant_present"
+    t.check_constraint "currency_iso::text ~ '^[A-Z]{3}$'::text", name: "corvid_compensation_plan_components_currency_iso_check"
     t.check_constraint "kind::text = 'base_salary'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NOT NULL AND (period::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text, 'monthly'::character varying::text, 'annual'::character varying::text])) AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'wrvu_rate'::text AND rate_per_wrvu IS NOT NULL AND rate_per_wrvu >= 0::numeric AND wrvu_threshold IS NOT NULL AND wrvu_threshold >= 0::numeric AND amount_cents IS NULL AND period IS NULL AND collections_fraction IS NULL OR kind::text = 'collections_percentage'::text AND collections_fraction IS NOT NULL AND collections_fraction > 0::numeric AND collections_fraction <= 1::numeric AND amount_cents IS NULL AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL OR kind::text = 'per_encounter'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'per_shift'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'fixed_adjustment'::text AND amount_cents IS NOT NULL AND amount_cents <> 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL", name: "corvid_compensation_plan_components_kind_fields_check"
     t.check_constraint "kind::text = ANY (ARRAY['base_salary'::character varying::text, 'wrvu_rate'::character varying::text, 'collections_percentage'::character varying::text, 'per_encounter'::character varying::text, 'per_shift'::character varying::text, 'fixed_adjustment'::character varying::text])", name: "corvid_compensation_plan_components_kind_check"
-    t.check_constraint "tenant_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_compensation_plan_components_tenant_shape_check"
   end
 
   create_table "corvid_compensation_plans", force: :cascade do |t|
@@ -415,8 +417,9 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.datetime "updated_at", null: false
     t.index ["id", "tenant_identifier", "currency_iso"], name: "idx_corvid_compensation_plans_id_tenant_currency", unique: true
     t.index ["tenant_identifier", "provider_token", "version"], name: "idx_corvid_compensation_plans_tenant_provider_version", unique: true
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_compensation_plans_tenant_present"
+    t.check_constraint "currency_iso::text ~ '^[A-Z]{3}$'::text", name: "corvid_compensation_plans_currency_iso_check"
     t.check_constraint "provider_token::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_compensation_plans_provider_token_shape_check"
-    t.check_constraint "tenant_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_compensation_plans_tenant_shape_check"
     t.check_constraint "version > 0", name: "corvid_compensation_plans_version_check"
   end
 
@@ -1078,7 +1081,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   add_foreign_key "corvid_claim_submissions", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_committee_reviews", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_community_referral_transitions", "corvid_community_referrals", column: "community_referral_id"
-  add_foreign_key "corvid_compensation_plan_components", "corvid_compensation_plans", column: ["compensation_plan_id", "tenant_identifier", "currency_iso"], primary_key: ["id", "tenant_identifier", "currency_iso"], name: "fk_corvid_compensation_plan_components_plan"
+  add_foreign_key "corvid_compensation_plan_components", "corvid_compensation_plans", column: ["compensation_plan_id", "tenant_identifier", "currency_iso"], primary_key: ["id", "tenant_identifier", "currency_iso"], name: "fk_corvid_compensation_plan_components_plan", on_delete: :cascade
   add_foreign_key "corvid_eligibility_checklists", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_facility_authorities", column: "facility_authority_id"
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_determinations", column: "superseded_by_id"
@@ -1125,7 +1128,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
        LANGUAGE plpgsql
       AS $function$
       BEGIN
-        IF OLD.effective_on <= ((now() AT TIME ZONE 'UTC') + interval '14 hours')::date THEN
+        IF OLD.effective_on <= ((clock_timestamp() AT TIME ZONE 'UTC') + interval '14 hours')::date THEN
           RAISE EXCEPTION 'DELETE violates compensation plan lock once effective';
         END IF;
         RETURN OLD;
@@ -1157,41 +1160,60 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
        RETURNS trigger
        LANGUAGE plpgsql
       AS $function$
-      DECLARE
-        plan_effective date;
       BEGIN
-        SELECT effective_on INTO plan_effective
-        FROM corvid_compensation_plans
-        WHERE id = OLD.compensation_plan_id;
-        IF plan_effective IS NULL OR plan_effective <= ((now() AT TIME ZONE 'UTC') + interval '14 hours')::date THEN
-          RAISE EXCEPTION 'DELETE violates compensation plan lock once effective';
+        IF EXISTS (
+          SELECT 1 FROM corvid_compensation_plans WHERE id = OLD.compensation_plan_id
+        ) THEN
+          RAISE EXCEPTION 'DELETE violates compensation plan component while plan exists';
         END IF;
         RETURN OLD;
       END;
       $function$
   SQL
 
-  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
-  SQL
-
-  create_trigger :corvid_compensation_components_require_txn, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_require_txn BEFORE INSERT ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_require_txn()
+  create_function :corvid_compensation_plans_require_component, sql_definition: <<-'SQL'
+      CREATE OR REPLACE FUNCTION public.corvid_compensation_plans_require_component()
+       RETURNS trigger
+       LANGUAGE plpgsql
+      AS $function$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM corvid_compensation_plans WHERE id = NEW.id)
+           AND NOT EXISTS (
+             SELECT 1 FROM corvid_compensation_plan_components
+             WHERE compensation_plan_id = NEW.id
+           ) THEN
+          RAISE EXCEPTION 'INSERT violates compensation plan requires a component';
+        END IF;
+        RETURN NULL;
+      END;
+      $function$
   SQL
 
   create_trigger :corvid_compensation_components_refuse_update, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_components_refuse_update BEFORE UPDATE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
   SQL
 
+  create_trigger :corvid_compensation_components_require_txn, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_require_txn BEFORE INSERT ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_require_txn()
+  SQL
+
+  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
+  SQL
+
+  create_trigger :corvid_compensation_plans_require_component, sql_definition: <<-SQL
+      CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component AFTER INSERT ON public.corvid_compensation_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_require_component()
+  SQL
+
   create_trigger :corvid_compensation_plans_refuse_delete, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_plans_refuse_delete BEFORE DELETE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_refuse_delete()
   SQL
 
-  create_trigger :corvid_compensation_plans_set_created_at, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_plans_set_created_at BEFORE INSERT ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_set_created_at()
-  SQL
-
   create_trigger :corvid_compensation_plans_refuse_update, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_plans_refuse_update BEFORE UPDATE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
+  SQL
+
+  create_trigger :corvid_compensation_plans_set_created_at, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_plans_set_created_at BEFORE INSERT ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_set_created_at()
   SQL
 end

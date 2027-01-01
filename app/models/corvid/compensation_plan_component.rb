@@ -34,7 +34,8 @@ module Corvid
     end
 
     validates :kind, inclusion: { in: KINDS }
-    validate :matches_plan, :kind_fields, :amount_cents_is_integer, :decimal_fields
+    validate :matches_plan, :kind_fields, :amount_cents_is_integer, :decimal_fields,
+             :currency_iso_three_uppercase_letters
 
     before_validation { Corvid::TenantContext.require_tenant! }
     before_validation :copy_plan_currency
@@ -45,6 +46,14 @@ module Corvid
 
     def copy_plan_currency
       self.currency_iso = compensation_plan.currency_iso if currency_iso.blank? && compensation_plan
+    end
+
+    def currency_iso_three_uppercase_letters
+      raw = currency_iso_before_type_cast
+      return if raw.blank?
+      return if raw.is_a?(::String) && CompensationPlan::CURRENCY_ISO.match?(raw)
+
+      errors.add(:currency_iso, "must be three uppercase letters")
     end
 
     def matches_plan
