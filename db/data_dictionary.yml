@@ -725,7 +725,7 @@ corvid_patient_notifications:
     updated_at: Row last-update time.
 
 corvid_payer_gap_lists:
-  description: Append-only payer gaps-in-care lists for a measurement period. A later list for the same facility, payer and period supersedes an earlier one on read. written_txid seals the list when the writing transaction commits.
+  description: Append-only payer gaps-in-care lists for a measurement period. A later list for the same facility, payer and exact period replaces an earlier one on read. A returned gap reads stale when the period has ended, or when a later-received list of the same tenant and payer overlaps it, has started, and shares its facility or either facility is null. written_txid seals the list when the writing transaction commits.
   columns:
     id: Primary key.
     tenant_identifier: Tenant the list belongs to.
@@ -743,13 +743,13 @@ corvid_payer_gap_lists:
     updated_at: Row last-update time.
 
 corvid_payer_gaps:
-  description: One gap on a payer gaps-in-care list. Unmatched rows have a null patient_identifier. Status stale is a read of an expired list, never a stored value.
+  description: One gap on a payer gaps-in-care list. Unmatched rows have a null patient_identifier. The stored status is what the payer said at receipt; stale is a read through PayerGaps.current_for when the period has ended or a later overlapping list has started, never a stored value.
   columns:
     id: Primary key.
     payer_gap_list_id: The list this gap belongs to.
     tenant_identifier: Tenant the gap belongs to; must match the list.
     facility_identifier: Facility the gap belongs to, when set; must match the list.
-    measure_identifier: Measure the gap is about, without whitespace.
+    measure_identifier: Measure the gap is about; printable ASCII, no spaces, at most 512 characters.
     member_token: Vault token for the payer member.
     status:
       description: Stored gap status (open, closed, unmatched).

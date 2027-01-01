@@ -721,7 +721,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.index ["tenant_identifier", "patient_identifier"], name: "idx_corvid_payer_gaps_tenant_patient"
     t.check_constraint "(status::text = 'unmatched'::text) = (patient_identifier IS NULL)", name: "corvid_payer_gaps_unmatched_patient_check"
     t.check_constraint "facility_identifier IS NULL OR facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gaps_facility_identifier_shape_check"
-    t.check_constraint "measure_identifier::text ~ '^[^[:space:]]+$'::text AND char_length(measure_identifier::text) <= 512", name: "corvid_payer_gaps_measure_identifier_shape_check"
+    t.check_constraint "measure_identifier::text ~ '^[!-~]+$'::text AND char_length(measure_identifier::text) <= 512", name: "corvid_payer_gaps_measure_identifier_shape_check"
     t.check_constraint "member_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_payer_gaps_member_token_shape_check"
     t.check_constraint "patient_identifier IS NULL OR patient_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gaps_patient_identifier_shape_check"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying, 'unmatched'::character varying]::text[])", name: "corvid_payer_gaps_status_check"
@@ -1080,53 +1080,62 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   end
 
   create_function :corvid_payer_gap_lists_set_written_txid, sql_definition: <<-'SQL'
-    CREATE OR REPLACE FUNCTION corvid_payer_gap_lists_set_written_txid() RETURNS trigger AS $$ BEGIN NEW.written_txid := txid_current(); RETURN NEW; END; $$ LANGUAGE plpgsql;
+      CREATE OR REPLACE FUNCTION public.corvid_payer_gap_lists_set_written_txid()
+       RETURNS trigger
+       LANGUAGE plpgsql
+      AS $function$ BEGIN NEW.written_txid := txid_current(); RETURN NEW; END; $function$
   SQL
 
   create_function :corvid_payer_gaps_refuse_mutation, sql_definition: <<-'SQL'
-    CREATE OR REPLACE FUNCTION corvid_payer_gaps_refuse_mutation() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'payer gap rows are append-only'; END; $$ LANGUAGE plpgsql;
+      CREATE OR REPLACE FUNCTION public.corvid_payer_gaps_refuse_mutation()
+       RETURNS trigger
+       LANGUAGE plpgsql
+      AS $function$ BEGIN RAISE EXCEPTION 'payer gap rows are append-only'; END; $function$
   SQL
 
   create_function :corvid_payer_gaps_require_open_list, sql_definition: <<-'SQL'
-    CREATE OR REPLACE FUNCTION corvid_payer_gaps_require_open_list() RETURNS trigger AS $$
-    DECLARE list_txid bigint; list_tenant text; list_facility text;
-    BEGIN
-      SELECT written_txid, tenant_identifier, facility_identifier
-        INTO list_txid, list_tenant, list_facility
-        FROM corvid_payer_gap_lists WHERE id = NEW.payer_gap_list_id;
-      IF NOT FOUND OR list_txid IS DISTINCT FROM txid_current() THEN
-        RAISE EXCEPTION 'payer gap list is not open for inserts';
-      END IF;
-      IF NEW.tenant_identifier IS DISTINCT FROM list_tenant
-         OR NEW.facility_identifier IS DISTINCT FROM list_facility THEN
-        RAISE EXCEPTION 'payer gap tenant or facility does not match its list';
-      END IF;
-      RETURN NEW;
-    END; $$ LANGUAGE plpgsql;
+      CREATE OR REPLACE FUNCTION public.corvid_payer_gaps_require_open_list()
+       RETURNS trigger
+       LANGUAGE plpgsql
+      AS $function$
+      DECLARE list_txid bigint; list_tenant text; list_facility text;
+      BEGIN
+        SELECT written_txid, tenant_identifier, facility_identifier
+          INTO list_txid, list_tenant, list_facility
+          FROM corvid_payer_gap_lists WHERE id = NEW.payer_gap_list_id;
+        IF NOT FOUND OR list_txid IS DISTINCT FROM txid_current() THEN
+          RAISE EXCEPTION 'payer gap list is not open for inserts';
+        END IF;
+        IF NEW.tenant_identifier IS DISTINCT FROM list_tenant
+           OR NEW.facility_identifier IS DISTINCT FROM list_facility THEN
+          RAISE EXCEPTION 'payer gap tenant or facility does not match its list';
+        END IF;
+        RETURN NEW;
+      END; $function$
   SQL
 
-  create_trigger :corvid_payer_gap_lists_refuse_delete, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gap_lists_refuse_delete BEFORE DELETE ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  create_trigger :corvid_payer_gap_lists_set_written_txid, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gap_lists_set_written_txid BEFORE INSERT ON public.corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gap_lists_set_written_txid()
   SQL
 
-  create_trigger :corvid_payer_gap_lists_refuse_update, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gap_lists_refuse_update BEFORE UPDATE ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  create_trigger :corvid_payer_gap_lists_refuse_update, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gap_lists_refuse_update BEFORE UPDATE ON public.corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation()
   SQL
 
-  create_trigger :corvid_payer_gap_lists_set_written_txid, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gap_lists_set_written_txid BEFORE INSERT ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gap_lists_set_written_txid();
+  create_trigger :corvid_payer_gap_lists_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gap_lists_refuse_delete BEFORE DELETE ON public.corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation()
   SQL
 
-  create_trigger :corvid_payer_gaps_refuse_delete, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gaps_refuse_delete BEFORE DELETE ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  create_trigger :corvid_payer_gaps_require_open_list, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gaps_require_open_list BEFORE INSERT ON public.corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_require_open_list()
   SQL
 
-  create_trigger :corvid_payer_gaps_refuse_update, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gaps_refuse_update BEFORE UPDATE ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  create_trigger :corvid_payer_gaps_refuse_update, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gaps_refuse_update BEFORE UPDATE ON public.corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation()
   SQL
 
-  create_trigger :corvid_payer_gaps_require_open_list, sql_definition: <<-'SQL'
-    CREATE TRIGGER corvid_payer_gaps_require_open_list BEFORE INSERT ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_require_open_list();
+  create_trigger :corvid_payer_gaps_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_payer_gaps_refuse_delete BEFORE DELETE ON public.corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation()
   SQL
 
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"

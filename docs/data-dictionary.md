@@ -706,7 +706,7 @@ Channel-agnostic patient notification emitted when a PRC referral is submitted, 
 
 ## corvid_payer_gap_lists
 
-Append-only payer gaps-in-care lists for a measurement period. A later list for the same facility, payer and period supersedes an earlier one on read. written_txid seals the list when the writing transaction commits.
+Append-only payer gaps-in-care lists for a measurement period. A later list for the same facility, payer and exact period replaces an earlier one on read. A returned gap reads stale when the period has ended, or when a later-received list of the same tenant and payer overlaps it, has started, and shares its facility or either facility is null. written_txid seals the list when the writing transaction commits.
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
@@ -725,14 +725,14 @@ Append-only payer gaps-in-care lists for a measurement period. A later list for 
 
 ## corvid_payer_gaps
 
-One gap on a payer gaps-in-care list. Unmatched rows have a null patient_identifier. Status stale is a read of an expired list, never a stored value.
+One gap on a payer gaps-in-care list. Unmatched rows have a null patient_identifier. The stored status is what the payer said at receipt; stale is a read through PayerGaps.current_for when the period has ended or a later overlapping list has started, never a stored value.
 
 | Column | Type | Null | Foreign key | Marking | Description |
 |---|---|---|---|---|---|
 | id | bigint | no |  | identifier | Primary key. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | facility_identifier | character varying | yes |  | identifier | Facility the gap belongs to, when set; must match the list. |
-| measure_identifier | character varying(512) | no |  | identifier | Measure the gap is about, without whitespace. |
+| measure_identifier | character varying(512) | no |  | identifier | Measure the gap is about; printable ASCII, no spaces, at most 512 characters. |
 | member_token | character varying | no |  | token | Vault token for the payer member. |
 | patient_identifier | character varying | yes |  | identifier | Opaque patient token, present unless the row is unmatched. |
 | payer_gap_list_id | bigint | no | corvid_payer_gap_lists.id | identifier | The list this gap belongs to. |

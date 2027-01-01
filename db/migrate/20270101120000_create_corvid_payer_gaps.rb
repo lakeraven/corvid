@@ -4,7 +4,7 @@ class CreateCorvidPayerGaps < ActiveRecord::Migration[8.1]
   ID = "^[A-Za-z0-9._-]{1,64}$"
   TOKEN = "^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$"
 
-  def up
+  def change
     create_table :corvid_payer_gap_lists do |t|
       t.string :tenant_identifier, null: false
       t.string :facility_identifier
@@ -44,39 +44,27 @@ class CreateCorvidPayerGaps < ActiveRecord::Migration[8.1]
     shape :corvid_payer_gaps, :tenant_identifier, ID
     optional_shape :corvid_payer_gaps, :facility_identifier, ID
     check :corvid_payer_gaps,
-          "measure_identifier ~ '^[^[:space:]]+$' AND char_length(measure_identifier) <= 512",
+          "measure_identifier ~ '^[!-~]+$' AND char_length(measure_identifier) <= 512",
           "measure_identifier_shape"
     shape :corvid_payer_gaps, :member_token, TOKEN
     optional_shape :corvid_payer_gaps, :patient_identifier, ID
     check :corvid_payer_gaps, "status IN ('open','closed','unmatched')", "status"
     check :corvid_payer_gaps, "(status = 'unmatched') = (patient_identifier IS NULL)", "unmatched_patient"
 
-    function :corvid_payer_gaps_refuse_mutation, <<~SQL.squish
+    create_function :corvid_payer_gaps_refuse_mutation, sql_definition: <<~SQL.squish
       CREATE OR REPLACE FUNCTION corvid_payer_gaps_refuse_mutation() RETURNS trigger AS $$
       BEGIN RAISE EXCEPTION 'payer gap rows are append-only'; END; $$ LANGUAGE plpgsql;
     SQL
-    function :corvid_payer_gap_lists_set_written_txid, <<~SQL.squish
+    create_function :corvid_payer_gap_lists_set_written_txid, sql_definition: <<~SQL.squish
       CREATE OR REPLACE FUNCTION corvid_payer_gap_lists_set_written_txid() RETURNS trigger AS $$
       BEGIN NEW.written_txid := txid_current(); RETURN NEW; END; $$ LANGUAGE plpgsql;
     SQL
-    function :corvid_payer_gaps_require_open_list, require_open_list_sql
+    create_function :corvid_payer_gaps_require_open_list, sql_definition: require_open_list_sql
     %i[corvid_payer_gap_lists corvid_payer_gaps].each { |table| mutation_triggers(table) }
     trigger :corvid_payer_gap_lists_set_written_txid, :corvid_payer_gap_lists, "INSERT",
             "corvid_payer_gap_lists_set_written_txid"
     trigger :corvid_payer_gaps_require_open_list, :corvid_payer_gaps, "INSERT",
             "corvid_payer_gaps_require_open_list"
-  end
-
-  def down
-    %i[corvid_payer_gaps_require_open_list corvid_payer_gaps_refuse_delete corvid_payer_gaps_refuse_update].each do |name|
-      drop_trigger name, on: :corvid_payer_gaps
-    end
-    %i[corvid_payer_gap_lists_set_written_txid corvid_payer_gap_lists_refuse_delete corvid_payer_gap_lists_refuse_update].each do |name|
-      drop_trigger name, on: :corvid_payer_gap_lists
-    end
-    %i[corvid_payer_gaps_require_open_list corvid_payer_gap_lists_set_written_txid corvid_payer_gaps_refuse_mutation].each { |name| drop_function name }
-    drop_table :corvid_payer_gaps
-    drop_table :corvid_payer_gap_lists
   end
 
   private
@@ -91,10 +79,6 @@ class CreateCorvidPayerGaps < ActiveRecord::Migration[8.1]
 
   def optional_shape(table, column, pattern)
     check table, "#{column} IS NULL OR #{column} ~ '#{pattern}'", "#{column}_shape"
-  end
-
-  def function(name, sql)
-    create_function name, sql_definition: sql
   end
 
   def mutation_triggers(table)
