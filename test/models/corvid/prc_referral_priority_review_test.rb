@@ -271,6 +271,93 @@ module Corvid
       end
     end
 
+  # -- stale in-memory instances vs database row -------------------------------
+
+    test "stale instance refuses transitions when DB medical priority diverges from review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+
+          fresh = PrcReferral.find(referral.id)
+          stale = PrcReferral.find(referral.id)
+          committee_stale = PrcReferral.find(referral.id)
+          fresh.update_columns(medical_priority: 1)
+          assert_equal 2, stale.medical_priority
+          assert_equal 2, stale.reviewed_medical_priority
+          assert priority_review_current?(stale)
+
+          stale.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(stale)
+          assert_raises(AASM::InvalidTransition) { stale.complete_priority_assignment! }
+
+          assert_equal 2, committee_stale.medical_priority
+          fresh.update_columns(status: "committee_review", estimated_cost: 75_000)
+          exhaust_alternate_resources!(committee_stale)
+          committee_stale.assign_attributes(status: "committee_review", estimated_cost: 75_000)
+          assert_raises(AASM::InvalidTransition) { committee_stale.authorize! }
+        end
+      end
+    end
+
+    test "review refused on stale instance when DB status is already authorized" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          stale = PrcReferral.find(referral.id)
+          fresh = PrcReferral.find(referral.id)
+          snapshot = review_snapshot(fresh)
+
+          fresh.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(fresh)
+          fresh.complete_priority_assignment!
+          assert_equal "authorized", PrcReferral.find(referral.id).status
+          assert_equal "priority_assignment", stale.status
+
+          vault_calls_before = @recording_vault.calls.size
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              stale,
+              priority: 3,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+          end
+          assert_equal snapshot, review_snapshot(PrcReferral.find(referral.id))
+          assert_equal vault_calls_before, @recording_vault.calls.size
+        end
+      end
+    end
+
+    test "review refused on stale instance when DB status is already denied" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          stale = PrcReferral.find(referral.id)
+          snapshot = review_snapshot(stale)
+
+          fresh = PrcReferral.find(referral.id)
+          assert fresh.mark_denied!
+          assert_equal "denied", PrcReferral.find(referral.id).status
+          assert_equal "priority_assignment", stale.status
+
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              stale,
+              priority: 2,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+          end
+          assert_equal snapshot, review_snapshot(PrcReferral.find(referral.id))
+          assert_empty @recording_vault.calls
+        end
+      end
+    end
+
   # -- partial review columns never count ------------------------------------
 
     test "partial review columns never satisfy authorization guards" do

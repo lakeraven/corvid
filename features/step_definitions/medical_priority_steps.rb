@@ -139,7 +139,8 @@ Given("a referral in priority assignment with automatic medical priority {int}")
     procedure_codes: nil,
     urgency: urgency
   )
-  @referral.define_singleton_method(:service_request) { @service_request }
+  sr = @service_request
+  @referral.define_singleton_method(:service_request) { sr }
   assert_equal level, Corvid::MedicalPriorityService.assign(@referral)
   @referral.reload
   assert_equal "priority_assignment", @referral.status
