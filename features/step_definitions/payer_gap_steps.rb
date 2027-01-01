@@ -4,7 +4,7 @@
 
 PAYER_GAP_TENANT = "tnt_payer_gap_feat"
 PAYER_GAP_FACILITY = "fac_payer_gap_feat"
-PAYER_GAP_MEASURE = "http://example.org/Measure/CMS122|1.0"
+PAYER_GAP_MEASURE = "http://example.org/Measure/SYN001|1.0"
 PAYER_GAP_RECEIVED_AT = Time.utc(2001, 3, 17, 12, 0, 0)
 
 Given("a list for payer {string} covering 2027 with an open gap for {string}") do |payer, patient|

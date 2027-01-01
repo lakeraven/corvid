@@ -13,7 +13,7 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
   FACILITY = "fac_1197"
   PAYER = "PAYER-A"
   PATIENT = "pat-tok-1"
-  MEASURE = "http://example.org/Measure/CMS122|1.0"
+  MEASURE = "http://example.org/Measure/SYN001|1.0"
   PERIOD_START = Date.new(2027, 1, 1)
   PERIOD_END = Date.new(2027, 12, 31)
   RECEIVED_AT = Time.utc(2001, 3, 17, 12, 0, 0)
@@ -264,6 +264,28 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
     end
   end
 
+  test "measure_identifier must be printable ASCII without spaces" do
+    with_tenant(TENANT) do
+      list = save_list!
+      zwsp = "http://example.org/Measure/SYN\u200b001|1.0"
+      gap = build_gap(list: list, measure_identifier: zwsp)
+      refute gap.save
+      assert gap.errors[:measure_identifier].any?
+
+      non_ascii = "http://example.org/M\xe9asure/SYN001|1.0".dup.force_encoding(Encoding::UTF_8)
+      gap = build_gap(list: list, measure_identifier: non_ascii)
+      refute gap.save
+      assert gap.errors[:measure_identifier].any?
+
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([ gap_row(list.id, measure_identifier: zwsp) ])
+      end
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([ gap_row(list.id, measure_identifier: non_ascii) ])
+      end
+    end
+  end
+
   test "the database rejects gap rows that violate patient and status pairing" do
     with_tenant(TENANT) do
       list = save_list!
@@ -487,7 +509,7 @@ class Corvid::PayerGapSealedTest < ActiveSupport::TestCase
   FACILITY = "fac_1197_seal"
   PAYER = "PAYER-A"
   PATIENT = "pat-tok-1"
-  MEASURE = "http://example.org/Measure/CMS122|1.0"
+  MEASURE = "http://example.org/Measure/SYN001|1.0"
   RECEIVED_AT = Time.utc(2001, 3, 17, 12, 0, 0)
 
   test "a gap cannot be inserted into a list after the writing transaction committed" do

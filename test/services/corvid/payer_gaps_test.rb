@@ -17,8 +17,10 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
   PAYER_B = "PAYER-B"
   PATIENT_1 = "pat-tok-1"
   PATIENT_2 = "pat-tok-2"
-  MEASURE = "http://example.org/Measure/CMS122|1.0"
-  MEASURE_B = "http://example.org/Measure/CMS165|2.0"
+  MEASURE = "http://example.org/Measure/SYN001|1.0"
+  MEASURE_B = "http://example.org/Measure/SYN002|2.0"
+  PERIOD_JAN_2027_END = Date.new(2027, 1, 31)
+  PERIOD_2027_SHORT_END = Date.new(2027, 12, 30)
   RECEIVED_EARLIER = Time.utc(2001, 3, 17, 10, 0, 0)
   RECEIVED_LATER = Time.utc(2001, 3, 17, 14, 0, 0)
   PERIOD_2026_START = Date.new(2026, 1, 1)
@@ -348,6 +350,185 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
         )
       end
       assert_empty Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
+    end
+  end
+
+  # -- replacement (same payer, facility, period) ---------------------------
+
+  test "a later list replaces an earlier one only with the same payer facility and period" do
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        record_list!(gaps: [ open_gap(member: "mbr_old") ], received_at: RECEIVED_EARLIER)
+        record_list!(
+          gaps: [ open_gap(member: "mbr_new", measure: MEASURE_B) ],
+          received_at: RECEIVED_LATER
+        )
+      end
+      gaps = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
+      assert_equal 1, gaps.size
+      assert_equal MEASURE_B, gaps.first.measure_identifier
+      assert_equal "mbr_new", gaps.first.member_token
+    end
+  end
+
+  test "replacement matches nil facility on both lists" do
+    with_tenant(TENANT) do
+      with_facility(nil) do
+        record_list!(received_at: RECEIVED_EARLIER)
+        record_list!(gaps: [], received_at: RECEIVED_LATER)
+      end
+      assert_empty Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
+    end
+  end
+
+  # -- overlapping-period stale (not replacement) ---------------------------
+
+  test "Jan-only then full-year later lists return stale then closed on 2027-01-15" do
+    on = Date.new(2027, 1, 15)
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        record_list!(
+          period_start_on: PERIOD_2027_START,
+          period_end_on: PERIOD_JAN_2027_END,
+          received_at: RECEIVED_EARLIER
+        )
+        record_list!(
+          gaps: [ open_gap.merge(status: "closed") ],
+          received_at: RECEIVED_LATER
+        )
+      end
+      gaps = Corvid::PayerGaps.current_for(PATIENT_1, on: on)
+      assert_equal 2, gaps.size
+      older = gaps.find { |g| g.period_end_on == PERIOD_JAN_2027_END }
+      newer = gaps.find { |g| g.period_end_on == PERIOD_2027_END }
+      assert_equal "stale", older.status
+      refute_includes %w[open closed unmatched], older.status
+      assert_equal "closed", newer.status
+    end
+  end
+
+  test "a later overlapping list without the patient leaves the older gap stale" do
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        record_list!(received_at: RECEIVED_EARLIER)
+        record_list!(
+          period_start_on: PERIOD_2027_START,
+          period_end_on: PERIOD_2027_SHORT_END,
+          gaps: [],
+          received_at: RECEIVED_LATER
+        )
+      end
+      [ QUERY_2027, PERIOD_2027_END ].each do |on|
+        gap = Corvid::PayerGaps.current_for(PATIENT_1, on: on).sole
+        assert_equal "stale", gap.status, "expected stale on #{on}"
+        refute_includes %w[open closed unmatched], gap.status
+      end
+    end
+  end
+
+  test "later nil-facility list for the same payer and period leaves a facility gap stale not replaced" do
+    with_tenant(TENANT) do
+      older = nil
+      newer = nil
+      with_facility(FAC_A) { older = record_list!(received_at: RECEIVED_EARLIER) }
+      with_facility(nil) do
+        newer = record_list!(
+          gaps: [ open_gap(member: "mbr_nil-fac") ],
+          received_at: RECEIVED_LATER
+        )
+      end
+      gaps = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
+      assert_equal 2, gaps.size
+      assert_equal "stale", gaps.find { |g| g.list_id == older.id }.status
+      assert_equal "open", gaps.find { |g| g.list_id == newer.id }.status
+    end
+  end
+
+  test "later facility list for the same payer and period leaves an earlier nil-facility gap stale" do
+    with_tenant(TENANT) do
+      older = nil
+      newer = nil
+      with_facility(nil) { older = record_list!(received_at: RECEIVED_EARLIER) }
+      with_facility(FAC_A) do
+        newer = record_list!(
+          gaps: [ open_gap(member: "mbr_fac-after-nil") ],
+          received_at: RECEIVED_LATER
+        )
+      end
+      gaps = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
+      assert_equal 2, gaps.size
+      assert_equal "stale", gaps.find { |g| g.list_id == older.id }.status
+      assert_equal "open", gaps.find { |g| g.list_id == newer.id }.status
+    end
+  end
+
+  test "overlapping lists at two different non-nil facilities do not stale each other" do
+    with_tenant(TENANT) do
+      older = nil
+      with_facility(FAC_A) { older = record_list!(received_at: RECEIVED_EARLIER) }
+      with_facility(FAC_B) do
+        record_list!(
+          gaps: [ open_gap(member: "mbr_fac-b") ],
+          received_at: RECEIVED_LATER
+        )
+      end
+      gap = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027).find { |g| g.list_id == older.id }
+      assert_equal "open", gap.status
+    end
+  end
+
+  test "a later overlapping list whose period has not started by on leaves the older gap open" do
+    later_start = Date.new(2027, 6, 1)
+    on = Date.new(2027, 3, 1)
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        older = record_list!(received_at: RECEIVED_EARLIER)
+        record_list!(
+          period_start_on: later_start,
+          period_end_on: PERIOD_2027_END,
+          gaps: [ open_gap(member: "mbr_summer", measure: MEASURE_B) ],
+          received_at: RECEIVED_LATER
+        )
+        gap = Corvid::PayerGaps.current_for(PATIENT_1, on: on).find { |g| g.list_id == older.id }
+        assert_equal "open", gap.status
+      end
+    end
+  end
+
+  test "a later overlapping list from another payer leaves the older gap open" do
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        older = record_list!(payer_identifier: PAYER_A, received_at: RECEIVED_EARLIER)
+        record_list!(
+          payer_identifier: PAYER_B,
+          gaps: [ open_gap(member: "mbr_other-payer", measure: MEASURE_B) ],
+          received_at: RECEIVED_LATER
+        )
+        gap = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027).find { |g| g.list_id == older.id }
+        assert_equal "open", gap.status
+      end
+    end
+  end
+
+  test "stale from overlap uses later received_at with id tie-break" do
+    on = Date.new(2027, 1, 15)
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        jan_list = record_list!(
+          period_start_on: PERIOD_2027_START,
+          period_end_on: PERIOD_JAN_2027_END,
+          gaps: [ open_gap(member: "mbr_jan") ],
+          received_at: RECEIVED_EARLIER
+        )
+        full_list = record_list!(
+          gaps: [ open_gap(member: "mbr_full") ],
+          received_at: RECEIVED_EARLIER
+        )
+        refute_operator full_list.id, :<, jan_list.id
+        gaps = Corvid::PayerGaps.current_for(PATIENT_1, on: on)
+        assert_equal "stale", gaps.find { |g| g.list_id == jan_list.id }.status
+        assert_equal "open", gaps.find { |g| g.list_id == full_list.id }.status
+      end
     end
   end
 
