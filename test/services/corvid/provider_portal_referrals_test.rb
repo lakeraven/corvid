@@ -69,12 +69,13 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
       end
       assert_equal 1, messages.uniq.size
 
-      with_tenant(OTHER_TENANT) do
+      foreign_id = with_tenant(OTHER_TENANT) do
         foreign = authorized_referral!("rf_pp_foreign")
         address!(foreign, network_provider!("org_foreign"))
-        err = assert_raises(Corvid::ProviderPortal::NotFound) { portal_a.show(foreign.id) }
-        assert_equal messages.first, err.message
+        foreign.id
       end
+      err = assert_raises(Corvid::ProviderPortal::NotFound) { portal_a.show(foreign_id) }
+      assert_equal messages.first, err.message
     end
   end
 
@@ -166,6 +167,49 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
       svc.accept(r1.id)
       assert_equal 1, Corvid::ProviderPortalEvent.where(action: "accept").count
       assert_equal 0, Corvid::ProviderPortalEvent.where(action: "view").count
+    end
+  end
+
+  test "every portal method under mismatched ambient tenant raises CrossTenantAccessError and writes nothing" do
+    referral_id = nil
+    svc = with_tenant(TENANT) do
+      org = network_provider!("org_cross")
+      referral = authorized_referral!("rf_pp_cross")
+      address!(referral, org)
+      referral_id = referral.id
+      portal(org)
+    end
+    events_before = Corvid::ProviderPortalEvent.unscoped.count
+    reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+
+    Corvid::TenantContext.current_tenant_identifier = OTHER_TENANT
+    assert_raises(Corvid::CrossTenantAccessError) { svc.list }
+    assert_raises(Corvid::CrossTenantAccessError) { svc.show(referral_id) }
+    assert_raises(Corvid::CrossTenantAccessError) { svc.accept(referral_id) }
+    assert_raises(Corvid::CrossTenantAccessError) { svc.decline(referral_id, reason: DECLINE_REASON) }
+    assert_raises(Corvid::CrossTenantAccessError) { svc.record_appointment(referral_id, on: APPOINTMENT_ON) }
+    assert_raises(Corvid::CrossTenantAccessError) { svc.record_seen(referral_id, on: SEEN_ON) }
+    assert_raises(Corvid::CrossTenantAccessError) do
+      svc.attach_returned_item(referral_id, kind: "consult_note", document_token: DOC_TOKEN)
+    end
+
+    assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+    assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
+  end
+
+  test "accept with blank reason raises ArgumentError and writes nothing" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_accept_reason")
+      address!(referral, org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+      reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+      svc = portal(org)
+
+      assert_raises(ArgumentError) { svc.accept(referral.id, reason: "   ") }
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+      assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
     end
   end
 
