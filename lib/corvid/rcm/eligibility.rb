@@ -132,9 +132,13 @@ module Corvid
     ELIGIBILITY_OUTCOMES = %i[active inactive undetermined].freeze
 
     # The 271 answer collapsed to one outcome, with the plans and AAA errors
-    # that support it. `as_of` is when the answer was received. An `:active`
-    # response is refused unless its copied `plans` are one or more
-    # EligibilityPlan objects and its copied `errors` are empty;
+    # that support it. `as_of` is when the answer was received. `plans` and
+    # `errors` are stored as plain Array copies, so a caller's Array subclass
+    # cannot hide entries from the check. An `:active` response is refused
+    # unless every copied plans entry is an EligibilityPlan, at least one of
+    # those plans has a coverage_start that is a Date and a payer_identifier
+    # that is a non-blank String, and the copied errors are empty. Absence of
+    # a start date or payer is not evidence of active coverage.
     # `:inactive` and `:undetermined` need no plan.
     EligibilityResponse = Data.define(:outcome, :plans, :errors, :as_of, :raw_reference) do
       def initialize(outcome:, plans: [], errors: [], as_of: nil, raw_reference: nil)
@@ -144,7 +148,7 @@ module Corvid
         raise ArgumentError, "plans must be an Array" unless plans.is_a?(Array)
         raise ArgumentError, "errors must be an Array" unless errors.is_a?(Array)
 
-        super(outcome: outcome, plans: plans.dup.freeze, errors: errors.dup.freeze, as_of: as_of,
+        super(outcome: outcome, plans: [ *plans ].freeze, errors: [ *errors ].freeze, as_of: as_of,
               raw_reference: raw_reference)
         refuse_active_without_evidence
       end
@@ -167,10 +171,20 @@ module Corvid
       def refuse_active_without_evidence
         return unless outcome == :active
 
-        unless plans.any? && plans.all?(EligibilityPlan)
-          raise ArgumentError, "plans must include at least one EligibilityPlan"
+        unless plans.all?(EligibilityPlan) && plans.any? { |plan| active_plan_evidence?(plan) }
+          raise ArgumentError,
+                "outcome :active is missing a plan with a coverage_start Date and a non-blank payer_identifier"
         end
-        raise ArgumentError, "errors must be empty" unless errors.empty?
+        return if errors.empty?
+
+        raise ArgumentError, "outcome :active conflicts with errors"
+      end
+
+      # A missing start or payer is not evidence that the plan is active.
+      def active_plan_evidence?(plan)
+        start = plan.coverage_start
+        payer = plan.payer_identifier
+        start.is_a?(Date) && payer.is_a?(String) && !payer.strip.empty?
       end
     end
   end
