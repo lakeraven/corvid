@@ -193,6 +193,6 @@ Then("the second provider notice redemption is refused") do
   assert_kind_of Corvid::ReferralDeliveryPort::Refused, @provider_notice_second_redeem_error
   Corvid::TenantContext.with_tenant(@provider_notice_tenant) do
     delivery = Corvid::ReferralDelivery.find(@provider_notice_redeemed.id)
-    assert_not_nil delivery.used_at
+    refute_nil delivery.used_at
   end
 end

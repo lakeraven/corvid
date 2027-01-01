@@ -122,6 +122,82 @@ module Corvid
       end
     end
 
+    test "deliver! fails interrupted stale pending older than 15 minutes and sends anew" do
+      configure_provider_notice!
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        stale = ReferralDelivery.create!(
+          prc_referral: referral,
+          facility_identifier: referral.facility_identifier,
+          channel: "email",
+          status: "pending"
+        )
+        stale.update_column(:created_at, 16.minutes.ago)
+
+        delivery = ReferralDeliveryPort.deliver!(referral)
+        assert_equal "sent", delivery.status
+        refute_equal stale.id, delivery.id
+        assert_equal 2, ReferralDelivery.count
+
+        stale.reload
+        assert_equal "failed", stale.status
+        assert_equal "interrupted", stale.failure_code
+        assert_equal 1, ActionMailer::Base.deliveries.size
+      end
+    end
+
+    test "deliver! returns young pending delivery unchanged and sends nothing" do
+      configure_provider_notice!
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        young = ReferralDelivery.create!(
+          prc_referral: referral,
+          facility_identifier: referral.facility_identifier,
+          channel: "email",
+          status: "pending"
+        )
+        young.update_column(:created_at, 5.minutes.ago)
+
+        delivery = ReferralDeliveryPort.deliver!(referral)
+        assert_equal young.id, delivery.id
+        assert_equal "pending", delivery.status
+        assert_equal 1, ReferralDelivery.count
+        assert_empty ActionMailer::Base.deliveries
+      end
+    end
+
+    test "deliver! ignores unsaved referral attribute changes and uses persisted row" do
+      configure_provider_notice!
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        referral.status = "draft"
+        referral.medical_priority = 99
+        assert referral.changed?
+
+        delivery = ReferralDeliveryPort.deliver!(referral)
+        assert_equal "sent", delivery.status
+        assert referral.changed?, "unsaved changes must not be saved or discarded"
+        assert_equal "draft", referral.status
+        assert_equal 99, referral.medical_priority
+        assert_equal "authorized", referral.reload.status
+        assert_equal 1, ActionMailer::Base.deliveries.size
+      end
+    end
+
+    test "deliver! raises Refused inside an open application transaction and sends nothing" do
+      configure_provider_notice!
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        assert_raises(ReferralDeliveryPort::Refused) {
+          ActiveRecord::Base.transaction do
+            ReferralDeliveryPort.deliver!(referral)
+          end
+        }
+        assert_equal 0, ReferralDelivery.count
+        assert_empty ActionMailer::Base.deliveries
+      end
+    end
+
     test "deliver! sends again after failed bounced or expired delivery" do
       configure_provider_notice!(link_ttl: 1.hour)
       with_tenant(TENANT) do
@@ -167,7 +243,9 @@ module Corvid
       [
         "one@example.test, two@example.test",
         "one@example.test\ntwo@example.test",
-        "one@example.test\r\ntwo@example.test"
+        "one@example.test\r\ntwo@example.test",
+        "group:one@example.test;",
+        "one@example.test;two"
       ].each do |bad|
         configure_provider_notice!(contact: ->(_referral) { bad })
         with_tenant(TENANT) do
