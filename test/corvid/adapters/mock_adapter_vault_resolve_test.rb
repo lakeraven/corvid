@@ -97,11 +97,10 @@ class Corvid::Adapters::MockAdapterVaultResolveTest < Minitest::Test
   end
 
   def test_resolve_patient_is_unmatched_when_demographics_contain_nil_or_blank_values
-    sparse = { "name" => "TEST PATIENT BLANK", "optional_id" => "" }
-    @adapter.register_patient_demographics("pt_01BLANKFIELD", sparse.dup)
+    @adapter.register_patient_demographics("pt_01BLANKFIELD", DEMOGRAPHICS.dup)
 
-    assert_equal :unmatched, @adapter.resolve_patient(sparse.dup)
-    assert_equal :unmatched, @adapter.resolve_patient({ "name" => "TEST PATIENT BLANK", "optional_id" => nil })
-    assert_equal :unmatched, @adapter.resolve_patient({ "name" => "TEST PATIENT BLANK", "optional_id" => "   " })
+    assert_equal :unmatched, @adapter.resolve_patient(DEMOGRAPHICS.merge("member_id" => nil))
+    assert_equal :unmatched, @adapter.resolve_patient(DEMOGRAPHICS.merge("member_id" => ""))
+    assert_equal :unmatched, @adapter.resolve_patient(DEMOGRAPHICS.merge("member_id" => "   "))
   end
 end
