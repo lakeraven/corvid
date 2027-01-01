@@ -13,6 +13,7 @@ module Corvid
     FAILURE_CODES = %w[
       no_contact invalid_contact contact_lookup_failed invalid_configuration
       invalid_link unsafe_reference deliveries_disabled send_error interrupted
+      enqueue_failed
     ].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"

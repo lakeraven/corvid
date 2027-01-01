@@ -8,6 +8,9 @@ module Corvid
     layout false
 
     self.raise_delivery_errors = true
+    # Isolate from host ActionMailer::Base.rescue_from so a swallowed
+    # delivery error cannot be recorded as sent.
+    self.rescue_handlers = []
 
     class << self
       def deliver_mail(_mail)
@@ -22,6 +25,9 @@ module Corvid
       mail(
         to: params[:to],
         from: params[:from],
+        cc: nil,
+        bcc: nil,
+        reply_to: nil,
         subject: @sending_program
       ) do |format|
         format.text

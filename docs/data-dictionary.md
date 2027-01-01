@@ -901,7 +901,7 @@ One provider-notice delivery attempt for a PRC referral; token and recipient add
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | expires_at | timestamp(6) without time zone | yes |  | value | When a sent invitation link stops being redeemable. |
 | facility_identifier | character varying | yes |  | identifier | Facility copied from the referral, when set. |
-| failure_code | character varying | yes |  | code | Why a failed delivery did not send (no_contact, invalid_contact, contact_lookup_failed, invalid_configuration, invalid_link, unsafe_reference, deliveries_disabled, send_error, interrupted); null unless status is failed. |
+| failure_code | character varying | yes |  | code | Why a failed delivery did not send (no_contact, invalid_contact, contact_lookup_failed, invalid_configuration, invalid_link, unsafe_reference, deliveries_disabled, send_error, interrupted, enqueue_failed); null unless status is failed. |
 | message_id | character varying | yes |  | identifier | Mail Message-ID recorded after a successful send, used to match a bounce. |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral this delivery is about. |
 | recipient_digest | character varying | yes |  | value | SHA-256 hex of the stripped, downcased recipient address; the address itself is not stored. |

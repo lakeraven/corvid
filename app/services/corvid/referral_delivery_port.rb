@@ -102,7 +102,11 @@ module Corvid
         mail.raise_delivery_errors = true
         begin
           mail.deliver_now
-        rescue StandardError
+        rescue StandardError => error
+          Rails.logger.warn(
+            "ReferralDeliveryPort send failed error_class=#{error.class.name} " \
+            "delivery_id=#{delivery.id}"
+          )
           return fail!(delivery, "send_error")
         end
         return fail!(delivery, "deliveries_disabled") unless mail.perform_deliveries
@@ -166,9 +170,12 @@ module Corvid
         refuse! if digest_value.nil?
 
         now = Time.current
+        authorized_ids = PrcReferral.where(status: "authorized").select(:id)
         updated = ReferralDelivery.where(
           id: delivery.id, status: "sent", used_at: nil, recipient_digest: digest_value
-        ).where("expires_at > ?", now).update_all(used_at: now, updated_at: now)
+        ).where("expires_at > ?", now)
+          .where(prc_referral_id: authorized_ids)
+          .update_all(used_at: now, updated_at: now)
         refuse! unless updated == 1
 
         delivery.reload
