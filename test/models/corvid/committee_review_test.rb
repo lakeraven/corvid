@@ -481,6 +481,31 @@ class Corvid::CommitteeReviewTest < ActiveSupport::TestCase
     end
   end
 
+  test "apply_to_referral! raises AuthorizationBlockedError when authorize guard fails at fire time" do
+    with_tenant(TENANT) do
+      referral = create_referral
+      referral.update!(status: "committee_review", medical_priority: 3, estimated_cost: 50_000)
+      exhaust_alternate_resources!(referral)
+      exhaustion_calls = 0
+      referral.define_singleton_method(:alternate_resources_exhausted?) do
+        exhaustion_calls += 1
+        exhaustion_calls <= 2
+      end
+      review = create_review(
+        prc_referral: referral,
+        decision: :approved,
+        approved_amount: 50_000
+      )
+
+      error = assert_raises(Corvid::AuthorizationBlockedError) do
+        review.apply_to_referral!
+      end
+      refute_instance_of AASM::InvalidTransition, error
+      assert error.blockers.present?
+      assert_equal "committee_review", referral.reload.status
+    end
+  end
+
   # -- upcoming_reviews excludes decided -------------------------------------
 
   test "upcoming_reviews excludes decided reviews" do

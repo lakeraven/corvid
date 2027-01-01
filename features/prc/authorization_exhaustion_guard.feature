@@ -28,6 +28,7 @@ Feature: Alternate resource exhaustion before authorization
       | tribal_program    | not_enrolled |
       | charity_care      | not_enrolled |
     When the Referral Specialist attempts to verify alternate resources
+    Then the transition should be refused
     Then the referral should be "in alternate-resource review"
     And the referral should show authorization blocker "medicaid: enrolled (coordination of benefits not complete)"
     When the alternate resource check for "medicaid" is set to "coordinated"
@@ -42,6 +43,7 @@ Feature: Alternate resource exhaustion before authorization
     And all twelve alternate resource checks are current except "medicaid" verified 31 days ago
     And the adapter confirms "medicaid" as not enrolled when re-verified
     When the Referral Specialist attempts to verify alternate resources
+    Then the transition should not be refused
     Then "medicaid" eligibility should have been re-verified for patient "pt_test_001"
     And the Referral Specialist completes priority assignment
     Then the referral should be "authorized"

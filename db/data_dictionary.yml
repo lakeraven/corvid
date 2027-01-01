@@ -878,6 +878,8 @@ corvid_prc_referrals:
     management_rejected_at: When management rejected the referral.
     management_rejected_by_identifier: Opaque token of the rejecting manager.
     management_rejection_reason_token: Vault token for the management rejection reason.
+    submitted_at: When the referral was submitted; null means the submit time is not recorded.
+    decided_at: When the referral was authorized, denied, or deferred; null means the decision time is not recorded.
 
 corvid_provider_credentials:
   description: Append-only credentialing fact for a provider with a payer. A null npi_verified_on means the NPI is not verified, never that it was.
@@ -916,6 +918,50 @@ corvid_referral_contact_attempts:
     appointment_on: Appointment date arranged during the attempt, when one was.
     confirmed_by_identifier: Opaque identifier of the staff member who confirmed the attempt.
     corrects_attempt_id: The earlier attempt this row corrects, when it is a correction; each attempt is corrected at most once.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_referral_follow_up_requests:
+  description: Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; the code lists are vaulted and only their tokens are kept.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the request belongs to.
+    facility_identifier: Facility the request belongs to, copied from the referral.
+    prc_referral_id: The PRC referral the request is made against.
+    requesting_provider_identifier: Opaque identifier of the treating provider making the request.
+    entered_by_identifier: Opaque identifier of the staff member who entered the request.
+    source:
+      description: How the request arrived (staff_entry).
+      code: true
+    urgency:
+      description: Requested urgency (routine, urgent, asap, stat).
+      code: true
+    service_codes_token: Vault token for the recommended CPT or HCPCS service codes.
+    diagnosis_codes_token: Vault token for the ICD-10-CM diagnosis codes supporting the request.
+    submitted_at: When the provider submitted the request.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
+corvid_referral_follow_ups:
+  description: Append-only staff follow-ups on a PRC referral, codes only; recording one never changes the referral's status or fulfilment.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the follow-up belongs to.
+    facility_identifier: Facility the follow-up belongs to, when set; must match the referral's facility.
+    prc_referral_id: The PRC referral the follow-up is about.
+    contacted_on: Day the follow-up contact was made.
+    channel:
+      description: How contact was made (staff_call, outreach_app, portal).
+      code: true
+    outcome:
+      description: What happened (reached, not_reached, declined).
+      code: true
+    appointment_on: Appointment date arranged during the follow-up, when one was.
+    barrier_codes:
+      description: Barrier codes recorded on the follow-up (transport, cost, unaware, other); empty when none were named. The database refuses an unknown code or a NULL element.
+      code: true
+    barrier_note_token: Vault token for a barrier note, when one was recorded.
+    confirmed_by_identifier: Opaque identifier of the staff member who confirmed the follow-up.
     created_at: Row creation time.
     updated_at: Row last-update time.
 
