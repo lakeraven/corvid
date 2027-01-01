@@ -108,7 +108,10 @@ module Corvid
     end
 
     # One plan on a 271. A nil `coverage_end` is open-ended; a nil
-    # `coverage_start` covers no date at all.
+    # `coverage_start` covers no date at all. A String `payer_identifier` is
+    # stored as a frozen copy so later mutation of the caller's String cannot
+    # rewrite the evidence an `:active` response already accepted. Anything
+    # else, including nil, is stored as given.
     EligibilityPlan = Data.define(
       :payer_identifier,
       :plan_name,
@@ -120,7 +123,8 @@ module Corvid
       def initialize(payer_identifier:, plan_name:, group_number:, coverage_start:, coverage_end:, benefits: [])
         raise ArgumentError, "benefits must be an Array" unless benefits.is_a?(Array)
 
-        super(payer_identifier: payer_identifier, plan_name: plan_name, group_number: group_number,
+        stored_payer = payer_identifier.is_a?(String) ? payer_identifier.dup.freeze : payer_identifier
+        super(payer_identifier: stored_payer, plan_name: plan_name, group_number: group_number,
               coverage_start: coverage_start, coverage_end: coverage_end, benefits: benefits.dup.freeze)
       end
     end
@@ -132,7 +136,14 @@ module Corvid
     ELIGIBILITY_OUTCOMES = %i[active inactive undetermined].freeze
 
     # The 271 answer collapsed to one outcome, with the plans and AAA errors
-    # that support it. `as_of` is when the answer was received.
+    # that support it. `as_of` is when the answer was received. `plans` and
+    # `errors` are stored as plain Array copies, so a caller's Array subclass
+    # cannot hide entries from the check. An `:active` response is refused
+    # unless every copied plans entry is an EligibilityPlan, at least one of
+    # those plans has a coverage_start that is a Date and a payer_identifier
+    # that is a non-blank String, and the copied errors are empty. Absence of
+    # a start date or payer is not evidence of active coverage.
+    # `:inactive` and `:undetermined` need no plan.
     EligibilityResponse = Data.define(:outcome, :plans, :errors, :as_of, :raw_reference) do
       def initialize(outcome:, plans: [], errors: [], as_of: nil, raw_reference: nil)
         unless ELIGIBILITY_OUTCOMES.include?(outcome)
@@ -141,8 +152,9 @@ module Corvid
         raise ArgumentError, "plans must be an Array" unless plans.is_a?(Array)
         raise ArgumentError, "errors must be an Array" unless errors.is_a?(Array)
 
-        super(outcome: outcome, plans: plans.dup.freeze, errors: errors.dup.freeze, as_of: as_of,
+        super(outcome: outcome, plans: [ *plans ].freeze, errors: [ *errors ].freeze, as_of: as_of,
               raw_reference: raw_reference)
+        refuse_active_without_evidence
       end
 
       def active?
@@ -155,6 +167,31 @@ module Corvid
 
       def undetermined?
         outcome == :undetermined
+      end
+
+      private
+
+      # Checks the stored copies, so `.new`, `.[]` and `#with` share one rule.
+      def refuse_active_without_evidence
+        return unless outcome == :active
+
+        unless plans.all?(EligibilityPlan)
+          raise ArgumentError, "outcome :active requires every plans entry to be an EligibilityPlan"
+        end
+        unless plans.any? { |plan| active_plan_evidence?(plan) }
+          raise ArgumentError,
+                "outcome :active is missing a plan with a coverage_start Date and a non-blank payer_identifier"
+        end
+        return if errors.empty?
+
+        raise ArgumentError, "outcome :active conflicts with errors"
+      end
+
+      # A missing start or payer is not evidence that the plan is active.
+      def active_plan_evidence?(plan)
+        start = plan.coverage_start
+        payer = plan.payer_identifier
+        start.is_a?(Date) && payer.is_a?(String) && !payer.strip.empty?
       end
     end
   end

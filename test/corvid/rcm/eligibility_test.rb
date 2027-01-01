@@ -24,6 +24,28 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     )
   end
 
+  def synthetic_plan_for_active(**overrides)
+    defaults = {
+      payer_identifier: "PAYER-SYN-RCM",
+      plan_name: "SYN-PLAN-UNIQUE-7701",
+      group_number: "GRP-SYN-7701",
+      coverage_start: Date.new(2001, 3, 17),
+      coverage_end: nil
+    }
+    Corvid::Rcm::EligibilityPlan.new(**defaults.merge(overrides))
+  end
+
+  def synthetic_aaa_error(code: "72", description: "SYN-AAA-DESC-UNIQUE-8802")
+    Corvid::Rcm::EligibilityError.new(code: code, description: description, followup_action: "C")
+  end
+
+  def active_response(**overrides)
+    plans = overrides.fetch(:plans) { [ synthetic_plan_for_active ] }
+    errors = overrides.fetch(:errors) { [] }
+    Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: plans, errors: errors,
+                                         **overrides.except(:plans, :errors))
+  end
+
   # -- EligibilityInquiry ----------------------------------------------------
 
   def test_an_inquiry_carries_its_fields
@@ -186,6 +208,26 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     assert_nil plan.coverage_end
   end
 
+  def test_a_plan_stores_a_frozen_copy_of_its_payer_identifier
+    payer = +"PAYER-SYN-FREEZE-COPY-7711"
+    plan = synthetic_plan_for_active(payer_identifier: payer)
+    response = active_response(plans: [ plan ])
+
+    stored = response.plans.first.payer_identifier
+    assert_equal "PAYER-SYN-FREEZE-COPY-7711", stored
+    assert_predicate stored, :frozen?
+
+    payer.replace("   ")
+    assert_equal "PAYER-SYN-FREEZE-COPY-7711", response.plans.first.payer_identifier
+    assert_predicate response.plans.first.payer_identifier, :frozen?
+  end
+
+  def test_a_plan_leaves_a_nil_payer_identifier_nil
+    plan = synthetic_plan_for_active(payer_identifier: nil, coverage_start: Date.new(2001, 3, 17))
+
+    assert_nil plan.payer_identifier
+  end
+
   # -- EligibilityResponse ---------------------------------------------------
 
   def test_the_outcomes_are_exactly_three
@@ -220,8 +262,205 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     assert_equal "fixture-271-syn", response.raw_reference
   end
 
+  def test_active_with_one_plan_and_no_errors_builds
+    plan = synthetic_plan_for_active
+    response = Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: [])
+
+    assert_predicate response, :active?
+    assert_equal [ plan ], response.plans
+    assert_empty response.errors
+  end
+
+  def test_active_with_no_plan_raises_argument_error_naming_plan
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [], errors: [])
+    end
+    assert_match(/plan/i, error.message)
+  end
+
+  def test_active_with_plan_and_aaa_error_raises_argument_error_naming_error
+    plan = synthetic_plan_for_active
+    aaa = synthetic_aaa_error
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: [ aaa ])
+    end
+    assert_match(/error/i, error.message)
+    refute_includes error.message, "72"
+    refute_includes error.message, "SYN-AAA-DESC-UNIQUE-8802"
+    refute_includes error.message, plan.plan_name
+    refute_includes error.message, plan.group_number
+  end
+
+  def test_active_with_no_plan_and_aaa_error_raises_argument_error
+    aaa = synthetic_aaa_error
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [], errors: [ aaa ])
+    end
+    assert_kind_of ArgumentError, error
+    assert(error.message.match?(/plan/i) || error.message.match?(/error/i),
+           "expected message to name plan or error, got: #{error.message.inspect}")
+    refute_includes error.message, "72"
+    refute_includes error.message, "SYN-AAA-DESC-UNIQUE-8802"
+  end
+
+  def test_active_refuses_a_plans_entry_that_is_not_an_eligibility_plan
+    [ nil, "SYN-NOT-A-PLAN", Object.new ].each do |invalid|
+      error = assert_raises(ArgumentError, "plans entry #{invalid.inspect}") do
+        Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ invalid ], errors: [])
+      end
+      assert_match(/plan/i, error.message)
+    end
+  end
+
+  def test_active_refuses_a_real_plan_beside_nil
+    plan = synthetic_plan_for_active
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan, nil ], errors: [])
+    end
+    assert_match(/plan/i, error.message)
+    refute_includes error.message, plan.plan_name
+    refute_includes error.message, plan.group_number
+  end
+
+  def test_active_with_usable_plan_and_non_plan_entry_names_eligibility_plan_not_missing
+    plan = synthetic_plan_for_active
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan, nil ], errors: [])
+    end
+    assert_match(/plan/i, refusal.message)
+    assert_match(/EligibilityPlan/, refusal.message)
+    refute_match(/missing/i, refusal.message)
+    refute_includes refusal.message, plan.plan_name
+    refute_includes refusal.message, plan.group_number
+  end
+
+  def test_active_refuses_without_a_plan_having_both_coverage_start_date_and_non_blank_payer
+    evidence_date = Date.new(2001, 3, 17)
+    distinct_payer = "PAYER-SYN-EVID-7702"
+    all_nil = Corvid::Rcm::EligibilityPlan.new(
+      payer_identifier: nil, plan_name: "SYN-PLAN-ALL-NIL-7703", group_number: nil,
+      coverage_start: nil, coverage_end: nil
+    )
+    half_start_only = synthetic_plan_for_active(
+      payer_identifier: nil, coverage_start: evidence_date, plan_name: "SYN-HALF-START-7704"
+    )
+    half_payer_only = synthetic_plan_for_active(
+      coverage_start: nil, payer_identifier: distinct_payer, plan_name: "SYN-HALF-PAYER-7705"
+    )
+    plan_sets = [
+      [ all_nil ],
+      [ synthetic_plan_for_active(coverage_start: nil) ],
+      [ synthetic_plan_for_active(coverage_start: "") ],
+      [ synthetic_plan_for_active(payer_identifier: nil, coverage_start: evidence_date) ],
+      [ synthetic_plan_for_active(payer_identifier: "", coverage_start: evidence_date) ],
+      [ synthetic_plan_for_active(payer_identifier: "   ", coverage_start: evidence_date) ],
+      [ half_start_only, half_payer_only ]
+    ]
+
+    plan_sets.each do |plans|
+      refusal = assert_raises(ArgumentError, "plans #{plans.map(&:plan_name).inspect}") do
+        Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: plans, errors: [])
+      end
+      assert_match(/plan/i, refusal.message)
+      assert_active_plan_refusal_does_not_leak_plan_values(refusal.message, plans)
+    end
+  end
+
+  def test_active_builds_with_usable_plan_beside_plan_with_nil_coverage_start
+    usable = synthetic_plan_for_active
+    no_start = synthetic_plan_for_active(
+      coverage_start: nil, payer_identifier: nil, plan_name: "SYN-PLAN-NO-START-7706"
+    )
+    response = Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ usable, no_start ], errors: [])
+
+    assert_predicate response, :active?
+    assert_equal [ usable, no_start ], response.plans
+    assert_empty response.errors
+  end
+
+  def test_active_refuses_when_errors_empty_lies_with_an_aaa_error_present
+    plan = synthetic_plan_for_active
+    aaa = synthetic_aaa_error
+    deceptive_errors = DeceptiveEmptyErrorsArray.new([ aaa ])
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: deceptive_errors)
+    end
+    assert_match(/error/i, refusal.message)
+    refute_includes refusal.message, "72"
+    refute_includes refusal.message, aaa.description
+    refute_includes refusal.message, plan.plan_name
+    refute_includes refusal.message, plan.group_number
+  end
+
+  def test_active_refuses_when_plans_any_lies_with_an_empty_plans_list
+    deceptive_plans = DeceptiveNonemptyPlansArray.new([])
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: deceptive_plans, errors: [])
+    end
+    assert_match(/plan/i, refusal.message)
+  end
+
+  def test_undetermined_and_inactive_need_no_plan
+    assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :inactive, plans: [], errors: []), :inactive?
+    assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :undetermined, plans: [], errors: []),
+                     :undetermined?
+  end
+
+  def test_a_response_copies_plans_and_errors_so_caller_mutations_do_not_apply
+    plan = synthetic_plan_for_active
+    aaa = synthetic_aaa_error(code: "42", description: "SYN-AAA-DESC-UNIQUE-9903")
+    plans = [ plan ]
+    errors = [ aaa ]
+    response = Corvid::Rcm::EligibilityResponse.new(outcome: :undetermined, plans: plans, errors: errors)
+
+    plans.clear
+    plans << synthetic_plan_for_active(plan_name: "SYN-PLAN-INTRUDER-9910")
+    errors.clear
+    errors << synthetic_aaa_error(code: "99", description: "SYN-INTRUDER-ERROR")
+
+    assert_equal [ plan ], response.plans
+    assert_equal [ aaa ], response.errors
+  end
+
+  def test_active_with_cannot_clear_plans_or_add_errors
+    plan = synthetic_plan_for_active
+    built = Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: [])
+    aaa = synthetic_aaa_error
+
+    clear_plans = assert_raises(ArgumentError) { built.with(plans: []) }
+    assert_match(/plan/i, clear_plans.message)
+
+    add_error = assert_raises(ArgumentError) { built.with(errors: [ aaa ]) }
+    assert_match(/error/i, add_error.message)
+    refute_includes add_error.message, "72"
+  end
+
+  def test_active_refusal_messages_do_not_include_plan_or_error_values
+    plan = synthetic_plan_for_active(
+      plan_name: "SYN-PLAN-LEAK-GUARD-6601", group_number: "GRP-LEAK-6601"
+    )
+    aaa = synthetic_aaa_error
+    member = "M-0001"
+
+    no_plan = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [], errors: [])
+    end
+    refute_includes no_plan.message, member
+    refute_includes no_plan.message, plan.plan_name
+    refute_includes no_plan.message, plan.group_number
+
+    with_error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan ], errors: [ aaa ])
+    end
+    refute_includes with_error.message, member
+    refute_includes with_error.message, "72"
+    refute_includes with_error.message, aaa.description
+    refute_includes with_error.message, plan.plan_name
+    refute_includes with_error.message, plan.group_number
+  end
+
   def test_each_outcome_answers_only_its_own_predicate
-    active = Corvid::Rcm::EligibilityResponse.new(outcome: :active)
+    active = active_response
     inactive = Corvid::Rcm::EligibilityResponse.new(outcome: :inactive)
     undetermined = Corvid::Rcm::EligibilityResponse.new(outcome: :undetermined)
 
@@ -303,5 +542,33 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
 
     assert_predicate status, :success?, stderr
     assert_equal "ok", stdout
+  end
+
+  def assert_active_plan_refusal_does_not_leak_plan_values(message, plans)
+    plans.each do |plan|
+      refute_includes message, plan.plan_name if plan.plan_name
+      refute_includes message, plan.group_number if plan.group_number
+      payer = plan.payer_identifier
+      next unless payer.is_a?(String) && !payer.strip.empty?
+
+      refute_includes message, payer
+    end
+  end
+
+  # Arrays that lie about emptiness must not bypass :active evidence checks.
+  class DeceptiveEmptyErrorsArray < Array
+    def empty?
+      true
+    end
+  end
+
+  class DeceptiveNonemptyPlansArray < Array
+    def any?(*)
+      true
+    end
+
+    def all?(*)
+      true
+    end
   end
 end
