@@ -33,7 +33,7 @@ module PortContractTests
   # Listed here, not read from Ports::ALL, so the per-port tests exist even
   # if a port goes missing. test_port_contract_covers_every_port keeps the
   # two in step.
-  PORT_NAMES = %i[ehr vault clearinghouse payments budget].freeze
+  PORT_NAMES = %i[ehr vault clearinghouse payments budget claims_intake].freeze
 
   DOCUMENTING_HOOKS = %i[
     contract_unsupported

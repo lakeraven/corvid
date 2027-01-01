@@ -3,6 +3,7 @@
 require "corvid/adapters/unsupported_operation"
 require "corvid/adapters/ports/ehr"
 require "corvid/adapters/ports/vault"
+require "corvid/adapters/ports/claims_intake"
 require "corvid/adapters/ports/clearinghouse"
 require "corvid/adapters/ports/payments"
 require "corvid/adapters/ports/budget"
@@ -16,6 +17,7 @@ module Corvid
       ALL = {
         ehr: Ehr,
         vault: Vault,
+        claims_intake: ClaimsIntake,
         clearinghouse: Clearinghouse,
         payments: Payments,
         budget: Budget

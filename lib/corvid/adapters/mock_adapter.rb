@@ -4,6 +4,7 @@ require "date"
 require "active_support/time"
 require "ulid"
 require "corvid/adapters/base"
+require "corvid/claims/validation"
 require "corvid/value_objects"
 
 module Corvid
@@ -34,6 +35,15 @@ module Corvid
         attendees: "at",
         documents: "dc",
         determination: "de"
+      }.freeze
+
+      BLOB_PREFIXES = {
+        source_file: "sf",
+        claim_control_number: "cc",
+        diagnosis_codes: "dx",
+        payer_name: "py",
+        rendering_npi: "np",
+        subscriber_identity: "si"
       }.freeze
 
       # Fixed directory. search_payers filters this; it does not invent a hit
@@ -176,6 +186,30 @@ module Corvid
           value = dereference(token)
           records[token] = value unless value.nil?
         end
+      end
+
+      # Exact Hash equality against registered demographics. nil, empty,
+      # blank values, zero matches, or several matches are :unmatched,
+      # never a guess.
+      def resolve_patient(demographics)
+        return :unmatched unless complete_demographics?(demographics)
+
+        matches = @patient_demographics.filter_map do |token, stored|
+          token if stored == demographics
+        end
+        matches.size == 1 ? matches.first : :unmatched
+      end
+
+      def store_blob(kind:, bytes:)
+        raise ArgumentError, "kind must be present" unless present_kind?(kind)
+        unless bytes.is_a?(String) && !bytes.empty?
+          raise ArgumentError, "bytes must be a non-empty String"
+        end
+
+        prefix = BLOB_PREFIXES.fetch(kind.to_sym) { "bl" }
+        token = "#{prefix}_#{ULID.generate}"
+        @text_store[token] = bytes.dup
+        token
       end
 
       # ----------------------------------------------------------------------
@@ -462,6 +496,15 @@ module Corvid
         @remittances[reference] = attrs
       end
 
+      # Stores a frozen copy so later mutation of the caller's Hash cannot
+      # change what resolve_patient compares against.
+      def register_patient_demographics(token, demographics)
+        raise ArgumentError, "token must be a vault token" unless Corvid::Claims::Validation.patient_token?(token)
+        raise ArgumentError, "demographics must be a non-empty Hash of non-blank Strings" unless complete_demographics?(demographics)
+
+        @patient_demographics[token] = copied_demographics(demographics)
+      end
+
       def add_coverage(patient_identifier, attrs = {}, **extra)
         row = attrs.is_a?(Hash) ? attrs.merge(extra) : extra
         @coverages[patient_identifier.to_s] ||= []
@@ -532,6 +575,7 @@ module Corvid
         @claims = {}
         @remittances = {}
         @payments_store = {}
+        @patient_demographics = {}
       end
 
       private
@@ -661,6 +705,23 @@ module Corvid
       # the same verified_at.
       def verification_timestamp
         Time.current.change(usec: 0)
+      end
+
+      def copied_demographics(demographics)
+        copy = {}
+        demographics.each do |key, value|
+          copy[key] = value.is_a?(String) ? value.dup.freeze : value
+        end
+        copy.freeze
+      end
+
+      def present_kind?(kind)
+        kind.is_a?(Symbol) || (kind.is_a?(String) && !kind.strip.empty?)
+      end
+
+      def complete_demographics?(demographics)
+        demographics.is_a?(Hash) && !demographics.empty? &&
+          demographics.each_value.all? { |value| value.is_a?(String) && !value.strip.empty? }
       end
 
       def blank_patient_identifier?(patient_identifier)

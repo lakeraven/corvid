@@ -12,6 +12,8 @@ module Corvid
           fetch_text
           dereference
           dereference_many
+          resolve_patient
+          store_blob
         ].freeze
 
         def self.port_name
@@ -42,6 +44,17 @@ module Corvid
         # Batch dereference. Returns { token => record_hash }.
         def dereference_many(tokens)
           raise UnsupportedOperation.new("#{self.class}#dereference_many not implemented", port: :vault, operation: :dereference_many)
+        end
+
+        # Resolve exact demographics to a vault token, or :unmatched.
+        def resolve_patient(demographics)
+          raise UnsupportedOperation.new("#{self.class}#resolve_patient not implemented", port: :vault, operation: :resolve_patient)
+        end
+
+        # Store opaque bytes and return a token. +kind+ names the blob type.
+        # Raises ArgumentError when +bytes+ is absent or empty.
+        def store_blob(kind:, bytes:)
+          raise UnsupportedOperation.new("#{self.class}#store_blob not implemented", port: :vault, operation: :store_blob)
         end
       end
     end

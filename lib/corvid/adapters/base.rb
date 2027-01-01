@@ -12,12 +12,13 @@ module Corvid
     # via store_text/fetch_text and retrieved via dereference for in-memory
     # display. Corvid never persists PHI in its own tables.
     #
-    # The contract is split into five ports, one module each under
-    # Corvid::Adapters::Ports: Ehr, Vault, Clearinghouse, Payments and Budget.
-    # Base includes all five, with a default for every operation. An adapter
-    # declares the ports it backs with +claims_ports+ and reads them back with
-    # +claimed_ports+. Routing each port to a different adapter in
-    # AdapterRouter is a later slice; today one adapter serves every port.
+    # The contract is split into six ports, one module each under
+    # Corvid::Adapters::Ports: Ehr, Vault, ClaimsIntake, Clearinghouse,
+    # Payments and Budget. Base includes all six, with a default for every
+    # operation. An adapter declares the ports it backs with +claims_ports+
+    # and reads them back with +claimed_ports+. Routing each port to a
+    # different adapter in AdapterRouter is a later slice; today one adapter
+    # serves every port.
     #
     # Built-in implementations:
     #   MockAdapter — in-memory dev/test (NOT a security boundary)
@@ -27,6 +28,7 @@ module Corvid
     class Base
       include Ports::Ehr
       include Ports::Vault
+      include Ports::ClaimsIntake
       include Ports::Clearinghouse
       include Ports::Payments
       include Ports::Budget

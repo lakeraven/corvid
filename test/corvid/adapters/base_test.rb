@@ -143,15 +143,15 @@ class Corvid::Adapters::BaseTest < Minitest::Test
 
   def test_base_includes_every_port_module
     ancestors = Corvid::Adapters::Base.ancestors
-    %i[Ehr Vault Clearinghouse Payments Budget].each do |name|
+    %i[Ehr Vault Clearinghouse Payments Budget ClaimsIntake].each do |name|
       assert_includes ancestors, Corvid::Adapters::Ports.const_get(name),
                       "Corvid::Adapters::Base must include Ports::#{name}"
     end
   end
 
-  def test_port_operations_lists_all_forty_operations
+  def test_port_operations_lists_all_forty_five_operations
     operations = Corvid::Adapters::Base.port_operations
-    assert_equal 40, operations.size
+    assert_equal 45, operations.size
     assert_equal operations.size, operations.uniq.size
     assert operations.all?(Symbol), "Base.port_operations must hold Symbols only"
   end
@@ -205,11 +205,16 @@ class Corvid::Adapters::BaseTest < Minitest::Test
     process_payment: [
       :payments, [], { amount_cents: 100, patient_identifier: "pt_test", description: "TEST PAYMENT" }
     ],
-    refund_payment: [ :payments, [ "pay_test" ], {} ]
+    refund_payment: [ :payments, [ "pay_test" ], {} ],
+    resolve_patient: [ :vault, [ { "name" => "TEST PATIENT PROBE" } ], {} ],
+    store_blob: [ :vault, [], { kind: :source_file, bytes: "SYNTHETIC_PROBE_BYTES" } ],
+    fetch_inbound_claims: [ :claims_intake, [], { since: nil } ],
+    send_acknowledgment: [ :claims_intake, [ Object.new, :accepted ], {} ],
+    send_remittance: [ :claims_intake, [ [] ], {} ]
   }.freeze
 
-  def test_raising_defaults_table_covers_thirty_operations
-    assert_equal 30, RAISING_DEFAULTS.size
+  def test_raising_defaults_table_covers_thirty_five_operations
+    assert_equal 35, RAISING_DEFAULTS.size
   end
 
   RAISING_DEFAULTS.each do |operation, (port, args, kwargs)|
