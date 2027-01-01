@@ -1,0 +1,287 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require_relative "../../support/case_referral_builders"
+
+# corvid#1274: provider portal referrals scoped to one receiving organisation.
+class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
+
+  TENANT = "tnt_test"
+  OTHER_TENANT = "tnt_test_other"
+  AMBIENT_TENANT = "tnt_test_ambient"
+  FACILITY = "fac_pp_1274"
+  USER = "portal.user.1"
+  DECLINE_REASON = "Synthetic decline narrative 1274"
+  DOC_TOKEN = "dc_synthetic-doc-1274"
+  SEEN_ON = Date.new(2027, 1, 20)
+  APPOINTMENT_ON = Date.new(2001, 3, 17)
+  CLOCK = Time.utc(2027, 2, 1, 12, 0, 0)
+
+  setup do
+    Corvid::TenantContext.reset!
+    travel_to CLOCK
+  end
+
+  teardown do
+    travel_back
+    Corvid::TenantContext.reset!
+  end
+
+  test "list includes only authorized referrals addressed to this organisation" do
+    with_tenant(TENANT) do
+      org_a = network_provider!("org_a")
+      org_b = network_provider!("org_b")
+      addressed = authorized_referral!("rf_pp_a1")
+      other_org = authorized_referral!("rf_pp_b1")
+      unaddressed = authorized_referral!("rf_pp_none")
+      draft = authorized_referral!("rf_pp_draft", status: "draft")
+      address!(addressed, org_a)
+      address!(other_org, org_b)
+
+      views = portal(org_a).list
+      ids = views.map(&:referral_identifier)
+      assert_equal [ "rf_pp_a1" ], ids.sort
+      views.each do |view|
+        assert_equal "awaiting_report", view.fulfilment_status
+        assert_nil view.response
+      end
+    end
+  end
+
+  test "show and list raise NotFound with the same message for every hidden referral case" do
+    with_tenant(TENANT) do
+      org_a = network_provider!("org_a")
+      org_b = network_provider!("org_b")
+      mine = authorized_referral!("rf_pp_mine")
+      theirs = authorized_referral!("rf_pp_theirs")
+      bare = authorized_referral!("rf_pp_bare")
+      not_authorized = authorized_referral!("rf_pp_unauth", status: "submitted")
+      address!(mine, org_a)
+      address!(theirs, org_b)
+      address!(not_authorized, org_a)
+      portal_a = portal(org_a)
+
+      messages = []
+      [ 9_999_999, theirs.id, bare.id, not_authorized.id ].each do |rid|
+        err = assert_raises(Corvid::ProviderPortal::NotFound) { portal_a.show(rid) }
+        messages << err.message
+      end
+      assert_equal 1, messages.uniq.size
+
+      with_tenant(OTHER_TENANT) do
+        foreign = authorized_referral!("rf_pp_foreign")
+        address!(foreign, network_provider!("org_foreign"))
+        err = assert_raises(Corvid::ProviderPortal::NotFound) { portal_a.show(foreign.id) }
+        assert_equal messages.first, err.message
+      end
+    end
+  end
+
+  test "record_seen appends receiving_specialist delivered fulfilment report" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_seen")
+      address!(referral, org)
+      before = referral.reload.attributes.slice("status", "authorization_number", "updated_at")
+      count_before = Corvid::ReferralFulfilmentReport.unscoped.count
+
+      view = portal(org).record_seen(referral.id, on: SEEN_ON)
+      assert_equal "delivered", view.fulfilment_status
+      assert_equal before, referral.reload.attributes.slice("status", "authorization_number", "updated_at")
+      assert_equal count_before + 1, Corvid::ReferralFulfilmentReport.unscoped.count
+      report = Corvid::ReferralFulfilment.latest_report(referral)
+      assert_equal "receiving_specialist", report.source
+      assert_equal "delivered", report.outcome
+    end
+  end
+
+  test "decline stores reason as token and records not_delivered; later actions refused" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_decline")
+      address!(referral, org)
+      svc = portal(org)
+      view = svc.decline(referral.id, reason: DECLINE_REASON)
+      assert_equal "declined", view.response
+      report = Corvid::ReferralFulfilment.latest_report(referral)
+      assert_equal "not_delivered", report.outcome
+      assert report.detail_token.present?
+      refute_includes Corvid::ProviderPortalEvent.where(action: "decline").pluck(:reason_token), DECLINE_REASON
+
+      assert_raises(Corvid::ProviderPortal::Refused) { svc.accept(referral.id) }
+      assert_raises(Corvid::ProviderPortal::Refused) { svc.record_seen(referral.id, on: APPOINTMENT_ON) }
+    end
+  end
+
+  test "accept record_appointment and attach_returned_item write no fulfilment report" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_no_report")
+      address!(referral, org)
+      svc = portal(org)
+      count_before = Corvid::ReferralFulfilmentReport.unscoped.count
+
+      svc.accept(referral.id)
+      svc.record_appointment(referral.id, on: APPOINTMENT_ON)
+      svc.attach_returned_item(referral.id, kind: "consult_note", document_token: DOC_TOKEN)
+      assert_equal count_before, Corvid::ReferralFulfilmentReport.unscoped.count
+    end
+  end
+
+  test "second address call and second seen by same organisation are refused" do
+    with_tenant(TENANT) do
+      org_a = network_provider!("org_a")
+      org_b = network_provider!("org_b")
+      referral = authorized_referral!("rf_pp_refuse")
+      address!(referral, org_a)
+      assert_raises(Corvid::ProviderPortal::Refused) do
+        address!(referral, org_b)
+      end
+
+      svc = portal(org_a)
+      svc.record_seen(referral.id, on: SEEN_ON)
+      assert_raises(Corvid::ProviderPortal::Refused) { svc.record_seen(referral.id, on: APPOINTMENT_ON) }
+    end
+  end
+
+  test "list and show write view audit events; actions write one event each" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      r1 = authorized_referral!("rf_pp_audit1")
+      r2 = authorized_referral!("rf_pp_audit2")
+      address!(r1, org)
+      address!(r2, org)
+      svc = portal(org)
+
+      Corvid::ProviderPortalEvent.delete_all
+      svc.list
+      assert_equal 2, Corvid::ProviderPortalEvent.where(action: "view").count
+
+      Corvid::ProviderPortalEvent.delete_all
+      svc.show(r1.id)
+      assert_equal 1, Corvid::ProviderPortalEvent.where(action: "view", prc_referral_id: r1.id).count
+
+      Corvid::ProviderPortalEvent.delete_all
+      svc.accept(r1.id)
+      assert_equal 1, Corvid::ProviderPortalEvent.where(action: "accept").count
+      assert_equal 0, Corvid::ProviderPortalEvent.where(action: "view").count
+    end
+  end
+
+  test "nil tenant raises MissingTenantContextError; ambient mismatch raises CrossTenantAccessError" do
+    with_tenant(TENANT) { network_provider!("org_a") }
+    Corvid::TenantContext.current_tenant_identifier = AMBIENT_TENANT
+    assert_raises(Corvid::MissingTenantContextError) do
+      Corvid::ProviderPortal::Referrals.new(tenant: nil, network_provider_id: 1, user_identifier: USER)
+    end
+    Corvid::TenantContext.current_tenant_identifier = OTHER_TENANT
+    assert_raises(Corvid::CrossTenantAccessError) do
+      Corvid::ProviderPortal::Referrals.new(tenant: TENANT, network_provider_id: 1, user_identifier: USER)
+    end
+  end
+
+  test "invalid portal constructor arguments raise ArgumentError" do
+    org = with_tenant(TENANT) { network_provider!("org_a") }
+    assert_raises(ArgumentError) do
+      Corvid::ProviderPortal::Referrals.new(tenant: TENANT, network_provider_id: org.id, user_identifier: "bad id!")
+    end
+    assert_raises(ArgumentError) do
+      Corvid::ProviderPortal::Referrals.new(tenant: TENANT, network_provider_id: "x", user_identifier: USER)
+    end
+  end
+
+  test "unknown network provider id raises NotFound for list" do
+    assert_raises(Corvid::ProviderPortal::NotFound) do
+      portal_id(99_999).list
+    end
+  end
+
+  test "record_seen refuses a date after today" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_future")
+      address!(referral, org)
+      assert_raises(ArgumentError) do
+        portal(org).record_seen(referral.id, on: Date.new(2027, 2, 2))
+      end
+    end
+  end
+
+  test "attach_returned_item validates kind and document_token" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_attach")
+      address!(referral, org)
+      svc = portal(org)
+      assert_raises(ArgumentError) { svc.attach_returned_item(referral.id, kind: "raw_note", document_token: DOC_TOKEN) }
+      assert_raises(ArgumentError) { svc.attach_returned_item(referral.id, kind: "consult_note", document_token: "not-a-token") }
+    end
+  end
+
+  test "addressing refuses foreign tenant unsaved or nil referral" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_addr")
+      assert_raises(Corvid::ProviderPortal::NotFound) { address!(referral, org, tenant: OTHER_TENANT) }
+      assert_raises(Corvid::ProviderPortal::NotFound) { address!(nil, org) }
+      unsaved = Corvid::PrcReferral.new(case: Corvid::Case.new(patient_identifier: "pt_u"))
+      assert_raises(Corvid::ProviderPortal::NotFound) { address!(unsaved, org) }
+    end
+  end
+
+  test "audit failure on record_seen raises and leaves no fulfilment report" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_a")
+      referral = authorized_referral!("rf_pp_audit_fail")
+      address!(referral, org)
+      count_before = Corvid::ReferralFulfilmentReport.unscoped.count
+      svc = portal(org)
+      Corvid::ProviderPortalEvent.stub(:create!, ->(*) { raise ActiveRecord::StatementInvalid, "audit down" }) do
+        assert_raises(ActiveRecord::StatementInvalid) { svc.record_seen(referral.id, on: SEEN_ON) }
+      end
+      assert_equal count_before, Corvid::ReferralFulfilmentReport.unscoped.count
+    end
+  end
+
+  private
+
+  def network_provider!(practitioner_identifier)
+    Corvid::NetworkProvider.create!(practitioner_identifier: practitioner_identifier)
+  end
+
+  def authorized_referral!(identifier, **attrs)
+    kase = create_case_row(patient_identifier: "pt_pp_#{identifier}", facility_identifier: FACILITY)
+    create_prc_referral_row(
+      kase: kase,
+      referral_identifier: identifier,
+      facility_identifier: FACILITY,
+      status: "authorized",
+      **attrs
+    )
+  end
+
+  def address!(referral, network_provider, tenant: TENANT)
+    Corvid::ProviderPortal::Addressing.address!(
+      tenant: tenant,
+      referral: referral,
+      network_provider: network_provider
+    )
+  end
+
+  def portal(network_provider)
+    Corvid::ProviderPortal::Referrals.new(
+      tenant: TENANT,
+      network_provider_id: network_provider.id,
+      user_identifier: USER
+    )
+  end
+
+  def portal_id(network_provider_id)
+    Corvid::ProviderPortal::Referrals.new(
+      tenant: TENANT,
+      network_provider_id: network_provider_id,
+      user_identifier: USER
+    )
+  end
+end
