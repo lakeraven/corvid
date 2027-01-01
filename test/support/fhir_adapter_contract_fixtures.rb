@@ -61,7 +61,7 @@ module FhirAdapterContractFixtures
       "type" => { "coding" => [ { "code" => "MCDSC" } ] },
       "payor" => [ { "display" => "TEST PAYER" } ],
       "subscriberId" => "TEST-POLICY-001",
-      "period" => { "start" => "2026-01-01", "end" => "2026-12-31" }
+      "period" => { "start" => "2026-01-01", "end" => "2999-03-17" }
     }
     resource["meta"] = { "lastUpdated" => last_updated.utc.iso8601 } if last_updated
     resource
