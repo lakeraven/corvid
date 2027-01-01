@@ -13,14 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both.
 
 ### Changed (breaking)
-- A recorded `denied` determination now requires a named human reviewer
-  (`staff_review` or `committee_review`), a non-blank
-  `determined_by_identifier`, and a non-blank `reasons_token`. Automated
-  denials are refused. PrcReferral's `mark_denied` transition (including
-  committee review) still changes status without recording a
-  determination. A governed migration records `denied` only when consent
-  is explicitly refused by a named actor; every other consent refusal
-  records `pending_review` (#878).
 - `corvid_eligibility_checklists.application_completed_by` and
   `management_approved_by` are renamed to `application_completed_by_identifier`
   and `management_approved_by_identifier`. They hold a practitioner identifier
