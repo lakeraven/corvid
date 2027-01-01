@@ -186,7 +186,8 @@ unavailable.
   do this are to verify against the pinned version. A paged or truncated expansion is
   `terminology_unavailable` for prepopulation.
 - A CQL `valueset` declaration's `version` clause selects that exact version of the expansion. If
-  the pinned engine rejects or ignores the clause, the adapter stays off (to verify).
+  the pinned engine rejects or ignores the clause, or resolves only another form, the adapter stays
+  off (to verify).
 - Templates, tenant Libraries and tenant value sets are sent inline with each call, from Corvid's
   store. If the engine must resolve Libraries from its own store, loading is allowed only with a
   content hash that Corvid checks. That is a weaker posture. CQL engines identify and cache
@@ -202,7 +203,7 @@ The requirements are decided. The deployment shape is the owner's choice (Open q
   `url|version`.
 - A tenant Library also declares a tenant-unique CQL namespace (or library name prefix), because
   the engine keys libraries by CQL name, version and namespace, not by canonical URL. Every CQL
-  `include` names a version. `codesystem` and `valueset` declarations are versioned too. Every
+  `include` names a version. `codesystem` and `valueset` declarations carry a `version` clause. Every
   included tenant Library is part of the hashed template content.
 - The engine authenticates Corvid. The tenant is bound to the credential or deployment, not
   asserted by the caller.
@@ -247,7 +248,9 @@ Corvid answers *could not determine* when any of these hold:
   receipt; a #792 row edited after the template was attached can cause this);
 - the template content (Questionnaire, Library, tenant value set, pinned shared library or pinned
   public value set) cannot be resolved for serving, or a pinned public expansion is empty,
-  truncated, paged, or differs from the hash recorded at publish (decision 5).
+  truncated, paged, or differs from the hash recorded at publish (decision 5);
+- a package would be served but issuance storage is not enabled (`issuance-unavailable`,
+  decision 6).
 
 Engine failure is not on this list. It only means no prepopulation (decision 1).
 
@@ -262,8 +265,8 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
 - A request covering several orders returns, for each order, a package or an OperationOutcome issue
   that names the order. No order is silently omitted.
 - *Could not determine* is an OperationOutcome issue with code `could-not-determine` and one
-  reason: `no-rule`, `rule-conflict`, `no-current-template`, `template-unavailable` or
-  `no-order-date`. It is never a bare 404 and never an empty Bundle.
+  reason: `no-rule`, `rule-conflict`, `no-current-template`, `template-unavailable`,
+  `no-order-date` or `issuance-unavailable`. It is never a bare 404 and never an empty Bundle.
 - `issue.code` uses the FHIR IssueType binding (for example `incomplete` for could-not-determine,
   `informational` for the information issues, `not-found` where nothing exists). The Corvid codes
   (`could-not-determine` and its reasons, `no-documentation-required`, `version-unavailable`,
@@ -275,28 +278,37 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
 - No outward code reveals why patient data was missing.
 
 **Requested versions.** A canonical may name an exact version (`url|version`). Corvid never
-substitutes another version for it. An unversioned canonical gets the current version. A versioned
-canonical gets exactly that version, and only when Corvid can serve it: it is current, and in the
-order flow it is the version `lookup` selects. Otherwise Corvid returns an OperationOutcome issue
-that names the requested canonical, with IssueType `not-found` and the Corvid code
-`version-unavailable`, and no package for that canonical. It answers the same way for a canonical it
-does not know and for another tenant's canonical. In the order flow this does not change the
-documentation answer for the order.
+substitutes another version for it.
+
+- **With orders.** The order date and `lookup` choose the version (decision 4). An unversioned
+  canonical gets that version. A versioned one is served only if it is that version. An order whose
+  selected Questionnaire has the named URL but another version gets no package. A named canonical
+  that matches no order's selected Questionnaire gets no package either. Neither changes the
+  documentation answer for an order.
+- **Without an order.** There is no order date, so "current" means current on the date served. This
+  is the one use of today's date, and it makes no documentation decision. An unversioned canonical
+  gets the current version. A versioned one is served only if it is current.
+
+A canonical that gets no package this way is answered by an OperationOutcome issue that names it,
+with IssueType `not-found` and the Corvid code `version-unavailable`. Corvid answers the same way
+for a canonical it does not know and for another tenant's canonical.
 
 **Requests without an order.** `$questionnaire-package` by questionnaire canonical only serves that
 tenant's form, by the version rule above. It is never prepopulated. It makes no documentation
 decision, and says so in an OperationOutcome information issue. It still gets an issuance record
-(decision 4). A `changedSince` query with nothing newer returns the DTR-defined empty result for
+(decision 4), so no package is served while issuance storage is not enabled (decision 6). A `changedSince` query with nothing newer returns the DTR-defined empty result for
 that query type only. That is not a documentation answer. A response from this flow has no order or
 patient token to match, so it is accepted for adjudication only under the canonical-only rule in
 "Checking a returned response". Otherwise it is *could not determine* and kept for the person to
 redo.
 
 **Checking a returned response.** A client may prepopulate with its own engine, so Corvid does not
-trust a returned response's completeness. On receipt it dereferences the issuance blob (decision 4)
-and runs the PA request's own lookup now. Acceptance uses that lookup as it is now, and requires it
+trust a returned response's completeness. On receipt it selects the issuance by the issuance id the
+response carries and the tenant, never by searching for a likely one. It dereferences that
+issuance blob (decision 4) and runs the PA request's own lookup now. Acceptance uses that lookup as it is now, and requires it
 to agree with the issuance. The row version recorded at issue is kept for audit only. With no
-issuance record (decision 6), the response is *could not determine*. The checks are:
+issuance record (decision 6), or with no issuance id, the response is *could not determine*. The
+checks are:
 
 - the tenant matches, and the questionnaire `url|version` matches what was issued;
 - Corvid runs the #792 `lookup` for the PA request the response arrives with: that PA request's own
@@ -305,12 +317,13 @@ issuance record (decision 6), the response is *could not determine*. The checks 
   version that lookup selects now is the version that was issued. Any difference, or a lookup that
   returns `unknown` or `conflict`, is *could not determine* for adjudication. The response is kept
   for the person to redo, never re-mapped;
-- the response's subject matches the PA request's patient token, and the PA request's order matches
-  the issuance's order token when the issuance has one;
-- when the issuance was made for an order, its patient token matches the PA request's patient token.
-  An order-bound issuance that records no patient token gives *could not determine*. So an issuance
-  made for one patient is never used for another. Only a canonical-only issuance has no patient
-  token;
+- the response's subject matches the PA request's patient token;
+- when the issuance was made for an order, its patient token matches the PA request's patient token,
+  and its order token matches the PA request's order. An order-bound issuance that records no
+  patient token or no order token gives *could not determine*, and is not bound. So an issuance made
+  for one patient or order is never used for another. Only a canonical-only issuance has neither
+  token. A response is accepted only for the one order its issuance names; other orders or service
+  lines in the same PA request need their own;
 - the issuance is not already bound to a different PA request (decision 4, "One PA request per
   issuance");
 - a canonical-only issuance has no order or patient token. A response from that flow is accepted
@@ -321,13 +334,15 @@ issuance record (decision 6), the response is *could not determine*. The checks 
 - the response status.
 
 **Answer conformance.** Each answer must belong to a `linkId` in the issued Questionnaire and have a
-type that item allows. Where the item lists `answerOption` or an `answerValueSet`, the answer must be
+type that item allows. A `display` or `group` item has no answer of its own. A non-repeating item
+appears once, with at most one answer. Where the item lists `answerOption` or an `answerValueSet`, the answer must be
 one of those values, matching system and code for a coding. The one exception is a free-text string
 on an `open-choice` item ("Free text", below). A coding that is not listed is refused on `choice` and
 `open-choice` alike. Corvid tests membership itself, against the issued `answerOption`, the
 enumerated codes of a tenant value set, or the pinned public expansion that matches the hash recorded
 at publish (decision 5). A returned code is never sent to the terminology server or the engine for
-this check. If membership cannot be tested, or any answer does not conform, the whole response is
+this check. Publish refuses `answerExpression`, and a `choice` or `open-choice` item with neither
+`answerOption` nor a pinned `answerValueSet`, because Corvid could not test those answers. If membership cannot be tested, or any answer does not conform, the whole response is
 *could not determine* and kept for the person to redo.
 
 **Enablement and gates.** Corvid never evaluates `enableWhen` or `enableWhenExpression` against its
@@ -401,11 +416,11 @@ version.
   it (decision 3, "Answer origin").
 - **Versioned references.** A published Questionnaire's library references (`cqf-library`) and
   value-set references (`answerValueSet`) are FHIR canonicals and must carry a version
-  (`url|version`). A CQL `valueset` declaration does not use that form. Its identifier is the
-  canonical URL without a suffix, and the version goes in the separate `version` clause
+  (`url|version`). For a CQL `valueset` declaration Corvid requires the CQL form: the identifier is
+  the canonical URL without a suffix, and the version goes in the separate `version` clause
   (`valueset "Name": '<url>' version '<version>'`). Publish refuses a FHIR canonical with no version,
   a CQL declaration with no `version` clause or with `|` in its identifier, and a URL and version
-  pair that does not match a value set pinned by the template. So a returned response's
+  pair that does not match a public or tenant value set pinned by the template. So a returned response's
   `Questionnaire.url|version` fixes the Library and value-set versions Corvid served. It does not
   show what a client engine ran.
 - **Lifecycle metadata.** Status and the end of `effectivePeriod` are held by Corvid outside the
@@ -432,7 +447,10 @@ version.
 
 **Issuance record.** When Corvid serves a package, with or without an order, it records an
 issuance, one for each Questionnaire served for each order (or for each canonical, without an
-order). What it keeps in clear columns is in the table in decision 6 ("Linkage at rest").
+order). Each has its own opaque issuance id. The package always includes a QuestionnaireResponse,
+blank if nothing is prepopulated, that carries the id. Which element carries it is to verify against
+DTR STU 2; a response that comes back without it is *could not determine*. An order-bound issuance
+records both the patient token and the order token. What it keeps in clear columns is in the table in decision 6 ("Linkage at rest").
 Everything that ties a patient or PA request to a template is stored as one vault blob
 token (`dti_`, decision 6), which Corvid dereferences at receipt: the patient token and order token,
 the rule row id and the row's version or updated-at as issued (audit only), the template id and
@@ -447,14 +465,23 @@ uses the PA request's own lookup as it is now and requires it to agree with the 
 determine*. A response for a version Corvid did not issue for that context is rejected for
 adjudication. It is kept for the person to redo, never silently re-mapped.
 
-**One PA request per issuance.** An issuance supports at most one PA request. The first time a
-response passes the checks that tie it to a PA request (tenant, questionnaire version, lookup,
-patient, order), Corvid binds the issuance to that request. The binding sets the PA request reference
-only if it is empty, as one atomic update, so of two concurrent PA requests only one can win. The
-same PA request may present it again, for example to complete an incomplete response. Any other PA
-request gets *could not determine*, and the person fetches a new package. A response that fails those
-checks binds nothing. The response is not accepted until the vault has acknowledged that the blob is
-attached (decision 6); until then it is *could not determine*.
+**One PA request per issuance.** An issuance supports at most one PA request. A PA request here is
+the authorization case: an update that replaces an earlier submission, and the answer to a pended
+request, are the same PA request (#754 owns the PAS hand-off). A submission Corvid cannot tie to it
+is a different one. Binding happens in this order:
+
+1. The response passes the checks that tie it to a PA request (tenant, questionnaire version,
+   lookup, patient, order), and Corvid has persisted that PA request. A response that fails them, or
+   a PA request that is not persisted, binds nothing.
+2. Corvid sets the PA request reference on the issuance only if it is empty, as one atomic update,
+   so of two concurrent PA requests only one can win.
+3. Corvid tells the vault that the blob is attached (decision 6). The notice is safe to repeat. The
+   response is not accepted until the vault has acknowledged it; until then it is *could not
+   determine*.
+
+A failed notice does not undo the binding. Corvid sends it again when the same PA request presents
+the response again. Any other PA request gets *could not determine*, and the person fetches a new
+package.
 
 **Adaptive forms.** Adaptive design is not decided. As the DTR server, Corvid would serve
 `$next-question`. Whether HAPI's module can back it is not established. The same fail-closed
@@ -501,7 +528,7 @@ QuestionnaireResponses and the data sent to the engine are PHI.
 
   | Stored record | Clear columns |
   |---|---|
-  | Issuance record (decision 4) | tenant, context id, timestamps (including the date served), the `dti_` token, and the reference of the one PA request it is bound to (decision 4), empty until bound |
+  | Issuance record (decision 4) | tenant, issuance id, context id, timestamps (including the date served), the `dti_` token, and the reference of the one PA request it is bound to (decision 4), empty until bound |
   | Stored QuestionnaireResponse | tenant, status, timestamps, the PA request reference, the `qr_` token |
 
   Everything else is inside the vault blob: the patient token, the order token, the rule row id, the
@@ -538,7 +565,7 @@ QuestionnaireResponses and the data sent to the engine are PHI.
   vault's retention sweep can tell an orphaned blob from an attached one (the clear PA request
   reference is in the table above). An attached blob has exactly that one PA request as owner and
   is deleted with that PA request's
-  responses, under the same retention as `qr_`. **The vault's retention sweep is the component that
+  responses (Corvid exposes the bound `dti_` token with them, acknowledged or not), under the same retention as `qr_`. **The vault's retention sweep is the component that
   deletes a `dti_` blob that never becomes part of a PA request**, once the retention window has
   passed. The window is an owner decision (Open question 6). Corvid runs no purge timeline of its
   own. **Issuance storage is not enabled until the vault delete operation exists, the vault's
@@ -547,8 +574,9 @@ QuestionnaireResponses and the data sent to the engine are PHI.
   not determine* for adjudication, and Corvid serves no package, with or without an order, because
   each served package needs an issuance record that it could not delete. `$questionnaire-package`
   still answers with an OperationOutcome: `no-documentation-required` or *could not determine* as in
-  decision 3, and *could not determine* (`template-unavailable`) for an order that would otherwise
-  get a package. A canonical-only request gets IssueType `not-supported`.
+  decision 3, and *could not determine* (`issuance-unavailable`) for an order that would otherwise
+  get a package. Every canonical-only request, including one with `changedSince`, gets IssueType
+  `not-supported` with the code `issuance-unavailable`, whatever canonical it names.
 
 ### 7. Tenancy
 
