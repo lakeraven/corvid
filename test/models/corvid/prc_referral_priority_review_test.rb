@@ -39,6 +39,18 @@ module Corvid
       priority_review_rationale_token
     ].freeze
 
+    REVIEW_REFUSED_MESSAGES = {
+      tenant_mismatch: "no current tenant matches the referral",
+      unsaved_changes: "referral has unsaved changes",
+      invalid_priority: "priority must be 1, 2 or 3",
+      missing_reviewer: "reviewer is missing",
+      missing_rationale: "rationale is missing",
+      status_not_reviewable: "referral status does not accept a review"
+    }.freeze
+
+    LEAKY_REVIEWER = "usr_pri_rev_leak_reviewer"
+    LEAKY_RATIONALE = "SYNTHETIC_PRI_REV_LEAK_RATIONALE"
+
     class RecordingVaultTextGateway
       attr_reader :calls
 
@@ -574,9 +586,192 @@ module Corvid
       end
     end
 
+    # -- review does not survive eligibility loop-back ---------------------------
+
+    test "review invalidated after return_to_eligibility_review loop when assign matches again" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          travel_to(REVIEW_TIME) do
+            referral = referral_in_priority_assignment_automatic_urgent
+            assert review_priority!(referral, priority: 2)
+            referral.reload
+            assert priority_review_current?(referral)
+
+            assert referral.return_to_eligibility_review!
+            assert_equal "eligibility_review", referral.status
+
+            advance_from_eligibility_review_to_priority_assignment!(referral)
+            assert_equal 2, referral.medical_priority
+            assert_equal 2, referral.automatic_medical_priority
+            assert_priority_review_invalidated_with_history!(referral)
+
+            refute priority_review_current?(referral)
+            assert_includes referral.authorization_blockers, BLOCKER
+            referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+            exhaust_alternate_resources!(referral)
+            refute referral.may_complete_priority_assignment?
+            assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+
+            assert review_priority!(referral, priority: 2)
+            referral.reload
+            assert priority_review_current?(referral)
+            assert referral.may_complete_priority_assignment?
+          end
+        end
+      end
+    end
+
+    test "review invalidated after return_to_eligibility_review from committee_review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          travel_to(REVIEW_TIME) do
+            referral = referral_in_priority_assignment_automatic_urgent
+            review_priority!(referral, priority: 2)
+            referral.update!(flagged_for_review: true, estimated_cost: 5_000)
+            exhaust_alternate_resources!(referral)
+            assert referral.complete_priority_assignment!
+            assert_equal "committee_review", referral.status
+
+            assert referral.return_to_eligibility_review!
+            assert_equal "eligibility_review", referral.status
+
+            advance_from_eligibility_review_to_priority_assignment!(referral)
+            assert_priority_review_invalidated_with_history!(referral)
+            refute priority_review_current?(referral)
+            assert_includes referral.authorization_blockers, BLOCKER
+            assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
+          end
+        end
+      end
+    end
+
+    # -- ReviewRefused messages ------------------------------------------------
+
+    test "ReviewRefused message names the refusing rule exactly" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          referral.current_activity = "SYNTHETIC_UNSAVED_ACTIVITY"
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: LEAKY_REVIEWER,
+              rationale: LEAKY_RATIONALE
+            )
+          end
+          assert_equal REVIEW_REFUSED_MESSAGES.fetch(:unsaved_changes), error.message
+          refute_includes error.message, LEAKY_REVIEWER
+          refute_includes error.message, LEAKY_RATIONALE
+        end
+
+        referral = referral_in_priority_assignment_automatic_urgent
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            referral,
+            priority: 0,
+            reviewer: LEAKY_REVIEWER,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:invalid_priority), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+        refute_includes error.message, LEAKY_RATIONALE
+
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: nil,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_reviewer), error.message
+        refute_includes error.message, LEAKY_RATIONALE
+
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: LEAKY_REVIEWER,
+            rationale: nil
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_rationale), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+
+        draft = create_referral_record
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            draft,
+            priority: 2,
+            reviewer: LEAKY_REVIEWER,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:status_not_reviewable), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+        refute_includes error.message, LEAKY_RATIONALE
+      end
+
+      referral = nil
+      with_tenant(TENANT) { referral = referral_in_priority_assignment_automatic_urgent }
+
+      with_tenant(OTHER_TENANT) do
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: LEAKY_REVIEWER,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:tenant_mismatch), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+        refute_includes error.message, LEAKY_RATIONALE
+      end
+
+      with_vault(@recording_vault) do
+        referral = nil
+        with_tenant(TENANT) { referral = referral_in_priority_assignment_automatic_urgent }
+
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: LEAKY_REVIEWER,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:tenant_mismatch), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+        refute_includes error.message, LEAKY_RATIONALE
+      end
+    end
+
+    # -- PriorAuthorizationService.auto_authorizable? ----------------------------
+
+    test "auto_authorizable false in priority_assignment without current review true once reviewed" do
+      with_tenant(TENANT) do
+        referral = referral_in_priority_assignment_automatic_urgent
+        exhaust_alternate_resources!(referral)
+        refute referral.requires_committee?
+        refute priority_review_current?(referral)
+
+        refute PriorAuthorizationService.auto_authorizable?(referral)
+
+        with_vault(@recording_vault) do
+          assert review_priority!(referral, priority: 2)
+        end
+        referral.reload
+        assert priority_review_current?(referral)
+        assert PriorAuthorizationService.auto_authorizable?(referral)
+      end
+    end
+
     # -- re-review retains original automatic priority ---------------------------
 
-    test "re-review keeps automatic_medical_priority as the first automatic value" do
+    test "re-review never copies reviewer priority into automatic_medical_priority" do
       with_vault(@recording_vault) do
         with_tenant(TENANT) do
           referral = referral_in_priority_assignment_automatic_urgent
@@ -739,6 +934,26 @@ module Corvid
       assert_equal 2, MedicalPriorityService.assign(referral)
       referral.reload
       referral
+    end
+
+    def advance_from_eligibility_review_to_priority_assignment!(referral)
+      complete_non_approval_checklist!(referral)
+      referral.request_management_approval!
+      referral.pending_approval_by = "pr_mgr"
+      referral.approve_management!
+      create_all_determined_checks(referral)
+      assert referral.verify_alternate_resources!
+      assert_equal "priority_assignment", referral.status
+      seed_urgent_service_request(referral)
+      assert_equal 2, MedicalPriorityService.assign(referral)
+      referral.reload
+    end
+
+    def assert_priority_review_invalidated_with_history!(referral)
+      assert_nil referral.reviewed_medical_priority
+      assert_equal REVIEWER, referral.priority_reviewed_by_identifier
+      assert_equal REVIEW_TIME, referral.priority_reviewed_at
+      assert_equal VAULT_TOKEN, referral.priority_review_rationale_token
     end
   end
 end
