@@ -1,0 +1,138 @@
+# Canned 271 eligibility answers for the fixture clearinghouse client.
+#
+# SYNTHETIC. Every member, payer, plan, group and reference below is made up
+# and stands for no real person, payer or plan. Keyed by member identifier,
+# matched exactly (no strip, no case fold).
+#
+# Codes (service type, EB benefit code, coverage level, AAA) are carried
+# opaquely: this table assigns no meaning to a benefit code, and nothing reads
+# coverage from one. Coverage is read only from `coverage`, which must be
+# exactly "active" or "inactive"; anything else is undetermined.
+#
+# Dates are quoted CCYYMMDD strings (a 9999 year is the open-ended
+# placeholder). Amounts are quoted strings, read as BigDecimal.
+members:
+  MBR-ACTIVE-0001:
+    raw_reference: "fixture-271-active-0001"
+    coverage: "active"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0001"
+        coverage_start: "20260101"
+        coverage_end: "20261231"
+        benefits:
+          - service_type_code: "30"
+            code: "1"
+            coverage_level: "IND"
+            in_network: true
+          - service_type_code: "30"
+            code: "C"
+            coverage_level: "IND"
+            amount: "500.00"
+            in_network: true
+
+  MBR-INACTIVE-0002:
+    raw_reference: "fixture-271-inactive-0002"
+    coverage: "inactive"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0002"
+        coverage_start: "20250101"
+        coverage_end: "20251231"
+        benefits:
+          - service_type_code: "30"
+            code: "6"
+            coverage_level: "IND"
+
+  MBR-MEDICAID-0003:
+    raw_reference: "fixture-271-medicaid-0003"
+    coverage: "active"
+    plans:
+      - payer_identifier: "PAYER-SYN-MCD"
+        plan_name: "Synthetic State Medicaid"
+        group_number: null
+        coverage_start: "20260101"
+        coverage_end: "99991231"
+        benefits:
+          - service_type_code: "30"
+            code: "1"
+            coverage_level: "IND"
+            in_network: true
+
+  MBR-AAA72-0004:
+    raw_reference: "fixture-271-aaa72-0004"
+    aaa_errors:
+      - code: "72"
+        description: "Invalid/Missing Subscriber/Insured ID"
+        followup_action: "C"
+
+  MBR-AAA42-0005:
+    raw_reference: "fixture-271-aaa42-0005"
+    aaa_errors:
+      - code: "42"
+        description: "Unable to Respond at Current Time"
+        followup_action: "R"
+
+  # A code the retry policy does not map.
+  MBR-AAAZZ-0006:
+    raw_reference: "fixture-271-aaazz-0006"
+    aaa_errors:
+      - code: "ZZ"
+        description: "Synthetic unmapped rejection"
+        followup_action: "C"
+
+  # An AAA error next to an active flag and an in-window plan: still not
+  # coverage.
+  MBR-AAA-ACTIVE-0007:
+    raw_reference: "fixture-271-aaa-active-0007"
+    coverage: "active"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0007"
+        coverage_start: "20260101"
+        coverage_end: "20261231"
+    aaa_errors:
+      - code: "42"
+        description: "Unable to Respond at Current Time"
+        followup_action: "R"
+
+  # Month 13: unreadable, never a guess.
+  MBR-BADDATE-0008:
+    raw_reference: "fixture-271-baddate-0008"
+    coverage: "active"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0008"
+        coverage_start: "20261301"
+        coverage_end: "20261231"
+
+  # A plan but no coverage answer at all.
+  MBR-NOCOVERAGE-0009:
+    raw_reference: "fixture-271-nocoverage-0009"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0009"
+        coverage_start: "20260101"
+        coverage_end: "20261231"
+
+  # A coverage answer that is neither exactly "active" nor exactly "inactive".
+  MBR-ODDCOVERAGE-0010:
+    raw_reference: "fixture-271-oddcoverage-0010"
+    coverage: "pending"
+    plans:
+      - payer_identifier: "PAYER-SYN-COMM"
+        plan_name: "Synthetic Commercial PPO"
+        group_number: "GRP-SYN-0010"
+        coverage_start: "20260101"
+        coverage_end: "20261231"
+
+  # Active, but no plan to say what or when.
+  MBR-NOPLAN-0011:
+    raw_reference: "fixture-271-noplan-0011"
+    coverage: "active"
+    plans: []

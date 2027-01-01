@@ -193,6 +193,10 @@ rake cms:snapshot:export       # regenerate db/seeds/cms_fee_schedules.csv.gz
 
 Each `cms:import` writes a `Corvid::CmsFeeScheduleRelease` record capturing the source file checksum and parser version, so the provenance of every imported year is auditable.
 
+## IHS code table load
+
+Run `rake corvid:terminology:load[/path/to/table.csv,tribe]` on a local file; the loader never downloads a table. It uses `terminology_translate_url` and `terminology_translate_timeout`. Supported tables: `area`, `community`, `county`, `facility`, `service-unit`, `services-rendered-by-provider`, `tribe`. After "could-not-publish (outcome_unknown)" the server may or may not hold the version, so run the load again (it reports "unchanged" if it is there).
+
 ## Architectural decisions
 
 | ADR | Topic |
@@ -201,6 +205,7 @@ Each `cms:import` writes a `Corvid::CmsFeeScheduleRelease` record capturing the 
 | [0002](docs/adr/0002-architectural-foundations.md) | Tenancy, table prefixes, string enums, hooks, namespacing |
 | [0003](docs/adr/0003-phi-tokenization.md) | PHI tokenization (Stripe-style for HIPAA) |
 | [0007](docs/adr/0007-engine-owns-the-referral-loop.md) | The engine owns the referral loop and reads any EHR |
+| [0009](docs/adr/0009-crd-service.md) | CRD service: CDS Hooks surface, caller authentication, tenant from registered client, fail-closed coverage answers, PHI in hook data |
 | [0010](docs/adr/0010-a-referral-belongs-to-a-program-not-to-prc.md) | A referral's eligibility checks belong to its program, not to PRC |
 | [0011](docs/adr/0011-product-scope-referrals-and-payments.md) | Scope: referrals and payments for any provider and payer; PRC is one program profile |
 
