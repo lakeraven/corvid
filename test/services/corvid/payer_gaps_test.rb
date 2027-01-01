@@ -555,6 +555,44 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
     end
   end
 
+  # -- current_for inside unscoped -------------------------------------------
+
+  UNSCOPED_READ_WRAPPERS = [
+    [ "PayerGapList.unscoped", ->(&block) { Corvid::PayerGapList.unscoped(&block) } ],
+    [ "PayerGap.unscoped", ->(&block) { Corvid::PayerGap.unscoped(&block) } ]
+  ].tap do |wrappers|
+    wrappers << [
+      "PayerGapList and PayerGap unscoped nested",
+      ->(&block) { Corvid::PayerGapList.unscoped { Corvid::PayerGap.unscoped(&block) } }
+    ]
+  end.freeze
+
+  UNSCOPED_READ_WRAPPERS.each do |label, inside_unscoped|
+    test "inside #{label} another tenant's later list does not remove this tenant's gap" do
+      with_tenant(TENANT) do
+        with_facility(FAC_A) { record_list! }
+      end
+      with_tenant(OTHER_TENANT) do
+        with_facility(FAC_A) { record_list!(gaps: [], received_at: RECEIVED_LATER) }
+      end
+      with_tenant(TENANT) do
+        gaps = inside_unscoped.call { Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027) }
+        assert_equal 1, gaps.size
+        assert_equal "open", gaps.first.status
+      end
+    end
+
+    test "inside #{label} a tenant with no lists gets [] when another tenant has a gap" do
+      with_tenant(OTHER_TENANT) do
+        with_facility(FAC_A) { record_list! }
+      end
+      with_tenant(TENANT) do
+        gaps = inside_unscoped.call { Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027) }
+        assert_empty gaps
+      end
+    end
+  end
+
   test "current_for without tenant raises MissingTenantContextError" do
     assert_raises(Corvid::MissingTenantContextError) do
       Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027)
@@ -611,6 +649,18 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
     end
   end
 
+  JULIAN_ON = Date.new(2027, 12, 20, Date::JULIAN)
+  FRACTIONAL_ON = Date.new(2027, 12, 31) + Rational(1, 2)
+
+  [ [ "Julian calendar", JULIAN_ON ], [ "fractional day", FRACTIONAL_ON ] ].each do |label, bad_on|
+    test "current_for rejects on with a #{label} with ArgumentError" do
+      with_tenant(TENANT) do
+        with_facility(FAC_A) { record_list! }
+        assert_raises(ArgumentError) { Corvid::PayerGaps.current_for(PATIENT_1, on: bad_on) }
+      end
+    end
+  end
+
   # -- value object shape ---------------------------------------------------
 
   test "current_for returns read-only value objects not ActiveRecord rows" do
@@ -656,6 +706,24 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
   end
 
   # -- received_at future limit ---------------------------------------------
+
+  JULIAN_PERIOD = Date.new(2027, 12, 20, Date::JULIAN)
+  FRACTIONAL_PERIOD = Date.new(2027, 12, 31) + Rational(1, 2)
+
+  [ [ "Julian calendar", JULIAN_PERIOD ], [ "fractional day", FRACTIONAL_PERIOD ] ].each do |label, bad_date|
+    %i[period_start_on period_end_on].each do |attr|
+      test "record! rejects #{attr} with a #{label} with RecordInvalid and writes nothing" do
+        with_tenant(TENANT) do
+          with_facility(FAC_A) do
+            attrs = { attr => bad_date }
+            assert_raises(ActiveRecord::RecordInvalid) { record_list!(**attrs) }
+            assert_equal 0, Corvid::PayerGapList.unscoped.count
+            assert_equal 0, Corvid::PayerGap.unscoped.count
+          end
+        end
+      end
+    end
+  end
 
   test "record! rejects received_at more than five minutes in the future" do
     with_tenant(TENANT) do

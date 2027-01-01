@@ -339,6 +339,51 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
 
   # -- period dates ---------------------------------------------------------
 
+  JULIAN_PERIOD = Date.new(2027, 12, 20, Date::JULIAN)
+  FRACTIONAL_PERIOD = Date.new(2027, 12, 31) + Rational(1, 2)
+
+  test "calendar_date is nil for a Julian Date and a Date with a fractional day" do
+    assert_nil Corvid::PayerGapList.calendar_date(JULIAN_PERIOD)
+    assert_predicate FRACTIONAL_PERIOD.day_fraction, :nonzero?
+    assert_nil Corvid::PayerGapList.calendar_date(FRACTIONAL_PERIOD)
+  end
+
+  [ [ "Julian calendar", JULIAN_PERIOD ], [ "fractional day", FRACTIONAL_PERIOD ] ].each do |label, bad_date|
+    %i[period_start_on period_end_on].each do |attr|
+      test "#{attr} refuses a #{label} with a validation error and writes nothing" do
+        with_tenant(TENANT) do
+          list = if attr == :period_start_on
+            build_list(period_start_on: bad_date, period_end_on: PERIOD_END)
+          else
+            build_list(period_start_on: PERIOD_START, period_end_on: bad_date)
+          end
+          refute list.save
+          assert list.errors[attr].any?
+          assert_equal 0, Corvid::PayerGapList.unscoped.count
+        end
+      end
+
+      test "create! raises RecordInvalid when #{attr} has a #{label} and writes nothing" do
+        with_tenant(TENANT) do
+          attrs = {
+            payer_identifier: PAYER,
+            period_start_on: PERIOD_START,
+            period_end_on: PERIOD_END,
+            received_at: RECEIVED_AT,
+            source_kind: "deqm",
+            source_version: "v1",
+            facility_identifier: FACILITY,
+            attr => bad_date
+          }
+          assert_raises(ActiveRecord::RecordInvalid) do
+            Corvid::PayerGapList.create!(attrs)
+          end
+          assert_equal 0, Corvid::PayerGapList.unscoped.count
+        end
+      end
+    end
+  end
+
   test "period dates accept Date or ISO-8601 YYYY-MM-DD strings only" do
     with_tenant(TENANT) do
       list = build_list(period_start_on: "2027-01-01", period_end_on: "2027-12-31")
