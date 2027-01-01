@@ -844,12 +844,12 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | medical_priority | integer | yes |  | value | Medical priority level cached from the EHR. |
 | medical_priority_cached_at | timestamp(6) without time zone | yes |  | value | When medical_priority was last refreshed from the EHR. |
 | notification_date | timestamp(6) without time zone | yes |  | value | When the emergency notification was received. |
-| priority_review_rationale_token | character varying | yes |  | token | Vault token for the reviewer's rationale; null until a review is recorded. |
-| priority_reviewed_at | timestamp(6) without time zone | yes |  | value | When medical priority was reviewed; null means no review is recorded. |
-| priority_reviewed_by_identifier | character varying | yes |  | identifier | Opaque token of the reviewer who confirmed medical priority; null until reviewed. |
+| priority_review_rationale_token | character varying | yes |  | token | Vault token for the reviewer's rationale; null until a review is recorded. After an eligibility return it stays as history while reviewed_medical_priority is null. |
+| priority_reviewed_at | timestamp(6) without time zone | yes |  | value | When medical priority was reviewed; null means no review is recorded. After an eligibility return it stays as history while reviewed_medical_priority is null. |
+| priority_reviewed_by_identifier | character varying | yes |  | identifier | Opaque token of the reviewer who confirmed medical priority; null until reviewed. After an eligibility return it stays as history while reviewed_medical_priority is null. |
 | priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
 | referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
-| reviewed_medical_priority | integer | yes |  | value | Medical priority confirmed by a reviewer; null until a review is recorded. |
+| reviewed_medical_priority | integer | yes |  | value | Medical priority confirmed by a reviewer; null until a review is recorded and after an eligibility return. |
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
 | submitted_at | timestamp(6) without time zone | yes |  | value | When the referral was submitted; null means the submit time is not recorded. |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |

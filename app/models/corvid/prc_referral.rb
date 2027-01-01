@@ -66,6 +66,13 @@ module Corvid
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
     PRIORITY_REVIEW_BLOCKER = "medical priority not reviewed"
     PRIORITY_REVIEW_STATUSES = %w[priority_assignment committee_review].freeze
+    PRIORITY_REVIEW_COLUMNS = %i[
+      reviewed_medical_priority
+      priority_reviewed_by_identifier
+      priority_reviewed_at
+      priority_review_rationale_token
+    ].freeze
+    PRIORITY_REVIEW_SAVE_STATUSES = %w[authorized committee_review].freeze
 
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
@@ -95,6 +102,7 @@ module Corvid
       # reload, restore_attributes, and dup drop it too.
       after_all_transitions :mark_pending_referral_publication
       after_all_transitions :mark_decision_clock
+      after_all_transitions :mark_priority_review_authorization
 
       event :submit do
         transitions from: :draft, to: :submitted
@@ -206,6 +214,11 @@ module Corvid
     # sticky until a status write drops them; timestamps are written
     # after the row save, and a rolled-back save restores only the marks
     # that save consumed.
+    # A save that persists an AASM transition into authorized or
+    # committee_review re-checks the locked review and aborts when it
+    # is not current. Direct update!(status:) is not an event and skips
+    # this check.
+    before_save :enforce_priority_review_for_authorization_save
     before_save :capture_referral_publication
     after_save :register_referral_publication
     after_save :stamp_decision_clock
@@ -280,9 +293,14 @@ module Corvid
 
     # Review is current only when the database row has a complete
     # review whose priority matches both the row and this instance.
-    # Transition guards pass lock: true so the row stays locked until the
-    # enclosing AASM transaction commits. Reads leave lock false.
+    # Unsaved changes to any review column make the review not current.
+    # Missing or mismatched tenant context fails closed without reading
+    # another tenant's row. Transition guards pass lock: true so the
+    # row stays locked until the enclosing AASM transaction commits.
+    # Reads leave lock false.
     def priority_review_current?(lock: false)
+      return false if unsaved_priority_review_change?
+
       row = prc_referral_row(lock: lock)
       return false unless row && review_fields_complete?(row)
       return false unless row.reviewed_medical_priority == row.medical_priority
@@ -560,6 +578,7 @@ module Corvid
       super
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(value)
+      discard_priority_review_authorization_unless_current
     end
 
     def write_attribute(attr_name, value)
@@ -569,6 +588,7 @@ module Corvid
 
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(value)
+      discard_priority_review_authorization_unless_current
     end
 
     # update_column calls update_columns. Both skip status= and
@@ -578,6 +598,7 @@ module Corvid
       wrote_status = attributes.key?(:status) || attributes.key?("status")
       result = super
       drop_referral_publication_mark if wrote_status
+      @priority_review_authorization_status = nil if wrote_status
       result
     end
 
@@ -585,6 +606,7 @@ module Corvid
       super.tap do
         reset_referral_publication_mark
         clear_decision_clock_marks
+        @priority_review_authorization_status = nil
       end
     end
 
@@ -595,6 +617,7 @@ module Corvid
       super
       reset_referral_publication_mark
       clear_decision_clock_marks
+      @priority_review_authorization_status = nil
       self.submitted_at = nil
       self.decided_at = nil
       clear_priority_review_columns
@@ -604,6 +627,7 @@ module Corvid
       super
       discard_pending_referral_publication_unless_current
       drop_decision_clock_marks_for(status)
+      discard_priority_review_authorization_unless_current
     end
 
     private
@@ -725,6 +749,13 @@ module Corvid
       new_status = aasm.to_state.to_s
       @submit_mark = true if new_status == "submitted"
       @decide_mark = new_status if decision_clock_decided_status?(new_status)
+      true
+    end
+
+    def mark_priority_review_authorization
+      new_status = aasm.to_state.to_s
+      @priority_review_authorization_status =
+        PRIORITY_REVIEW_SAVE_STATUSES.include?(new_status) ? new_status : nil
       true
     end
 
@@ -1042,10 +1073,38 @@ module Corvid
       !priority_review_current?
     end
 
+    def unsaved_priority_review_change?
+      PRIORITY_REVIEW_COLUMNS.any? { |column| attribute_changed?(column) }
+    end
+
+    def enforce_priority_review_for_authorization_save
+      return unless persisting_priority_review_authorization?
+
+      throw :abort unless priority_review_current?(lock: true)
+    end
+
+    def persisting_priority_review_authorization?
+      marked = @priority_review_authorization_status
+      return false if marked.nil?
+
+      status.to_s == marked && status.to_s != status_in_database.to_s
+    end
+
+    def discard_priority_review_authorization_unless_current
+      return if persisting_priority_review_authorization?
+
+      @priority_review_authorization_status = nil
+    end
+
+    # Fail closed unless tenant context is present and matches this
+    # referral. Default scope then keeps the lookup inside that tenant.
     def prc_referral_row(lock:)
       return if new_record? || id.nil?
 
-      relation = self.class.unscoped
+      tenant = Corvid::TenantContext.current_tenant_identifier
+      return if tenant.blank? || tenant != tenant_identifier
+
+      relation = self.class.all
       relation = relation.lock if lock
       relation.find_by(id: id)
     end
