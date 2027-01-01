@@ -104,4 +104,104 @@ class Corvid::CareTeamTest < ActiveSupport::TestCase
 
     adapter.verify
   end
+
+  # -- for_patient(adapter:) injection (#264) --------------------------------
+
+  class RecordingCareTeamAdapter
+    attr_reader :calls
+
+    def initialize(return_value)
+      @return_value = return_value
+      @calls = []
+    end
+
+    def get_care_team(patient_identifier)
+      @calls << patient_identifier
+      @return_value
+    end
+  end
+
+  test "for_patient(adapter:) routes get_care_team through the injected adapter" do
+    member = Corvid::CareTeamMemberReference.new(
+      practitioner_identifier: "pr_ct_inj", role: "PCP", name: "SYN,MEMBER", status: "active"
+    )
+    injected = RecordingCareTeamAdapter.new([ member ])
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TENANT) do
+        result = Corvid::CareTeam.for_patient("pt_ct_inj_001", adapter: injected)
+        assert_equal [ member ], result
+        assert_equal [ "pt_ct_inj_001" ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "for_patient without adapter kwarg uses Corvid.adapter global" do
+    member = Corvid::CareTeamMemberReference.new(
+      practitioner_identifier: "pr_ct_global", role: "Lead", name: "SYN,LEAD", status: "active"
+    )
+    global = Minitest::Mock.new
+    global.expect(:get_care_team, [ member ], [ "pt_ct_global_001" ])
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = global }
+
+      with_tenant(TENANT) do
+        result = Corvid::CareTeam.for_patient("pt_ct_global_001")
+        assert_equal [ member ], result
+      end
+
+      global.verify
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "for_patient(adapter:) returns nil when injected adapter returns nil" do
+    injected = RecordingCareTeamAdapter.new(nil)
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TENANT) do
+        assert_nil Corvid::CareTeam.for_patient("pt_ct_nil", adapter: injected),
+                   "nil from get_care_team means unknown; must not coerce to []"
+        assert_equal [ "pt_ct_nil" ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  test "for_patient(adapter:) returns empty array when injected adapter returns []" do
+    injected = RecordingCareTeamAdapter.new([])
+    previous = Corvid.adapter
+    begin
+      Corvid.configure { |c| c.adapter = poison_global_adapter }
+
+      with_tenant(TENANT) do
+        result = Corvid::CareTeam.for_patient("pt_ct_empty", adapter: injected)
+        assert_equal [], result
+        assert_equal [ "pt_ct_empty" ], injected.calls
+      end
+    ensure
+      Corvid.configure { |c| c.adapter = previous }
+    end
+  end
+
+  def poison_global_adapter
+    Object.new.tap do |o|
+      def o.method_missing(name, *_a, **_kw)
+        raise Minitest::Assertion, "Corvid.adapter (the global) was used unexpectedly: ##{name}"
+      end
+
+      def o.respond_to_missing?(_n, _p = false)
+        true
+      end
+    end
+  end
 end
