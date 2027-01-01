@@ -288,45 +288,67 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     end
   end
 
-  test "decline stores reason through injected adapter; event and report share one token" do
+  test "decline stores reason through Corvid.adapter; event and report share one token" do
     with_tenant(TENANT) do
       org = network_provider!("org_adapter_decline")
       referral = authorized_referral!("rf_pp_adapter_decline")
       address!(referral, org)
-      portal_adapter = Corvid::Adapters::MockAdapter.new
-      refute_same Corvid.adapter, portal_adapter
-      reason = "Synthetic injected-adapter decline narrative 1274"
-      svc = portal_with_adapter(org, portal_adapter)
+      reason = "Synthetic Corvid.adapter decline narrative 1274"
+      with_corvid_adapter(Corvid::Adapters::MockAdapter.new) do
+        svc = portal(org)
+        svc.decline(referral.id, reason: reason)
 
-      svc.decline(referral.id, reason: reason)
-
-      event = Corvid::ProviderPortalEvent.find_by!(prc_referral_id: referral.id, action: "decline")
-      report = Corvid::ReferralFulfilment.latest_report(referral)
-      assert_equal event.reason_token, report.detail_token
-      assert event.reason_token.present?
-      gateway = Corvid::VaultTextGateway.new(adapter: portal_adapter)
-      assert_equal reason, gateway.fetch(event.reason_token)
+        event = Corvid::ProviderPortalEvent.find_by!(prc_referral_id: referral.id, action: "decline")
+        report = Corvid::ReferralFulfilment.latest_report(referral)
+        assert_equal event.reason_token, report.detail_token
+        assert event.reason_token.present?
+        assert_equal reason, report.detail
+        reasons = Corvid::ReferralFulfilment.not_delivered_reasons(referral)
+        assert_operator reasons.size, :>, 0
+      end
     end
   end
 
-  test "decline raises StoreError without leaking reason when injected adapter store fails" do
+  test "decline raises StoreError without leaking reason when Corvid.adapter store fails" do
     with_tenant(TENANT) do
       org = network_provider!("org_adapter_store_fail")
       referral = authorized_referral!("rf_pp_adapter_store_fail")
       address!(referral, org)
       reason = "Synthetic vault store failure detail 1274"
-      portal_adapter = Class.new(Corvid::Adapters::MockAdapter) do
-        define_method(:store_text) { |**| raise StandardError, "injected store fault embeds #{reason}" }
+      failing_adapter = Class.new(Corvid::Adapters::MockAdapter) do
+        define_method(:store_text) { |**| raise StandardError, "vault store fault embeds #{reason}" }
       end.new
-      svc = portal_with_adapter(org, portal_adapter)
       events_before = Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id).count
       reports_before = referral.fulfilment_reports.count
 
-      err = assert_raises(Corvid::VaultTextGateway::StoreError) { svc.decline(referral.id, reason: reason) }
+      with_corvid_adapter(failing_adapter) do
+        svc = portal(org)
+        err = assert_raises(Corvid::VaultTextGateway::StoreError) { svc.decline(referral.id, reason: reason) }
+        refute_includes err.message, reason
+      end
 
-      refute_includes err.message, reason
       assert_equal events_before, Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id).count
       assert_equal reports_before, referral.reload.fulfilment_reports.count
+    end
+  end
+
+  test "record_seen refuses when staff already reported not delivered" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_refuse_seen_not_delivered")
+      referral = authorized_referral!("rf_pp_refuse_seen_not_delivered")
+      address!(referral, org)
+      Corvid::ReferralFulfilment.record_external_report!(
+        referral, source: "staff", outcome: "not_delivered", reported_at: Time.current
+      )
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+      reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+      svc = portal(org)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { svc.record_seen(referral.id, on: SEEN_ON) }
+      assert_match(/already reported not delivered/i, err.message)
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+      assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
     end
   end
 
@@ -458,6 +480,41 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     end
   end
 
+  test "attach_returned_item accepts only document tokens with dc_ prefix" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_attach_dc_only")
+      referral = authorized_referral!("rf_pp_attach_dc_only")
+      address!(referral, org)
+      svc = portal(org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+
+      %w[rs_synthetic-1 tnt_test].each do |token|
+        assert_raises(ArgumentError) do
+          svc.attach_returned_item(referral.id, kind: "consult_note", document_token: token)
+        end
+      end
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+    end
+  end
+
+  test "record_appointment and record_seen reject out-of-range dates" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_date_range")
+      referral = authorized_referral!("rf_pp_date_range")
+      address!(referral, org)
+      svc = portal(org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+      reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+
+      assert_raises(ArgumentError) { svc.record_appointment(referral.id, on: Date.new(9_000_000, 1, 1)) }
+      assert_raises(ArgumentError) { svc.record_seen(referral.id, on: Date.new(-4000, 1, 1)) }
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+      assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
+    end
+  end
+
   test "attach_returned_item refuses duplicate document_token for same organisation" do
     with_tenant(TENANT) do
       org = network_provider!("org_attach_dup")
@@ -518,12 +575,11 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     )
   end
 
-  def portal_with_adapter(network_provider, adapter)
-    Corvid::ProviderPortal::Referrals.new(
-      tenant: TENANT,
-      network_provider_id: network_provider.id,
-      user_identifier: USER,
-      adapter: adapter
-    )
+  def with_corvid_adapter(adapter)
+    previous = Corvid.adapter
+    Corvid.configure { |c| c.adapter = adapter }
+    yield
+  ensure
+    Corvid.configure { |c| c.adapter = previous }
   end
 end
