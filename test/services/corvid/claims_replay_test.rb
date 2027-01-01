@@ -247,7 +247,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   # -- Allowed unavailable reasons --------------------------------------------
 
-  %w[unmapped_procedure unmapped_facility no\ cited\ release currency\ not\ priced].each do |reason|
+  %w[unmapped\ procedure unmapped\ facility no\ cited\ release currency\ not\ priced].each do |reason|
     test "allowed unavailable reason #{reason}" do
       obligation_id = seed_for_allowed_reason(reason)
       report = run_replay(tenant: TENANT, fiscal_year: FY2001)
@@ -256,6 +256,39 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
       assert_equal reason, row[:allowed_unavailable_reason], reason
       assert_pricing_check(row, status: "could_not_determine", missing: reason)
     end
+  end
+
+  test "JPY obligation uses minor units with exponent zero and is not priced in USD terms" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-JPY",
+      currency: "JPY",
+      paid_cents: 18_000,
+      payment_id: "PMT-JPY"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-JPY")
+
+    assert_equal "JPY", row[:currency]
+    assert_equal "18000", row[:paid]
+    assert_nil row[:paid_unavailable_reason]
+    assert_nil row[:allowed]
+    assert_equal "currency not priced", row[:allowed_unavailable_reason]
+    assert_equal({ "JPY" => "18000" }, report.summary[:total_paid])
+    assert_pricing_check(row, status: "could_not_determine", missing: "currency not priced")
+  end
+
+  test "paid is payment sum when obligation paid_amount_cents is nil but payments exist" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-NIL-OBL-PAID",
+      paid_cents: 12_000,
+      payment_id: "PMT-NIL-OBL",
+      omit_obligation_paid_amount: true
+    )
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-NIL-OBL-PAID")
+    assert_equal "120.00", row[:paid]
+    assert_nil row[:paid_unavailable_reason]
   end
 
   test "clear rate with non-real source is not adjudication-grade" do
@@ -429,6 +462,77 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     refute_includes names, "bogus"
   end
 
+  test "Check.register rejects blank or duplicate names without changing the registry" do
+    blank = Class.new do
+      def name = "   "
+      def call(_ctx) = Corvid::Claims::CheckResult.pass
+    end.new
+    duplicate = Class.new do
+      def name = "pricing"
+      def call(_ctx) = Corvid::Claims::CheckResult.pass
+    end.new
+
+    before = Corvid::Claims::Check.registered.map(&:name)
+
+    assert_raises(ArgumentError) { Corvid::Claims::Check.register(blank) }
+    assert_equal before, Corvid::Claims::Check.registered.map(&:name)
+
+    assert_raises(ArgumentError) { Corvid::Claims::Check.register(duplicate) }
+    assert_equal before, Corvid::Claims::Check.registered.map(&:name)
+  end
+
+  test "report to_csv columns are fixed at replay time" do
+    seed_single_replay_fixture!
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+
+    late = Class.new do
+      def name = "late_column"
+      def call(_ctx) = Corvid::Claims::CheckResult.pass
+    end.new
+    Corvid::Claims::Check.register(late)
+
+    headers = CSV.parse(report.to_csv, headers: true).headers
+    assert_includes headers, "check_pricing"
+    refute_includes headers, "check_late_column"
+  ensure
+    Corvid::Claims::Check.reset!
+  end
+
+  test "to_csv prefixes formula-like obligation_id but not monetary difference strings" do
+    seed_obligation_with_payment(
+      obligation_id: "=OB-CSV-FORMULA",
+      paid_cents: 10_000,
+      payment_id: "PMT-FORMULA"
+    )
+
+    table = CSV.parse(run_replay(tenant: TENANT, fiscal_year: FY2001).to_csv, headers: true)
+    formula_row = table.find { |r| r["obligation_id"] == "'=OB-CSV-FORMULA" }
+    refute_nil formula_row
+    assert_equal "-20.00", formula_row["difference"]
+  end
+
+  test "check call receives obligation in context" do
+    seed_obligation_with_payment(obligation_id: "OB-CTX", payment_id: "PMT-CTX")
+    seen = []
+    probe = Class.new do
+      define_method(:initialize) { |buf| @buf = buf }
+      def name = "obligation_probe"
+      def call(ctx)
+        @buf << ctx[:obligation]
+        Corvid::Claims::CheckResult.pass
+      end
+    end.new(seen)
+    Corvid::Claims::Check.register(probe)
+
+    run_replay(tenant: TENANT, fiscal_year: FY2001)
+
+    assert_equal 1, seen.size
+    assert_instance_of Corvid::PrcObligation, seen.first
+    assert_equal "OB-CTX", seen.first.obligation_id
+  ensure
+    Corvid::Claims::Check.reset!
+  end
+
   test "a check that raises yields could_not_determine without leaking the exception" do
     seed_single_replay_fixture!
     explosive = Class.new do
@@ -555,11 +659,12 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     facility: "SEA",
     paid_cents: 18_000,
     obligation_paid_cents: nil,
+    omit_obligation_paid_amount: false,
     currency: "USD",
     with_payment: true,
     payment_id: nil
   )
-    obligation_paid_cents ||= paid_cents
+    obligation_paid_cents = paid_cents if obligation_paid_cents.nil? && !omit_obligation_paid_amount
     with_tenant(TENANT) do
       ob = Corvid::PrcObligation.create!(
         facility_identifier: facility,
@@ -569,7 +674,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
         procedure_code: procedure,
         service_date: service_date,
         billed_amount_cents: paid_cents,
-        paid_amount_cents: obligation_paid_cents,
+        paid_amount_cents: omit_obligation_paid_amount ? nil : obligation_paid_cents,
         currency_iso: currency,
         fiscal_year: FY2001,
         source_file: "fy01.prc",
@@ -590,14 +695,14 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   def seed_for_allowed_reason(reason)
     case reason
-    when "unmapped_procedure"
+    when "unmapped procedure"
       seed_obligation_with_payment(
         obligation_id: "OB-UNMAPPED-PROC",
         procedure: "UNKNOWN_PROC_CODE",
         payment_id: "PMT-UNMAPPED-P"
       )
       "OB-UNMAPPED-PROC"
-    when "unmapped_facility"
+    when "unmapped facility"
       seed_obligation_with_payment(
         obligation_id: "OB-UNMAPPED-FAC",
         facility: "XYZ",
