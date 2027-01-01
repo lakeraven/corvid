@@ -565,6 +565,175 @@ module Corvid
       end
     end
 
+    test "ReferralDeliveryJob perform_now re-enqueues when port returns young pending and sends nothing" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      with_tenant(TENANT) do
+        young = ReferralDelivery.create!(
+          prc_referral: referral,
+          facility_identifier: referral.facility_identifier,
+          channel: "email",
+          status: "pending"
+        )
+        young.update_column(:created_at, 5.minutes.ago)
+        ActionMailer::Base.deliveries.clear
+
+        freeze_time do
+          ReferralDeliveryJob.perform_now(TENANT, referral.id)
+
+          retry_job = enqueued_jobs.find { |entry| entry[:job] == ReferralDeliveryJob }
+          assert retry_job, "expected ReferralDeliveryJob retry enqueued"
+          assert_equal [ TENANT, referral.id ], retry_job[:args]
+          assert retry_job[:at], "expected scheduled wait"
+          assert_operator retry_job[:at], :>, (Time.current + 15.minutes).to_f
+        end
+
+        assert_empty ActionMailer::Base.deliveries
+        assert_equal "pending", young.reload.status
+      end
+    end
+
+    test "ReferralDeliveryJob re-enqueues on send_error and contact_lookup_failed until five executions" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      ActionMailer::Base.add_delivery_method :raising_smtp, RaisingDeliveryMethod
+      previous_delivery_method = ActionMailer::Base.delivery_method
+      ActionMailer::Base.delivery_method = :raising_smtp
+      with_tenant(TENANT) do
+        4.times do |index|
+          clear_enqueued_jobs
+          job = ReferralDeliveryJob.new(TENANT, referral.id)
+          job.executions = index + 1
+          job.perform_now
+
+          retry_job = enqueued_jobs.find { |entry| entry[:job] == ReferralDeliveryJob }
+          assert retry_job, "expected retry after execution #{index + 1}"
+          assert_equal [ TENANT, referral.id ], retry_job[:args]
+          assert retry_job[:at], "expected scheduled wait after execution #{index + 1}"
+          delivery = ReferralDelivery.order(:id).last
+          assert_equal "failed", delivery.status
+          assert_equal "send_error", delivery.failure_code
+        end
+
+        clear_enqueued_jobs
+        job = ReferralDeliveryJob.new(TENANT, referral.id)
+        job.executions = 5
+        job.perform_now
+        assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
+      end
+    ensure
+      ActionMailer::Base.delivery_method = previous_delivery_method if defined?(previous_delivery_method)
+    end
+
+    test "ReferralDeliveryJob re-enqueues on contact_lookup_failed until five executions" do
+      configure_provider_notice!(contact: ->(_referral) { raise StandardError, "resolver offline" })
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      with_tenant(TENANT) do
+        4.times do |index|
+          clear_enqueued_jobs
+          job = ReferralDeliveryJob.new(TENANT, referral.id)
+          job.executions = index + 1
+          job.perform_now
+
+          retry_job = enqueued_jobs.find { |entry| entry[:job] == ReferralDeliveryJob }
+          assert retry_job, "expected retry after execution #{index + 1}"
+          delivery = ReferralDelivery.order(:id).last
+          assert_equal "contact_lookup_failed", delivery.failure_code
+        end
+
+        clear_enqueued_jobs
+        job = ReferralDeliveryJob.new(TENANT, referral.id)
+        job.executions = 5
+        job.perform_now
+        assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
+      end
+    end
+
+    test "ReferralDeliveryJob does not re-enqueue after sent or permanent no_contact failure" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      with_tenant(TENANT) do
+        ReferralDeliveryJob.perform_now(TENANT, referral.id)
+        assert_equal "sent", ReferralDelivery.find_by!(prc_referral_id: referral.id).status
+        clear_enqueued_jobs
+
+        ReferralDeliveryJob.perform_now(TENANT, referral.id)
+        assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
+      end
+
+      referral2 = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+      configure_provider_notice!(contact: ->(_referral) { nil })
+      with_tenant(TENANT) do
+        ReferralDeliveryJob.perform_now(TENANT, referral2.id)
+        delivery = ReferralDelivery.find_by!(prc_referral_id: referral2.id)
+        assert_equal "failed", delivery.status
+        assert_equal "no_contact", delivery.failure_code
+        assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
+      end
+    end
+
+    test "authorize! succeeds with enqueue_failed delivery when ReferralDeliveryJob perform_later raises" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { referral_ready_to_authorize! }
+
+      with_tenant(TENANT) do
+        ReferralDeliveryJob.stub(:perform_later, ->(*) { raise StandardError, "enqueue blew up" }) do
+          assert referral.authorize!
+        end
+
+        assert_equal "authorized", referral.reload.status
+        assert_equal 1, ReferralDelivery.count
+        delivery = ReferralDelivery.find_by!(prc_referral_id: referral.id)
+        assert_equal "failed", delivery.status
+        assert_equal "enqueue_failed", delivery.failure_code
+      end
+    end
+
+    test "deliver! records send_error when host ActionMailer rescues delivery errors" do
+      configure_provider_notice!
+      original_handlers = ActionMailer::Base.rescue_handlers
+      ActionMailer::Base.rescue_from(StandardError) { }
+      ActionMailer::Base.add_delivery_method :raising_smtp, RaisingDeliveryMethod
+      previous_delivery_method = ActionMailer::Base.delivery_method
+      ActionMailer::Base.delivery_method = :raising_smtp
+      with_tenant(TENANT) do
+        delivery = ReferralDeliveryPort.deliver!(authorized_referral!)
+        assert_equal "failed", delivery.status
+        assert_equal "send_error", delivery.failure_code
+      end
+    ensure
+      ActionMailer::Base.rescue_handlers = original_handlers if defined?(original_handlers)
+      ActionMailer::Base.delivery_method = previous_delivery_method if defined?(previous_delivery_method)
+    end
+
+    test "deliver! sent notice omits host ActionMailer default cc bcc and reply_to" do
+      configure_provider_notice!
+      prior = ActionMailer::Base.default_params
+      ActionMailer::Base.default(
+        cc: "cc@example.test",
+        bcc: "bcc@example.test",
+        reply_to: "reply@example.test"
+      )
+      with_tenant(TENANT) do
+        ReferralDeliveryPort.deliver!(authorized_referral!)
+        mail = ActionMailer::Base.deliveries.last
+        assert_nil mail.cc.presence
+        assert_nil mail.bcc.presence
+        assert_nil mail.reply_to.presence
+      end
+    ensure
+      ActionMailer::Base.default_params = prior
+    end
+
     test "redeem! marks used_at and returns delivery for matching sent link" do
       configure_provider_notice!
       token = nil
