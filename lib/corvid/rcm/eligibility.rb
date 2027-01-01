@@ -132,7 +132,10 @@ module Corvid
     ELIGIBILITY_OUTCOMES = %i[active inactive undetermined].freeze
 
     # The 271 answer collapsed to one outcome, with the plans and AAA errors
-    # that support it. `as_of` is when the answer was received.
+    # that support it. `as_of` is when the answer was received. An `:active`
+    # response is refused unless its copied `plans` are one or more
+    # EligibilityPlan objects and its copied `errors` are empty;
+    # `:inactive` and `:undetermined` need no plan.
     EligibilityResponse = Data.define(:outcome, :plans, :errors, :as_of, :raw_reference) do
       def initialize(outcome:, plans: [], errors: [], as_of: nil, raw_reference: nil)
         unless ELIGIBILITY_OUTCOMES.include?(outcome)
@@ -143,6 +146,7 @@ module Corvid
 
         super(outcome: outcome, plans: plans.dup.freeze, errors: errors.dup.freeze, as_of: as_of,
               raw_reference: raw_reference)
+        refuse_active_without_evidence
       end
 
       def active?
@@ -155,6 +159,18 @@ module Corvid
 
       def undetermined?
         outcome == :undetermined
+      end
+
+      private
+
+      # Checks the stored copies, so `.new`, `.[]` and `#with` share one rule.
+      def refuse_active_without_evidence
+        return unless outcome == :active
+
+        unless plans.any? && plans.all?(EligibilityPlan)
+          raise ArgumentError, "plans must include at least one EligibilityPlan"
+        end
+        raise ArgumentError, "errors must be empty" unless errors.empty?
       end
     end
   end

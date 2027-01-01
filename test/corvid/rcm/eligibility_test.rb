@@ -292,6 +292,16 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     end
   end
 
+  def test_active_refuses_a_real_plan_beside_nil
+    plan = synthetic_plan_for_active
+    error = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan, nil ], errors: [])
+    end
+    assert_match(/plan/i, error.message)
+    refute_includes error.message, plan.plan_name
+    refute_includes error.message, plan.group_number
+  end
+
   def test_undetermined_and_inactive_need_no_plan
     assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :inactive, plans: [], errors: []), :inactive?
     assert_predicate Corvid::Rcm::EligibilityResponse.new(outcome: :undetermined, plans: [], errors: []),
