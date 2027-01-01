@@ -73,7 +73,6 @@ end
 Given("the following service requests are ready for billing:") do |table|
   @batch_claims = table.hashes.map do |row|
     build_claim_submission(
-      referral_identifier: row["identifier"],
       claim_type: row["claim_type"]&.include?("I") ? "institutional" : "professional"
     )
   end
@@ -94,7 +93,6 @@ end
 
 When("I submit the service request as a professional claim") do
   @claim_submission = build_claim_submission(
-    referral_identifier: @referral_identifier,
     claim_type: "professional",
     billed_amount: @billing_codes&.sum { |c| c[:charge] } || 150.00,
     provider_identifier: @provider_npi || "pr_001"
@@ -109,7 +107,6 @@ end
 
 When("I submit the service request as an institutional claim") do
   @claim_submission = build_claim_submission(
-    referral_identifier: @referral_identifier,
     claim_type: "institutional",
     billed_amount: @revenue_codes&.sum { |c| c["charge"].to_f } || 1000.00
   )

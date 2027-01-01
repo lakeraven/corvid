@@ -699,7 +699,24 @@ module Corvid
       end
     end
 
-    test "submit! without linked referral keeps existing behaviour" do
+    test "submit! with no referral identifier skips alternate-resource gate" do
+      with_tenant(TENANT) do
+        claim = build_claim(
+          facility: "fac_a",
+          referral_identifier: nil,
+          patient: "pt-external-668",
+          service_date: Date.current
+        )
+        claim.save!
+
+        @verify_calls.clear
+        claim.submit!
+        assert_equal "submitted", claim.reload.status
+        assert_empty @verify_calls
+      end
+    end
+
+    test "submit! refuses unmatched referral identifier without payer re-verification" do
       with_tenant(TENANT) do
         claim = build_claim(
           facility: "fac_a",
@@ -709,8 +726,11 @@ module Corvid
         )
         claim.save!
 
-        claim.submit!
-        assert_equal "submitted", claim.reload.status
+        @verify_calls.clear
+        error = assert_raises(Corvid::ClaimSubmission::ReferralNotAuthorized) { claim.submit! }
+        assert_match(/not found at this facility/i, error.message)
+        assert_equal "draft", claim.reload.status
+        assert_empty @verify_calls
       end
     end
 

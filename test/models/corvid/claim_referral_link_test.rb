@@ -563,20 +563,26 @@ class Corvid::ClaimReferralLinkTest < ActiveSupport::TestCase
     end
   end
 
-  # referral_identifier is a loose external reference — a payer's or
-  # provider's referral number with no PrcReferral behind it is ordinary
-  # billing, not PRC billing (features/billing/claims_submission.feature bills
-  # several). Those must keep working.
-  test "submit! allows a claim naming a referral corvid does not know" do
+  # Issue #1240: a non-blank identifier with no PRC referral at this facility
+  # is refused at the referral gate; payer re-verification must not run.
+  test "submit! refuses a claim naming a referral corvid does not know" do
     with_tenant(TENANT) do
       claim = build_claim(facility: "fac_a", referral_identifier: "EXTERNAL-REF-9000")
       claim.save!
 
       assert_nil claim.prc_referral_id, "precondition: nothing resolved"
 
-      claim.submit!
+      verify_calls = []
+      Corvid.adapter.define_singleton_method(:verify_eligibility) do |patient_identifier, resource_type|
+        verify_calls << [ patient_identifier, resource_type ]
+        { eligible: false }
+      end
 
-      assert_equal "submitted", claim.reload.status
+      error = assert_raises(Corvid::ClaimSubmission::ReferralNotAuthorized) { claim.submit! }
+      assert_match(/not found at this facility/i, error.message)
+      assert_equal "draft", claim.reload.status
+      assert_nil claim.submitted_at
+      assert_empty verify_calls
     end
   end
 

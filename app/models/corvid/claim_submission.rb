@@ -23,11 +23,14 @@ module Corvid
     # Draft has not been sent. Error has not been sent unless the row
     # already stores a claim_identifier: the adapter identified the claim.
     # submitted_at alone does not make an error row sent. A plain save
-    # cannot move a PRC-linked claim from an unsent status into a sent
-    # status, cannot set status to "submitted" from any status, and cannot
-    # write claim_identifier or submitted_at on an unsent linked claim.
-    # The stored prc_referral_id counts as linked even when this save
-    # clears the association. A plain save also cannot attach a claim
+    # cannot move a PRC-linked claim, or a claim that names a referral,
+    # from an unsent status into a sent status, cannot set status to
+    # "submitted" from any status, and cannot write claim_identifier or
+    # submitted_at on an unsent held claim. The stored prc_referral_id
+    # counts as linked even when this save clears the association. The
+    # current or stored referral_identifier counts as naming a referral,
+    # even when this save blanks the identifier or the identifier matches
+    # nothing at this facility. A plain save also cannot attach a claim
     # that already carries sent markers or a sent status to a referral.
     # An already-sent unlinked claim is not resolved when referral_identifier
     # is unchanged. For that skip, stored claim_identifier, stored
@@ -96,7 +99,7 @@ module Corvid
     before_save :schedule_submission_provenance
 
     validate :submission_status_requires_gate, on: :update
-    validate :unsent_linked_claim_cannot_gain_sent_markers, on: :update
+    validate :unsent_held_claim_cannot_gain_sent_markers, on: :update
     validate :cannot_attach_ungated_sent_claim, on: :update
 
     scope :by_status, ->(status) { where(status: status) }
@@ -298,17 +301,21 @@ module Corvid
       self.denied_at ||= Time.current if status == "denied"
     end
 
-    # PRC-linked claims: a plain save cannot enter "submitted" from any
-    # stored status, and cannot leave an unsent row — draft, or error
-    # without a claim_identifier — for a sent status. The link is the
-    # resolved prc_referral_id or the one still stored on the row, so
-    # unlinking in the same save does not step around the gate. submit!
-    # and mark_submitted! are the gated writers. An error that already
-    # has a claim_identifier was sent; check_status!, payment, or
-    # remittance may move it, including back to "submitted". Moves
-    # between sent statuses stay open whether or not submitted_at was
-    # stamped. Creating a row already sent is a historical import and
-    # is not validated here.
+    # PRC-linked claims and claims that name a referral: a plain save
+    # cannot enter "submitted" from any stored status, and cannot leave
+    # an unsent row — draft, or error without a claim_identifier — for a
+    # sent status. The link is the resolved prc_referral_id or the one
+    # still stored on the row, so unlinking in the same save does not
+    # step around the gate. Naming a referral is the current or stored
+    # referral_identifier, including one that matches nothing at this
+    # facility, so blanking it in the same save does not step around
+    # the gate either. submit! and mark_submitted! are the gated writers.
+    # An error that already has a claim_identifier was sent;
+    # check_status!, payment, or remittance may move it, including back
+    # to "submitted". Moves between sent statuses stay open whether or
+    # not submitted_at was stamped. Creating a row already sent is a
+    # historical import and is not validated here. Claims that name no
+    # referral stay open to a plain save.
     def submission_status_requires_gate
       return if @submission_through_gate || status_poll_of_sent_claim?
       return unless guarded_status_transition?
@@ -331,7 +338,7 @@ module Corvid
     end
 
     def guarded_status_transition?
-      linked_prc_claim? && will_save_change_to_status? && submission_transition_blocked?
+      referral_hold_applies? && will_save_change_to_status? && submission_transition_blocked?
     end
 
     def submission_transition_blocked?
@@ -356,27 +363,38 @@ module Corvid
       status_in_database == "error" && claim_identifier_in_database.present?
     end
 
-    # An unsent linked claim may gain claim_identifier or submitted_at
+    # An unsent held claim may gain claim_identifier or submitted_at
     # only through save_through_submission_gate!. A plain save that writes
     # either marker is rejected, whether or not it also changes other
     # attributes. Editing referral_identifier can clear prc_referral_id
-    # before validation; the stored link still counts. submit! and
-    # mark_submitted! are the only writers.
-    def unsent_linked_claim_cannot_gain_sent_markers
+    # before validation; the stored link still counts. Blanking
+    # referral_identifier in the same save still counts as naming a
+    # referral. submit! and mark_submitted! are the only writers.
+    def unsent_held_claim_cannot_gain_sent_markers
       return if @submission_through_gate
-      return unless linked_unsent_claim? && sent_marker_changing?
+      return unless held_unsent_claim? && sent_marker_changing?
 
       add_sent_marker_errors
     end
 
-    def linked_unsent_claim?
-      linked_prc_claim? && unsent_status_in_database?
+    def held_unsent_claim?
+      referral_hold_applies? && unsent_status_in_database?
     end
 
     # The resolved id is the link this save would store. The database id
     # is the link the row already has. An unlink leaves only the latter.
+    # A current or stored referral_identifier also holds the claim, even
+    # when that identifier matches no referral at this facility.
+    def referral_hold_applies?
+      linked_prc_claim? || named_referral?
+    end
+
     def linked_prc_claim?
       prc_referral_id.present? || prc_referral_id_in_database.present?
+    end
+
+    def named_referral?
+      referral_identifier.present? || referral_identifier_in_database.present?
     end
 
     # Attaching a referral to a claim that already carries sent markers
@@ -502,8 +520,8 @@ module Corvid
     #   B's claim links to patient A's referral and #submit! then accepts A's
     #   authorization for B's bill.
     #
-    # A claim that resolves to neither stays unlinked, and #submit! decides
-    # what that means.
+    # A claim that resolves to neither stays unlinked, and #submit! refuses
+    # a non-blank identifier that cannot be tied to a referral.
     def resolve_prc_referral_from_identifier
       candidates = Corvid::PrcReferral
         .includes(:case)
@@ -518,7 +536,9 @@ module Corvid
     end
 
     # A linked referral is re-verified for service_date before the claim is
-    # sent. No linked PRC referral is ordinary billing and skips this gate.
+    # sent. A claim that names no referral and has no linked PRC referral
+    # skips this gate. submit! and mark_submitted! run the authorization
+    # gate first, so a named unmatched identifier never reaches that skip.
     # A nil service date fails closed.
     def enforce_alternate_resources_current!
       referral = referral_for_alternate_resource_gate
@@ -549,34 +569,28 @@ module Corvid
       AlternateResourceCheck.all_exhausted?(referral, date_of_service: service_date, as_of: Time.current)
     end
 
-    # A claim that bills a PRC referral may only be submitted once that
-    # referral is authorized.
+    # A claim that names a referral may only be submitted once that referral
+    # is tied to this facility, tenant and patient, and is authorized.
+    # A non-blank identifier with no PRC referral at this facility is refused:
+    # absence of a match is not permission to bill. Ordinary billing leaves
+    # referral_identifier blank.
     #
-    # referral_identifier is a loose external reference: plenty of claims carry
-    # a payer's or provider's referral number with no PrcReferral behind it
-    # (see features/billing/claims_submission.feature), and those are ordinary
-    # billing, not PRC billing. So an identifier matching nothing is allowed
-    # through — the claim is simply not a PRC claim.
+    # An identifier that matches PRC referrals ambiguously, or that matches
+    # another patient's referral, is also refused. A PRC referral exists under
+    # that identifier and we cannot establish that the one being billed was
+    # authorized for this patient.
     #
-    # What is NOT allowed through is an identifier that matches PRC referrals
-    # ambiguously. There a PRC referral demonstrably exists under that
-    # identifier and we cannot tell which, so we cannot establish that the one
-    # being billed was authorized.
-    #
-    # Resolution happens here rather than relying on the association, because
-    # the resolver runs on save: a claim can reach #submit! carrying an
-    # identifier whose prc_referral_id is still NULL, and returning early on a
-    # blank association would skip exactly the rows the gate exists for.
+    # Resolution uses the claim's current identifier, facility and patient,
+    # including unsaved in-memory changes. The resolver runs on save, so a
+    # stale association loaded for an earlier identifier, facility or patient,
+    # or a prc_referral assigned directly, must not open the gate for a bill
+    # whose identifier to_claim_data would send unchecked. A blank identifier
+    # with a directly linked prc_referral is still gated on that link.
     def enforce_referral_authorization_gate!
-      resolve_prc_referral_from_identifier if prc_referral.blank? && referral_identifier.present?
+      bind_named_referral_from_current_inputs!
 
       if prc_referral.blank?
-        raise ReferralNotAuthorized,
-          "Claim naming referral #{referral_identifier} cannot be submitted: " \
-          "a PRC referral exists under that identifier at this facility but it " \
-          "is not this patient's, or several share it, so the authorization " \
-          "behind this bill cannot be established" if conflicting_referral_match?
-
+        refuse_unlinked_named_referral! if referral_identifier.present?
         return
       end
 
@@ -591,12 +605,47 @@ module Corvid
         "the referral is #{current.status}, not authorized"
     end
 
+    # Re-resolve whenever the claim names a referral, then drop a link that
+    # does not match the current inputs. A leftover association is not a match.
+    def bind_named_referral_from_current_inputs!
+      return if referral_identifier.blank?
+
+      resolve_prc_referral_from_identifier
+      self.prc_referral = nil unless linked_referral_matches_current_inputs?
+    end
+
+    def linked_referral_matches_current_inputs?
+      referral = prc_referral
+      return false if referral.blank?
+
+      referral.referral_identifier == referral_identifier &&
+        referral.facility_identifier == facility_identifier &&
+        referral.tenant_identifier == tenant_identifier &&
+        referral.case&.patient_identifier == patient_identifier
+    end
+
+    def refuse_unlinked_named_referral!
+      raise ReferralNotAuthorized, unlinked_named_referral_message
+    end
+
+    def unlinked_named_referral_message
+      if conflicting_referral_match?
+        "Claim naming referral #{referral_identifier} cannot be submitted: " \
+          "a PRC referral exists under that identifier at this facility but it " \
+          "is not this patient's, or several share it, so the authorization " \
+          "behind this bill cannot be established"
+      else
+        "Claim naming referral #{referral_identifier} cannot be submitted: " \
+          "referral #{referral_identifier} not found at this facility"
+      end
+    end
+
     # True when PRC referrals exist under this identifier at this facility but
     # none of them is this patient's — either several match (we cannot tell
     # which) or the only match authorized someone else's care. Both mean the
     # claim names a referral corvid knows and we cannot establish that THIS
-    # bill was authorized, which is different from an identifier corvid has
-    # never seen.
+    # bill was authorized. An identifier with no row at this facility is a
+    # separate refusal: the named referral was not found.
     def conflicting_referral_match?
       return false if referral_identifier.blank?
 
