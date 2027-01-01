@@ -167,7 +167,7 @@ module Corvid
       def store_reason(referral, reason)
         return if reason.nil?
 
-        Corvid.vault_text_gateway.store(case_token: referral.case_id.to_s, kind: :reason, text: reason)
+        VaultTextGateway.new.store(case_token: referral.case_id.to_s, kind: :reason, text: reason)
       end
 
       def record_report!(referral, outcome, detail = nil)

@@ -10,9 +10,10 @@ module Corvid
   # means "awaiting_report", full stop, not "assume delivered" and not
   # "assume not delivered".
   #
-  # Detail text is stored through Corvid.vault_text_gateway so a failed
-  # store raises StoreError rather than a token the report could persist.
-  # Fetch of a stored token stays on ReferralFulfilmentReport#detail.
+  # Detail text is stored through Corvid::VaultTextGateway.new so it lands
+  # in the vault ReferralFulfilmentReport#detail reads (Corvid.adapter).
+  # No adapter argument: the gateway resolves Corvid.adapter per call.
+  # A failed store raises StoreError rather than a token the report could persist.
   class ReferralFulfilment
     class << self
       # Record one external report. Each call appends a row; it never
@@ -71,7 +72,7 @@ module Corvid
       def store_detail(referral, detail)
         return nil if detail.blank?
 
-        Corvid.vault_text_gateway.store(
+        Corvid::VaultTextGateway.new.store(
           case_token: referral.case&.id&.to_s || "unknown",
           kind: :fulfilment_detail,
           text: detail
