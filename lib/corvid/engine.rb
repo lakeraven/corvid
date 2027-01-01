@@ -57,5 +57,11 @@ module Corvid
         self.filter_attributes |= %w[outcome_code outcome_on]
       end
     end
+
+    initializer "corvid.payer_gap_filter_attributes", after: "active_record.set_filter_attributes" do
+      ActiveSupport.on_load(:active_record) do
+        self.filter_attributes |= %w[patient_identifier member_token]
+      end
+    end
   end
 end

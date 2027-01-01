@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -686,6 +686,48 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.check_constraint "kind::text = ANY (ARRAY['referral_submitted'::character varying, 'referral_approved'::character varying, 'referral_denied'::character varying, 'documentation_needed'::character varying]::text[])", name: "corvid_patient_notifications_kind_check"
   end
 
+  create_table "corvid_payer_gap_lists", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "payer_identifier", null: false
+    t.date "period_start_on", null: false
+    t.date "period_end_on", null: false
+    t.datetime "received_at", null: false
+    t.string "source_kind", null: false
+    t.string "source_version", null: false
+    t.bigint "written_txid", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "facility_identifier", "payer_identifier", "period_start_on", "period_end_on", "received_at"], name: "idx_corvid_payer_gap_lists_series"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gap_lists_facility_identifier_shape_check"
+    t.check_constraint "payer_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gap_lists_payer_identifier_shape_check"
+    t.check_constraint "period_end_on >= period_start_on", name: "corvid_payer_gap_lists_period_order_check"
+    t.check_constraint "source_kind::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "corvid_payer_gap_lists_source_kind_shape_check"
+    t.check_constraint "source_version::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gap_lists_source_version_shape_check"
+    t.check_constraint "tenant_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gap_lists_tenant_identifier_shape_check"
+  end
+
+  create_table "corvid_payer_gaps", force: :cascade do |t|
+    t.bigint "payer_gap_list_id", null: false
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.string "measure_identifier", limit: 512, null: false
+    t.string "member_token", null: false
+    t.string "status", null: false
+    t.string "patient_identifier"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["payer_gap_list_id"], name: "idx_corvid_payer_gaps_list"
+    t.index ["tenant_identifier", "patient_identifier"], name: "idx_corvid_payer_gaps_tenant_patient"
+    t.check_constraint "(status::text = 'unmatched'::text) = (patient_identifier IS NULL)", name: "corvid_payer_gaps_unmatched_patient_check"
+    t.check_constraint "facility_identifier IS NULL OR facility_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gaps_facility_identifier_shape_check"
+    t.check_constraint "measure_identifier::text ~ '^[^[:space:]]+$'::text AND char_length(measure_identifier::text) <= 512", name: "corvid_payer_gaps_measure_identifier_shape_check"
+    t.check_constraint "member_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_payer_gaps_member_token_shape_check"
+    t.check_constraint "patient_identifier IS NULL OR patient_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gaps_patient_identifier_shape_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying, 'unmatched'::character varying]::text[])", name: "corvid_payer_gaps_status_check"
+    t.check_constraint "tenant_identifier::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_payer_gaps_tenant_identifier_shape_check"
+  end
+
   create_table "corvid_payments", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -1037,6 +1079,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.index ["zip_code"], name: "index_corvid_zip_localities_on_zip_code", unique: true
   end
 
+  create_function :corvid_payer_gap_lists_set_written_txid, sql_definition: <<-'SQL'
+    CREATE OR REPLACE FUNCTION corvid_payer_gap_lists_set_written_txid() RETURNS trigger AS $$ BEGIN NEW.written_txid := txid_current(); RETURN NEW; END; $$ LANGUAGE plpgsql;
+  SQL
+
+  create_function :corvid_payer_gaps_refuse_mutation, sql_definition: <<-'SQL'
+    CREATE OR REPLACE FUNCTION corvid_payer_gaps_refuse_mutation() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'payer gap rows are append-only'; END; $$ LANGUAGE plpgsql;
+  SQL
+
+  create_function :corvid_payer_gaps_require_open_list, sql_definition: <<-'SQL'
+    CREATE OR REPLACE FUNCTION corvid_payer_gaps_require_open_list() RETURNS trigger AS $$
+    DECLARE list_txid bigint; list_tenant text; list_facility text;
+    BEGIN
+      SELECT written_txid, tenant_identifier, facility_identifier
+        INTO list_txid, list_tenant, list_facility
+        FROM corvid_payer_gap_lists WHERE id = NEW.payer_gap_list_id;
+      IF NOT FOUND OR list_txid IS DISTINCT FROM txid_current() THEN
+        RAISE EXCEPTION 'payer gap list is not open for inserts';
+      END IF;
+      IF NEW.tenant_identifier IS DISTINCT FROM list_tenant
+         OR NEW.facility_identifier IS DISTINCT FROM list_facility THEN
+        RAISE EXCEPTION 'payer gap tenant or facility does not match its list';
+      END IF;
+      RETURN NEW;
+    END; $$ LANGUAGE plpgsql;
+  SQL
+
+  create_trigger :corvid_payer_gap_lists_refuse_delete, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gap_lists_refuse_delete BEFORE DELETE ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  SQL
+
+  create_trigger :corvid_payer_gap_lists_refuse_update, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gap_lists_refuse_update BEFORE UPDATE ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  SQL
+
+  create_trigger :corvid_payer_gap_lists_set_written_txid, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gap_lists_set_written_txid BEFORE INSERT ON corvid_payer_gap_lists FOR EACH ROW EXECUTE FUNCTION corvid_payer_gap_lists_set_written_txid();
+  SQL
+
+  create_trigger :corvid_payer_gaps_refuse_delete, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gaps_refuse_delete BEFORE DELETE ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  SQL
+
+  create_trigger :corvid_payer_gaps_refuse_update, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gaps_refuse_update BEFORE UPDATE ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_refuse_mutation();
+  SQL
+
+  create_trigger :corvid_payer_gaps_require_open_list, sql_definition: <<-'SQL'
+    CREATE TRIGGER corvid_payer_gaps_require_open_list BEFORE INSERT ON corvid_payer_gaps FOR EACH ROW EXECUTE FUNCTION corvid_payer_gaps_require_open_list();
+  SQL
+
   add_foreign_key "corvid_alternate_resource_checks", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_care_team_members", "corvid_care_teams", column: "care_team_id"
   add_foreign_key "corvid_case_outcomes", "corvid_cases", column: "case_id"
@@ -1052,6 +1144,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   add_foreign_key "corvid_fmap_determinations", "corvid_fmap_rules", column: "rule_key", primary_key: "rule_key"
   add_foreign_key "corvid_isdeaa_cost_entries", "corvid_isdeaa_cost_entries", column: ["tenant_identifier", "cost_type", "corrects_entry_id"], primary_key: ["tenant_identifier", "cost_type", "id"], name: "fk_corvid_isdeaa_costs_same_tenant_type"
   add_foreign_key "corvid_patient_notifications", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_payer_gaps", "corvid_payer_gap_lists", column: "payer_gap_list_id"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
