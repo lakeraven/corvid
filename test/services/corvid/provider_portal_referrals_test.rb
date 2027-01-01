@@ -288,6 +288,195 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     end
   end
 
+  test "decline stores reason through injected adapter; event and report share one token" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_adapter_decline")
+      referral = authorized_referral!("rf_pp_adapter_decline")
+      address!(referral, org)
+      portal_adapter = Corvid::Adapters::MockAdapter.new
+      refute_same Corvid.adapter, portal_adapter
+      reason = "Synthetic injected-adapter decline narrative 1274"
+      svc = portal_with_adapter(org, portal_adapter)
+
+      svc.decline(referral.id, reason: reason)
+
+      event = Corvid::ProviderPortalEvent.find_by!(prc_referral_id: referral.id, action: "decline")
+      report = Corvid::ReferralFulfilment.latest_report(referral)
+      assert_equal event.reason_token, report.detail_token
+      assert event.reason_token.present?
+      gateway = Corvid::VaultTextGateway.new(adapter: portal_adapter)
+      assert_equal reason, gateway.fetch(event.reason_token)
+    end
+  end
+
+  test "decline raises StoreError without leaking reason when injected adapter store fails" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_adapter_store_fail")
+      referral = authorized_referral!("rf_pp_adapter_store_fail")
+      address!(referral, org)
+      reason = "Synthetic vault store failure detail 1274"
+      portal_adapter = Class.new(Corvid::Adapters::MockAdapter) do
+        define_method(:store_text) { |**| raise StandardError, "injected store fault embeds #{reason}" }
+      end.new
+      svc = portal_with_adapter(org, portal_adapter)
+      events_before = Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id).count
+      reports_before = referral.fulfilment_reports.count
+
+      err = assert_raises(Corvid::VaultTextGateway::StoreError) { svc.decline(referral.id, reason: reason) }
+
+      refute_includes err.message, reason
+      assert_equal events_before, Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id).count
+      assert_equal reports_before, referral.reload.fulfilment_reports.count
+    end
+  end
+
+  test "NetworkProvider destroy returns false when an addressed referral exists" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_destroy_block")
+      referral = authorized_referral!("rf_pp_destroy_block")
+      address!(referral, org)
+
+      assert_equal false, org.destroy
+      assert Corvid::NetworkProvider.exists?(org.id)
+    end
+  end
+
+  test "Refused carries a non-default message for duplicate accept" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_refuse_accept")
+      referral = authorized_referral!("rf_pp_refuse_accept")
+      address!(referral, org)
+      svc = portal(org)
+      svc.accept(referral.id)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { svc.accept(referral.id) }
+      assert_match(/already accepted/i, err.message)
+    end
+  end
+
+  test "Refused carries a non-default message after decline" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_refuse_after_decline")
+      referral = authorized_referral!("rf_pp_refuse_after_decline")
+      address!(referral, org)
+      svc = portal(org)
+      svc.decline(referral.id, reason: DECLINE_REASON)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { svc.accept(referral.id) }
+      assert_match(/already declined/i, err.message)
+    end
+  end
+
+  test "Refused carries a non-default message for duplicate seen" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_refuse_seen")
+      referral = authorized_referral!("rf_pp_refuse_seen_msg")
+      address!(referral, org)
+      svc = portal(org)
+      svc.record_seen(referral.id, on: SEEN_ON)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { svc.record_seen(referral.id, on: APPOINTMENT_ON) }
+      assert_match(/already recorded as seen/i, err.message)
+    end
+  end
+
+  test "Refused carries a non-default message when declining after staff reported delivered" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_refuse_decline_delivered")
+      referral = authorized_referral!("rf_pp_refuse_decline_delivered")
+      address!(referral, org)
+      Corvid::ReferralFulfilment.record_external_report!(
+        referral, source: "staff", outcome: "delivered", reported_at: Time.current
+      )
+      svc = portal(org)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { svc.decline(referral.id, reason: DECLINE_REASON) }
+      assert_match(/already reported delivered/i, err.message)
+    end
+  end
+
+  test "Refused carries a non-default message for second address" do
+    with_tenant(TENANT) do
+      org_a = network_provider!("org_refuse_addr_a")
+      org_b = network_provider!("org_refuse_addr_b")
+      referral = authorized_referral!("rf_pp_refuse_addr_msg")
+      address!(referral, org_a)
+
+      err = assert_raises(Corvid::ProviderPortal::Refused) { address!(referral, org_b) }
+      assert_match(/already addressed/i, err.message)
+    end
+  end
+
+  test "decline with Unicode-only whitespace reason raises ArgumentError and writes nothing" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_unicode_decline")
+      referral = authorized_referral!("rf_pp_unicode_decline")
+      address!(referral, org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+      reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+      svc = portal(org)
+
+      assert_raises(ArgumentError) { svc.decline(referral.id, reason: "\u00A0\u2003") }
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+      assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
+    end
+  end
+
+  test "accept with Unicode-only whitespace reason raises ArgumentError and writes nothing" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_unicode_accept")
+      referral = authorized_referral!("rf_pp_unicode_accept")
+      address!(referral, org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+      reports_before = Corvid::ReferralFulfilmentReport.unscoped.count
+      svc = portal(org)
+
+      assert_raises(ArgumentError) { svc.accept(referral.id, reason: "\u00A0\u2003") }
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+      assert_equal reports_before, Corvid::ReferralFulfilmentReport.unscoped.count
+    end
+  end
+
+  test "attach_returned_item refuses non-document vault token prefixes" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_attach_prefix")
+      referral = authorized_referral!("rf_pp_attach_prefix")
+      address!(referral, org)
+      svc = portal(org)
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+
+      %w[pt_synthetic-1 pr_synthetic-1 rf_synthetic-1].each do |token|
+        err = assert_raises(ArgumentError) do
+          svc.attach_returned_item(referral.id, kind: "consult_note", document_token: token)
+        end
+        assert_match(/document_token/i, err.message)
+      end
+
+      assert_equal events_before, Corvid::ProviderPortalEvent.unscoped.count
+    end
+  end
+
+  test "attach_returned_item refuses duplicate document_token for same organisation" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_attach_dup")
+      referral = authorized_referral!("rf_pp_attach_dup")
+      address!(referral, org)
+      svc = portal(org)
+      token = "dc_synthetic-dup-attach-1274"
+      events_before = Corvid::ProviderPortalEvent.unscoped.count
+
+      svc.attach_returned_item(referral.id, kind: "consult_note", document_token: token)
+      assert_equal events_before + 1, Corvid::ProviderPortalEvent.unscoped.count
+
+      assert_raises(Corvid::ProviderPortal::Refused) do
+        svc.attach_returned_item(referral.id, kind: "consult_note", document_token: token)
+      end
+      assert_equal events_before + 1, Corvid::ProviderPortalEvent.unscoped.count
+    end
+  end
+
   private
 
   def network_provider!(practitioner_identifier)
@@ -326,6 +515,15 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
       tenant: TENANT,
       network_provider_id: network_provider_id,
       user_identifier: USER
+    )
+  end
+
+  def portal_with_adapter(network_provider, adapter)
+    Corvid::ProviderPortal::Referrals.new(
+      tenant: TENANT,
+      network_provider_id: network_provider.id,
+      user_identifier: USER,
+      adapter: adapter
     )
   end
 end
