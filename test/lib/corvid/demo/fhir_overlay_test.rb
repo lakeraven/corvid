@@ -231,6 +231,38 @@ class Corvid::Demo::FhirOverlayTest < ActiveSupport::TestCase
     end
   end
 
+  test "overlay reset! clears portal addressing and audit rows after provider portal show" do
+    io = StringIO.new
+    Corvid::Demo::FhirOverlayDemo.run(io: io)
+    clinic = Data.clinics.first
+    portal_user = "portal.user.overlay"
+
+    with_tenant(clinic.tenant) do
+      referral = Corvid::PrcReferral.find_by!(facility_identifier: clinic.facility)
+      network_provider = Corvid::NetworkProvider.create!(practitioner_identifier: "org_overlay_portal")
+      Corvid::ProviderPortal::Addressing.address!(
+        tenant: clinic.tenant,
+        referral: referral,
+        network_provider: network_provider
+      )
+      referral.update_columns(status: "authorized")
+
+      Corvid::ProviderPortal::Referrals.new(
+        tenant: clinic.tenant,
+        network_provider_id: network_provider.id,
+        user_identifier: portal_user
+      ).show(referral.id)
+
+      assert Corvid::ReferralAddress.unscoped.exists?(tenant_identifier: clinic.tenant)
+      assert Corvid::ProviderPortalEvent.unscoped.exists?(tenant_identifier: clinic.tenant)
+    end
+
+    assert_nothing_raised { Corvid::Demo::FhirOverlayDemo.reset!(io: StringIO.new) }
+
+    assert_equal 0, Corvid::ReferralAddress.unscoped.where(tenant_identifier: clinic.tenant).count
+    assert_equal 0, Corvid::ProviderPortalEvent.unscoped.where(tenant_identifier: clinic.tenant).count
+  end
+
   # After FhirOverlayDemo.run has seeded CMS rates, recompute a clinic's
   # expected savings (rates are still in the DB post-run).
   def expected_savings_for_after_seed(clinic)

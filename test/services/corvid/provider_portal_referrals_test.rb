@@ -557,6 +557,36 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     end
   end
 
+  test "show builds view without instantiating prior view audit events" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_no_view_load")
+      referral = authorized_referral!("rf_pp_no_view_load")
+      address!(referral, org)
+      svc = portal(org)
+
+      3.times { svc.show(referral.id) }
+      view_events_before = Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id, action: "view").count
+      assert_equal 3, view_events_before
+      refute Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id).where.not(action: "view").exists?,
+             "referral has no non-view portal events"
+
+      portal_event_instantiation_count = 0
+      callback = lambda do |*, payload|
+        if payload[:class_name] == "Corvid::ProviderPortalEvent"
+          portal_event_instantiation_count += payload[:record_count]
+        end
+      end
+      ActiveSupport::Notifications.subscribed(callback, "instantiation.active_record") do
+        svc.show(referral.id)
+      end
+
+      assert_equal 0, portal_event_instantiation_count,
+                   "building the view must not load prior view audit rows as Active Record objects"
+      assert_equal view_events_before + 1,
+                   Corvid::ProviderPortalEvent.where(prc_referral_id: referral.id, action: "view").count
+    end
+  end
+
   private
 
   def network_provider!(practitioner_identifier)
