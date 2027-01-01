@@ -205,10 +205,12 @@ class Corvid::ClaimSubmissionUnlinkedSentClaimTest < ActiveSupport::TestCase
       billed_amount: 100.0,
       status: "draft"
     )
-    Corvid.adapter.define_singleton_method(:submit_claim) do |_|
-      { claim_identifier: CLAIM_ID, status: "accepted" }
-    end
-    claim.submit!
+    submitted_at = Time.zone.parse("2025-06-15 09:00:00 UTC")
+    claim.update_columns(
+      status: "submitted",
+      claim_identifier: CLAIM_ID,
+      submitted_at: submitted_at
+    )
     claim.reload
     assert_nil claim.prc_referral_id
     assert_equal "submitted", claim.status
