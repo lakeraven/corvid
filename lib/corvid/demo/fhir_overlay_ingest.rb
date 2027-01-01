@@ -180,7 +180,7 @@ module Corvid
         end
 
         report = Corvid::PrcReportParser::Report.new(
-          header: header, obligations: obligations, payments: [], trailer: nil
+          header: header, headers: [ header ], obligations: obligations, payments: [], trailer: nil
         )
         Corvid::PrcOverpaymentAnalyzer.analyze(report)
       end
