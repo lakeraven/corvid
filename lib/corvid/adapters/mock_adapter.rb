@@ -36,6 +36,15 @@ module Corvid
         determination: "de"
       }.freeze
 
+      BLOB_PREFIXES = {
+        source_file: "sf",
+        claim_control_number: "cc",
+        diagnosis_codes: "dx",
+        payer_name: "py",
+        rendering_npi: "np",
+        subscriber_identity: "si"
+      }.freeze
+
       # Fixed directory. search_payers filters this; it does not invent a hit
       # whose name contains the query.
       SEEDED_PAYERS = [
@@ -176,6 +185,25 @@ module Corvid
           value = dereference(token)
           records[token] = value unless value.nil?
         end
+      end
+
+      # Exact Hash equality against registered demographics. nil, empty,
+      # zero matches, or several matches are :unmatched, never a guess.
+      def resolve_patient(demographics)
+        return :unmatched unless demographics.is_a?(Hash)
+        return :unmatched if demographics.empty?
+
+        matches = @patient_demographics.filter_map do |token, stored|
+          token if stored == demographics
+        end
+        matches.size == 1 ? matches.first : :unmatched
+      end
+
+      def store_blob(kind:, bytes:)
+        prefix = BLOB_PREFIXES.fetch(kind.to_sym) { "bl" }
+        token = "#{prefix}_#{ULID.generate}"
+        @text_store[token] = bytes
+        token
       end
 
       # ----------------------------------------------------------------------
@@ -462,6 +490,14 @@ module Corvid
         @remittances[reference] = attrs
       end
 
+      # Stores a frozen copy so later mutation of the caller's Hash cannot
+      # change what resolve_patient compares against.
+      def register_patient_demographics(token, demographics)
+        raise ArgumentError, "demographics must be a Hash" unless demographics.is_a?(Hash)
+
+        @patient_demographics[token.to_s] = copied_demographics(demographics)
+      end
+
       def add_coverage(patient_identifier, attrs = {}, **extra)
         row = attrs.is_a?(Hash) ? attrs.merge(extra) : extra
         @coverages[patient_identifier.to_s] ||= []
@@ -532,6 +568,7 @@ module Corvid
         @claims = {}
         @remittances = {}
         @payments_store = {}
+        @patient_demographics = {}
       end
 
       private
@@ -661,6 +698,14 @@ module Corvid
       # the same verified_at.
       def verification_timestamp
         Time.current.change(usec: 0)
+      end
+
+      def copied_demographics(demographics)
+        copy = {}
+        demographics.each do |key, value|
+          copy[key] = value.is_a?(String) ? value.dup.freeze : value
+        end
+        copy.freeze
       end
 
       def blank_patient_identifier?(patient_identifier)
