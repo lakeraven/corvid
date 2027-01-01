@@ -797,6 +797,57 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "unshaped free-text after a colon is payer text and must not become line money" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-1302-A")
+      payer_text = "123456789"
+      remittance = denial_remittance(
+        remittance_identifier: "REM-IGNORED",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "member ref:#{payer_text}" ]
+      ).except(:remittance_identifier)
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+      assert_nil item.adjustment_amount_cents
+      refute item.attributes.values.any? { |value| value.to_s.include?(payer_text) }
+    end
+  end
+
+  test "identifier-less remittances differing only in colon-suffixed payer text dedupe to one item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-1302-B")
+      adapter = HistoryAdapter.new(history: [])
+      shared = { payer_name: "Test Payer", payment_date: PAYMENT_DATE, total_paid: 0 }
+      line_base = {
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_amount: 400.0
+      }
+      first_remittance = shared.merge(
+        line_items: [
+          line_base.merge(adjustment_codes: [ "CO-197", "member ref:123456789" ])
+        ]
+      )
+      second_remittance = shared.merge(
+        line_items: [
+          line_base.merge(adjustment_codes: [ "CO-197", "member ref:987654321" ])
+        ]
+      )
+
+      call_processor([ first_remittance ], adapter: adapter)
+      call_processor([ second_remittance ], adapter: adapter)
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
   private
 
   def call_processor(remittances, adapter:)
