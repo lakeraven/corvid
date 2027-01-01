@@ -49,6 +49,11 @@ module Corvid
           bill_type: Validation.frozen_string(bill_type),
           drg: Validation.frozen_string(drg)
         )
+        ensure_single_currency!
+      end
+
+      def patient_matched?
+        patient_token != :unmatched
       end
 
       private
@@ -56,18 +61,28 @@ module Corvid
       def frozen_lines!(lines)
         raise ArgumentError, "lines must be an Array" unless lines.is_a?(Array)
         raise ArgumentError, "lines must not be empty" if lines.empty?
-        raise ArgumentError, "lines must hold InboundClaimLine values" unless lines.all?(InboundClaimLine)
+        unless lines.all? { |line| line.instance_of?(InboundClaimLine) }
+          raise ArgumentError, "lines must hold InboundClaimLine values"
+        end
 
         lines.dup.freeze
       end
 
       def frozen_payments!(payments)
         raise ArgumentError, "other_payer_payments must be an Array" unless payments.is_a?(Array)
-        unless payments.all?(OtherPayerPayment)
+        unless payments.all? { |payment| payment.instance_of?(OtherPayerPayment) }
           raise ArgumentError, "other_payer_payments must hold OtherPayerPayment values"
         end
 
         payments.dup.freeze
+      end
+
+      def ensure_single_currency!
+        currencies = lines.map { |line| line.billed_amount.currency }
+        other_payer_payments.each do |payment|
+          currencies << payment.paid_amount.currency unless payment.paid_amount.nil?
+        end
+        raise ArgumentError, "claim amounts must use a single currency" if currencies.uniq.size > 1
       end
     end
   end

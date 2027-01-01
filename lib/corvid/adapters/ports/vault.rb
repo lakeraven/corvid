@@ -52,6 +52,7 @@ module Corvid
         end
 
         # Store opaque bytes and return a token. +kind+ names the blob type.
+        # Raises ArgumentError when +bytes+ is absent or empty.
         def store_blob(kind:, bytes:)
           raise UnsupportedOperation.new("#{self.class}#store_blob not implemented", port: :vault, operation: :store_blob)
         end

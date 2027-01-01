@@ -45,6 +45,8 @@ module Corvid
         subscriber_identity: "si"
       }.freeze
 
+      VAULT_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
+
       # Fixed directory. search_payers filters this; it does not invent a hit
       # whose name contains the query.
       SEEDED_PAYERS = [
@@ -188,10 +190,10 @@ module Corvid
       end
 
       # Exact Hash equality against registered demographics. nil, empty,
-      # zero matches, or several matches are :unmatched, never a guess.
+      # blank values, zero matches, or several matches are :unmatched,
+      # never a guess.
       def resolve_patient(demographics)
-        return :unmatched unless demographics.is_a?(Hash)
-        return :unmatched if demographics.empty?
+        return :unmatched unless complete_demographics?(demographics)
 
         matches = @patient_demographics.filter_map do |token, stored|
           token if stored == demographics
@@ -200,9 +202,14 @@ module Corvid
       end
 
       def store_blob(kind:, bytes:)
+        raise ArgumentError, "kind must be present" unless present_kind?(kind)
+        unless bytes.is_a?(String) && !bytes.empty?
+          raise ArgumentError, "bytes must be a non-empty String"
+        end
+
         prefix = BLOB_PREFIXES.fetch(kind.to_sym) { "bl" }
         token = "#{prefix}_#{ULID.generate}"
-        @text_store[token] = bytes
+        @text_store[token] = bytes.dup
         token
       end
 
@@ -493,9 +500,10 @@ module Corvid
       # Stores a frozen copy so later mutation of the caller's Hash cannot
       # change what resolve_patient compares against.
       def register_patient_demographics(token, demographics)
-        raise ArgumentError, "demographics must be a Hash" unless demographics.is_a?(Hash)
+        raise ArgumentError, "token must be a vault token" unless vault_token?(token)
+        raise ArgumentError, "demographics must be a non-empty Hash of non-blank Strings" unless complete_demographics?(demographics)
 
-        @patient_demographics[token.to_s] = copied_demographics(demographics)
+        @patient_demographics[token] = copied_demographics(demographics)
       end
 
       def add_coverage(patient_identifier, attrs = {}, **extra)
@@ -706,6 +714,19 @@ module Corvid
           copy[key] = value.is_a?(String) ? value.dup.freeze : value
         end
         copy.freeze
+      end
+
+      def vault_token?(value)
+        value.is_a?(String) && VAULT_TOKEN.match?(value)
+      end
+
+      def present_kind?(kind)
+        !kind.nil? && !kind.to_s.strip.empty?
+      end
+
+      def complete_demographics?(demographics)
+        demographics.is_a?(Hash) && !demographics.empty? &&
+          demographics.each_value.all? { |value| value.is_a?(String) && !value.strip.empty? }
       end
 
       def blank_patient_identifier?(patient_identifier)

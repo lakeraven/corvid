@@ -13,6 +13,7 @@ module Corvid
         unless paid_amount.nil? || paid_amount.is_a?(Money)
           raise ArgumentError, "paid_amount must be a Money or nil"
         end
+        raise ArgumentError, "paid_amount must not be negative" if paid_amount&.negative?
 
         super(payer_token: Validation.frozen_string(payer_token), paid_amount: paid_amount)
       end
