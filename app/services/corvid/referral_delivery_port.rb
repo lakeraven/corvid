@@ -21,7 +21,7 @@ module Corvid
         return if Corvid.configuration.provider_notice.nil?
 
         refuse! unless channel.to_s == "email"
-        refuse! if PrcReferral.connection.current_transaction.joinable?
+        refuse! if PrcReferral.connection.open_transactions.positive?
         delivery, created, persisted = claim!(referral)
         created ? complete!(delivery, persisted) : delivery
       end
@@ -45,7 +45,7 @@ module Corvid
         return if delivery.nil?
 
         now = Time.current
-        updated = ReferralDelivery.where(id: delivery.id, status: "sent")
+        updated = ReferralDelivery.where(id: delivery.id, status: %w[pending sent])
           .update_all(status: "bounced", bounced_at: now, updated_at: now)
         updated == 1 ? delivery.reload : nil
       end
@@ -102,6 +102,7 @@ module Corvid
             reference: reference, link: link
           ).notice
           mail.raise_delivery_errors = true
+          persist_pending_message_id!(delivery, mail)
           mail.deliver_now
         rescue StandardError => error
           Rails.logger.warn(
@@ -119,6 +120,17 @@ module Corvid
           sent_at: now, updated_at: now
         )
         delivery.reload
+      end
+
+      def persist_pending_message_id!(delivery, mail)
+        mail.message.ready_to_send!
+        message_id = normalize_message_id(mail.message_id)
+        raise ArgumentError, "message_id" if message_id.blank?
+
+        updated = ReferralDelivery.where(id: delivery.id, status: "pending").update_all(
+          message_id: message_id, updated_at: Time.current
+        )
+        raise ArgumentError, "message_id" unless updated == 1
       end
 
       def delivered?(mail)
