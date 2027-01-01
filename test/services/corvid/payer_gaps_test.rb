@@ -154,6 +154,20 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
     end
   end
 
+  [ false, true, 5 ].each do |bad_facility|
+    test "record! rejects facility_identifier #{bad_facility.inspect} with RecordInvalid and writes nothing" do
+      with_tenant(TENANT) do
+        with_facility(FAC_A) do
+          assert_raises(ActiveRecord::RecordInvalid) do
+            record_list!(facility_identifier: bad_facility)
+          end
+          assert_equal 0, Corvid::PayerGapList.unscoped.count
+          assert_equal 0, Corvid::PayerGap.unscoped.count
+        end
+      end
+    end
+  end
+
   # -- current_for period and stale -----------------------------------------
 
   test "current_for returns an open gap when the list period covers on" do
