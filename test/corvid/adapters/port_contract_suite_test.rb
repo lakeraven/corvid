@@ -6,6 +6,7 @@ require "active_support/all"
 require "corvid/adapters/mock_adapter"
 require_relative "../../support/adapter_contract_tests"
 require_relative "../../support/port_contract_tests"
+require_relative "../../support/claims_intake_contract_docs"
 require_relative "mock_adapter_contract_test"
 
 # Probes for the per-port contract suite itself: each runs the MockAdapter
@@ -59,6 +60,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe = probe_for(without_clearinghouse(raising: documented))
     probe.define_singleton_method(:contract_unsupported) do
       documented.index_with { Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON }
+        .merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
 
     assert_port_contract_fails(probe, :clearinghouse)
@@ -72,7 +74,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe.define_singleton_method(:contract_unsupported) do
       Corvid::Adapters::PortContractSuiteTest::CLEARINGHOUSE_OPERATIONS.index_with do
         Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON
-      end
+      end.merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
 
     assert_port_contract_fails(probe, :clearinghouse)
@@ -83,7 +85,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe.define_singleton_method(:contract_unsupported) do
       Corvid::Adapters::PortContractSuiteTest::CLEARINGHOUSE_OPERATIONS.index_with do
         Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON
-      end
+      end.merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
 
     PortContractTests::PORT_NAMES.each { |port| run_port_contract(probe, port) }
@@ -94,6 +96,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe = probe_for(without_clearinghouse(raising: raising))
     probe.define_singleton_method(:contract_unsupported) do
       raising.index_with { Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON }
+        .merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
     probe.define_singleton_method(:contract_unclaimed_port_defaults) do
       { fetch_remittances: "this probe answers fetch_remittances with a degraded default" }
@@ -115,6 +118,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe = probe_for(adapter_class)
     probe.define_singleton_method(:contract_unsupported) do
       raising.index_with { Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON }
+        .merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
     probe.define_singleton_method(:contract_unclaimed_port_defaults) do
       { fetch_remittances: "this probe answers fetch_remittances with a degraded default" }
@@ -172,7 +176,7 @@ class Corvid::Adapters::PortContractSuiteTest < Minitest::Test
     probe.define_singleton_method(:contract_unsupported) do
       Corvid::Adapters::PortContractSuiteTest::CLEARINGHOUSE_OPERATIONS.index_with do
         Corvid::Adapters::PortContractSuiteTest::NO_CLEARINGHOUSE_REASON
-      end
+      end.merge(CLAIMS_INTAKE_CONTRACT_UNSUPPORTED)
     end
     probe.define_singleton_method(:contract_claimed_port_inherited_defaults) do
       {

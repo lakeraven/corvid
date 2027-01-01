@@ -115,7 +115,7 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     all = Corvid::Adapters::Ports::ALL
     assert_instance_of Hash, all
     assert_predicate all, :frozen?, "Ports::ALL must be frozen"
-    assert_equal %i[budget clearinghouse claims_intake ehr payments vault], all.keys.sort
+    assert_equal %i[budget claims_intake clearinghouse ehr payments vault], all.keys.sort
     EXPECTED_MODULE_NAMES.each do |port, constant|
       assert_same Corvid::Adapters::Ports.const_get(constant), all.fetch(port)
     end

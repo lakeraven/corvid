@@ -102,4 +102,28 @@ class Corvid::Claims::InboundClaimTest < Minitest::Test
     )
     assert_nil payment.paid_amount
   end
+
+  def test_bill_type_and_drg_default_nil
+    claim = build
+    assert_nil claim.bill_type
+    assert_nil claim.drg
+  end
+
+  def test_bill_type_shape_enforced_without_echoing_rejected_value
+    rejected = "ABCD"
+    error = assert_raises(ArgumentError) { build(bill_type: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_drg_shape_enforced_without_echoing_rejected_value
+    rejected = "ABCD"
+    error = assert_raises(ArgumentError) { build(drg: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_bill_type_and_drg_accept_valid_shapes
+    assert build(bill_type: "0131")
+    assert build(bill_type: "131")
+    assert build(drg: "470")
+  end
 end

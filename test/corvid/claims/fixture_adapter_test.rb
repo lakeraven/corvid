@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "bigdecimal"
 require "date"
 require "fileutils"
 require "money"
 require "tmpdir"
 require "yaml"
 require "corvid"
+require "corvid/adapter_error"
 require "corvid/claims/adapters/fixture"
 
 class Corvid::Claims::FixtureAdapterTest < Minitest::Test
@@ -350,7 +352,195 @@ class Corvid::Claims::FixtureAdapterTest < Minitest::Test
     Corvid::TenantContext.with_tenant(TENANT) do
       claim = adapter.fetch_inbound_claims(since: nil).first
       refute_forbidden_values_present(claim)
-      refute_forbidden_values_present(claim.inspect)
+      inspect_text = claim.inspect
+      FORBIDDEN_FRAGMENTS.each do |fragment|
+        refute_includes inspect_text, fragment, "claim.inspect must not carry fixture identifying data"
+      end
+    end
+  end
+
+  def test_fixture_dir_that_does_not_exist_raises_argument_error
+    missing = File.join(Dir.tmpdir, "corvid_no_such_fixture_dir_#{Process.pid}_#{rand(10_000)}")
+    adapter = Corvid::Claims::Adapters::Fixture.new(vault: @vault, dir: missing)
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      assert_raises(ArgumentError) { adapter.fetch_inbound_claims(since: nil) }
+    end
+  end
+
+  def test_empty_patient_hash_raises_malformed_claim
+    assert_malformed_fixture(
+      filename: "empty_patient.yml",
+      mutate: ->(body) { body["patient"] = {} }
+    )
+  end
+
+  def test_impossible_received_on_date_raises_malformed_claim
+    raw = <<~YAML
+      received_on: 2001-02-30
+      claim_type: professional
+      control_number: #{FIXTURE_CONTROL}
+      patient:
+        name: #{FIXTURE_NAME}
+        date_of_birth: #{FIXTURE_DOB}
+        member_id: #{FIXTURE_MEMBER}
+      lines:
+        - line_number: 1
+          procedure_code: "99213"
+          modifiers: []
+          units: 1
+          service_date_from: #{RECEIVED_ON.iso8601}
+          service_date_to: #{RECEIVED_ON.iso8601}
+          billed_cents: 12500
+          currency: USD
+    YAML
+    dir = write_raw_fixture_dir("impossible_date.yml" => raw)
+    assert_malformed_fetch(dir, /impossible_date\.yml/)
+  end
+
+  def test_bill_type_and_drg_carried_through_when_present
+    body = minimal_claim_yaml(received_on: RECEIVED_ON)
+    body["bill_type"] = "0131"
+    body["drg"] = "470"
+    dir = write_fixture_dir([ { filename: "inst.yml", body: body } ])
+    adapter = fixture_adapter_for(dir)
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      claim = adapter.fetch_inbound_claims(since: nil).first
+      assert_equal "0131", claim.bill_type
+      assert_equal "470", claim.drg
+    end
+  end
+
+  def test_absent_bill_type_and_drg_default_nil
+    dir = write_fixture_dir([ { filename: "one.yml", received_on: RECEIVED_ON } ])
+    adapter = fixture_adapter_for(dir)
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      claim = adapter.fetch_inbound_claims(since: nil).first
+      assert_nil claim.bill_type
+      assert_nil claim.drg
+    end
+  end
+
+  def test_place_of_service_carried_through_when_present
+    body = minimal_claim_yaml(received_on: RECEIVED_ON)
+    body["lines"].first["place_of_service"] = "11"
+    dir = write_fixture_dir([ { filename: "pos.yml", body: body } ])
+    adapter = fixture_adapter_for(dir)
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      line = adapter.fetch_inbound_claims(since: nil).first.lines.first
+      assert_equal "11", line.place_of_service
+    end
+  end
+
+  def test_decimal_units_in_yaml_convert_to_big_decimal
+    body = minimal_claim_yaml(received_on: RECEIVED_ON)
+    body["lines"].first["units"] = 1.5
+    dir = write_fixture_dir([ { filename: "units_decimal.yml", body: body } ])
+    adapter = fixture_adapter_for(dir)
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      units = adapter.fetch_inbound_claims(since: nil).first.lines.first.units
+      assert_kind_of BigDecimal, units
+      assert_equal BigDecimal("1.5"), units
+    end
+  end
+
+  def test_malformed_procedure_code_shape_raises_without_fixture_leak
+    assert_malformed_fixture(
+      filename: "bad_procedure.yml",
+      mutate: ->(body) { body["lines"].first["procedure_code"] = FIXTURE_NAME }
+    )
+  end
+
+  def test_malformed_negative_billed_cents_raises_without_fixture_leak
+    assert_malformed_fixture(
+      filename: "negative_billed.yml",
+      mutate: ->(body) { body["lines"].first["billed_cents"] = -1 }
+    )
+  end
+
+  def test_malformed_non_positive_line_number_raises_without_fixture_leak
+    assert_malformed_fixture(
+      filename: "line_zero.yml",
+      mutate: ->(body) { body["lines"].first["line_number"] = 0 }
+    )
+  end
+
+  def test_subscriber_store_blob_uses_subscriber_identity_kind
+    body = minimal_claim_yaml(received_on: RECEIVED_ON)
+    body["subscriber"] = subscriber_demographics_hash
+    dir = write_fixture_dir([ { filename: "sub_kind.yml", body: body } ])
+    adapter = fixture_adapter_for(dir)
+    calls = track_store_blob_calls
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      adapter.fetch_inbound_claims(since: nil)
+    end
+
+    subscriber_calls = calls.select { |call| call[:kind] == :subscriber_identity }
+    assert_equal 1, subscriber_calls.size
+  end
+
+  def test_vault_resolve_patient_failure_raises_adapter_error_without_fixture_leak
+    dir = write_fixture_dir([ { filename: "one.yml", received_on: RECEIVED_ON } ])
+    adapter = fixture_adapter_for(dir)
+    @vault.define_singleton_method(:resolve_patient) do |_demographics|
+      raise StandardError, FIXTURE_MEMBER
+    end
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      error = assert_raises(Corvid::AdapterError) do
+        adapter.fetch_inbound_claims(since: nil)
+      end
+      assert_error_bears_no_fixture_leak(error)
+    end
+  end
+
+  def test_vault_resolve_patient_failure_never_yields_unmatched_patient
+    dir = write_fixture_dir([ { filename: "one.yml", received_on: RECEIVED_ON } ])
+    adapter = fixture_adapter_for(dir)
+    @vault.define_singleton_method(:resolve_patient) do |_demographics|
+      raise StandardError, "vault outage"
+    end
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      assert_raises(Corvid::AdapterError) { adapter.fetch_inbound_claims(since: nil) }
+    end
+  end
+
+  def test_vault_store_blob_failure_raises_adapter_error_without_fixture_leak
+    dir = write_fixture_dir([ { filename: "one.yml", received_on: RECEIVED_ON } ])
+    adapter = fixture_adapter_for(dir)
+    @vault.define_singleton_method(:store_blob) do |**|
+      raise StandardError, FIXTURE_CONTROL
+    end
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      error = assert_raises(Corvid::AdapterError) do
+        adapter.fetch_inbound_claims(since: nil)
+      end
+      assert_error_bears_no_fixture_leak(error)
+    end
+  end
+
+  def test_vault_unsupported_operation_propagates_unchanged
+    dir = write_fixture_dir([ { filename: "one.yml", received_on: RECEIVED_ON } ])
+    adapter = fixture_adapter_for(dir)
+    vault_error = Corvid::Adapters::UnsupportedOperation.new(
+      "vault store_blob unavailable",
+      port: :vault,
+      operation: :store_blob
+    )
+    @vault.define_singleton_method(:store_blob) { |**| raise vault_error }
+
+    Corvid::TenantContext.with_tenant(TENANT) do
+      error = assert_raises(Corvid::Adapters::UnsupportedOperation) do
+        adapter.fetch_inbound_claims(since: nil)
+      end
+      assert_same vault_error, error
     end
   end
 
@@ -441,9 +631,10 @@ class Corvid::Claims::FixtureAdapterTest < Minitest::Test
   def write_fixture_dir(specs)
     Dir.mktmpdir("inbound_claim_fixtures") do |dir|
       specs.each do |spec|
-        body = spec[:body] || minimal_claim_yaml(received_on: spec[:received_on])
+        received_on = spec[:received_on]
+        body = spec[:body] || minimal_claim_yaml(received_on: received_on == :omit ? RECEIVED_ON : received_on)
         body = spec[:mutate].call(body) if spec[:mutate]
-        body.delete("received_on") if spec[:received_on] == :omit
+        body.delete("received_on") if received_on == :omit
         File.write(File.join(dir, spec[:filename]), body.to_yaml)
       end
       persist_fixture_dir(dir)
