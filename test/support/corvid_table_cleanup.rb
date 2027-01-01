@@ -5,6 +5,12 @@
 # in the same order. Order matters due to foreign keys: children before
 # parents (see add_foreign_key in test/dummy/db/schema.rb).
 def clean_corvid_tables!
+  if Corvid.const_defined?(:PayerGapList, false)
+    conn = Corvid::ApplicationRecord.connection
+    if Corvid::PayerGap.unscoped.exists? || Corvid::PayerGapList.unscoped.exists?
+      conn.truncate_tables("corvid_payer_gaps", "corvid_payer_gap_lists")
+    end
+  end
   Corvid::FmapDetermination.unscoped.delete_all
   Corvid::FacilityAuthority.unscoped.delete_all
   Corvid::FmapRule.unscoped.delete_all
