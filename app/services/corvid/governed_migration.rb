@@ -35,7 +35,9 @@ module Corvid
         # decides. Halt and send nothing.
         # present? matches Determination's blank check (Unicode whitespace
         # included); String#strip does not remove those characters.
-        named_refusal = consent&.granted == false && actor.present?
+        # NUL bytes are present? to Rails but emptied by strip, so drop them
+        # first: a NUL-only actor is unnamed (pending_review).
+        named_refusal = consent&.granted == false && actor.to_s.delete("\0").present?
         outcome = named_refusal ? "denied" : "pending_review"
         determination = record_audit(
           case_record,

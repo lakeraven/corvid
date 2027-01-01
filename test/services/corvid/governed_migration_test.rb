@@ -96,22 +96,53 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
     end
   end
 
-  test "granted consent with a Unicode-blank actor sends nothing" do
-    target = RecordingTarget.new
-    with_tenant(TENANT) do
-      kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
-      consent = Corvid::Migration::BoardConsent.new(
-        granted: true, consented_resource_types: [ "Condition" ], actor_identifier: "\u00A0"
-      )
-      bundle = Corvid::MigrationBundle.new(
-        patient_ref: PATIENT,
-        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
-      )
+  # String#strip removes NUL but Rails does not treat it as blank.
+  [ "\0", " \0", "\0\u00A0" ].each do |actor|
+    test "refused consent with a #{actor.inspect} actor records pending_review without raising" do
+      target = RecordingTarget.new
+      with_tenant(TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+        consent = Corvid::Migration::BoardConsent.new(
+          granted: false, consented_resource_types: [], actor_identifier: actor
+        )
+        bundle = Corvid::MigrationBundle.new(
+          patient_ref: PATIENT,
+          entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+        )
 
-      assert_raises(ActiveRecord::RecordInvalid) do
-        Corvid::GovernedMigration.new(target: target).run(case_record: kase, consent: consent, bundle: bundle)
+        result = Corvid::GovernedMigration.new(target: target).run(
+          case_record: kase, consent: consent, bundle: bundle
+        )
+
+        assert result.halted?
+        assert_empty target.calls
+        det = kase.reload.latest_determination
+        assert_equal "pending_review", det.outcome
+        assert_equal "automated", det.decision_method
+        assert_nil det.determined_by_identifier
+        assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
       end
-      assert_empty target.calls
+    end
+  end
+
+  UNICODE_BLANKS.each do |codepoint|
+    test "granted consent with a #{format("U+%04X", codepoint)} only actor sends nothing" do
+      target = RecordingTarget.new
+      with_tenant(TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+        consent = Corvid::Migration::BoardConsent.new(
+          granted: true, consented_resource_types: [ "Condition" ], actor_identifier: codepoint.chr(Encoding::UTF_8)
+        )
+        bundle = Corvid::MigrationBundle.new(
+          patient_ref: PATIENT,
+          entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+        )
+
+        assert_raises(ActiveRecord::RecordInvalid) do
+          Corvid::GovernedMigration.new(target: target).run(case_record: kase, consent: consent, bundle: bundle)
+        end
+        assert_empty target.calls
+      end
     end
   end
 
