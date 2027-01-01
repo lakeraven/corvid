@@ -87,7 +87,8 @@ class Corvid::PriorAuthorizationApiServiceTest < ActiveSupport::TestCase
       referral.record_determination!(
         outcome: "denied",
         decision_method: "staff_review",
-        determined_by_identifier: "pr_rev_001"
+        determined_by_identifier: "pr_rev_001",
+        reasons_token: token
       )
 
       response = Corvid::PriorAuthorizationApiService.claim_response_for(referral)
@@ -268,7 +269,8 @@ class Corvid::PriorAuthorizationApiServiceTest < ActiveSupport::TestCase
       referral.record_determination!(
         outcome: "denied",
         decision_method: "staff_review",
-        determined_by_identifier: "pr_rev_blank"
+        determined_by_identifier: "pr_rev_blank",
+        reasons_token: token
       )
 
       response = Corvid::PriorAuthorizationApiService.claim_response_for(referral)
@@ -287,10 +289,14 @@ class Corvid::PriorAuthorizationApiServiceTest < ActiveSupport::TestCase
         status: "denied",
         deferred_reason_token: ""
       )
+      reason_token = Corvid.adapter.store_text(
+        case_token: kase.id.to_s, kind: :reason, text: "Out of network facility"
+      )
       referral.record_determination!(
         outcome: "denied",
         decision_method: "staff_review",
-        determined_by_identifier: "pr_rev_none"
+        determined_by_identifier: "pr_rev_none",
+        reasons_token: reason_token
       )
 
       response = Corvid::PriorAuthorizationApiService.claim_response_for(referral)

@@ -1,0 +1,113 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
+  TENANT = "tnt_gov_mig_spec"
+  FACILITY = "fac_example"
+  PATIENT = "pt_gov_mig_example"
+
+  class RecordingTarget
+    attr_reader :calls
+
+    def initialize
+      @calls = []
+    end
+
+    def reconcile!(patient_ref:, bundle:)
+      @calls << { patient_ref: patient_ref, bundle: bundle }
+      { success: true, posted: bundle.entries.size }
+    end
+  end
+
+  setup do
+    Corvid.configure { |c| c.adapter = Corvid::Adapters::MockAdapter.new }
+  end
+
+  test "missing consent with no actor records pending_review automated and does not deny" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(
+        patient_identifier: PATIENT,
+        facility_identifier: FACILITY
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: PATIENT,
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      result = Corvid::GovernedMigration.new(target: target).run(
+        case_record: kase, consent: nil, bundle: bundle
+      )
+
+      assert result.halted?
+      assert_empty target.calls
+
+      det = kase.reload.latest_determination
+      assert_equal "pending_review", det.outcome
+      assert_equal "automated", det.decision_method
+      assert_nil det.determined_by_identifier
+    end
+  end
+
+  test "refused consent with named actor records denied staff_review" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(
+        patient_identifier: "pt_gov_mig_named",
+        facility_identifier: FACILITY
+      )
+      consent = Corvid::Migration::BoardConsent.new(
+        granted: false,
+        consented_resource_types: [],
+        actor_identifier: "pr_example_1"
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: "pt_gov_mig_named",
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      result = Corvid::GovernedMigration.new(target: target).run(
+        case_record: kase, consent: consent, bundle: bundle
+      )
+
+      assert result.halted?
+      assert_empty target.calls
+
+      det = kase.reload.latest_determination
+      assert_equal "denied", det.outcome
+      assert_equal "staff_review", det.decision_method
+      assert_equal "pr_example_1", det.determined_by_identifier
+      assert det.reasons_token.present?
+    end
+  end
+
+  test "refused consent with blank actor records pending_review not denied" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(
+        patient_identifier: "pt_gov_mig_blank_actor",
+        facility_identifier: FACILITY
+      )
+      consent = Corvid::Migration::BoardConsent.new(
+        granted: false,
+        consented_resource_types: [],
+        actor_identifier: "   "
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: "pt_gov_mig_blank_actor",
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      assert_nothing_raised do
+        Corvid::GovernedMigration.new(target: target).run(
+          case_record: kase, consent: consent, bundle: bundle
+        )
+      end
+
+      det = kase.reload.latest_determination
+      assert_equal "pending_review", det.outcome
+      assert_equal "automated", det.decision_method
+    end
+  end
+end

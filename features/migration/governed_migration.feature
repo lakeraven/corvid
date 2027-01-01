@@ -38,12 +38,12 @@ Feature: Governed patient-data migration
     Then the migration halts
     And no data is sent to the target
 
-  Scenario: Missing consent records a denial without raising
+  Scenario: Missing consent records pending review without raising
     Given there is no Board consent
     And a source bundle with a "Condition"
     When the governed migration runs
     Then the migration halts
-    And a "denied" determination is recorded on the case
+    And a "pending_review" determination is recorded on the case
 
   Scenario: Migration refuses a bundle whose patient does not match the case
     Given the Data Governance Board has consented to migrate "Condition"
