@@ -48,6 +48,43 @@ class Corvid::Claims::InboundClaimTest < Minitest::Test
     refute_includes error.message, rejected
   end
 
+  def test_tenant_identifier_blank_raises
+    assert_raises(ArgumentError) { build(tenant_identifier: "") }
+    assert_raises(ArgumentError) { build(tenant_identifier: "   ") }
+  end
+
+  def test_billing_provider_npi_nil_allowed_invalid_shape_raises_without_echoing
+    assert build(billing_provider_npi: nil)
+    rejected = "12345"
+    error = assert_raises(ArgumentError) { build(billing_provider_npi: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_diagnosis_token_must_be_vault_token_without_echoing_rejected_value
+    rejected = "NOT_A_VAULT_TOKEN"
+    error = assert_raises(ArgumentError) { build(diagnosis_token: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_subscriber_token_must_be_vault_token_without_echoing_rejected_value
+    rejected = "NOT_A_VAULT_TOKEN"
+    error = assert_raises(ArgumentError) { build(subscriber_token: rejected) }
+    refute_includes error.message, rejected
+  end
+
+  def test_other_payer_payer_token_must_be_vault_token_without_echoing_rejected_value
+    rejected = "NOT_A_VAULT_TOKEN"
+    error = assert_raises(ArgumentError) do
+      payment = Corvid::Claims::OtherPayerPayment.new(payer_token: rejected, paid_amount: nil)
+      build(other_payer_payments: [ payment ])
+    end
+    refute_includes error.message, rejected
+  end
+
+  def test_empty_lines_raises
+    assert_raises(ArgumentError) { build(lines: []) }
+  end
+
   def test_lines_and_other_payer_payments_are_frozen
     claim = build(
       other_payer_payments: [

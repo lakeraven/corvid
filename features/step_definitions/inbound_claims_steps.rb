@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
+require "date"
 require "corvid"
 require "corvid/claims/adapters/fixture"
 require "corvid/adapters/unsupported_operation"
+require "money"
+require "yaml"
+
+SHIPPED_FIXTURES_DIR = File.expand_path("../../lib/corvid/claims/fixtures", __dir__)
 
 Before("@inbound") do
   @inbound_vault = Corvid::Adapters::MockAdapter.new
@@ -48,21 +53,27 @@ Then("the claim patient claim control rendering and diagnosis fields are vault t
   claim = @inbound_claims.first
   token = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
   assert claim.patient_token == :unmatched || claim.patient_token.match?(token)
+  refute_nil claim.claim_control_token
   assert_match token, claim.claim_control_token
   rendering = claim.lines.first.rendering_clinician_token
-  assert rendering.nil? || rendering.match?(token)
+  refute_nil rendering
+  assert_match token, rendering
   diagnosis = claim.diagnosis_token
-  assert diagnosis.nil? || diagnosis.match?(token)
+  refute_nil diagnosis
+  assert_match token, diagnosis
 end
 
 Then("no field holds a name date of birth member number or diagnosis code") do
   claim = @inbound_claims.first
-  blob = collect_inbound_strings(claim).join("\n")
-  %w[TEST\ PATIENT].each do |fragment|
-    refute_includes blob, fragment, "normalized claim must not expose patient names"
+  identifying = shipped_fixture_identifying_values
+  assert_predicate identifying, :any?, "shipped fixture YAML must declare identifying values to guard against"
+  strings, visited_token = collect_inbound_strings(claim)
+  refute_nil visited_token, "PHI walker must reach claim_control_token on the normalized claim"
+  blob = strings.join("\n")
+  identifying.each do |fragment|
+    refute_includes blob, fragment, "normalized claim must not carry fixture identifying data"
   end
-  refute_match(/\A\d{4}-\d{2}-\d{2}\z/, blob, "normalized claim must not expose date-of-birth literals")
-  refute_match(/ZZZ\.TEST/, blob, "normalized claim must not expose diagnosis codes")
+  refute_match(/\A\d{4}-\d{2}-\d{2}\z/, blob, "normalized claim must not expose bare date-of-birth literals")
 end
 
 Then('the claim patient is "unmatched"') do
@@ -75,22 +86,86 @@ Then('UnsupportedOperation is raised for operation {string}') do |operation|
   assert_equal :claims_intake, @inbound_error.port
 end
 
-def collect_inbound_strings(value, out = [])
+def shipped_fixture_identifying_values
+  values = []
+  Dir.glob(File.join(SHIPPED_FIXTURES_DIR, "*.yml")).sort.each do |path|
+    doc = YAML.safe_load_file(path, permitted_classes: [ Date ])
+    values.concat(identifying_values_from_fixture_doc(doc))
+  end
+  values.uniq
+end
+
+def identifying_values_from_fixture_doc(doc)
+  return [] unless doc.is_a?(Hash)
+
+  values = []
+  patient = doc["patient"]
+  if patient.is_a?(Hash)
+    %w[name date_of_birth member_id].each do |key|
+      values << patient[key] if patient[key].is_a?(String) && !patient[key].empty?
+    end
+  end
+
+  subscriber = doc["subscriber"]
+  if subscriber.is_a?(Hash)
+    %w[name date_of_birth member_id].each do |key|
+      values << subscriber[key] if subscriber[key].is_a?(String) && !subscriber[key].empty?
+    end
+  end
+
+  values << doc["control_number"] if doc["control_number"].is_a?(String) && !doc["control_number"].empty?
+
+  Array(doc["diagnosis_codes"]).each do |code|
+    values << code if code.is_a?(String) && !code.empty?
+  end
+
+  Array(doc["other_payers"]).each do |payer|
+    next unless payer.is_a?(Hash)
+
+    name = payer["name"]
+    values << name if name.is_a?(String) && !name.empty?
+  end
+
+  Array(doc["lines"]).each do |line|
+    next unless line.is_a?(Hash)
+
+    npi = line["rendering_npi"]
+    values << npi if npi.is_a?(String) && !npi.empty?
+  end
+
+  values
+end
+
+# Returns [collected strings, claim_control_token if visited]
+def collect_inbound_strings(value, out = [], visited_control_token = nil)
   case value
   when String
     out << value
   when Symbol
     out << value.to_s unless value == :unmatched
   when Array
-    value.each { |element| collect_inbound_strings(element, out) }
+    value.each do |element|
+      out, visited_control_token = collect_inbound_strings(element, out, visited_control_token)
+    end
   when Hash
-    value.each_value { |element| collect_inbound_strings(element, out) }
+    value.each_value do |element|
+      out, visited_control_token = collect_inbound_strings(element, out, visited_control_token)
+    end
+  when Integer, Float, TrueClass, FalseClass, NilClass, Date, Time, DateTime
+    # structured scalars; fixture DOB literals must not appear as bare strings on claims
+  when Money
+    out, visited_control_token = collect_inbound_strings(value.cents, out, visited_control_token)
+    out, visited_control_token = collect_inbound_strings(value.currency.to_s, out, visited_control_token)
   else
-    if value.respond_to?(:instance_variables)
-      value.instance_variables.each do |ivar|
-        collect_inbound_strings(value.instance_variable_get(ivar), out)
+    if value.respond_to?(:to_h) && !value.is_a?(Exception)
+      if value.respond_to?(:claim_control_token)
+        token = value.claim_control_token
+        visited_control_token = token if token.is_a?(String)
       end
+      out, visited_control_token = collect_inbound_strings(value.to_h, out, visited_control_token)
+    else
+      flunk("collect_inbound_strings cannot walk #{value.class}")
     end
   end
-  out
+  [ out, visited_control_token ]
 end
