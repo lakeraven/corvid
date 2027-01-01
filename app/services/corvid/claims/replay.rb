@@ -203,19 +203,8 @@ module Corvid
       end
 
       def cah_unavailable_reason(obligation)
-        vendor_id = obligation.vendor_id.to_s.strip
-        return "CAH status unknown" if vendor_id.empty? || !cah_registry_present?
-        return "pricing not adjudication-grade" if CahFacility.applies?(vendor_id: vendor_id, on: obligation.service_date)
-        return "CAH status unknown" if vendor_id.match?(/\A\d{10}\z/) &&
-          Corvid::NpiCcnCrosswalk.ccns_for(npi: vendor_id, on: obligation.service_date).empty?
-
-        nil
-      end
-
-      def cah_registry_present?
-        return @cah_registry_present if defined?(@cah_registry_present)
-
-        @cah_registry_present = CahFacility.exists?
+        @cah_determination ||= CahDetermination.new
+        @cah_determination.unavailable_reason(obligation.vendor_id, obligation.service_date)
       end
 
       def pfs_prior_year?(obligation, result)
