@@ -119,20 +119,24 @@ module Corvid
         value.instance_of?(Date) && value.day_fraction.zero?
       end
 
-      # Every plan has a known window, and the date is after the last one
-      # ends. Windows are never inverted (that plan is unreadable), so such a
-      # date is covered by none of them.
+      # Every plan has a known start and a Date end, and the date is after
+      # the last one ends. A nil or OPEN_ENDED end is never evidence of
+      # having ended. Windows are never inverted (that plan is unreadable).
       def ended_before?(plans, service_date)
-        return false unless plans.all? { |plan| plan.coverage_start && plan.coverage_end }
+        return false unless plans.all? { |plan| plan.coverage_start && plan.coverage_end.instance_of?(Date) }
 
         service_date > plans.map(&:coverage_end).max
       end
 
+      # A nil end covers nothing. Only OPEN_ENDED or a Date on or after the
+      # service date counts.
       def covers?(plans, service_date)
         plans.any? do |plan|
           start = plan.coverage_start
           finish = plan.coverage_end
-          !start.nil? && start <= service_date && (finish.nil? || service_date <= finish)
+          !start.nil? && start <= service_date &&
+            (finish.equal?(EligibilityDates::OPEN_ENDED) ||
+              (finish.instance_of?(Date) && service_date <= finish))
         end
       end
 
@@ -168,9 +172,11 @@ module Corvid
         benefits = plan.fetch("benefits", [])
         raise TypeError, "benefits must be a list" unless benefits.is_a?(Array)
 
-        start = EligibilityDates.parse(plan["coverage_start"])
-        finish = fixture_coverage_end(plan.fetch("coverage_end"))
-        raise ArgumentError, "coverage_start is after coverage_end" if start && finish && start > finish
+        start = fixture_coverage_start(plan["coverage_start"])
+        finish = EligibilityDates.parse(plan.fetch("coverage_end"))
+        if start.instance_of?(Date) && finish.instance_of?(Date) && start > finish
+          raise ArgumentError, "coverage_start is after coverage_end"
+        end
 
         EligibilityPlan.new(
           payer_identifier: fixture_payer(plan.fetch("payer_identifier")),
@@ -202,12 +208,13 @@ module Corvid
         payer
       end
 
-      # A missing or blank end date is unreadable, never open-ended: only a
-      # present 9999-year date parses to nil.
-      def fixture_coverage_end(value)
-        raise ArgumentError, "coverage_end must be present" if value.nil? || (value.is_a?(String) && value.strip.empty?)
+      # Absent, nil, "" or a 9999 start is unknown: the plan covers no date.
+      # Whitespace or garbage raises and makes the plan unreadable.
+      def fixture_coverage_start(value)
+        return nil if value.nil? || value == ""
 
-        EligibilityDates.parse(value)
+        parsed = EligibilityDates.parse(value)
+        parsed.equal?(EligibilityDates::OPEN_ENDED) ? nil : parsed
       end
 
       # A frozen copy, never the table's own String.
