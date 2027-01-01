@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "rcm/claim"
+require_relative "rcm/charge_builder"
 require_relative "rcm/acknowledgment"
 require_relative "rcm/remittance"
 require_relative "rcm/edi_835_reader"
@@ -18,12 +19,12 @@ require_relative "rcm/payer_circuit_breaker"
 module Corvid
   # Revenue cycle management.
   #
-  # Phase 0 (this slice) is fixtures and rules and nothing else: plain Ruby, no
-  # ActiveRecord, no migrations, no network. It loads and runs without a
-  # database, which is what makes it testable today.
+  # Phase 0 is plain Ruby: no ActiveRecord, no migrations, no network. It
+  # loads and runs without a database, which is what makes it testable today.
   #
   # What is here:
   #   Claim / ClaimLine / Coverage / Diagnosis  — FHIR R4-shaped inputs
+  #   ChargeBuilder / ChargeSet                 — finished encounter to lines
   #   Scrubber + ScrubRuleset                   — versioned scrub rules as data
   #   ClearinghouseClient                       — the EDI seam, including later 277CA
   #   EligibilityInquiry / EligibilityResponse  — 270/271 values, unknown is never no
@@ -33,6 +34,17 @@ module Corvid
   #   RemittanceClassifier                      — routing, with unmapped -> human
   #   AaaRetryPolicy                            — 271 AAA retry, by class
   #   PayerCircuitBreaker                       — per-payer cooldown, one probe
+  #
+  # ChargeBuilder turns a finished Encounter and its Procedures, Conditions,
+  # and Coverage into an in-memory ChargeSet. It reads hashes only. It does
+  # not call an adapter and it does not persist. Prices come from the injected
+  # price list. A line is kept only when every diagnosis it uses resolves.
+  # Claim diagnoses are only the diagnoses a billed line points at; a
+  # fallback line points at the principal diagnosis and does not add the
+  # rest of the encounter list. An ambiguous modality, class, provider,
+  # rank, procedure code, or date is a problem. Lines carry codes, amounts,
+  # tokens, and references, not names, birth dates, or narrative text
+  # (ADR 0003).
   #
   # What is deliberately NOT here (wave 2 and later, per the marker issue):
   #   - persistence of any kind (tables, models, the claim event log with #507)
