@@ -21,7 +21,7 @@ Given("a list for payer {string} covering 2027 with an open gap for {string}") d
     gaps: [
       {
         measure_identifier: PAYER_GAP_MEASURE,
-        member_token: "mbr_feat_01",
+        member_token: "mbr_feat-01",
         status: "open",
         patient_identifier: patient
       }
@@ -51,7 +51,7 @@ Given("the 2026 list's gap for {string}") do |patient|
     gaps: [
       {
         measure_identifier: PAYER_GAP_MEASURE,
-        member_token: "mbr_feat_02",
+        member_token: "mbr_feat-02",
         status: "open",
         patient_identifier: patient
       }

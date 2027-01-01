@@ -110,14 +110,16 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
   test "direct gap create without tenant raises before persisting" do
     with_tenant(TENANT) { @list_for_gap = save_list! }
     Corvid::TenantContext.reset!
-    gap = Corvid::PayerGap.new(
-      list: @list_for_gap,
-      measure_identifier: MEASURE,
-      member_token: "mbr_0001",
-      status: "open",
-      patient_identifier: PATIENT
-    )
-    assert_raises(Corvid::MissingTenantContextError) { gap.save }
+    assert_raises(Corvid::MissingTenantContextError) do
+      gap = Corvid::PayerGap.new(
+        list: @list_for_gap,
+        measure_identifier: MEASURE,
+        member_token: "mbr_0001",
+        status: "open",
+        patient_identifier: PATIENT
+      )
+      gap.save
+    end
     assert_equal 0, Corvid::PayerGap.unscoped.count
   end
 
@@ -230,11 +232,64 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
       refute gap.save
       gap = build_gap(list: list, measure_identifier: "has space")
       refute gap.save
+      gap = build_gap(list: list, measure_identifier: "cms\u00a0122")
+      refute gap.save
+      assert gap.errors[:measure_identifier].any?
       long = "a" * 513
       gap = build_gap(list: list, measure_identifier: long)
       refute gap.save
       gap = build_gap(list: list, measure_identifier: MEASURE)
       assert gap.save
+    end
+  end
+
+  test "measure_identifier of exactly 512 characters is accepted and stored" do
+    with_tenant(TENANT) do
+      list = save_list!
+      measure = "m" + ("a" * 511)
+      assert_equal 512, measure.length
+      gap = build_gap(list: list, measure_identifier: measure)
+      assert gap.save, gap.errors.full_messages.inspect
+      assert_equal measure, gap.reload.measure_identifier
+    end
+  end
+
+  test "the database rejects a measure_identifier longer than 512 characters" do
+    with_tenant(TENANT) do
+      list = save_list!
+      long = "a" * 513
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([ gap_row(list.id, measure_identifier: long) ])
+      end
+    end
+  end
+
+  test "the database rejects gap rows that violate patient and status pairing" do
+    with_tenant(TENANT) do
+      list = save_list!
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([
+          gap_row(list.id, status: "unmatched", patient_identifier: PATIENT)
+        ])
+      end
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([
+          gap_row(list.id, status: "open", patient_identifier: nil)
+        ])
+      end
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([
+          gap_row(list.id, patient_identifier: "has space")
+        ])
+      end
+    end
+  end
+
+  test "the database rejects a list payer_identifier containing a space" do
+    with_tenant(TENANT) do
+      assert_db_rejects do
+        Corvid::PayerGapList.insert_all([ list_row(payer_identifier: "bad payer") ])
+      end
     end
   end
 
@@ -324,18 +379,41 @@ class Corvid::PayerGapTest < ActiveSupport::TestCase
   # -- gap tenant and facility must match list --------------------------------
 
   test "gap tenant_identifier and facility_identifier must match its list" do
+    list_id = nil
+    with_tenant(TENANT) do
+      list_id = save_list!.id
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([
+          gap_row(list_id, facility_identifier: "fac_other")
+        ])
+      end
+    end
+    with_tenant(OTHER_TENANT) do
+      assert_db_rejects do
+        Corvid::PayerGap.insert_all([
+          gap_row(list_id, tenant_identifier: OTHER_TENANT)
+        ])
+      end
+    end
+  end
+
+  test "explicit tenant_identifier on a list differing from tenant context is invalid and writes nothing" do
+    with_tenant(TENANT) do
+      list = build_list(tenant_identifier: OTHER_TENANT)
+      refute list.save
+      assert list.errors[:tenant_identifier].any?
+      assert_equal 0, Corvid::PayerGapList.unscoped.count
+    end
+  end
+
+  test "explicit tenant_identifier on a gap differing from tenant context is invalid and writes nothing" do
     with_tenant(TENANT) do
       list = save_list!
-      assert_db_rejects do
-        Corvid::PayerGap.insert_all([
-          gap_row(list.id, tenant_identifier: OTHER_TENANT)
-        ])
-      end
-      assert_db_rejects do
-        Corvid::PayerGap.insert_all([
-          gap_row(list.id, facility_identifier: "fac_other")
-        ])
-      end
+      gap = build_gap(list: list, tenant_identifier: OTHER_TENANT)
+      refute gap.save
+      assert gap.errors[:tenant_identifier].any?
+      assert_equal 1, Corvid::PayerGapList.unscoped.count
+      assert_equal 0, Corvid::PayerGap.unscoped.count
     end
   end
 

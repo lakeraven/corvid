@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "pp"
 require_relative "../../support/db_constraint_helpers"
 
 # corvid#1197: PayerGaps.record! and PayerGaps.current_for
@@ -43,8 +44,8 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
     }
   end
 
-  def record_list!(received_at: RECEIVED_EARLIER, gaps: nil, **attrs)
-    gaps ||= [ open_gap ]
+  def record_list!(received_at: RECEIVED_EARLIER, gaps: :__default__, **attrs)
+    gaps = [ open_gap ] if gaps == :__default__
     defaults = {
       payer_identifier: PAYER_A,
       period_start_on: PERIOD_2027_START,
@@ -131,6 +132,22 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
       with_facility(FAC_A) do
         list = record_list!(received_at: RECEIVED_LATER)
         assert_equal FAC_A, list.facility_identifier
+      end
+    end
+  end
+
+  test "record! accepts facility_identifier keyword overriding facility context" do
+    with_tenant(TENANT) do
+      with_facility(FAC_A) do
+        list = record_list!(facility_identifier: FAC_B, received_at: RECEIVED_LATER)
+        assert_equal FAC_B, list.facility_identifier
+        gap = list.gaps.sole
+        assert_equal FAC_B, gap.facility_identifier
+      end
+      with_facility(FAC_A) do
+        list = record_list!(facility_identifier: nil, received_at: RECEIVED_EARLIER)
+        assert_nil list.facility_identifier
+        assert_nil list.gaps.sole.facility_identifier
       end
     end
   end
@@ -379,7 +396,7 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
         error = assert_raises(ArgumentError) do
           Corvid::PayerGaps.current_for(bad_token, on: QUERY_2027)
         end
-        refute_includes error.message, bad_token.to_s if bad_token
+        refute_includes error.message, bad_token.to_s if bad_token.present?
       end
     end
   end
@@ -440,6 +457,20 @@ class Corvid::PayerGapsTest < ActiveSupport::TestCase
       text = gap.inspect
       refute_includes text, "mbr_0001"
       refute_includes text, PATIENT_1
+    end
+  end
+
+  test "value object to_s interpolation and pretty_inspect omit member_token and patient_identifier" do
+    with_tenant(TENANT) do
+      with_facility(FAC_A) { record_list! }
+      gap = Corvid::PayerGaps.current_for(PATIENT_1, on: QUERY_2027).sole
+
+      pp_out = +""
+      PP.pp(gap, pp_out)
+      [ gap.to_s, "#{gap}", gap.pretty_inspect, pp_out ].each do |text|
+        refute_includes text, "mbr_0001"
+        refute_includes text, PATIENT_1
+      end
     end
   end
 
