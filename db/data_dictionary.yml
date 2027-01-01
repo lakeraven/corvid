@@ -400,6 +400,37 @@ corvid_committee_reviews:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_denial_work_items:
+  description: One denial or human-review work item opened from a remittance for a claim; codes only, and an unstated amount stays null.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the work item belongs to.
+    facility_identifier: Facility the work item belongs to, when set.
+    claim_submission_id: The claim this remittance named.
+    work_queue:
+      description: Queue the remittance codes routed the item to.
+      code: true
+    outcome:
+      description: Routing outcome stored on the item (denied, needs_human_review).
+      code: true
+    status:
+      description: Work-item state (open, closed).
+      code: true
+    adjustment_codes:
+      description: Shaped CARC/RARC codes from the remittance; free text is never stored.
+      code: true
+    billed_amount_cents: Claim billed amount in integer cents when the claim stated one; null when the claim had no billed amount.
+    paid_amount_cents: Amount the remittance paid, in integer cents; null when no line stated a paid amount.
+    adjustment_amount_cents: Adjustment total the codes explain, in integer cents; null when no amount was stated.
+    patient_responsibility_cents: Patient responsibility in integer cents; null when no line stated it.
+    currency_iso:
+      description: ISO 4217 currency of every amount on the row.
+      code: true
+    remittance_digest: SHA-256 of the remittance identifier, or of a canonical form of this claim's codes, amounts, status and payment date when the remittance has no identifier.
+    assigned_to_identifier: Opaque identifier of the staff member the item is assigned to, when assigned.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_determinations:
   description: A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
   columns:
