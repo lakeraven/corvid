@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "corvid/adapters/fhir_demo_adapter"
 require "corvid/demo/fhir_overlay_data"
 require "corvid/demo/fhir_overlay_ingest"
 
@@ -26,9 +27,7 @@ class Corvid::Demo::FhirOverlayIngestPatientIdentifierTest < ActiveSupport::Test
       refute_nil obligation
       assert obligation.respond_to?(:patient_identifier), "expected patient_identifier column"
       assert_equal patient_id, obligation.patient_identifier
-      if obligation.has_attribute?(:patient_dfn)
-        refute_equal patient_id, obligation.patient_dfn
-      end
+      refute obligation.has_attribute?(:patient_dfn), "patient_dfn column must be absent"
     end
   end
 end

@@ -94,7 +94,7 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       log_text, sql_text = capture_logs_and_sql do
         result = import!(export, source_file: "ptok_resolved.prc", adapter: adapter)
-        assert_equal 0, result[:unresolved_patients] if result.key?(:unresolved_patients)
+        assert_equal 0, result[:unresolved_patients]
       end
 
       obligation = Corvid::PrcObligation.find_by!(obligation_id: OBL_RESOLVED)
@@ -105,6 +105,25 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
       refute_includes log_text, DFN_RESOLVABLE
       refute_includes sql_text, DFN_RESOLVABLE
       assert_no_literal_in_corvid_tables(DFN_RESOLVABLE)
+    end
+  end
+
+  test "two obligations sharing one unresolvable patient number count unresolved_patients per stored row" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    adapter.mark_unresolvable(DFN_UNRESOLVABLE)
+    export = build_export(
+      obligation_rows: [
+        default_obligation("OBL-2001-PTOK-U-A", dfn: DFN_UNRESOLVABLE),
+        default_obligation("OBL-2001-PTOK-U-B", dfn: DFN_UNRESOLVABLE)
+      ]
+    )
+
+    with_tenant(TENANT) do
+      result = import!(export, source_file: "ptok_two_unresolved_same_dfn.prc", adapter: adapter)
+      assert_equal 2, result[:unresolved_patients]
+
+      assert_nil Corvid::PrcObligation.find_by!(obligation_id: "OBL-2001-PTOK-U-A").patient_identifier
+      assert_nil Corvid::PrcObligation.find_by!(obligation_id: "OBL-2001-PTOK-U-B").patient_identifier
     end
   end
 
@@ -265,15 +284,31 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
         import!(export, source_file: "ptok_vault_err.prc", adapter: adapter)
       end
       refute_includes error.message, DFN_RESOLVABLE
-      if error.cause
-        refute_includes error.cause.message, DFN_RESOLVABLE
-      end
+      assert_nil error.cause
       assert_equal 0, Corvid::PrcObligation.count
     end
   end
 
+  test "patient number with surrounding spaces is trimmed before vault resolve_patient" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    received_local_ids = []
+    adapter.define_singleton_method(:resolve_patient) do |facility:, local_id:|
+      received_local_ids << local_id
+      super(facility: facility, local_id: local_id)
+    end
+    export = build_export(obligation_rows: [ default_obligation("OBL-2001-PTOK-TRIM", dfn: " 12345 ") ])
+
+    with_tenant(TENANT) do
+      import!(export, source_file: "ptok_trim_dfn.prc", adapter: adapter)
+      assert_equal [ "12345" ], received_local_ids
+    end
+  end
+
   test "invalid vault token answer raises VaultError and writes nothing" do
-    invalid_tokens = [ "not_a_token", "pt_", "pt_#{DFN_RESOLVABLE}" ]
+    invalid_tokens = [
+      "not_a_token", "pt_", "pt_#{DFN_RESOLVABLE}",
+      "pt_SEA_12345", "pt_012345", "pt_12345 ", "pt_00000000000000000000012345"
+    ]
     invalid_tokens.each do |bad_token|
       adapter = Corvid::Adapters::MockAdapter.new
       adapter.define_singleton_method(:resolve_patient) { |**| bad_token }
@@ -315,6 +350,50 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
       result = import!(export, source_file: "ptok_stale_b.prc", adapter: adapter)
       assert_equal 1, result[:unresolved_patients]
       assert_nil Corvid::PrcObligation.find_by!(obligation_id: OBL_REIMPORT).patient_identifier
+    end
+  end
+
+  test "two header lines naming different facilities raise MalformedExportError before vault is called" do
+    ob_line = "O^#{OBL_RESOLVED}^#{DFN_RESOLVABLE}^VEND-PTOK-01^OFFICE_VISIT_EST^#{EXPORT_DATE}^A^200.00^180.00^20.00^0.00^2001"
+    trailer = "T^1^1^0^0.00^0.00"
+    export = [
+      "H^PRC_EXPORT^SEA^#{EXPORT_DATE}^1",
+      "H^PRC_EXPORT^ANC^#{EXPORT_DATE}^1",
+      ob_line,
+      trailer
+    ].join("\n")
+    adapter = Corvid::Adapters::MockAdapter.new
+    calls = 0
+    adapter.define_singleton_method(:resolve_patient) do |**|
+      calls += 1
+      "pt_should_not_run"
+    end
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::PrcImporter::MalformedExportError) do
+        import!(export, source_file: "ptok_two_headers_diff_fac.prc", adapter: adapter)
+      end
+      assert_equal 0, calls
+      assert_equal 0, Corvid::PrcObligation.count
+    end
+  end
+
+  test "two header lines with the same facility still import" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    ob_line = "O^#{OBL_RESOLVED}^#{DFN_RESOLVABLE}^VEND-PTOK-01^OFFICE_VISIT_EST^#{EXPORT_DATE}^A^200.00^180.00^20.00^0.00^2001"
+    trailer = "T^1^1^0^0.00^0.00"
+    export = [
+      "H^PRC_EXPORT^#{FACILITY}^#{EXPORT_DATE}^1",
+      "H^PRC_EXPORT^#{FACILITY}^#{EXPORT_DATE}^1",
+      ob_line,
+      trailer
+    ].join("\n")
+
+    with_tenant(TENANT) do
+      result = import!(export, source_file: "ptok_two_headers_same_fac.prc", adapter: adapter)
+      assert_equal 0, result[:unresolved_patients]
+      assert_equal 1, Corvid::PrcObligation.where(obligation_id: OBL_RESOLVED).count
+      assert_match(/\Apt_/, Corvid::PrcObligation.find_by!(obligation_id: OBL_RESOLVED).patient_identifier.to_s)
     end
   end
 

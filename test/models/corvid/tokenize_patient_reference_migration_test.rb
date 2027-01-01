@@ -11,6 +11,10 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
   FACILITY_ANC = "ANC"
   OBL_WITH_DFN = "OBL-2001-MIG-RESOLVED"
   OBL_UNRESOLVED = "OBL-2001-MIG-MISSING"
+  OBL_FHIR_OVERLAY = "OBL-2001-MIG-FHIR"
+  OBL_EXISTING_TOKEN = "OBL-2001-MIG-PTOK"
+  FHIR_PATIENT_REF = "demo-patient-1"
+  EXISTING_VAULT_TOKEN = "pt_01ARZ3NDEKTSV4RRFFQ69S5FAV"
 
   MIGRATION_GLOB = File.join(
     Corvid::Engine.root.to_s,
@@ -322,6 +326,68 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
     row_specs.each do |spec|
       row = Corvid::PrcObligation.unscoped.find_by!(obligation_id: spec[:obligation_id])
       assert_equal expected_tokens[spec[:obligation_id]], row.patient_identifier
+    end
+  end
+
+  test "up keeps fhir overlay rows unchanged without calling vault when adapter is nil" do
+    migration = require_migration!
+    Corvid.configure { |c| c.adapter = nil }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: FACILITY,
+        obligation_id: OBL_FHIR_OVERLAY,
+        patient_dfn: FHIR_PATIENT_REF,
+        vendor_id: "VEND-MIG-FHIR",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 12_000,
+        paid_amount_cents: 12_000,
+        savings_cents: 0,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "fhir:clm_synth_overlay_01",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      Corvid::PrcObligation.reset_column_information
+
+      row = Corvid::PrcObligation.find_by!(obligation_id: OBL_FHIR_OVERLAY)
+      assert_equal FHIR_PATIENT_REF, row.patient_identifier
+    end
+  end
+
+  test "up carries over an existing vault-shaped patient_dfn without calling vault when adapter is nil" do
+    migration = require_migration!
+    Corvid.configure { |c| c.adapter = nil }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: FACILITY,
+        obligation_id: OBL_EXISTING_TOKEN,
+        patient_dfn: EXISTING_VAULT_TOKEN,
+        vendor_id: "VEND-MIG-PTOK",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 8_000,
+        paid_amount_cents: 8_000,
+        savings_cents: 0,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "migrate_existing_token.prc",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      Corvid::PrcObligation.reset_column_information
+
+      row = Corvid::PrcObligation.find_by!(obligation_id: OBL_EXISTING_TOKEN)
+      assert_equal EXISTING_VAULT_TOKEN, row.patient_identifier
     end
   end
 end
