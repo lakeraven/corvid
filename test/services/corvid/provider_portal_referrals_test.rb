@@ -288,6 +288,29 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
     end
   end
 
+  test "decline fulfilment detail is readable via report.detail when vault_text_gateway is injected" do
+    with_tenant(TENANT) do
+      org = network_provider!("org_vault_gateway_decline")
+      referral = authorized_referral!("rf_pp_vault_gateway_decline")
+      address!(referral, org)
+      reason = "Synthetic injected vault_text_gateway decline narrative 1274"
+      previous_gateway = Corvid.configuration.vault_text_gateway
+      Corvid.configure do |c|
+        c.vault_text_gateway = Corvid::VaultTextGateway.new(adapter: Corvid::Adapters::MockAdapter.new)
+      end
+      begin
+        svc = portal(org)
+        svc.decline(referral.id, reason: reason)
+        report = Corvid::ReferralFulfilment.latest_report(referral)
+        assert_equal reason, report.detail
+        reasons = Corvid::ReferralFulfilment.not_delivered_reasons(referral)
+        assert_operator reasons.size, :>, 0
+      ensure
+        Corvid.configure { |c| c.vault_text_gateway = previous_gateway }
+      end
+    end
+  end
+
   test "decline stores reason through Corvid.adapter; event and report share one token" do
     with_tenant(TENANT) do
       org = network_provider!("org_adapter_decline")
