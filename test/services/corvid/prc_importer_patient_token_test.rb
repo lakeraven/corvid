@@ -5,6 +5,8 @@ require "stringio"
 class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
   TENANT = "tnt_prc_pt_tok_importer"
   FACILITY = "SEA"
+  NBSP = "\u00A0"
+  IDEO_SPACE = "\u3000"
   EXPORT_DATE = "20010317"
   DFN_RESOLVABLE = "12345"
   DFN_UNRESOLVABLE = "99999"
@@ -441,6 +443,108 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
       obligation = Corvid::PrcObligation.find_by!(obligation_id: "OBL-2001-PTOK-DEF1")
       expected = with_tenant(TENANT) { global.resolve_patient(facility: FACILITY, local_id: DFN_RESOLVABLE) }
       assert_equal expected, obligation.patient_identifier
+    end
+  end
+
+  test "padded facility header normalizes before vault and stored facility_identifier" do
+    padded_facility = "#{IDEO_SPACE}#{FACILITY}#{NBSP}"
+    received = []
+    adapter = Corvid::Adapters::MockAdapter.new
+    adapter.define_singleton_method(:resolve_patient) do |facility:, local_id:|
+      received << { facility: facility, local_id: local_id }
+      super(facility: facility, local_id: local_id)
+    end
+    export = build_export(
+      facility: padded_facility,
+      obligation_rows: [ default_obligation("OBL-2001-PTOK-NFAC") ]
+    )
+
+    with_tenant(TENANT) do
+      import!(export, source_file: "ptok_norm_fac.prc", adapter: adapter)
+      obligation = Corvid::PrcObligation.find_by!(obligation_id: "OBL-2001-PTOK-NFAC")
+      assert_equal FACILITY, obligation.facility_identifier
+      assert_equal 1, received.size
+      assert_equal FACILITY, received.first[:facility]
+      assert_equal DFN_RESOLVABLE, received.first[:local_id]
+    end
+  end
+
+  test "two header lines differing only in surrounding whitespace import without conflict" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    ob_line = "O^#{OBL_RESOLVED}^#{DFN_RESOLVABLE}^VEND-PTOK-01^OFFICE_VISIT_EST^#{EXPORT_DATE}^A^200.00^180.00^20.00^0.00^2001"
+    trailer = "T^1^1^0^0.00^0.00"
+    export = [
+      "H^PRC_EXPORT^#{FACILITY}^#{EXPORT_DATE}^1",
+      "H^PRC_EXPORT^#{FACILITY}#{NBSP}^#{EXPORT_DATE}^1",
+      ob_line,
+      trailer
+    ].join("\n")
+
+    with_tenant(TENANT) do
+      result = import!(export, source_file: "ptok_ws_headers_same_fac.prc", adapter: adapter)
+      assert_equal 0, result[:unresolved_patients]
+      obligation = Corvid::PrcObligation.find_by!(obligation_id: OBL_RESOLVED)
+      assert_equal FACILITY, obligation.facility_identifier
+    end
+  end
+
+  test "whitespace-only facility header raises MalformedExportError before vault is called" do
+    whitespace_only_facility = "#{NBSP}\t#{IDEO_SPACE}"
+    export = build_export(
+      facility: whitespace_only_facility,
+      obligation_rows: [ default_obligation(OBL_RESOLVED) ]
+    )
+    adapter = Corvid::Adapters::MockAdapter.new
+    calls = 0
+    adapter.define_singleton_method(:resolve_patient) do |**|
+      calls += 1
+      "pt_should_not_run"
+    end
+
+    with_tenant(TENANT) do
+      assert_raises(Corvid::PrcImporter::MalformedExportError) do
+        import!(export, source_file: "ptok_ws_only_fac.prc", adapter: adapter)
+      end
+      assert_equal 0, calls
+      assert_equal 0, Corvid::PrcObligation.count
+    end
+  end
+
+  test "re-import with SEA then padded SEA keeps the same patient_identifier token" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    export_plain = build_export(obligation_rows: [ default_obligation(OBL_REIMPORT) ])
+    export_padded = build_export(
+      facility: "#{FACILITY}#{NBSP}",
+      obligation_rows: [ default_obligation(OBL_REIMPORT) ]
+    )
+
+    with_tenant(TENANT) do
+      import!(export_plain, source_file: "ptok_fac_stable_a.prc", adapter: adapter)
+      first_token = Corvid::PrcObligation.find_by!(obligation_id: OBL_REIMPORT).patient_identifier
+
+      import!(export_padded, source_file: "ptok_fac_stable_b.prc", adapter: adapter)
+      second_token = Corvid::PrcObligation.find_by!(obligation_id: OBL_REIMPORT).patient_identifier
+
+      assert_equal first_token, second_token
+      assert_equal FACILITY, Corvid::PrcObligation.find_by!(obligation_id: OBL_REIMPORT).facility_identifier
+    end
+  end
+
+  test "PatientTokenizer.resolve strips surrounding whitespace from facility argument" do
+    adapter = Corvid::Adapters::MockAdapter.new
+    received_facilities = []
+    adapter.define_singleton_method(:resolve_patient) do |facility:, local_id:|
+      received_facilities << facility
+      super(facility: facility, local_id: local_id)
+    end
+    padded_facility = "\u3000#{FACILITY}\u00A0"
+
+    with_tenant(TENANT) do
+      token = Corvid::PatientTokenizer.resolve(
+        adapter, facility: padded_facility, local_id: DFN_RESOLVABLE
+      )
+      assert_match(/\Apt_/, token.to_s)
+      assert_equal [ FACILITY ], received_facilities
     end
   end
 end

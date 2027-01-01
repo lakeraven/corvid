@@ -547,6 +547,86 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
       assert joined.match?(/\b1 obligation row.*overlay/i),
              "expected migration to report ambiguous overlay count via say"
       refute_includes joined, "12345"
+      refute joined.match?(/re-?run/i),
+             "migration must not advise re-running FHIR overlay ingest"
+    end
+  end
+
+  test "up tokenizes using facility stripped of surrounding whitespace on stored facility_identifier" do
+    migration = require_migration!
+    received_facilities = []
+    adapter = Corvid::Adapters::MockAdapter.new
+    adapter.define_singleton_method(:resolve_patient) do |facility:, local_id:|
+      received_facilities << facility
+      super(facility: facility, local_id: local_id)
+    end
+    Corvid.configure { |c| c.adapter = adapter }
+
+    padded_facility = "\u3000SEA\u00A0"
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: padded_facility,
+        obligation_id: OBL_WITH_DFN,
+        patient_dfn: "12345",
+        vendor_id: "VEND-MIG",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 20_000,
+        paid_amount_cents: 18_000,
+        savings_cents: 2_000,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "migrate_padded_fac.prc",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      expected_token = adapter.resolve_patient(facility: FACILITY, local_id: "12345")
+      received_facilities.clear
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      Corvid::PrcObligation.reset_column_information
+
+      row = Corvid::PrcObligation.find_by!(obligation_id: OBL_WITH_DFN)
+      assert_equal expected_token, row.patient_identifier
+      assert_equal [ FACILITY ], received_facilities.uniq
+    end
+  end
+
+  test "up vault resolve receives trimmed patient number when patient_dfn is padded" do
+    migration = require_migration!
+    received_local_ids = []
+    adapter = Corvid::Adapters::MockAdapter.new
+    adapter.define_singleton_method(:resolve_patient) do |facility:, local_id:|
+      received_local_ids << local_id
+      super(facility: facility, local_id: local_id)
+    end
+    Corvid.configure { |c| c.adapter = adapter }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: FACILITY,
+        obligation_id: OBL_WITH_DFN,
+        patient_dfn: "\t12345\u00A0",
+        vendor_id: "VEND-MIG",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 20_000,
+        paid_amount_cents: 18_000,
+        savings_cents: 2_000,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "migrate_padded_dfn.prc",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      Corvid::PrcObligation.reset_column_information
+
+      assert_equal [ "12345" ], received_local_ids.uniq
     end
   end
 
