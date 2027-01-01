@@ -71,7 +71,7 @@ class Corvid::ProviderPortalReferralsTest < ActiveSupport::TestCase
 
       foreign_id = with_tenant(OTHER_TENANT) do
         foreign = authorized_referral!("rf_pp_foreign")
-        address!(foreign, network_provider!("org_foreign"))
+        address!(foreign, network_provider!("org_foreign"), tenant: OTHER_TENANT)
         foreign.id
       end
       err = assert_raises(Corvid::ProviderPortal::NotFound) { portal_a.show(foreign_id) }
