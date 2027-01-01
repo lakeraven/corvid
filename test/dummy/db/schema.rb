@@ -1171,27 +1171,27 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
       $function$
   SQL
 
-  create_trigger :corvid_compensation_components_refuse_update, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_refuse_update BEFORE UPDATE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
+  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
   SQL
 
   create_trigger :corvid_compensation_components_require_txn, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_components_require_txn BEFORE INSERT ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_require_txn()
   SQL
 
-  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
+  create_trigger :corvid_compensation_components_refuse_update, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_refuse_update BEFORE UPDATE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
   SQL
 
-  create_trigger :corvid_compensation_plans_refuse_update, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_plans_refuse_update BEFORE UPDATE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
+  create_trigger :corvid_compensation_plans_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_plans_refuse_delete BEFORE DELETE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_refuse_delete()
   SQL
 
   create_trigger :corvid_compensation_plans_set_created_at, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_plans_set_created_at BEFORE INSERT ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_set_created_at()
   SQL
 
-  create_trigger :corvid_compensation_plans_refuse_delete, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_plans_refuse_delete BEFORE DELETE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_refuse_delete()
+  create_trigger :corvid_compensation_plans_refuse_update, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_plans_refuse_update BEFORE UPDATE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
   SQL
 end
