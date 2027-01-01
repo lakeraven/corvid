@@ -941,7 +941,7 @@ module Corvid
 
     # -- spec: priority_review_current? tenant scope ----------------------------
 
-    test "model priority_review_current? is false under wrong or missing tenant" do
+    test "priority_review_current? without tenant uses instance tenant false under other tenant context" do
       with_vault(@recording_vault) do
         referral = nil
         with_tenant(TENANT) do
@@ -952,8 +952,13 @@ module Corvid
 
         with_tenant(OTHER_TENANT) { refute referral.priority_review_current? }
 
+        assert referral.priority_review_current?
+
+        referral.tenant_identifier = OTHER_TENANT
         refute referral.priority_review_current?
 
+        referral.reload
+        assert referral.priority_review_current?
         with_tenant(TENANT) { assert referral.priority_review_current? }
       end
     end
