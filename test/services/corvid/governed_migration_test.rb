@@ -62,6 +62,59 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
     Corvid.configure { |c| c.vault_text_gateway = @original_vault_gateway }
   end
 
+  # NEL, no-break space, ogham mark, em space, line separator, narrow no-break
+  # space, ideographic space: all blank to Rails, none removed by String#strip.
+  UNICODE_BLANKS = [ 0x0085, 0x00A0, 0x1680, 0x2003, 0x2028, 0x202F, 0x3000 ].freeze
+
+  UNICODE_BLANKS.each do |codepoint|
+    label = format("U+%04X", codepoint)
+
+    test "refused consent with a #{label} only actor records pending_review not denied" do
+      target = RecordingTarget.new
+      with_tenant(TENANT) do
+        kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+        consent = Corvid::Migration::BoardConsent.new(
+          granted: false, consented_resource_types: [], actor_identifier: codepoint.chr(Encoding::UTF_8) * 2
+        )
+        bundle = Corvid::MigrationBundle.new(
+          patient_ref: PATIENT,
+          entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+        )
+
+        result = Corvid::GovernedMigration.new(target: target).run(
+          case_record: kase, consent: consent, bundle: bundle
+        )
+
+        assert result.halted?
+        assert_empty target.calls
+        det = kase.reload.latest_determination
+        assert_equal "pending_review", det.outcome
+        assert_equal "automated", det.decision_method
+        assert_nil det.determined_by_identifier
+        assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
+      end
+    end
+  end
+
+  test "granted consent with a Unicode-blank actor sends nothing" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(patient_identifier: PATIENT, facility_identifier: FACILITY)
+      consent = Corvid::Migration::BoardConsent.new(
+        granted: true, consented_resource_types: [ "Condition" ], actor_identifier: "\u00A0"
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: PATIENT,
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Corvid::GovernedMigration.new(target: target).run(case_record: kase, consent: consent, bundle: bundle)
+      end
+      assert_empty target.calls
+    end
+  end
+
   test "missing consent with no actor records pending_review automated and does not deny" do
     target = RecordingTarget.new
     with_tenant(TENANT) do

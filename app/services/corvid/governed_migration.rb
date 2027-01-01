@@ -33,7 +33,9 @@ module Corvid
         # Explicit granted == false with a named actor is a staff_review
         # denial. Every other refusal is pending_review so a person still
         # decides. Halt and send nothing.
-        named_refusal = consent&.granted == false && !actor.to_s.strip.empty?
+        # present? matches Determination's blank check (Unicode whitespace
+        # included); String#strip does not remove those characters.
+        named_refusal = consent&.granted == false && actor.present?
         outcome = named_refusal ? "denied" : "pending_review"
         determination = record_audit(
           case_record,
@@ -78,6 +80,9 @@ module Corvid
     # stores the gate reason as a reasons_token; the approval audit is
     # unchanged.
     def record_audit(case_record, outcome:, reason:, actor:)
+      # Keep strip.empty?: a Unicode-blank approval actor must still take
+      # staff_review so Determination presence validation raises before relay.
+      # Switching this check to blank? would record automated and send data.
       method = actor.to_s.strip.empty? ? "automated" : "staff_review"
       reasons_token = nil
       unless outcome.to_s == "approved"
