@@ -294,8 +294,10 @@ module Corvid
     # Review is current only when the database row has a complete
     # review whose priority matches both the row and this instance.
     # Unsaved changes to any review column make the review not current.
-    # Missing or mismatched tenant context fails closed without reading
-    # another tenant's row. Transition guards pass lock: true so the
+    # A current tenant that differs from this referral, or a missing
+    # tenant_identifier, fails closed without reading another tenant's
+    # row. With no current tenant the lookup uses this instance's
+    # tenant_identifier. Transition guards pass lock: true so the
     # row stays locked until the enclosing AASM transaction commits.
     # Reads leave lock false.
     def priority_review_current?(lock: false)
@@ -1096,17 +1098,26 @@ module Corvid
       @priority_review_authorization_status = nil
     end
 
-    # Fail closed unless tenant context is present and matches this
-    # referral. Default scope then keeps the lookup inside that tenant.
+    # Return nil when a current tenant is set and differs from this
+    # referral, or when this referral has no tenant_identifier.
+    # Otherwise read the row by id and this instance's tenant. With
+    # no tenant context, bypass the default scope that would raise
+    # and still filter by that tenant.
     def prc_referral_row(lock:)
       return if new_record? || id.nil?
+      return if tenant_identifier.blank?
 
-      tenant = Corvid::TenantContext.current_tenant_identifier
-      return if tenant.blank? || tenant != tenant_identifier
+      current_tenant = Corvid::TenantContext.current_tenant_identifier
+      return if current_tenant && current_tenant != tenant_identifier
 
-      relation = self.class.all
+      relation =
+        if current_tenant
+          self.class.where(id: id, tenant_identifier: tenant_identifier)
+        else
+          self.class.unscoped.where(id: id, tenant_identifier: tenant_identifier)
+        end
       relation = relation.lock if lock
-      relation.find_by(id: id)
+      relation.first
     end
 
     def review_fields_complete?(row)
