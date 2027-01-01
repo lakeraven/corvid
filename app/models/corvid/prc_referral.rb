@@ -125,9 +125,13 @@ module Corvid
       # An eligibility item edited after approval invalidates that approval —
       # the referral drops back to eligibility_review and must be re-approved
       # before it can advance toward authorization (approve-then-alter guard).
+      # A recorded medical-priority review is current only for this stay in
+      # assignment/committee. Clear reviewed_medical_priority on the same
+      # persist as the status change so a rolled-back return keeps the review.
       event :return_to_eligibility_review do
         transitions from: [ :alternate_resource_review, :priority_assignment, :committee_review, :exception_review ],
-                    to: :eligibility_review
+                    to: :eligibility_review,
+                    after: :invalidate_reviewed_medical_priority
       end
 
       # Re-verify in the event callback, not the guard. Guards are pure and
@@ -603,6 +607,14 @@ module Corvid
     end
 
     private
+
+    # Transition after-callback: AASM persist has not run yet, so this
+    # assignment is written with the status change. Reviewer, time, and
+    # rationale token stay as the history of the invalidated review.
+    def invalidate_reviewed_medical_priority
+      self.reviewed_medical_priority = nil
+      true
+    end
 
     def capture_referral_publication
       discard_pending_referral_publication_unless_current

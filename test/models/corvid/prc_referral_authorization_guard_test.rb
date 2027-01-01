@@ -240,8 +240,9 @@ module Corvid
     test "PriorAuthorizationService auto_authorizable true when coordinated among twelve determined" do
       with_tenant(TENANT) do
         referral = create_referral_record
-        referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+        referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000, status: "priority_assignment")
         create_all_determined_checks(referral, "medicaid" => "coordinated")
+        record_priority_review!(referral)
 
         assert PriorAuthorizationService.auto_authorizable?(referral)
       end

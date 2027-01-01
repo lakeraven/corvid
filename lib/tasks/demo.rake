@@ -186,13 +186,6 @@ namespace :demo do
       banner("5. Obligation / budget check")
       referral.update!(estimated_cost: 8_500.00, medical_priority: 2)
       beat("Estimated cost set to $8,500.00 (below $50,000 committee-review threshold)", real: true)
-      Corvid::MedicalPriorityService.review(
-        referral,
-        priority: 2,
-        reviewer: "usr-demo-priority-reviewer",
-        rationale: "SYNTHETIC_DEMO_PRIORITY_REVIEW_RATIONALE"
-      )
-      beat("Medical priority 2 reviewed by usr-demo-priority-reviewer", real: true)
 
       result = Corvid::BudgetAvailabilityService.check(referral)
       beat("Budget summary from adapter: remaining=$#{'%.2f' % result.remaining_budget} " \
@@ -210,6 +203,14 @@ namespace :demo do
         )
         if reservation.success?
           beat("Funds reserved: obligation #{reservation.id} (adapter-side CHS obligation)", real: false)
+
+          Corvid::MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: "usr-demo-priority-reviewer",
+            rationale: "SYNTHETIC_DEMO_PRIORITY_REVIEW_RATIONALE"
+          )
+          beat("Medical priority 2 reviewed by usr-demo-priority-reviewer", real: true)
 
           priority_assigned = advance_or_report_blockers(referral) { referral.complete_priority_assignment! }
           if priority_assigned
