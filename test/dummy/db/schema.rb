@@ -407,7 +407,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.index ["claim_submission_id"], name: "index_corvid_denial_work_items_on_claim_submission_id"
     t.index ["tenant_identifier", "claim_submission_id", "remittance_digest"], name: "idx_corvid_dwi_tenant_claim_digest", unique: true
     t.index ["tenant_identifier", "work_queue", "status", "created_at"], name: "idx_corvid_dwi_tenant_queue_status_created"
-    t.check_constraint "array_position(adjustment_codes, NULL::character varying) IS NULL AND (COALESCE(cardinality(adjustment_codes), 0) = 0 OR array_to_string(adjustment_codes, ','::text) ~ '^((CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,4}(,((CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,4})*$'::text)", name: "corvid_denial_work_items_adjustment_codes_check"
+    t.check_constraint "array_position(adjustment_codes, NULL::character varying) IS NULL AND (COALESCE(cardinality(adjustment_codes), 0) = 0 OR array_to_string(adjustment_codes, ','::text) ~ '^(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,4}(,(?:(?:CO|PR|OA|PI|CR)-)?[A-Z]{0,2}[0-9]{1,4})*$'::text)", name: "corvid_denial_work_items_adjustment_codes_check"
     t.check_constraint "outcome::text = ANY (ARRAY['denied'::character varying, 'needs_human_review'::character varying]::text[])", name: "corvid_denial_work_items_outcome_check"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying]::text[])", name: "corvid_denial_work_items_status_check"
   end
