@@ -12,9 +12,20 @@ module Corvid
     # delivery error cannot be recorded as sent.
     self.rescue_handlers = []
 
+    HANDED_TO_DELIVERY = :@corvid_handed_to_delivery_method
+
     class << self
-      def deliver_mail(_mail)
+      # Mark the message only when delivery reaches this method. A
+      # before_deliver abort or an around_deliver that does not yield
+      # never calls here, so the port does not record sent.
+      def deliver_mail(mail)
+        mail.instance_variable_set(HANDED_TO_DELIVERY, true)
         yield
+      end
+
+      def handed_to_delivery_method?(mail)
+        message = mail.respond_to?(:message) ? mail.message : mail
+        message.instance_variable_get(HANDED_TO_DELIVERY) == true
       end
     end
 

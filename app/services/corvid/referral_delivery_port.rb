@@ -95,12 +95,13 @@ module Corvid
       end
 
       def send!(delivery, config, contact, reference, token, link)
-        mail = ProviderNoticeMailer.with(
-          to: contact, from: config[:from], sending_program: config[:sending_program],
-          reference: reference, link: link
-        ).notice
-        mail.raise_delivery_errors = true
+        mail = nil
         begin
+          mail = ProviderNoticeMailer.with(
+            to: contact, from: config[:from], sending_program: config[:sending_program],
+            reference: reference, link: link
+          ).notice
+          mail.raise_delivery_errors = true
           mail.deliver_now
         rescue StandardError => error
           Rails.logger.warn(
@@ -109,7 +110,7 @@ module Corvid
           )
           return fail!(delivery, "send_error")
         end
-        return fail!(delivery, "deliveries_disabled") unless mail.perform_deliveries
+        return fail!(delivery, "deliveries_disabled") unless delivered?(mail)
 
         now = Time.current
         ReferralDelivery.where(id: delivery.id, status: "pending").update_all(
@@ -118,6 +119,10 @@ module Corvid
           sent_at: now, updated_at: now
         )
         delivery.reload
+      end
+
+      def delivered?(mail)
+        mail.perform_deliveries && ProviderNoticeMailer.handed_to_delivery_method?(mail)
       end
 
       def fail!(delivery, code)
@@ -215,7 +220,7 @@ module Corvid
       def recipient_digest(email)
         return unless String === email
 
-        normalized = email.strip.downcase
+        normalized = email.strip.downcase(:ascii)
         digest(normalized) unless normalized.empty?
       end
 

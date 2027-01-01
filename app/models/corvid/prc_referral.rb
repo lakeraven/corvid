@@ -843,20 +843,7 @@ module Corvid
     end
 
     def record_provider_notice_enqueue_failure(tenant)
-      Corvid::TenantContext.with_tenant(tenant) do
-        ReferralDelivery.create!(
-          prc_referral: self,
-          facility_identifier: facility_identifier,
-          channel: "email",
-          status: "failed",
-          failure_code: "enqueue_failed"
-        )
-      end
-    rescue StandardError, NotImplementedError => error
-      Rails.logger.warn(
-        "PrcReferral: provider notice enqueue failure record failed " \
-        "error_class=#{error.class.name}"
-      )
+      ReferralDelivery.record_enqueue_failure!(referral: self, tenant: tenant)
     end
 
     def log_provider_notice_enqueue_failure(error)

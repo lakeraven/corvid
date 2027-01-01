@@ -37,8 +37,38 @@ module Corvid
       if executions >= MAX_EXECUTIONS
         log_give_up(tenant, referral_id, delivery, code)
       else
-        retry_job(wait: wait)
+        retry_or_record_enqueue_failure(tenant, referral_id, delivery, wait, code)
       end
+    end
+
+    def retry_or_record_enqueue_failure(tenant, referral_id, delivery, wait, code)
+      retried = retry_job(wait: wait)
+      return if retried
+
+      record_retry_enqueue_failure(tenant, referral_id, delivery, code, enqueue_error)
+    rescue StandardError, NotImplementedError => error
+      record_retry_enqueue_failure(tenant, referral_id, delivery, code, error)
+    end
+
+    def record_retry_enqueue_failure(tenant, referral_id, delivery, code, error)
+      log_retry_enqueue_failure(tenant, referral_id, delivery, code, error)
+      referral = nil
+      Corvid::TenantContext.with_tenant(tenant) do
+        referral = PrcReferral.find_by(id: referral_id)
+      end
+      return if referral.nil?
+
+      ReferralDelivery.record_enqueue_failure!(
+        referral: referral, tenant: tenant, delivery: delivery
+      )
+    end
+
+    def log_retry_enqueue_failure(tenant, referral_id, delivery, code, error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
+      Rails.logger.warn(
+        "#{self.class.name} retry_enqueue_failed error_class=#{error_class} " \
+        "tenant=#{tenant} referral_id=#{referral_id} delivery_id=#{delivery&.id} code=#{code}"
+      )
     end
 
     def retry_wait_and_code(delivery)

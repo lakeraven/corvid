@@ -17,5 +17,46 @@ module Corvid
     ].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"
+
+    # Durable enqueue_failed row. A pending delivery is failed in place so
+    # a later retry enqueue cannot leave the pending lock in force.
+    # Recording failure is logged by class name and never raised.
+    def self.record_enqueue_failure!(referral:, tenant:, delivery: nil)
+      Corvid::TenantContext.with_tenant(tenant) do
+        persist_enqueue_failure!(referral, delivery)
+      end
+    rescue StandardError, NotImplementedError => error
+      Rails.logger.warn(
+        "ReferralDelivery enqueue failure record failed error_class=#{error.class.name}"
+      )
+    end
+
+    def self.persist_enqueue_failure!(referral, delivery)
+      if delivery&.status.to_s == "pending"
+        fail_pending_enqueue!(delivery)
+      else
+        create_enqueue_failed!(referral)
+      end
+    end
+
+    def self.fail_pending_enqueue!(delivery)
+      now = Time.current
+      where(id: delivery.id, status: "pending").update_all(
+        status: "failed", failure_code: "enqueue_failed", updated_at: now
+      )
+    end
+
+    def self.create_enqueue_failed!(referral)
+      create!(
+        prc_referral: referral,
+        facility_identifier: referral.facility_identifier,
+        channel: "email",
+        status: "failed",
+        failure_code: "enqueue_failed"
+      )
+    end
+
+    private_class_method :persist_enqueue_failure!, :fail_pending_enqueue!,
+      :create_enqueue_failed!
   end
 end
