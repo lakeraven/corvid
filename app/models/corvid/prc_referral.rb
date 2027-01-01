@@ -50,6 +50,10 @@ module Corvid
     # no touch, no fulfilment report. PrcReferral has no guarded transition
     # to a scheduled state yet.
     has_many :referral_follow_ups, dependent: :restrict_with_error, class_name: "Corvid::ReferralFollowUp"
+    # restrict, not destroy: portal events and the receiving-organisation
+    # address are the record of who was offered the referral and what they did.
+    has_many :provider_portal_events, dependent: :restrict_with_error, class_name: "Corvid::ProviderPortalEvent"
+    has_one :referral_address, dependent: :restrict_with_error, class_name: "Corvid::ReferralAddress"
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"

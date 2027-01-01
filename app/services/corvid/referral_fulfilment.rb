@@ -10,11 +10,10 @@ module Corvid
   # means "awaiting_report", full stop, not "assume delivered" and not
   # "assume not delivered".
   #
-  # Per ADR 0005, adapter access would normally be injected; this service
-  # only reaches the adapter for the vault token round-trip (store_text /
-  # fetch_text), which — like PrcReferral's reason/rationale tokens —
-  # uses the Corvid.adapter global directly rather than per-instance
-  # injection, since there's no per-call adapter swap requirement here.
+  # Detail text is stored through Corvid::VaultTextGateway.new so it lands
+  # in the vault ReferralFulfilmentReport#detail reads (Corvid.adapter).
+  # No adapter argument: the gateway resolves Corvid.adapter per call.
+  # A failed store raises StoreError rather than a token the report could persist.
   class ReferralFulfilment
     class << self
       # Record one external report. Each call appends a row; it never
@@ -73,7 +72,7 @@ module Corvid
       def store_detail(referral, detail)
         return nil if detail.blank?
 
-        Corvid.adapter.store_text(
+        Corvid::VaultTextGateway.new.store(
           case_token: referral.case&.id&.to_s || "unknown",
           kind: :fulfilment_detail,
           text: detail

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -851,6 +851,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.check_constraint "npi_verified_on IS NULL OR npi_verified_on >= '2000-01-01'::date AND npi_verified_on <= as_of_on", name: "corvid_provider_credentials_npi_verified_on_range_check"
   end
 
+  create_table "corvid_provider_portal_events", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.bigint "network_provider_id", null: false
+    t.bigint "prc_referral_id", null: false
+    t.string "user_identifier", null: false
+    t.string "action", null: false
+    t.date "occurred_on"
+    t.string "item_kind"
+    t.string "document_token"
+    t.string "reason_token"
+    t.datetime "created_at", null: false
+    t.index ["tenant_identifier", "network_provider_id", "prc_referral_id"], name: "idx_corvid_provider_portal_events_tenant_provider_referral"
+    t.index ["network_provider_id"], name: "index_corvid_provider_portal_events_on_network_provider_id"
+    t.index ["prc_referral_id"], name: "index_corvid_provider_portal_events_on_prc_referral_id"
+    t.check_constraint "action::text = ANY (ARRAY['view'::character varying, 'accept'::character varying, 'decline'::character varying, 'appointment'::character varying, 'seen'::character varying, 'attach'::character varying]::text[])", name: "corvid_provider_portal_events_action_check"
+    t.check_constraint "document_token IS NULL OR document_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_provider_portal_events_document_token_shape_check"
+    t.check_constraint "item_kind IS NULL OR (item_kind::text = ANY (ARRAY['consult_note'::character varying, 'discharge_summary'::character varying]::text[]))", name: "corvid_provider_portal_events_item_kind_check"
+    t.check_constraint "reason_token IS NULL OR reason_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_provider_portal_events_reason_token_shape_check"
+  end
+
+  create_table "corvid_referral_addresses", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.bigint "prc_referral_id", null: false
+    t.bigint "network_provider_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "network_provider_id"], name: "idx_corvid_referral_addresses_tenant_provider"
+    t.index ["network_provider_id"], name: "index_corvid_referral_addresses_on_network_provider_id"
+    t.index ["prc_referral_id"], name: "index_corvid_referral_addresses_on_prc_referral_id", unique: true
+  end
+
   create_table "corvid_referral_contact_attempts", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -1055,6 +1086,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
+  add_foreign_key "corvid_provider_portal_events", "corvid_network_providers", column: "network_provider_id"
+  add_foreign_key "corvid_provider_portal_events", "corvid_prc_referrals", column: "prc_referral_id"
+  add_foreign_key "corvid_referral_addresses", "corvid_network_providers", column: "network_provider_id"
+  add_foreign_key "corvid_referral_addresses", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
   add_foreign_key "corvid_referral_follow_up_requests", "corvid_prc_referrals", column: "prc_referral_id"

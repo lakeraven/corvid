@@ -901,6 +901,35 @@ corvid_provider_credentials:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_provider_portal_events:
+  description: Append-only actions by a receiving organisation on a PRC referral addressed to it; codes and vault tokens only.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the event belongs to.
+    network_provider_id: The receiving network provider that performed the action.
+    prc_referral_id: The PRC referral the action is about.
+    user_identifier: Opaque identifier of the portal user who performed the action.
+    action:
+      description: What happened (view, accept, decline, appointment, seen, attach).
+      code: true
+    occurred_on: Day the appointment or seen event applies to, when one was recorded.
+    item_kind:
+      description: Kind of returned item (consult_note, discharge_summary), when the action attached one.
+      code: true
+    document_token: Vault token for a returned document, when one was attached.
+    reason_token: Vault token for an accept or decline reason, when one was recorded.
+    created_at: Row creation time.
+
+corvid_referral_addresses:
+  description: The one receiving network provider a PRC referral is addressed to. A second address for the same referral is refused.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the address belongs to.
+    prc_referral_id: The PRC referral that is addressed; unique, so a referral has at most one receiving organisation.
+    network_provider_id: The receiving network provider the referral is addressed to.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_contact_attempts:
   description: Append-only attempts to reach a client about a PRC referral, codes only; a correction is a new row naming the attempt it corrects.
   columns:

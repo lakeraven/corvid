@@ -112,6 +112,9 @@ module Corvid
         # the demos can run in any order.
         Corvid::AlternateResourceCheck.where(prc_referral_id: referral_ids).delete_all
         Corvid::CommitteeReview.where(prc_referral_id: referral_ids).delete_all
+        # Portal rows restrict referral delete the same way fulfilment reports do.
+        Corvid::ProviderPortalEvent.where(prc_referral_id: referral_ids).delete_all
+        Corvid::ReferralAddress.where(prc_referral_id: referral_ids).delete_all
         Corvid::PrcReferral.for_facility(facility).delete_all
         Corvid::Case.for_facility(facility).delete_all
       end
