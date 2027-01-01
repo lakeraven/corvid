@@ -208,6 +208,26 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     assert_nil plan.coverage_end
   end
 
+  def test_a_plan_stores_a_frozen_copy_of_its_payer_identifier
+    payer = +"PAYER-SYN-FREEZE-COPY-7711"
+    plan = synthetic_plan_for_active(payer_identifier: payer)
+    response = active_response(plans: [ plan ])
+
+    stored = response.plans.first.payer_identifier
+    assert_equal "PAYER-SYN-FREEZE-COPY-7711", stored
+    assert_predicate stored, :frozen?
+
+    payer.replace("   ")
+    assert_equal "PAYER-SYN-FREEZE-COPY-7711", response.plans.first.payer_identifier
+    assert_predicate response.plans.first.payer_identifier, :frozen?
+  end
+
+  def test_a_plan_leaves_a_nil_payer_identifier_nil
+    plan = synthetic_plan_for_active(payer_identifier: nil, coverage_start: Date.new(2001, 3, 17))
+
+    assert_nil plan.payer_identifier
+  end
+
   # -- EligibilityResponse ---------------------------------------------------
 
   def test_the_outcomes_are_exactly_three
@@ -300,6 +320,18 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     assert_match(/plan/i, error.message)
     refute_includes error.message, plan.plan_name
     refute_includes error.message, plan.group_number
+  end
+
+  def test_active_with_usable_plan_and_non_plan_entry_names_eligibility_plan_not_missing
+    plan = synthetic_plan_for_active
+    refusal = assert_raises(ArgumentError) do
+      Corvid::Rcm::EligibilityResponse.new(outcome: :active, plans: [ plan, nil ], errors: [])
+    end
+    assert_match(/plan/i, refusal.message)
+    assert_match(/EligibilityPlan/, refusal.message)
+    refute_match(/missing/i, refusal.message)
+    refute_includes refusal.message, plan.plan_name
+    refute_includes refusal.message, plan.group_number
   end
 
   def test_active_refuses_without_a_plan_having_both_coverage_start_date_and_non_blank_payer
