@@ -31,7 +31,7 @@ module Corvid
           @filters = filters
           @rows = rows
           @summary = summary
-          @check_names = check_names
+          @check_names = check_names.map(&:to_s)
           @generated_at = Time.current.iso8601
         end
 
@@ -111,7 +111,7 @@ module Corvid
         built = obligations.map { |obligation| replay_row(obligation, checks) }
         Report.new(
           tenant: tenant, filters: filters, rows: built.map { |item| item[:row] },
-          summary: summarize(built, missing_dates), check_names: checks.map(&:name)
+          summary: summarize(built, missing_dates), check_names: checks.map { |check| check.name.to_s }
         )
       end
 
@@ -147,6 +147,8 @@ module Corvid
           return [ nil, "payment records disagree with obligation paid amount" ]
         end
 
+        return [ nil, "paid amount not positive" ] unless sum.positive?
+
         [ sum, nil ]
       end
 
@@ -159,7 +161,10 @@ module Corvid
         return [ nil, "currency not priced", result ] unless obligation.currency_iso.to_s == "USD"
 
         cents = usd_minor_units(result.medicare_equivalent)
-        cents.nil? ? [ nil, "could not determine", result ] : [ cents, nil, result ]
+        return [ nil, "could not determine", result ] if cents.nil?
+        return [ nil, "no positive rate", result ] unless cents.positive?
+
+        [ cents, nil, result ]
       end
 
       def analyze(obligation)
@@ -181,12 +186,20 @@ module Corvid
         return mapped if mapped
         return "could not determine" unless result.recovery_confidence.to_s == "clear"
         return "currency not priced" unless obligation.currency_iso.to_s == "USD"
-        return "pricing not adjudication-grade" unless result.rate_source.to_s == "real"
+        return "pricing not adjudication-grade" unless pfs_adjudication_grade?(obligation, result)
         return "no cited release" if result.rate_source_release.to_s.strip.empty?
-        return "pricing not adjudication-grade" if result.rate_source_release.to_s.start_with?("stub")
         return "no rate for year" if pfs_prior_year?(obligation, result)
 
         nil
+      end
+
+      def pfs_adjudication_grade?(obligation, result)
+        # The analyzer documents its hospital formulas as screening estimates priced on the NATIONAL wage row.
+        return false unless result.payment_system.to_s == "pfs"
+        return false unless result.rate_source.to_s == "real"
+        return false if result.rate_source_release.to_s.downcase.start_with?("stub")
+
+        !CahFacility.applies?(vendor_id: obligation.vendor_id, on: obligation.service_date)
       end
 
       def pfs_prior_year?(obligation, result)
@@ -201,7 +214,7 @@ module Corvid
       end
 
       def run_checks(context, checks)
-        checks.each_with_object({}) { |check, out| out[check.name] = encode_check(invoke_check(check, context)) }
+        checks.each_with_object({}) { |check, out| out[check.name.to_s] = encode_check(invoke_check(check, context)) }
       end
 
       def invoke_check(check, context)
