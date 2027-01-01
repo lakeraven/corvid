@@ -18,9 +18,7 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
       calendar_year: @cy, locality: "NATIONAL", conversion_factor: 56.322
     )
     # Wage index is sourced from IppsHospitalRate, not from the CF row
-    # itself (#369) — the CF row's wage_index column is unread by the
-    # rate provider (still present in schema; dropped in the #370
-    # follow-up migration).
+    # itself (#369); the CF tables carry no wage_index column (#370).
     Corvid::IppsHospitalRate.create!(
       fiscal_year: @cy, locality: "NATIONAL", base_rate: 6_752.61, wage_index: 1.0
     )
@@ -134,11 +132,11 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
     )
     Corvid::AscConversionFactor.create!(
       calendar_year: 2026, locality: "NATIONAL",
-      conversion_factor: 50.0, wage_index: 1.0
+      conversion_factor: 50.0
     )
     Corvid::AscConversionFactor.create!(
       calendar_year: 2027, locality: "NATIONAL",
-      conversion_factor: 60.0, wage_index: 1.0
+      conversion_factor: 60.0
     )
 
     dec_31 = Corvid::AscRateProvider.rate_for(
@@ -208,7 +206,7 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
     )
     Corvid::AscConversionFactor.create!(
       calendar_year: 2026, locality: "NATIONAL",
-      conversion_factor: 50.0, wage_index: 1.0
+      conversion_factor: 50.0
     )
 
     dec_31 = Corvid::AscRateProvider.rate_for(
@@ -292,7 +290,6 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
       calendar_year: @cy,
       locality: "NATIONAL",
       conversion_factor: 56.322,
-      wage_index: 1.0,
       release_label: "stub_asc_cf"
     )
 
@@ -383,5 +380,17 @@ class Corvid::AscRateProviderTest < ActiveSupport::TestCase
     Corvid::AscRateProvider.lookup_for(
       hcpcs_code: "0102T", locality: "NATIONAL", date: Date.new(2026, 6, 15)
     ).release_label
+  end
+
+  test "rate_for prices from the IPPS wage index with a CF row that has no wage_index (#370)" do
+    cf = Corvid::AscConversionFactor.find_by!(calendar_year: @cy, locality: "NATIONAL")
+    refute cf.has_attribute?(:wage_index), "the CF row must carry no wage_index of its own"
+
+    rate = Corvid::AscRateProvider.rate_for(
+      hcpcs_code: "0102T", locality: "01", date: Date.new(2026, 6, 15)
+    )
+    # weight × CF × IPPS wage index for locality 01: 29.2047 × 56.322 × 1.085
+    expected = (BigDecimal("29.2047") * BigDecimal("56.322") * BigDecimal("1.085")).round(2)
+    assert_in_delta expected.to_f, rate, 0.01
   end
 end

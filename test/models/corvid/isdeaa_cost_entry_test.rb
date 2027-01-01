@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/db_constraint_helpers"
 
 # corvid#122 (slice 1): CSC and 105(l) lease cost entries are append-only rows with
 # integer-cent amounts; nil amount means unknown, never zero.
 class Corvid::IsdeaaCostEntryTest < ActiveSupport::TestCase
+  include DbConstraintHelpers
   TENANT = "tnt_122"
   OTHER_TENANT = "tnt_122_other"
   FAC_A = "fac_122_a"
@@ -34,12 +36,6 @@ class Corvid::IsdeaaCostEntryTest < ActiveSupport::TestCase
     build_entry(**attrs).tap(&:save!)
   end
 
-  def assert_db_rejects(&block)
-    assert_raises(ActiveRecord::StatementInvalid) do
-      ActiveRecord::Base.transaction(requires_new: true, &block)
-    end
-  end
-
   def raw_row(overrides = {})
     {
       tenant_identifier: TENANT,
@@ -53,13 +49,6 @@ class Corvid::IsdeaaCostEntryTest < ActiveSupport::TestCase
       recorded_by_identifier: STAFF,
       corrects_entry_id: nil
     }.merge(overrides)
-  end
-
-  def refused?
-    result = yield
-    result == false
-  rescue ActiveRecord::ActiveRecordError, ActiveModel::ValidationError
-    true
   end
 
   # -- constants and schema -------------------------------------------------

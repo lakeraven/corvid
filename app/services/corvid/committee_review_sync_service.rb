@@ -42,11 +42,14 @@ module Corvid
     #
     # Apply locally first. Sync the decision to the EHR only once the
     # referral has reached that state, so APPROVED is never written
-    # while the referral stays put. AuthorizationBlockedError returns
-    # blocked with backend_synced false and does not call sync_decision.
-    # Denied and deferred are not authorizations, so a refused
-    # transition still syncs. A failed EHR sync after a successful
-    # apply stays sync_pending.
+    # while the referral stays put. A refusal arrives as
+    # AASM::InvalidTransition (converted to AuthorizationBlockedError
+    # for approvals; caught by apply_referral!'s rescue for denied or
+    # deferred). AuthorizationBlockedError returns blocked with
+    # backend_synced false and does not call sync_decision. Denied and
+    # deferred are not authorizations, so that rescued refusal still
+    # syncs. A failed EHR sync after a successful apply stays
+    # sync_pending.
     def sync_and_apply!(committee_review)
       referral_updated = apply_referral!(committee_review)
       backend_synced = false
@@ -124,7 +127,10 @@ module Corvid
     end
 
     # Updated only when the referral actually reached the decision's
-    # state. A guard that returns false must not look like success.
+    # state. A refusal arrives as AASM::InvalidTransition (converted to
+    # AuthorizationBlockedError for approvals; caught by
+    # apply_referral!'s rescue for denied or deferred) and must not
+    # look like success.
     def apply_referral!(committee_review)
       committee_review.apply_to_referral!(adapter: @adapter)
       referral_reached_decision?(committee_review)

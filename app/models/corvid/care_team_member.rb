@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Corvid
-  class CareTeamMember < ::ActiveRecord::Base
+  class CareTeamMember < Corvid::ApplicationRecord
     self.table_name = "corvid_care_team_members"
 
     belongs_to :care_team, class_name: "Corvid::CareTeam"

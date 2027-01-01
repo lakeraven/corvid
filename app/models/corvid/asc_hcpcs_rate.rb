@@ -10,7 +10,7 @@ module Corvid
   # which the analyzer can use for future per-PI pricing logic. For
   # screening-estimate purposes today, any row with payment_weight > 0
   # is priced via the ASC formula: weight × ASC_CF × wage_index.
-  class AscHcpcsRate < ::ActiveRecord::Base
+  class AscHcpcsRate < Corvid::ApplicationRecord
     self.table_name = "corvid_asc_hcpcs_rates"
 
     validates :calendar_year, presence: true

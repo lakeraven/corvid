@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # corvid#976: attempted_at accepts only an ISO 8601 timestamp with a time zone
 # or a Time object. Anything else (non-finite, date-only, ambiguous or locale
@@ -8,6 +9,7 @@ require "test_helper"
 # a guess and never stored. A refused attempt leaves the referral's count and
 # latest outcome untouched.
 class Corvid::ReferralContactAttemptAttemptedAtTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_976_at"
   FACILITY = "fac_976_at"
   STAFF = "staff_976_at"
@@ -19,8 +21,8 @@ class Corvid::ReferralContactAttemptAttemptedAtTest < ActiveSupport::TestCase
   ].freeze
 
   def build_referral
-    kase = Corvid::Case.create!(patient_identifier: "pt_976_at", facility_identifier: FACILITY)
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "rf_976_at", facility_identifier: FACILITY)
+    kase = create_case_row(patient_identifier: "pt_976_at", facility_identifier: FACILITY)
+    create_prc_referral_row(kase: kase, referral_identifier: "rf_976_at", facility_identifier: FACILITY)
   end
 
   def attrs(referral, at, outcome: "not_reached")

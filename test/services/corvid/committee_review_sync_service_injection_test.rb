@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/injected_adapter_stubs"
 
 # Per #222 / ADR 0005: services accept an `adapter:` kwarg so per-tenant
 # adapters and per-test fakes can be injected without mutating the
 # global Corvid.adapter. The class method form preserves backward
 # compatibility for existing callers.
 class Corvid::CommitteeReviewSyncServiceInjectionTest < ActiveSupport::TestCase
+  include InjectedAdapterStubs
+
   TENANT = "tnt_inject"
 
   # Minimal fake adapter that records every call it receives — lets us
@@ -154,9 +157,9 @@ class Corvid::CommitteeReviewSyncServiceInjectionTest < ActiveSupport::TestCase
         ),
         referral_identifier: "rf_inject_#{SecureRandom.hex(4)}",
         # Must be in committee_review for `authorize!` to fire its
-        # after-callback; whiny_transitions=false would otherwise swallow
-        # the transition silently and the model-callback path we're
-        # trying to exercise would never run.
+        # after-callback; with whiny_transitions a refused authorize!
+        # raises AASM::InvalidTransition so blocked paths are explicit
+        # instead of returning false silently.
         status: "committee_review"
       )
       exhaust_alternate_resources!(ref)
@@ -168,16 +171,6 @@ class Corvid::CommitteeReviewSyncServiceInjectionTest < ActiveSupport::TestCase
         currency_iso: "USD",
         reviewer_identifier: "rv_inj"
       )
-    end
-  end
-
-  def poison_adapter
-    Object.new.tap do |o|
-      def o.method_missing(name, *_a, **_kw)
-        raise "Corvid.adapter (the global) was used unexpectedly: ##{name}"
-      end
-
-      def o.respond_to_missing?(_n, _p = false); true; end
     end
   end
 end

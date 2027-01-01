@@ -1,9 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 
 class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+
   TENANT = "tnt_pa_test"
+
+  teardown { Corvid.reset_configuration! }
 
   test "service class exists and is callable" do
     with_tenant(TENANT) do
@@ -215,6 +220,116 @@ class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # -- Emergency notification window (configurable policy parameters) ---------
+
+  test "default emergent request pins 72 hour notification deadline and message" do
+    with_tenant(TENANT) do
+      sr = build_service_request(urgency: "EMERGENT", requested_on: Date.current)
+      result = Corvid::PriorAuthorizationService.check(sr)
+
+      assert_equal Date.current + 3.days, result.notification_deadline
+      assert_includes result.message, "72-hour notification window"
+    end
+  end
+
+  test "default emergent request exactly three days after requested_on is within window" do
+    with_tenant(TENANT) do
+      sr = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 3.days)
+      result = Corvid::PriorAuthorizationService.check(sr)
+
+      assert result.within_notification_window?
+      assert result.compliant?
+      refute result.requires_retroactive_authorization?
+    end
+  end
+
+  test "default emergent request four days after requested_on requires retroactive authorization" do
+    with_tenant(TENANT) do
+      sr = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 4.days)
+      result = Corvid::PriorAuthorizationService.check(sr)
+
+      refute result.within_notification_window?
+      assert result.requires_retroactive_authorization?
+      refute result.compliant?
+    end
+  end
+
+  test "configured 48 hour window uses two calendar days and message text" do
+    with_tenant(TENANT) do
+      Corvid.configuration.prc_policy_parameters = { notification_window_hours: 48 }
+
+      sr_today = build_service_request(urgency: "EMERGENT", requested_on: Date.current)
+      result_today = Corvid::PriorAuthorizationService.check(sr_today)
+      assert_equal Date.current + 2.days, result_today.notification_deadline
+      assert_includes result_today.message, "48-hour notification window"
+      refute_includes result_today.message, "72-hour"
+
+      sr_two_days = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 2.days)
+      assert Corvid::PriorAuthorizationService.check(sr_two_days).within_notification_window?
+
+      sr_three_days = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 3.days)
+      result_three = Corvid::PriorAuthorizationService.check(sr_three_days)
+      refute result_three.within_notification_window?
+      assert result_three.requires_retroactive_authorization?
+    end
+  end
+
+  test "configured 120 hour window uses five calendar days" do
+    with_tenant(TENANT) do
+      Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 120 }
+
+      sr_five = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 5.days)
+      assert Corvid::PriorAuthorizationService.check(sr_five).within_notification_window?
+
+      sr_six = build_service_request(urgency: "EMERGENT", requested_on: Date.current - 6.days)
+      result_six = Corvid::PriorAuthorizationService.check(sr_six)
+      refute result_six.within_notification_window?
+      assert result_six.requires_retroactive_authorization?
+    end
+  end
+
+  test "check fails closed when prc policy parameters are invalid" do
+    with_tenant(TENANT) do
+      begin
+        Corvid.configuration.prc_policy_parameters = { "notification_window_hours" => 0 }
+      rescue Corvid::Configuration::InvalidPolicyParameters
+        # assignment rejected; configuration must remain unusable
+      end
+
+      emergent = build_service_request(urgency: "EMERGENT", requested_on: Date.current)
+      routine = build_service_request(
+        urgency: "ROUTINE",
+        authorization_required: true,
+        authorization_reason: "Specialty not available"
+      )
+
+      assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid::PriorAuthorizationService.check(emergent)
+      end
+      assert_raises(Corvid::Configuration::InvalidPolicyParameters) do
+        Corvid::PriorAuthorizationService.check(routine)
+      end
+    end
+  end
+
+  test "valid configured notification window does not change routine prior authorization" do
+    with_tenant(TENANT) do
+      Corvid.configuration.prc_policy_parameters = { notification_window_hours: 48 }
+
+      sr = build_service_request(
+        urgency: "ROUTINE",
+        authorization_required: true,
+        authorization_reason: "Specialty not available"
+      )
+      result = Corvid::PriorAuthorizationService.check(sr)
+
+      assert_equal :prior, result.authorization_type
+      assert result.requires_prior_authorization?
+      assert result.compliant?
+      assert_includes result.message, "Prior authorization required before service"
+    end
+  end
+
   # -- PRC referral auto-authorization (42 CFR 136.61 exhaustion) ------------
 
   test "auto_authorizable? false when referral has no alternate resource checks" do
@@ -289,17 +404,5 @@ class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
       medical_priority: medical_priority,
       flagged_for_review: flagged_for_review
     )
-  end
-
-  def create_all_twelve_unavailable_checks(referral, status_overrides = {})
-    Corvid::AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-      status = status_overrides.fetch(type, "not_enrolled")
-      check = Corvid::AlternateResourceCheck.create!(
-        prc_referral: referral,
-        resource_type: type,
-        status: status
-      )
-      stamp_alternate_resource_check_current!(check) unless %w[not_checked checking].include?(status)
-    end
   end
 end
