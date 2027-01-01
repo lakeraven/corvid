@@ -607,7 +607,7 @@ module Corvid
         4.times do |index|
           clear_enqueued_jobs
           job = ReferralDeliveryJob.new(TENANT, referral.id)
-          job.executions = index + 1
+          job.executions = index
           job.perform_now
 
           retry_job = enqueued_jobs.find { |entry| entry[:job] == ReferralDeliveryJob }
@@ -621,7 +621,7 @@ module Corvid
 
         clear_enqueued_jobs
         job = ReferralDeliveryJob.new(TENANT, referral.id)
-        job.executions = 5
+        job.executions = 4
         job.perform_now
         assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
       end
@@ -638,7 +638,7 @@ module Corvid
         4.times do |index|
           clear_enqueued_jobs
           job = ReferralDeliveryJob.new(TENANT, referral.id)
-          job.executions = index + 1
+          job.executions = index
           job.perform_now
 
           retry_job = enqueued_jobs.find { |entry| entry[:job] == ReferralDeliveryJob }
@@ -649,7 +649,7 @@ module Corvid
 
         clear_enqueued_jobs
         job = ReferralDeliveryJob.new(TENANT, referral.id)
-        job.executions = 5
+        job.executions = 4
         job.perform_now
         assert_empty enqueued_jobs.select { |entry| entry[:job] == ReferralDeliveryJob }
       end
