@@ -289,6 +289,79 @@ class Corvid::CompensationPlanTest < ActiveSupport::TestCase
       assert_equal EFFECTIVE_V1, live.effective_on
     end
   end
+
+  test "a not-yet-effective plan component cannot be deleted alone; destroying the plan still removes all rows" do
+    with_tenant(TENANT) do
+      plan = create_plan!(version: 11, effective_on: NOT_YET_EFFECTIVE)
+      component = plan.components.first
+      component_id = component.id
+      plan_id = plan.id
+
+      assert_db_rejects { component.destroy }
+      assert Corvid::CompensationPlanComponent.unscoped.exists?(component_id)
+
+      assert_db_rejects { Corvid::CompensationPlanComponent.unscoped.where(id: component_id).delete_all }
+      assert Corvid::CompensationPlanComponent.unscoped.exists?(component_id)
+
+      assert plan.destroy
+      assert_not Corvid::CompensationPlan.unscoped.exists?(plan_id)
+      assert_not Corvid::CompensationPlanComponent.unscoped.exists?(component_id)
+    end
+  end
+
+  test "plan currency_iso JPY copies to a component with unset currency" do
+    with_tenant(TENANT) do
+      component = base_salary_component
+      plan = create_plan!(
+        provider_token: "prov-jpy", version: 1, effective_on: NOT_YET_EFFECTIVE, currency_iso: "JPY",
+        components: [ component ]
+      )
+      assert_equal "JPY", plan.currency_iso
+      assert_equal "JPY", plan.components.first.currency_iso
+    end
+  end
+
+  test "plan currency_iso must be uppercase ISO 4217" do
+    with_tenant(TENANT) do
+      plan = Corvid::CompensationPlan.new(
+        provider_token: "prov-jpy-lower", version: 1, effective_on: NOT_YET_EFFECTIVE,
+        currency_iso: "jpy", components: [ base_salary_component ]
+      )
+      refute plan.save
+      assert plan.errors[:currency_iso].any?
+    end
+  end
+
+  test "in_force rejects provider tokens that do not match PROVIDER_TOKEN" do
+    with_tenant(TENANT) do
+      create_plan!(version: 1, effective_on: EFFECTIVE_V1)
+      on = EFFECTIVE_V1
+      [ " prov-tok-1 ", "not valid!" ].each do |bad_token|
+        assert_raises(ArgumentError) { Corvid::CompensationPlan.in_force(bad_token, on: on) }
+      end
+    end
+  end
+
+  test "tenant identifier with a colon can create a compensation plan" do
+    with_tenant("tnt:1180") do
+      plan = create_plan!(provider_token: "prov-colon-tenant", version: 1, effective_on: NOT_YET_EFFECTIVE)
+      assert_predicate plan, :persisted?
+      assert_equal "tnt:1180", plan.tenant_identifier
+    end
+  end
+
+  test "version 2**31 is invalid without raising" do
+    with_tenant(TENANT) do
+      before = plan_row_count
+      plan = Corvid::CompensationPlan.new(
+        provider_token: "prov-big-ver", version: 2**31, effective_on: NOT_YET_EFFECTIVE,
+        components: [ base_salary_component ]
+      )
+      refute plan.save
+      assert plan.errors[:version].any?
+      assert_equal before, plan_row_count
+    end
+  end
 end
 
 # Component insert must share the plan's create transaction (non-transactional wrapper).
@@ -361,6 +434,57 @@ class Corvid::CompensationPlanTransactionBoundaryTest < ActiveSupport::TestCase
       end
       assert_equal before_plans, Corvid::CompensationPlan.unscoped.count
       assert_equal before_components, Corvid::CompensationPlanComponent.unscoped.count
+    end
+  end
+
+  test "a plan cannot commit without at least one component" do
+    with_tenant(TENANT) do
+      before = Corvid::CompensationPlan.unscoped.count
+      now = Time.current
+      assert_db_rejects do
+        Corvid::CompensationPlan.unscoped.insert!(
+          { tenant_identifier: TENANT, provider_token: "prov-insert-alone", version: 1,
+            effective_on: FUTURE, currency_iso: "USD", created_at: now, updated_at: now }
+        )
+      end
+      assert_equal before, Corvid::CompensationPlan.unscoped.count
+
+      plan = Corvid::CompensationPlan.new(
+        provider_token: "prov-save-alone", version: 2, effective_on: FUTURE
+      )
+      assert_db_rejects { plan.save(validate: false) }
+      assert_equal before, Corvid::CompensationPlan.unscoped.count
+    end
+  end
+
+  test "the database refuses a second non-fixed_adjustment component of the same kind on one plan" do
+    with_tenant(TENANT) do
+      before_plans = Corvid::CompensationPlan.unscoped.count
+      before_components = Corvid::CompensationPlanComponent.unscoped.count
+      assert_raises(ActiveRecord::RecordNotUnique) do
+        ActiveRecord::Base.transaction do
+          plan = Corvid::CompensationPlan.create!(
+            provider_token: "prov-dup-kind-db", version: 1, effective_on: FUTURE,
+            components: [ base_salary_component ]
+          )
+          plan.components.create!(kind: "base_salary", amount_cents: 1, period: "monthly")
+        end
+      end
+      assert_equal before_plans, Corvid::CompensationPlan.unscoped.count
+      assert_equal before_components, Corvid::CompensationPlanComponent.unscoped.count
+    end
+  end
+
+  test "two fixed_adjustment components on one plan persist at the database" do
+    with_tenant(TENANT) do
+      adjustments = [
+        Corvid::CompensationPlanComponent.new(kind: "fixed_adjustment", amount_cents: -100),
+        Corvid::CompensationPlanComponent.new(kind: "fixed_adjustment", amount_cents: 200)
+      ]
+      plan = Corvid::CompensationPlan.create!(
+        provider_token: "prov-two-adj-db", version: 1, effective_on: FUTURE, components: adjustments
+      )
+      assert_equal 2, plan.components.count
     end
   end
 end
