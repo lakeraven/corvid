@@ -38,6 +38,14 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     Corvid::Claims::Check.reset! if defined?(Corvid::Claims::Check)
     Corvid::PrcProcedureDictionary.reset!
     Corvid::PrcFacilityDictionary.reset!
+    Corvid::IppsDrgWeight.delete_all
+    Corvid::IppsHospitalRate.delete_all
+    Corvid::OppsApcWeight.delete_all
+    Corvid::OppsConversionFactor.delete_all
+    Corvid::AscHcpcsRate.delete_all
+    Corvid::AscConversionFactor.delete_all
+    Corvid::AscFacility.unscoped.delete_all
+    Corvid::CahFacility.unscoped.delete_all
   end
 
   # -- Argument validation ----------------------------------------------------
@@ -172,6 +180,101 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     assert_equal 1, report.summary[:not_priced]
   end
 
+  test "clear real IPPS is not reported as allowed and does not add to total_allowed" do
+    seed_real_ipps_hip(release: "cms_fy2001_ipps_example")
+    seed_obligation_with_payment(
+      obligation_id: "OB-IPPS-REAL",
+      procedure: "HIP_REPLACE_THR",
+      paid_cents: 4_200_000,
+      payment_id: "PMT-IPPS-REAL"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-IPPS-REAL")
+
+    assert_non_pfs_clear_real_not_adjudication_grade(row, report: report)
+    assert_equal "cms_fy2001_ipps_example", row[:rate_source_release]
+  end
+
+  test "clear real OPPS is not reported as allowed and does not add to total_allowed" do
+    seed_real_opps(release: "cms_cy2001_opps_example")
+    seed_obligation_with_payment(
+      obligation_id: "OB-OPPS-REAL",
+      procedure: "OUTPATIENT_REPLAY_SPEC",
+      paid_cents: 500_000,
+      payment_id: "PMT-OPPS-REAL"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-OPPS-REAL")
+
+    assert_non_pfs_clear_real_not_adjudication_grade(row, report: report)
+    assert_equal "cms_cy2001_opps_example", row[:rate_source_release]
+  end
+
+  test "clear real ASC is not reported as allowed and does not add to total_allowed" do
+    vendor_id = "ASC-REPLAY-VENDOR"
+    seed_real_asc(vendor_id: vendor_id, release: "cms_asc_2001_example")
+    seed_obligation_with_payment(
+      obligation_id: "OB-ASC-REAL",
+      procedure: "OUTPATIENT_REPLAY_SPEC",
+      vendor_id: vendor_id,
+      paid_cents: 100_000,
+      payment_id: "PMT-ASC-REAL"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-ASC-REAL")
+
+    assert_non_pfs_clear_real_not_adjudication_grade(row, report: report)
+    assert_equal "cms_asc_2001_example", row[:rate_source_release]
+  end
+
+  test "CAH vendor on service date is not adjudication-grade for replay allowed" do
+    Corvid::CahFacility.create!(
+      ccn: "CAH-REPLAY-001", facility_name: "Synthetic CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH",
+      vendor_id: "CAH-REPLAY-001",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_equal "real", row[:rate_source]
+    assert_equal "clear", row[:recovery_confidence]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
+  test "PFS entry with zero computed rate is not priced" do
+    Corvid::FeeScheduleEntry.delete_all
+    seed_pfs_99213_at_120(release: CMS_RELEASE, effective_date: SERVICE_DATE, conversion_factor: 0)
+
+    seed_obligation_with_payment(obligation_id: "OB-PFS-ZERO", payment_id: "PMT-PFS-ZERO")
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-PFS-ZERO")
+
+    assert_nil row[:allowed]
+    assert_equal "no positive rate", row[:allowed_unavailable_reason]
+    assert_nil row[:difference]
+    assert_pricing_check(row, status: "could_not_determine", missing: "no positive rate")
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
   test "FFY claim in calendar 2000 is priced when PFS exists for that calendar year only" do
     fy2001_in_cal2000 = Date.new(2000, 11, 17)
     Corvid::FeeScheduleEntry.delete_all
@@ -245,6 +348,50 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     assert_equal "payment records disagree with obligation paid amount", row[:paid_unavailable_reason]
   end
 
+  test "paid is nil when historical paid sum is zero" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-PAID-ZERO",
+      paid_cents: 0,
+      payment_id: "PMT-PAID-ZERO"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-PAID-ZERO")
+
+    assert_nil row[:paid]
+    assert_equal "paid amount not positive", row[:paid_unavailable_reason]
+    assert_pricing_check(row, status: "could_not_determine", missing: "paid amount not positive")
+    assert_equal 1, report.summary[:paid_unknown]
+    refute report.summary[:total_paid].key?("USD")
+  end
+
+  test "paid is nil when net payment sum is negative" do
+    ob = seed_obligation_with_payment(
+      obligation_id: "OB-PAID-NEG",
+      paid_cents: 5_000,
+      obligation_paid_cents: -5_000,
+      payment_id: "PMT-PAID-NEG-A"
+    )
+    with_tenant(TENANT) do
+      Corvid::PrcPayment.create!(
+        prc_obligation: ob,
+        payment_id: "PMT-PAID-NEG-B",
+        amount_cents: -10_000,
+        currency_iso: "USD",
+        paid_date: SERVICE_DATE
+      )
+    end
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-PAID-NEG")
+
+    assert_nil row[:paid]
+    assert_equal "paid amount not positive", row[:paid_unavailable_reason]
+    assert_pricing_check(row, status: "could_not_determine", missing: "paid amount not positive")
+    assert_equal 1, report.summary[:paid_unknown]
+    refute report.summary[:total_paid].key?("USD")
+  end
+
   # -- Allowed unavailable reasons --------------------------------------------
 
   %w[unmapped\ procedure unmapped\ facility no\ cited\ release currency\ not\ priced].each do |reason|
@@ -303,6 +450,25 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-STUB-LABEL")
     assert_nil row[:allowed]
     assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+  end
+
+  %w[Stub_v1_example STUB_v1].each do |stub_release|
+    test "release label #{stub_release} is treated as stub for replay allowed" do
+      Corvid::FeeScheduleEntry.delete_all
+      seed_pfs_99213_at_120(release: stub_release, effective_date: SERVICE_DATE)
+
+      obligation_id = "OB-STUB-#{stub_release.tr('_', '-')}"
+      seed_obligation_with_payment(obligation_id: obligation_id, payment_id: "PMT-#{obligation_id}")
+
+      row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), obligation_id)
+      assert_nil row[:allowed]
+      assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+      assert_pricing_check(
+        row,
+        status: "could_not_determine",
+        missing: "pricing not adjudication-grade"
+      )
+    end
   end
 
   test "pricing check passes when paid equals allowed" do
@@ -467,8 +633,12 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
       def name = "   "
       def call(_ctx) = Corvid::Claims::CheckResult.pass
     end.new
-    duplicate = Class.new do
+    duplicate_string = Class.new do
       def name = "pricing"
+      def call(_ctx) = Corvid::Claims::CheckResult.pass
+    end.new
+    duplicate_symbol = Class.new do
+      def name = :pricing
       def call(_ctx) = Corvid::Claims::CheckResult.pass
     end.new
 
@@ -477,8 +647,35 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { Corvid::Claims::Check.register(blank) }
     assert_equal before, Corvid::Claims::Check.registered.map(&:name)
 
-    assert_raises(ArgumentError) { Corvid::Claims::Check.register(duplicate) }
+    assert_raises(ArgumentError) { Corvid::Claims::Check.register(duplicate_string) }
     assert_equal before, Corvid::Claims::Check.registered.map(&:name)
+
+    assert_raises(ArgumentError) { Corvid::Claims::Check.register(duplicate_symbol) }
+    assert_equal before, Corvid::Claims::Check.registered.map(&:name)
+  end
+
+  test "symbol-named check encodes hold in CSV and string keys in row checks" do
+    seed_single_replay_fixture!
+    second = Class.new do
+      def name = :second
+      def call(_ctx) = Corvid::Claims::CheckResult.hold("replay_spec_hold")
+    end.new
+    Corvid::Claims::Check.register(second)
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-0001")
+
+    check = row[:checks]["second"]
+    refute_nil check, "expected checks keyed by string name"
+    assert_equal "hold", check[:status]
+    assert_equal "replay_spec_hold", check[:reason]
+
+    table = CSV.parse(report.to_csv, headers: true)
+    assert_includes table.headers, "check_second"
+    hold_row = table.find { |r| r["obligation_id"] == "OB-0001" }
+    assert_equal "hold: replay_spec_hold", hold_row["check_second"]
+  ensure
+    Corvid::Claims::Check.reset!
   end
 
   test "report to_csv columns are fixed at replay time" do
@@ -623,6 +820,62 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     end
   end
 
+  def assert_non_pfs_clear_real_not_adjudication_grade(row, report:)
+    assert_equal "real", row[:rate_source]
+    assert_equal "clear", row[:recovery_confidence]
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_nil row[:difference]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+    refute report.summary[:total_allowed].key?("USD")
+  end
+
+  OUTPATIENT_REPLAY_SPEC = {
+    hcpcs: "12345", apc: "5071",
+    description: "Synthetic outpatient replay procedure"
+  }.freeze
+
+  def seed_real_ipps_hip(release:)
+    Corvid::IppsDrgWeight.create!(
+      fiscal_year: FY2001, drg_code: "470", relative_weight: 2.0743, release_label: release
+    )
+    Corvid::IppsHospitalRate.create!(
+      fiscal_year: FY2001, locality: "NATIONAL",
+      base_rate: 6_000.0, wage_index: 1.0, release_label: release
+    )
+  end
+
+  def seed_real_opps(release:)
+    Corvid::PrcProcedureDictionary.register("OUTPATIENT_REPLAY_SPEC", **OUTPATIENT_REPLAY_SPEC)
+    Corvid::OppsApcWeight.create!(
+      calendar_year: SERVICE_DATE.year, apc_code: "5071",
+      relative_weight: 25.4378, release_label: release
+    )
+    Corvid::OppsConversionFactor.create!(
+      calendar_year: SERVICE_DATE.year, locality: "NATIONAL",
+      conversion_factor: 70.0, release_label: release
+    )
+  end
+
+  def seed_real_asc(vendor_id:, release:)
+    Corvid::PrcProcedureDictionary.register("OUTPATIENT_REPLAY_SPEC", **OUTPATIENT_REPLAY_SPEC)
+    Corvid::AscHcpcsRate.create!(
+      calendar_year: SERVICE_DATE.year, hcpcs_code: "12345",
+      payment_indicator: "G2", payment_weight: 20.0, release_label: release
+    )
+    Corvid::AscConversionFactor.create!(
+      calendar_year: SERVICE_DATE.year, locality: "NATIONAL",
+      conversion_factor: 42.0, release_label: release
+    )
+    Corvid::AscFacility.create!(ccn: vendor_id, effective_date: Date.new(2000, 1, 1))
+  end
+
   def row_includes_forbidden_keys?(row)
     keys = row.keys + row.fetch(:checks, {}).values.flat_map(&:keys)
     FORBIDDEN_ROW_KEYS.any? { |k| keys.include?(k) }
@@ -636,7 +889,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     )
   end
 
-  def seed_pfs_99213_at_120(release:, effective_date:)
+  def seed_pfs_99213_at_120(release:, effective_date:, conversion_factor: 120.0)
     Corvid::FeeScheduleEntry.create!(
       cpt_code: "99213",
       locality: LOCALITY,
@@ -647,7 +900,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
       work_gpci: 1.0,
       pe_gpci: 1.0,
       mp_gpci: 1.0,
-      conversion_factor: 120.0,
+      conversion_factor: conversion_factor,
       release_label: release
     )
   end
@@ -657,6 +910,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     procedure: "OFFICE_VISIT_EST",
     service_date: SERVICE_DATE,
     facility: "SEA",
+    vendor_id: "VEND-SPEC",
     paid_cents: 18_000,
     obligation_paid_cents: nil,
     omit_obligation_paid_amount: false,
@@ -670,7 +924,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
         facility_identifier: facility,
         obligation_id: obligation_id,
         patient_dfn: "SYNTHDFN",
-        vendor_id: "VEND-SPEC",
+        vendor_id: vendor_id,
         procedure_code: procedure,
         service_date: service_date,
         billed_amount_cents: paid_cents,

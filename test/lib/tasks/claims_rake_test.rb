@@ -83,6 +83,19 @@ class ClaimsRakeTest < ActiveSupport::TestCase
     end
   end
 
+  test "corvid:claims:replay aborts without writing when fiscal_year is not four digits" do
+    load_replay_task!
+
+    Dir.mktmpdir do |out_dir|
+      assert_raises(SystemExit) do
+        capture_io { Rake::Task[TASK_NAME].invoke(TENANT, "20o1", out_dir) }
+      end
+
+      refute Dir.exist?(File.join(out_dir, TENANT))
+      refute_predicate Dir.glob(File.join(out_dir, "**", "claims_replay.*")), :any?
+    end
+  end
+
   private
 
   def seed_minimal_obligation!
