@@ -1,12 +1,9 @@
 # frozen_string_literal: true
 
 module Corvid
-  # corvid#1180: a versioned provider compensation plan. Rows are append-only.
-  # A not-yet-effective plan may be destroyed; once effective_on has begun
-  # anywhere on earth the row is locked. Missing tenant context fails closed.
+  # Versioned provider compensation plan (#1180). Append-only; missing tenant fails closed.
   class CompensationPlan < Corvid::ApplicationRecord
     self.table_name = "corvid_compensation_plans"
-
     include TenantScoped
     include CurrencyImmutable
 
@@ -15,54 +12,44 @@ module Corvid
     ISO_DATE = /\A(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\z/
     MAX_VERSION = 2_147_483_647
 
-    has_many :components, class_name: "Corvid::CompensationPlanComponent",
-             inverse_of: :compensation_plan
-
+    has_many :components, class_name: "Corvid::CompensationPlanComponent", inverse_of: :compensation_plan
     validates_associated :components
     validates :provider_token, :version, :effective_on, presence: true
     validates :version, uniqueness: { scope: [ :tenant_identifier, :provider_token ] },
               if: :version_in_storage_range?
-    validate :provider_token_well_formed, :version_is_positive_integer,
-             :effective_on_is_date_or_iso, :tenant_matches_context,
-             :at_least_one_component, :unique_component_kinds,
+    validate :provider_token_well_formed, :version_is_positive_integer, :effective_on_is_date_or_iso,
+             :tenant_matches_context, :at_least_one_component, :unique_component_kinds,
              :currency_iso_three_uppercase_letters
-
     before_validation { Corvid::TenantContext.require_tenant! }
     before_save { Corvid::TenantContext.require_tenant! }
     before_update { throw(:abort) }
 
-    class << self
-      def in_force(provider_token, on:)
-        raise ArgumentError, "on must be a Date" unless on.instance_of?(::Date)
-        unless provider_token.is_a?(::String) && PROVIDER_TOKEN.match?(provider_token)
-          raise ArgumentError, "provider_token must match PROVIDER_TOKEN"
-        end
-
-        Corvid::TenantContext.require_tenant!
-        latest_in_force_plan(provider_token, on)
+    def self.in_force(provider_token, on:)
+      raise ArgumentError, "on must be a Date" unless on.instance_of?(::Date)
+      unless provider_token.is_a?(::String) && PROVIDER_TOKEN.match?(provider_token)
+        raise ArgumentError, "provider_token must match PROVIDER_TOKEN"
       end
 
-      def calendar_date(value)
-        return value if value.instance_of?(::Date)
-
-        match = ISO_DATE.match(value) if value.is_a?(::String)
-        return unless match
-
-        year, month, day = match[:year].to_i, match[:month].to_i, match[:day].to_i
-        ::Date.new(year, month, day) if ::Date.valid_date?(year, month, day)
-      end
-
-      private
-
-      def latest_in_force_plan(provider_token, on)
-        plans = where(provider_token: provider_token, effective_on: ..on)
-                .order(effective_on: :desc).limit(2).to_a
-        return :none_in_force if plans.empty?
-        return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
-
-        plans.first
-      end
+      Corvid::TenantContext.require_tenant!
+      latest_in_force_plan(provider_token, on)
     end
+
+    def self.calendar_date(value)
+      return value if value.instance_of?(::Date)
+      return unless value.is_a?(::String) && (match = ISO_DATE.match(value))
+
+      year, month, day = match[:year].to_i, match[:month].to_i, match[:day].to_i
+      ::Date.new(year, month, day) if ::Date.valid_date?(year, month, day)
+    end
+
+    def self.latest_in_force_plan(provider_token, on)
+      plans = where(provider_token: provider_token, effective_on: ..on).order(effective_on: :desc).limit(2).to_a
+      return :none_in_force if plans.empty?
+      return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
+
+      plans.first
+    end
+    private_class_method :latest_in_force_plan
 
     private
 

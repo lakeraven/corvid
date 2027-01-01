@@ -1,10 +1,6 @@
 # frozen_string_literal: true
 
-# corvid#1180: versioned provider compensation plans and their components.
-# Amounts are bigint cents; rates are fixed-scale decimals. Rows are
-# append-only. A plan is locked once its effective_on has begun anywhere
-# on earth. Components may be inserted only in the plan's create transaction.
-# A component cannot be deleted while its plan row still exists.
+# corvid#1180: versioned, append-only provider compensation plans and components.
 class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
   KINDS = %w[base_salary wrvu_rate collections_percentage per_encounter per_shift fixed_adjustment].freeze
   PERIODS = %w[weekly biweekly semimonthly monthly annual].freeze
@@ -14,14 +10,6 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
   TXN_NOW = "(now() AT TIME ZONE 'UTC')"
 
   def change
-    create_tables
-    add_indexes_checks_and_foreign_key
-    create_immutability
-  end
-
-  private
-
-  def create_tables
     create_table :corvid_compensation_plans do |t|
       t.string :tenant_identifier, :provider_token, null: false
       t.integer :version, null: false
@@ -41,7 +29,11 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
       t.decimal :collections_fraction, precision: 7, scale: 6
       t.timestamps
     end
+    add_indexes_checks_and_foreign_key
+    create_immutability
   end
+
+  private
 
   def add_indexes_checks_and_foreign_key
     add_index :corvid_compensation_plans, [ :tenant_identifier, :provider_token, :version ],
@@ -56,58 +48,61 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
     add_check_constraint :corvid_compensation_plans, "version > 0", name: "corvid_compensation_plans_version_check"
     add_check_constraint :corvid_compensation_plans, "provider_token ~ '#{TOKEN_PATTERN}'",
                          name: "corvid_compensation_plans_provider_token_shape_check"
-    add_check_constraint :corvid_compensation_plans, "btrim(tenant_identifier) <> ''",
-                         name: "corvid_compensation_plans_tenant_present"
-    add_check_constraint :corvid_compensation_plans, "currency_iso ~ '#{CURRENCY_PATTERN}'",
-                         name: "corvid_compensation_plans_currency_iso_check"
+    [ :corvid_compensation_plans, :corvid_compensation_plan_components ].each do |table|
+      add_check_constraint table, "btrim(tenant_identifier) <> ''", name: "#{table}_tenant_present"
+      add_check_constraint table, "currency_iso ~ '#{CURRENCY_PATTERN}'", name: "#{table}_currency_iso_check"
+    end
     add_check_constraint :corvid_compensation_plan_components, in_list("kind", KINDS),
                          name: "corvid_compensation_plan_components_kind_check"
-    add_check_constraint :corvid_compensation_plan_components, "btrim(tenant_identifier) <> ''",
-                         name: "corvid_compensation_plan_components_tenant_present"
-    add_check_constraint :corvid_compensation_plan_components, "currency_iso ~ '#{CURRENCY_PATTERN}'",
-                         name: "corvid_compensation_plan_components_currency_iso_check"
     add_check_constraint :corvid_compensation_plan_components, kind_fields_check,
                          name: "corvid_compensation_plan_components_kind_fields_check"
     add_foreign_key :corvid_compensation_plan_components, :corvid_compensation_plans,
                     column: [ :compensation_plan_id, :tenant_identifier, :currency_iso ],
                     primary_key: [ :id, :tenant_identifier, :currency_iso ],
-                    name: "fk_corvid_compensation_plan_components_plan",
-                    on_delete: :cascade
+                    name: "fk_corvid_compensation_plan_components_plan", on_delete: :cascade
   end
 
   def create_immutability
-    create_update_and_lock_functions
-    create_component_and_composition_functions
-    create_triggers
+    functions.each { |name, body| create_function name, sql_definition: plpgsql_function(name, body) }
+    [
+      [ :corvid_compensation_plans_refuse_update, :corvid_compensation_plans, "BEFORE UPDATE", "corvid_compensation_refuse_update" ],
+      [ :corvid_compensation_plans_set_created_at, :corvid_compensation_plans, "BEFORE INSERT", "corvid_compensation_plans_set_created_at" ],
+      [ :corvid_compensation_plans_refuse_delete, :corvid_compensation_plans, "BEFORE DELETE", "corvid_compensation_plans_refuse_delete" ],
+      [ :corvid_compensation_components_refuse_update, :corvid_compensation_plan_components, "BEFORE UPDATE", "corvid_compensation_refuse_update" ],
+      [ :corvid_compensation_components_require_txn, :corvid_compensation_plan_components, "BEFORE INSERT", "corvid_compensation_components_require_txn" ],
+      [ :corvid_compensation_components_refuse_delete, :corvid_compensation_plan_components, "BEFORE DELETE", "corvid_compensation_components_refuse_delete" ]
+    ].each { |name, table, timing, function| trigger(name, table, timing, function) }
+    create_trigger :corvid_compensation_plans_require_component, on: :corvid_compensation_plans,
+                   sql_definition: <<~SQL.squish
+                     CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component
+                     AFTER INSERT ON corvid_compensation_plans
+                     DEFERRABLE INITIALLY DEFERRED
+                     FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_require_component();
+                   SQL
   end
 
-  def create_update_and_lock_functions
-    create_function :corvid_compensation_refuse_update, sql_definition: plpgsql_function(
-      "corvid_compensation_refuse_update", <<~SQL
+  def functions
+    {
+      corvid_compensation_refuse_update: <<~SQL,
         BEGIN
           RAISE EXCEPTION 'UPDATE violates append-only compensation plan rows';
         END;
       SQL
-    )
-    create_function :corvid_compensation_plans_set_created_at, sql_definition: plpgsql_function(
-      "corvid_compensation_plans_set_created_at", <<~SQL
+      corvid_compensation_plans_set_created_at: <<~SQL,
         BEGIN
           NEW.created_at := #{TXN_NOW};
           RETURN NEW;
         END;
       SQL
-    )
-    create_function :corvid_compensation_plans_refuse_delete, sql_definition: refuse_delete_sql(
-      "corvid_compensation_plans_refuse_delete", <<~SQL.chomp
+      corvid_compensation_plans_refuse_delete: <<~SQL,
         BEGIN
           IF OLD.effective_on <= #{LOCK_DATE} THEN
+            RAISE EXCEPTION 'DELETE violates compensation plan lock once effective';
+          END IF;
+          RETURN OLD;
+        END;
       SQL
-    )
-  end
-
-  def create_component_and_composition_functions
-    create_function :corvid_compensation_components_require_txn, sql_definition: plpgsql_function(
-      "corvid_compensation_components_require_txn", <<~SQL
+      corvid_compensation_components_require_txn: <<~SQL,
         DECLARE
           plan_created timestamp;
         BEGIN
@@ -120,9 +115,7 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
           RETURN NEW;
         END;
       SQL
-    )
-    create_function :corvid_compensation_components_refuse_delete, sql_definition: plpgsql_function(
-      "corvid_compensation_components_refuse_delete", <<~SQL
+      corvid_compensation_components_refuse_delete: <<~SQL,
         BEGIN
           IF EXISTS (
             SELECT 1 FROM corvid_compensation_plans WHERE id = OLD.compensation_plan_id
@@ -132,9 +125,7 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
           RETURN OLD;
         END;
       SQL
-    )
-    create_function :corvid_compensation_plans_require_component, sql_definition: plpgsql_function(
-      "corvid_compensation_plans_require_component", <<~SQL
+      corvid_compensation_plans_require_component: <<~SQL
         BEGIN
           IF EXISTS (SELECT 1 FROM corvid_compensation_plans WHERE id = NEW.id)
              AND NOT EXISTS (
@@ -146,29 +137,7 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
           RETURN NULL;
         END;
       SQL
-    )
-  end
-
-  def create_triggers
-    trigger :corvid_compensation_plans_refuse_update, :corvid_compensation_plans,
-            "BEFORE UPDATE", "corvid_compensation_refuse_update"
-    trigger :corvid_compensation_plans_set_created_at, :corvid_compensation_plans,
-            "BEFORE INSERT", "corvid_compensation_plans_set_created_at"
-    trigger :corvid_compensation_plans_refuse_delete, :corvid_compensation_plans,
-            "BEFORE DELETE", "corvid_compensation_plans_refuse_delete"
-    trigger :corvid_compensation_components_refuse_update, :corvid_compensation_plan_components,
-            "BEFORE UPDATE", "corvid_compensation_refuse_update"
-    trigger :corvid_compensation_components_require_txn, :corvid_compensation_plan_components,
-            "BEFORE INSERT", "corvid_compensation_components_require_txn"
-    trigger :corvid_compensation_components_refuse_delete, :corvid_compensation_plan_components,
-            "BEFORE DELETE", "corvid_compensation_components_refuse_delete"
-    create_trigger :corvid_compensation_plans_require_component, on: :corvid_compensation_plans,
-                   sql_definition: <<~SQL.squish
-                     CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component
-                     AFTER INSERT ON corvid_compensation_plans
-                     DEFERRABLE INITIALLY DEFERRED
-                     FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_require_component();
-                   SQL
+    }
   end
 
   def trigger(name, table, timing, function)
@@ -180,16 +149,6 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
 
   def plpgsql_function(name, body)
     "CREATE OR REPLACE FUNCTION #{name}()\nRETURNS trigger AS $$\n#{body}$$ LANGUAGE plpgsql;\n"
-  end
-
-  def refuse_delete_sql(name, preamble)
-    plpgsql_function(name, <<~SQL)
-      #{preamble}
-          RAISE EXCEPTION 'DELETE violates compensation plan lock once effective';
-        END IF;
-        RETURN OLD;
-      END;
-    SQL
   end
 
   def kind_fields_check

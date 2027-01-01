@@ -1,11 +1,9 @@
 # frozen_string_literal: true
 
 module Corvid
-  # One pay rule on a compensation plan. Value fields are kind-specific;
-  # every field that does not belong to the kind must stay nil.
+  # One pay rule on a compensation plan. Unused value fields must stay nil.
   class CompensationPlanComponent < Corvid::ApplicationRecord
     self.table_name = "corvid_compensation_plan_components"
-
     include TenantScoped
     include CurrencyImmutable
 
@@ -28,15 +26,15 @@ module Corvid
 
     belongs_to :compensation_plan, class_name: "Corvid::CompensationPlan", inverse_of: :components
 
-    # monetize is not used: its amount= writer silently converts a Float into cents.
+    # amount= is omitted: monetize would silently convert a Float into cents.
     def amount
       Money.new(amount_cents, currency_iso) unless amount_cents.nil?
     end
 
     validates :kind, inclusion: { in: KINDS }
-    validate :matches_plan, :kind_fields, :amount_cents_is_integer, :decimal_fields,
-             :currency_iso_three_uppercase_letters
-
+    validate :matches_plan, :kind_fields, :amount_cents_is_integer
+    validate { DECIMAL_SCALES.each_key { |field| validate_decimal(field) } }
+    validate :currency_iso_three_uppercase_letters
     before_validation { Corvid::TenantContext.require_tenant! }
     before_validation :copy_plan_currency
     before_save { Corvid::TenantContext.require_tenant! }
@@ -59,9 +57,7 @@ module Corvid
     def matches_plan
       return if compensation_plan.nil?
 
-      if currency_iso.present? && currency_iso != compensation_plan.currency_iso
-        errors.add(:currency_iso, "must match the plan")
-      end
+      errors.add(:currency_iso, "must match the plan") if currency_iso.present? && currency_iso != compensation_plan.currency_iso
       return if tenant_identifier.blank? || tenant_identifier == compensation_plan.tenant_identifier
 
       errors.add(:tenant_identifier, "must match the plan")
@@ -94,10 +90,6 @@ module Corvid
       return if raw.instance_of?(::Integer) && raw.between?(MIN_AMOUNT_CENTS, MAX_AMOUNT_CENTS)
 
       errors.add(:amount_cents, "must be an Integer number of cents")
-    end
-
-    def decimal_fields
-      DECIMAL_SCALES.each_key { |field| validate_decimal(field) }
     end
 
     def validate_decimal(field)
