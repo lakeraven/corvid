@@ -34,50 +34,49 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
     conn = Corvid::PrcObligation.connection
     return if conn.column_exists?(:corvid_prc_obligations, :patient_dfn)
 
-    ActiveRecord::Base.connection.add_column :corvid_prc_obligations, :patient_dfn, :string
     if conn.column_exists?(:corvid_prc_obligations, :patient_identifier)
-      Corvid::PrcObligation.reset_column_information
-      Corvid::PrcObligation.find_each do |row|
-        # Migration backfills patient_identifier from vault; reverse is not supported — leave nil dfn.
-        row.update_column(:patient_dfn, nil)
-      end
       ActiveRecord::Base.connection.remove_column :corvid_prc_obligations, :patient_identifier
     end
+    ActiveRecord::Base.connection.add_column :corvid_prc_obligations, :patient_dfn, :string
     Corvid::PrcObligation.reset_column_information
   end
 
   def ensure_post_migration_shape!
-    conn = Corvid::PrcObligation.connection
-    table = :corvid_prc_obligations
-    if conn.column_exists?(table, :patient_identifier) && !conn.column_exists?(table, :patient_dfn)
+    begin
+      conn = Corvid::PrcObligation.connection
+      table = :corvid_prc_obligations
+      if conn.column_exists?(table, :patient_identifier) && !conn.column_exists?(table, :patient_dfn)
+        Corvid::PrcObligation.reset_column_information
+        Corvid::TenantContext.reset!
+        return
+      end
+
+      if conn.column_exists?(table, :patient_dfn) && migration_paths.any?
+        begin
+          path = migration_paths.first
+          require path unless defined?(TokenizePatientReferenceOnCorvidPrcObligations)
+          migration = TokenizePatientReferenceOnCorvidPrcObligations.new
+          adapter = Corvid::Adapters::MockAdapter.new
+          Corvid.configure { |c| c.adapter = adapter }
+          Corvid::TenantContext.reset!
+          ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+        rescue StandardError
+          # Migration absent or failed mid-run; force post-migration DDL below.
+        end
+        conn = Corvid::PrcObligation.connection
+      end
+
+      unless conn.column_exists?(table, :patient_identifier)
+        ActiveRecord::Base.connection.add_column table, :patient_identifier, :string
+      end
+      if conn.column_exists?(table, :patient_dfn)
+        ActiveRecord::Base.connection.remove_column table, :patient_dfn
+      end
       Corvid::PrcObligation.reset_column_information
       Corvid::TenantContext.reset!
-      return
+    ensure
+      Corvid::PrcObligation.reset_column_information
     end
-
-    if conn.column_exists?(table, :patient_dfn) && migration_paths.any?
-      begin
-        path = migration_paths.first
-        require path unless defined?(TokenizePatientReferenceOnCorvidPrcObligations)
-        migration = TokenizePatientReferenceOnCorvidPrcObligations.new
-        adapter = Corvid::Adapters::MockAdapter.new
-        Corvid.configure { |c| c.adapter = adapter }
-        Corvid::TenantContext.reset!
-        ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
-      rescue StandardError
-        # Migration absent or failed mid-run; force post-migration DDL below.
-      end
-      conn = Corvid::PrcObligation.connection
-    end
-
-    unless conn.column_exists?(table, :patient_identifier)
-      ActiveRecord::Base.connection.add_column table, :patient_identifier, :string
-    end
-    if conn.column_exists?(table, :patient_dfn)
-      ActiveRecord::Base.connection.remove_column table, :patient_dfn
-    end
-    Corvid::PrcObligation.reset_column_information
-    Corvid::TenantContext.reset!
   end
 
   setup do
@@ -151,14 +150,16 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
       )
 
       messages = []
-      migration.singleton_class.define_method(:say) { |msg| messages << msg }
+      migration.singleton_class.define_method(:say) { |msg, _subitem = false| messages << msg }
       ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
       Corvid::PrcObligation.reset_column_information
 
       row = Corvid::PrcObligation.find_by!(obligation_id: OBL_UNRESOLVED)
       assert_nil row.patient_identifier
-      assert messages.join("\n").match?(/unresolved|99999|1/i),
+      joined = messages.join("\n")
+      assert joined.match?(/\b1 obligation row.*unresolvable/),
              "expected migration to report unresolvable count via say"
+      refute_includes joined, "99999"
     end
   end
 
@@ -319,7 +320,7 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
     assert_nil Corvid::TenantContext.current_tenant_identifier
 
     row_specs.each do |spec|
-      row = Corvid::PrcObligation.find_by!(obligation_id: spec[:obligation_id])
+      row = Corvid::PrcObligation.unscoped.find_by!(obligation_id: spec[:obligation_id])
       assert_equal expected_tokens[spec[:obligation_id]], row.patient_identifier
     end
   end

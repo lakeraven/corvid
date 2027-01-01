@@ -78,11 +78,13 @@ class Corvid::PrcImporterPatientTokenTest < ActiveSupport::TestCase
       end
     end
 
-    yield
-  ensure
-    ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
-    Rails.logger = previous_logger
-    [ log_io.string, sql_fragments.join("\n") ]
+    begin
+      yield
+      [ log_io.string, sql_fragments.join("\n") ]
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+      Rails.logger = previous_logger
+    end
   end
 
   test "stores patient_identifier vault token and never persists or logs the plain DFN" do

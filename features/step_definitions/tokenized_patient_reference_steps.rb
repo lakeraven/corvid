@@ -119,5 +119,5 @@ Then(/^the tokenized PRC import is refused with reason containing "([^"]+)"$/) d
 end
 
 Then(/^no PRC obligations were persisted for tokenized PRC import$/) do
-  assert_equal 0, Corvid::PrcObligation.count
+  assert_equal 0, Corvid::PrcObligation.unscoped.count
 end
