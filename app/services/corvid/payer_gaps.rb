@@ -38,7 +38,7 @@ module Corvid
         require_tenant!
         raise ArgumentError, "token is not acceptable" unless patient_identifier.instance_of?(::String) &&
                                                               PayerGap.identifier?(patient_identifier)
-        raise ArgumentError, "on must be a Date" unless on.instance_of?(::Date)
+        raise ArgumentError, "on must be a Date" unless on.instance_of?(::Date) && PayerGapList.calendar_date(on)
 
         current_rows(patient_identifier, on).map { |row| value_for(row, on) }
       end
@@ -65,11 +65,12 @@ module Corvid
       end
 
       def current_rows(patient_identifier, on)
-        latest = PayerGapList.where(period_start_on: ..on)
+        tenant = TenantContext.current_tenant_identifier
+        latest = PayerGapList.where(tenant_identifier: tenant, period_start_on: ..on)
                              .select("DISTINCT ON (facility_identifier, payer_identifier, period_start_on, period_end_on) id")
                              .order(Arel.sql("facility_identifier, payer_identifier, period_start_on, period_end_on, received_at DESC, id DESC"))
         lists = PayerGapList.table_name
-        PayerGap.joins(:list).merge(PayerGapList.all)
+        PayerGap.where(tenant_identifier: tenant).joins(:list).merge(PayerGapList.where(tenant_identifier: tenant))
                 .where(patient_identifier:, payer_gap_list_id: latest)
                 .select("#{PayerGap.table_name}.*, #{lists}.payer_identifier AS list_payer_identifier, " \
                         "#{lists}.period_start_on AS list_period_start_on, #{lists}.period_end_on AS list_period_end_on, " \

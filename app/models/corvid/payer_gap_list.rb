@@ -28,7 +28,7 @@ module Corvid
     validate :list_shapes
 
     def self.calendar_date(value)
-      return value if value.instance_of?(::Date)
+      return value if value.instance_of?(::Date) && value.start == ::Date::ITALY && value.day_fraction.zero?
       return unless ascii_text?(value) && ISO_DATE.match?(value)
       ::Date.iso8601(value)
     rescue ::Date::Error, ::ArgumentError
