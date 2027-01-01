@@ -2,6 +2,7 @@
 
 require "rails/engine"
 require "active_job"
+require "action_mailer/railtie"
 require "aasm"
 # Loaded here because Bundler.require skips gemspec dependencies. Engine
 # migrations pass sql_definition: to create_function / create_trigger so a

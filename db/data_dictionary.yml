@@ -921,6 +921,32 @@ corvid_referral_contact_attempts:
     created_at: Row creation time.
     updated_at: Row last-update time.
 
+corvid_referral_deliveries:
+  description: One provider-notice delivery attempt for a PRC referral; token and recipient address are stored only as SHA-256 digests.
+  columns:
+    id: Primary key.
+    tenant_identifier: Tenant the delivery belongs to.
+    facility_identifier: Facility copied from the referral, when set.
+    prc_referral_id: The PRC referral this delivery is about.
+    channel:
+      description: Delivery channel (email).
+      code: true
+    status:
+      description: Delivery state (pending, sent, failed, bounced).
+      code: true
+    failure_code:
+      description: Why a failed delivery did not send (no_contact, invalid_contact, contact_lookup_failed, invalid_configuration, invalid_link, unsafe_reference, deliveries_disabled, send_error); null unless status is failed.
+      code: true
+    message_id: Mail Message-ID recorded after a successful send, used to match a bounce.
+    token_digest: SHA-256 hex of the single-use invitation token; the token itself is not stored.
+    recipient_digest: SHA-256 hex of the stripped, downcased recipient address; the address itself is not stored.
+    expires_at: When a sent invitation link stops being redeemable.
+    sent_at: When the mail was accepted for delivery.
+    used_at: When the invitation link was redeemed; null until then.
+    bounced_at: When a bounce was recorded for a sent delivery.
+    created_at: Row creation time.
+    updated_at: Row last-update time.
+
 corvid_referral_follow_up_requests:
   description: Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; the code lists are vaulted and only their tokens are kept.
   columns:

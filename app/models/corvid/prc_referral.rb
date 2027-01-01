@@ -50,6 +50,8 @@ module Corvid
     # no touch, no fulfilment report. PrcReferral has no guarded transition
     # to a scheduled state yet.
     has_many :referral_follow_ups, dependent: :restrict_with_error, class_name: "Corvid::ReferralFollowUp"
+    # restrict, not destroy: deliveries are the record of provider notices sent.
+    has_many :referral_deliveries, dependent: :restrict_with_error, class_name: "Corvid::ReferralDelivery"
     # restrict, not destroy: the outbox is the record of what was sent.
     has_many :referral_status_syncs, dependent: :restrict_with_error,
       class_name: "Corvid::ReferralStatusSync"
@@ -770,6 +772,7 @@ module Corvid
           enqueue_referral_status_sync(new_status)
         end
       end
+      enqueue_provider_notice_delivery(tenant) if new_status.to_s == "authorized"
       return if provenance_entities.nil?
 
       AlternateResourceReverification.record!(
@@ -820,6 +823,25 @@ module Corvid
       error_class = error ? error.class.name : ActiveJob::EnqueueError.name
       Rails.logger.warn(
         "PrcReferral: referral status sync enqueue failed error_class=#{error_class}"
+      )
+    end
+
+    def enqueue_provider_notice_delivery(tenant)
+      return if Corvid.configuration.provider_notice.nil?
+
+      enqueued_job = nil
+      enqueued = ReferralDeliveryJob.perform_later(tenant, id) do |job|
+        enqueued_job = job
+      end
+      log_provider_notice_enqueue_failure(enqueued_job&.enqueue_error) unless enqueued
+    rescue StandardError, NotImplementedError => error
+      log_provider_notice_enqueue_failure(error)
+    end
+
+    def log_provider_notice_enqueue_failure(error)
+      error_class = error ? error.class.name : ActiveJob::EnqueueError.name
+      Rails.logger.warn(
+        "PrcReferral: provider notice enqueue failed error_class=#{error_class} id=#{id}"
       )
     end
 
