@@ -81,7 +81,7 @@ module Corvid
     # real providers and stay nil on every other path. facility_cbsa
     # is the resolved CBSA or nil. wage_area is the locality applied.
     Result = Struct.new(
-      :obligation_id, :patient_dfn, :vendor_id,
+      :obligation_id, :patient_identifier, :vendor_id,
       :procedure_code, :hcpcs, :drg, :apc, :procedure_description,
       :service_date, :facility_zip, :locality,
       :billed_amount, :paid_amount,
@@ -376,7 +376,7 @@ module Corvid
       def unmapped_procedure(obligation, facility)
         Result.new(
           obligation_id: obligation.obligation_id,
-          patient_dfn: obligation.patient_dfn,
+          patient_identifier: obligation.patient_identifier,
           vendor_id: obligation.vendor_id,
           procedure_code: obligation.procedure_code,
           service_date: obligation.service_date,
@@ -393,7 +393,7 @@ module Corvid
       def unmapped_facility(obligation, proc_info)
         Result.new(
           obligation_id: obligation.obligation_id,
-          patient_dfn: obligation.patient_dfn,
+          patient_identifier: obligation.patient_identifier,
           vendor_id: obligation.vendor_id,
           procedure_code: obligation.procedure_code,
           hcpcs: proc_info.hcpcs,
@@ -409,7 +409,7 @@ module Corvid
       def missing_service_date(obligation)
         Result.new(
           obligation_id: obligation.obligation_id,
-          patient_dfn: obligation.patient_dfn,
+          patient_identifier: obligation.patient_identifier,
           vendor_id: obligation.vendor_id,
           procedure_code: obligation.procedure_code,
           service_date: nil,
@@ -517,7 +517,7 @@ module Corvid
       def base_fields(obligation, proc_info, facility)
         {
           obligation_id: obligation.obligation_id,
-          patient_dfn: obligation.patient_dfn,
+          patient_identifier: obligation.patient_identifier,
           vendor_id: obligation.vendor_id,
           procedure_code: obligation.procedure_code,
           hcpcs: proc_info.hcpcs,

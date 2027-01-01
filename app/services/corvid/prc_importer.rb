@@ -23,30 +23,49 @@ module Corvid
   # that occur more than once in the file (last record still wins), and
   # `rows_missing_date` counts O rows with no service_date plus P rows with
   # no paid_date. Each non-empty signal is logged once with the source file
-  # and counts only (no id or patient_dfn values).
+  # and counts only (no id or patient values).
+  #
+  # ADR 0003: import never persists the RPMS patient number. A configured
+  # vault adapter must implement resolve_patient; import is refused without
+  # one. Each distinct patient number of the last-record-wins obligations
+  # is resolved before any write. Unresolved numbers store a nil
+  # patient_identifier and are counted; blank numbers skip the vault.
   module PrcImporter
     ANALYZER_VERSION = "phase_1.5"
 
     class MalformedExportError < StandardError; end
+    NoVaultError = Corvid::PatientTokenizer::NoVaultError
+    VaultError = Corvid::PatientTokenizer::VaultError
 
     class << self
       # Import a PRC export. `io_or_string` is whatever PrcReportParser.parse
       # accepts. `source_file` records provenance on each obligation row.
-      def import(io_or_string, source_file:)
+      def import(io_or_string, source_file:, adapter: Corvid.adapter)
         report = Corvid::PrcReportParser.parse(io_or_string)
         raise MalformedExportError, "PRC export missing header (source: #{source_file})" if report.header.nil?
+
+        facility = report.header.facility
+        raise MalformedExportError, "PRC export missing facility (source: #{source_file})" if facility.to_s.strip.empty?
 
         tenant = Corvid::TenantContext.current_tenant_identifier
         raise Corvid::MissingTenantContextError, "current_tenant_identifier not set" unless tenant
 
-        facility = report.header.facility
+        Corvid::PatientTokenizer.require_vault!(adapter)
+        unique_obligations = last_record_wins(report.obligations, &:obligation_id)
+        patient_tokens, unresolved_patients, rows_missing_patient_number =
+          resolve_patient_tokens(unique_obligations, adapter: adapter, facility: facility)
+        log_patient_token_signals(
+          unresolved_patients, rows_missing_patient_number, source_file: source_file
+        )
+
         imported_at = Time.current
 
         ::ActiveRecord::Base.transaction do
           obligation_counts = upsert_obligations(
-            report.obligations,
+            unique_obligations,
             tenant: tenant, facility: facility,
-            source_file: source_file, imported_at: imported_at
+            source_file: source_file, imported_at: imported_at,
+            patient_tokens: patient_tokens
           )
 
           oblig_pks_in_file = obligation_pks_for(report.obligations.map(&:obligation_id))
@@ -67,7 +86,9 @@ module Corvid
             trailer_check: check_trailer(report, source_file: source_file),
             sub_cent_truncations: detect_sub_cent_truncations(report, source_file: source_file),
             **detect_duplicate_ids(report, source_file: source_file),
-            rows_missing_date: count_rows_missing_date(report, source_file: source_file)
+            rows_missing_date: count_rows_missing_date(report, source_file: source_file),
+            unresolved_patients: unresolved_patients,
+            rows_missing_patient_number: rows_missing_patient_number
           }
         end
       end
@@ -103,7 +124,7 @@ module Corvid
       # upsert_obligations); the result lists which ids collided so an earlier
       # row being overwritten is visible. The log line carries only the number
       # of duplicated obligation ids and payment ids plus the source file —
-      # never an id value or patient_dfn.
+      # never an id value or patient number.
       def detect_duplicate_ids(report, source_file:)
         dup_obligations = duplicated_ids(report.obligations.map(&:obligation_id))
         dup_payments = duplicated_ids(report.payments.map(&:payment_id))
@@ -219,18 +240,59 @@ module Corvid
 
       private
 
-      # Bulk-upsert obligations in a single round trip. Dedupes within the
-      # file by obligation_id (last record wins) and pre-queries existing
-      # ids so we can report inserted vs updated (upsert_all returns no
-      # per-row outcomes). When file count exceeds inserted + updated,
-      # the gap is in-file duplicates — visible directly in the result.
-      def upsert_obligations(obligations, tenant:, facility:, source_file:, imported_at:)
+      def last_record_wins(records)
+        records.group_by { |record| yield record }.map { |_, group| group.last }
+      end
+
+      def blank_patient_number?(value)
+        value.nil? || value.to_s.strip.empty?
+      end
+
+      def resolve_patient_tokens(obligations, adapter:, facility:)
+        tokens = {}
+        unresolved = {}
+        missing = 0
+        obligations.each do |obligation|
+          dfn = obligation.patient_dfn
+          if blank_patient_number?(dfn)
+            missing += 1
+            next
+          end
+          key = dfn.to_s
+          next if tokens.key?(key) || unresolved.key?(key)
+
+          token = Corvid::PatientTokenizer.resolve(adapter, facility: facility, local_id: key)
+          if token.nil?
+            unresolved[key] = true
+          else
+            tokens[key] = token
+          end
+        end
+        [ tokens, unresolved.size, missing ]
+      end
+
+      def log_patient_token_signals(unresolved_patients, rows_missing_patient_number, source_file:)
+        return unless unresolved_patients.positive? || rows_missing_patient_number.positive?
+
+        Rails.logger.warn(
+          "[PrcImporter] unresolved_patients=#{unresolved_patients} " \
+          "rows_missing_patient_number=#{rows_missing_patient_number} source=#{source_file}"
+        )
+      end
+
+      def patient_identifier_for(dfn, patient_tokens)
+        return nil if blank_patient_number?(dfn)
+
+        patient_tokens[dfn.to_s]
+      end
+
+      # Bulk-upsert obligations in a single round trip. Callers pass the
+      # last-record-wins list. Pre-queries existing ids so we can report
+      # inserted vs updated (upsert_all returns no per-row outcomes).
+      def upsert_obligations(obligations, tenant:, facility:, source_file:, imported_at:, patient_tokens:)
         return { inserted: 0, updated: 0 } if obligations.empty?
 
-        # Last-record-wins dedup within the file (corrected-row-after-original
-        # is a real PRC export pattern). Array#uniq keeps the FIRST occurrence,
-        # which inverts the contract, so collect by id and keep .last.
-        unique_obligations = obligations.group_by(&:obligation_id).map { |_, group| group.last }
+        unique_obligations = obligations
         ids = unique_obligations.map(&:obligation_id)
         existing_ids = Corvid::PrcObligation.where(obligation_id: ids).pluck(:obligation_id).to_set
 
@@ -239,7 +301,7 @@ module Corvid
             tenant_identifier: tenant,
             facility_identifier: facility,
             obligation_id: o.obligation_id,
-            patient_dfn: o.patient_dfn,
+            patient_identifier: patient_identifier_for(o.patient_dfn, patient_tokens),
             vendor_id: o.vendor_id,
             procedure_code: o.procedure_code,
             service_date: o.service_date,
@@ -273,7 +335,7 @@ module Corvid
       # dropped, counted, and logged.
       def reconcile_and_upsert_payments(payments, tenant:, oblig_pks_in_file:, source_file:)
         # Last-record-wins dedup (same rationale as obligations above).
-        unique_payments = payments.group_by(&:payment_id).map { |_, group| group.last }
+        unique_payments = last_record_wins(payments, &:payment_id)
 
         rows = []
         dropped_orphan = 0
@@ -352,7 +414,8 @@ module Corvid
         )
         oblig_struct = Corvid::PrcReportParser::Obligation.new(
           obligation_id: obligation.obligation_id,
-          patient_dfn: obligation.patient_dfn,
+          patient_dfn: nil,
+          patient_identifier: obligation.patient_identifier,
           vendor_id: obligation.vendor_id,
           procedure_code: obligation.procedure_code,
           service_date: obligation.service_date,

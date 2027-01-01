@@ -121,7 +121,7 @@ module Corvid
           obligation_id: obligation_id_for(line)
         ).tap do |obligation|
           obligation.facility_identifier = facility
-          obligation.patient_dfn = line.patient_identifier
+          obligation.patient_identifier = line.patient_identifier
           obligation.vendor_id = line.provider_identifier
           obligation.procedure_code = line.procedure_code
           obligation.service_date = line.serviced_date
@@ -166,7 +166,7 @@ module Corvid
         obligations = Corvid::PrcObligation.for_facility(facility).order(:obligation_id).map do |o|
           Corvid::PrcReportParser::Obligation.new(
             obligation_id: o.obligation_id,
-            patient_dfn: o.patient_dfn,
+            patient_identifier: o.patient_identifier,
             vendor_id: o.vendor_id,
             procedure_code: o.procedure_code,
             service_date: o.service_date,

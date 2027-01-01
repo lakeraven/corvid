@@ -3,6 +3,7 @@
 module Corvid
   # A single PRC obligation imported from an RPMS PRC export file.
   # Mirror of the O-record fields plus source-file provenance.
+  # patient_identifier holds a vault token (ADR 0003), never the RPMS patient number.
   class PrcObligation < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_obligations"
 

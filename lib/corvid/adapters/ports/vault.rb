@@ -12,6 +12,7 @@ module Corvid
           fetch_text
           dereference
           dereference_many
+          resolve_patient
         ].freeze
 
         def self.port_name
@@ -42,6 +43,14 @@ module Corvid
         # Batch dereference. Returns { token => record_hash }.
         def dereference_many(tokens)
           raise UnsupportedOperation.new("#{self.class}#dereference_many not implemented", port: :vault, operation: :dereference_many)
+        end
+
+        # Resolve a facility-local patient id to a vault token (ADR 0003).
+        # Returns a "pt_..." token, or nil when the vault cannot resolve it.
+        # Tenant comes from Corvid::TenantContext. The token is stable for the
+        # same (tenant, facility, local_id). Raising means "could not determine".
+        def resolve_patient(facility:, local_id:)
+          raise UnsupportedOperation.new("#{self.class}#resolve_patient not implemented", port: :vault, operation: :resolve_patient)
         end
       end
     end

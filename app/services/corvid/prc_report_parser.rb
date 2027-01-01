@@ -15,7 +15,7 @@ module Corvid
   module PrcReportParser
     Header = Struct.new(:type, :facility, :export_date, :version, keyword_init: true)
     Obligation = Struct.new(
-      :obligation_id, :patient_dfn, :vendor_id,
+      :obligation_id, :patient_dfn, :patient_identifier, :vendor_id,
       :procedure_code, :service_date, :status,
       :billed_amount, :paid_amount, :savings, :balance, :fiscal_year,
       keyword_init: true

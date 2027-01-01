@@ -762,7 +762,7 @@ One PRC obligation imported from an RPMS PRC export file (the O-record) with sou
 | imported_at | timestamp(6) without time zone | no |  | value | When the row was imported. |
 | obligation_id | character varying | no |  | identifier | Obligation number from the export; unique per tenant. |
 | paid_amount_cents | bigint | yes |  | value | Paid amount in integer cents. |
-| patient_dfn | character varying | yes |  | value | RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token. |
+| patient_identifier | character varying | yes |  | identifier | Vault token for the patient (ADR 0003); null when the number was unresolved or absent. |
 | procedure_code | character varying | yes |  | code | Procedure code from the export, mapped through PrcProcedureDictionary. |
 | savings_cents | bigint | yes |  | value | Savings amount in integer cents. |
 | service_date | date | yes |  | value | Date of service. |

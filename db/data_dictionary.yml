@@ -775,7 +775,7 @@ corvid_prc_obligations:
     tenant_identifier: Tenant the obligation belongs to.
     facility_identifier: Facility code from the export.
     obligation_id: Obligation number from the export; unique per tenant.
-    patient_dfn: RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token.
+    patient_identifier: Vault token for the patient (ADR 0003); null when the number was unresolved or absent.
     vendor_id: Vendor key from the export (a CCN or an NPI, depending on the source).
     procedure_code:
       description: Procedure code from the export, mapped through PrcProcedureDictionary.
