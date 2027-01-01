@@ -704,6 +704,42 @@ Channel-agnostic patient notification emitted when a PRC referral is submitted, 
 | tenant_identifier | character varying | no |  | identifier | Tenant the notification belongs to, copied from the referral. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_payer_gap_lists
+
+Append-only payer gaps-in-care lists for a measurement period. A later list for the same facility, payer and exact period replaces an earlier one on read. A returned gap reads stale when the period has ended, or when a later-received list of the same tenant and payer overlaps it, has started, and shares its facility or either facility is null. written_txid seals the list when the writing transaction commits.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the list belongs to, when set. Null is its own supersession series. |
+| payer_identifier | character varying | no |  | identifier | Opaque identifier of the payer that issued the list. |
+| period_end_on | date | no |  | value | Last day of the measurement period, inclusive. |
+| period_start_on | date | no |  | value | First day of the measurement period, inclusive. |
+| received_at | timestamp(6) without time zone | no |  | value | When the list was received, stored in UTC. |
+| source_kind | character varying | no |  | code | Kind of source that produced the list (for example deqm). |
+| source_version | character varying | no |  | value | Version label of the source that produced the list. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the list belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| written_txid | bigint | no |  | value | PostgreSQL transaction id that wrote the list; gaps may be inserted only while that transaction is open. |
+
+## corvid_payer_gaps
+
+One gap on a payer gaps-in-care list. Unmatched rows have a null patient_identifier. The stored status is what the payer said at receipt; stale is a read through PayerGaps.current_for when the period has ended or a later overlapping list has started, never a stored value.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the gap belongs to, when set; must match the list. |
+| measure_identifier | character varying(512) | no |  | identifier | Measure the gap is about; printable ASCII, no spaces, at most 512 characters. |
+| member_token | character varying | no |  | token | Vault token for the payer member. |
+| patient_identifier | character varying | yes |  | identifier | Opaque patient token, present unless the row is unmatched. |
+| payer_gap_list_id | bigint | no | corvid_payer_gap_lists.id | identifier | The list this gap belongs to. |
+| status | character varying | no |  | code | Stored gap status (open, closed, unmatched). |
+| tenant_identifier | character varying | no |  | identifier | Tenant the gap belongs to; must match the list. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_payments
 
 A patient payment (copay, balance, patient responsibility) processed through the payment adapter.
