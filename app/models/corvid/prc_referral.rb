@@ -474,7 +474,8 @@ module Corvid
       )
     end
 
-    # A blank rationale is not a denial reason: raise before any vault write.
+    # A blank rationale is not a denial reason, and a blank denied_by is
+    # not a named reviewer: raise before any vault write.
     # Both vault tokens are resolved before any database write, so a
     # StoreError cannot roll a savepoint back after this instance's
     # attributes were applied. The update and the denied determination
@@ -486,6 +487,10 @@ module Corvid
     def deny_exception_review!(rationale:, denied_by:)
       if rationale.blank?
         errors.add(:base, "a denial requires a specific reason")
+        raise ActiveRecord::RecordInvalid, self
+      end
+      if denied_by.blank?
+        errors.add(:base, "a denial requires a named reviewer")
         raise ActiveRecord::RecordInvalid, self
       end
 

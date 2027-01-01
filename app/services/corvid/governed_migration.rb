@@ -4,8 +4,9 @@ module Corvid
   # Governs a patient-data migration source -> target WITHOUT storing PHI.
   # Enforces Data Governance Board consent BEFORE any data leaves, filters to
   # the consented minimum, records an audit Determination, then relays to the
-  # injected target. A consent refusal sends NOTHING. With no named actor the
-  # audit outcome is pending_review (a person still decides), never a denial.
+  # injected target. A consent refusal sends NOTHING. Only an explicit
+  # named refusal (consent.granted == false and a non-blank actor) is a
+  # denial; every other refusal is pending_review, automated, no identifier.
   #
   # Target contract: any object responding to
   #   reconcile!(patient_ref:, bundle:) -> Hash
@@ -29,10 +30,17 @@ module Corvid
       decision = Corvid::Migration::TribalConsentGate.new.evaluate(case_record: case_record, consent: consent)
       unless decision.granted?
         actor = consent&.actor_identifier
-        # No named actor: the system could not determine a denial. Record
-        # pending_review so a person still decides. Halt and send nothing.
-        outcome = actor.to_s.strip.empty? ? "pending_review" : "denied"
-        determination = record_audit(case_record, outcome: outcome, reason: decision.reason, actor: actor)
+        # Explicit granted == false with a named actor is a staff_review
+        # denial. Every other refusal is pending_review so a person still
+        # decides. Halt and send nothing.
+        named_refusal = consent&.granted == false && !actor.to_s.strip.empty?
+        outcome = named_refusal ? "denied" : "pending_review"
+        determination = record_audit(
+          case_record,
+          outcome: outcome,
+          reason: decision.reason,
+          actor: named_refusal ? actor : nil
+        )
         return Result.new(migrated: false, determination: determination, reason: decision.reason)
       end
 
@@ -66,12 +74,22 @@ module Corvid
     end
 
     # staff_review requires determined_by_identifier. A blank actor uses
-    # automated so a missing actor never crashes the audit; a consent
-    # refusal without an actor is pending_review, not a denial.
+    # automated so a missing actor never crashes the audit. Every refusal
+    # stores the gate reason as a reasons_token; the approval audit is
+    # unchanged.
     def record_audit(case_record, outcome:, reason:, actor:)
       method = actor.to_s.strip.empty? ? "automated" : "staff_review"
+      reasons_token = nil
+      unless outcome.to_s == "approved"
+        reasons_token = Corvid.vault_text_gateway.store(
+          case_token: case_record.id.to_s,
+          kind: :reason,
+          text: reason
+        )
+      end
       case_record.record_determination!(outcome: outcome, decision_method: method,
-                                        reasons: [ reason ], determined_by_identifier: actor.presence)
+                                        reasons: [ reason ], determined_by_identifier: actor.presence,
+                                        reasons_token: reasons_token)
     end
 
     def relay_succeeded?(response, filtered)

@@ -13,10 +13,12 @@ module Corvid
     end
 
     def record_determination!(outcome:, decision_method: "automated", reasons: [], determination_data: {}, determined_by_identifier: nil, determined_at: nil, reasons_token: nil)
-      # Store a reasons token for a denial only when non-blank reasons remain.
+      # Store a reasons token for a denial only when a named reviewer is
+      # present and non-blank reasons remain. A refused denial writes nothing.
       # A missing reason is not filled in with a placeholder.
       token = reasons_token
-      if token.nil? && outcome.to_s == "denied"
+      if token.nil? && outcome.to_s == "denied" &&
+         Corvid::Determination.named_reviewer_for_denial?(decision_method, determined_by_identifier)
         reason_texts = reasons.select(&:present?)
         if reason_texts.any?
           token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: reason_texts.join("; "))
