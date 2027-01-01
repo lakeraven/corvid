@@ -84,7 +84,9 @@ module Corvid
 
       def write_roster(facility, roster, imported_at)
         skipped = []
-        obligations = roster.sum { |row| write_patient(facility, row, imported_at, skipped) }
+        digit_only = [ 0 ]
+        obligations = roster.sum { |row| write_patient(facility, row, imported_at, skipped, digit_only) }
+        log_digit_only_patient_references(digit_only[0])
         empty_ingest_counts.merge(
           cases_created: roster.size,
           obligations_created: obligations,
@@ -93,35 +95,35 @@ module Corvid
         )
       end
 
-      def write_patient(facility, row, imported_at, skipped)
+      def write_patient(facility, row, imported_at, skipped, digit_only)
         Corvid::Case.find_or_create_by!(
           patient_identifier: row[:patient].identifier,
           facility_identifier: facility
         )
-        write_claim_lines(facility, row[:lines], imported_at, skipped)
+        write_claim_lines(facility, row[:lines], imported_at, skipped, digit_only)
       end
 
-      def write_claim_lines(facility, lines, imported_at, skipped)
-        lines.count { |line| write_claim_line(facility, line, imported_at, skipped) }
+      def write_claim_lines(facility, lines, imported_at, skipped, digit_only)
+        lines.count { |line| write_claim_line(facility, line, imported_at, skipped, digit_only) }
       end
 
-      def write_claim_line(facility, line, imported_at, skipped)
+      def write_claim_line(facility, line, imported_at, skipped, digit_only)
         if (reason = skip_reason(line))
           skipped << { claim: line.claim_identifier, code: line.procedure_code, reason: reason }
           return false
         end
 
-        save_obligation!(facility, line, imported_at)
+        save_obligation!(facility, line, imported_at, digit_only)
         true
       end
 
-      def save_obligation!(facility, line, imported_at)
+      def save_obligation!(facility, line, imported_at, digit_only)
         billed_cents = (line.billed_amount * 100).to_i
         Corvid::PrcObligation.find_or_initialize_by(
           obligation_id: obligation_id_for(line)
         ).tap do |obligation|
           obligation.facility_identifier = facility
-          obligation.patient_identifier = line.patient_identifier
+          obligation.patient_identifier = stored_claim_patient_identifier(line.patient_identifier, digit_only)
           obligation.vendor_id = line.provider_identifier
           obligation.procedure_code = line.procedure_code
           obligation.service_date = line.serviced_date
@@ -154,6 +156,19 @@ module Corvid
 
       def obligation_id_for(line)
         "FHIR-#{line.claim_identifier}-#{line.sequence || 1}"
+      end
+
+      def stored_claim_patient_identifier(value, digit_only)
+        return value unless Corvid::PatientTokenizer.normalize(value).match?(/\A\d+\z/)
+
+        digit_only[0] += 1
+        nil
+      end
+
+      def log_digit_only_patient_references(count)
+        return unless count.positive?
+
+        Rails.logger.warn("[FhirOverlayIngest] digit_only_patient_references=#{count}")
       end
 
       # Build the in-memory Report the analyzer expects from the persisted

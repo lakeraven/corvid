@@ -45,7 +45,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   def report_rewrites(rows, adapter)
     say "#{carry_over_rows(rows)} obligation row(s) carried over unchanged"
     skipped = rows.count { |row| digit_only_overlay?(row) }
-    say "#{skipped} obligation row(s) left without a reference: digit-only overlay value (re-run the FHIR overlay ingest)"
+    say "#{skipped} obligation row(s) left without a reference: digit-only overlay value"
     unresolved = tokenize_rows(rows, adapter)
     say "#{unresolved} obligation row(s) left without a patient reference because unresolvable"
   end
@@ -80,7 +80,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
       dfn = row["patient_dfn"]
       next unless patient_number?(dfn)
 
-      token = token_for(tokens, adapter, row, dfn.to_s.strip)
+      token = token_for(tokens, adapter, row, Corvid::PatientTokenizer.normalize(dfn))
       unresolved += 1 if token.nil?
       write_token(row["id"], token)
     end
@@ -105,7 +105,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   end
 
   def digit_only?(dfn)
-    dfn.to_s.strip.match?(/\A\d+\z/)
+    Corvid::PatientTokenizer.normalize(dfn).match?(/\A\d+\z/)
   end
 
   def fhir_overlay_provenance?(row)
@@ -121,7 +121,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   end
 
   def patient_number?(dfn)
-    !(dfn.nil? || dfn.to_s.strip.empty?)
+    !Corvid::PatientTokenizer.normalize(dfn).empty?
   end
 
   def token_for(tokens, adapter, row, dfn)

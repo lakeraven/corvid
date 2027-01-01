@@ -27,10 +27,13 @@ module Corvid
       raise NoVaultError, "no vault configured" unless vault?(adapter)
     end
 
+    def normalize(value)
+      value.to_s.sub(/\A[[:space:]\0]+/, "").sub(/[[:space:]\0]+\z/, "")
+    end
+
     def resolve(adapter, facility:, local_id:)
       require_vault!(adapter)
-      stripped = local_id.to_s.strip
-      answer = call_vault(adapter, facility: facility, local_id: stripped)
+      answer = call_vault(adapter, facility: normalize(facility), local_id: normalize(local_id))
       validate_token!(answer)
       answer
     end

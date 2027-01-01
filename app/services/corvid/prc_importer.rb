@@ -48,8 +48,8 @@ module Corvid
           raise MalformedExportError, "PRC export conflicting facility (source: #{source_file})"
         end
 
-        facility = report.header.facility
-        raise MalformedExportError, "PRC export missing facility (source: #{source_file})" if facility.to_s.strip.empty?
+        facility = Corvid::PatientTokenizer.normalize(report.header.facility)
+        raise MalformedExportError, "PRC export missing facility (source: #{source_file})" if facility.empty?
 
         tenant = Corvid::TenantContext.current_tenant_identifier
         raise Corvid::MissingTenantContextError, "current_tenant_identifier not set" unless tenant
@@ -249,11 +249,11 @@ module Corvid
       end
 
       def blank_patient_number?(value)
-        value.nil? || value.to_s.strip.empty?
+        Corvid::PatientTokenizer.normalize(value).empty?
       end
 
       def conflicting_header_facilities?(report)
-        report.headers.map(&:facility).uniq.size > 1
+        report.headers.map { |header| Corvid::PatientTokenizer.normalize(header.facility) }.uniq.size > 1
       end
 
       def resolve_patient_tokens(obligations, adapter:, facility:)
@@ -266,7 +266,7 @@ module Corvid
             missing += 1
             next
           end
-          key = dfn.to_s.strip
+          key = Corvid::PatientTokenizer.normalize(dfn)
           unless tokens.key?(key)
             tokens[key] = Corvid::PatientTokenizer.resolve(adapter, facility: facility, local_id: key)
           end
@@ -287,7 +287,7 @@ module Corvid
       def patient_identifier_for(dfn, patient_tokens)
         return nil if blank_patient_number?(dfn)
 
-        patient_tokens[dfn.to_s.strip]
+        patient_tokens[Corvid::PatientTokenizer.normalize(dfn)]
       end
 
       # Bulk-upsert obligations in a single round trip. Callers pass the
