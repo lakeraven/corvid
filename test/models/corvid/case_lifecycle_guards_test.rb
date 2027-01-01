@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 # Issue #507: failure paths of the lifecycle machine beyond the spec file.
 class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_lc_guard"
 
   test "a transition fails closed when the persisted row cannot be read" do
@@ -77,6 +79,6 @@ class Corvid::CaseLifecycleGuardsTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
+    create_case_row(patient_identifier: "pt_lc_#{SecureRandom.hex(4)}", facility_identifier: "fac_test")
   end
 end

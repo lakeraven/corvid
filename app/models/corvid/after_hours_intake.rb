@@ -15,7 +15,7 @@ module Corvid
   # and a blank tenant_identifier (TenantScoped), which the database would
   # accept. Corvid::AfterHoursIntakeService validates the caller's fields
   # and writes the tokens; this model does not see the raw values.
-  class AfterHoursIntake < ::ActiveRecord::Base
+  class AfterHoursIntake < Corvid::ApplicationRecord
     self.table_name = "corvid_after_hours_intakes"
 
     include TenantScoped

@@ -1,9 +1,14 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
+require_relative "../../support/case_referral_builders"
+require_relative "../../support/delegating_adapter"
 
 # Issue #695: stated Medicaid eligibility groups respect adapter answer time (:as_of).
 class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
+  include AlternateResourceCheckBuilders
+  include CaseReferralBuilders
   include ActiveSupport::Testing::TimeHelpers
 
   TENANT = "tnt_test"
@@ -415,7 +420,7 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
     end
   end
 
-  class SequencingGetCoveragesAdapterDelegate
+  class SequencingGetCoveragesAdapterDelegate < DelegatingAdapter
     def initialize(inner, patient_id:, sequences:)
       @inner = inner
       @patient_id = patient_id.to_s
@@ -428,30 +433,6 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
       end
 
       @inner.get_coverages(patient_identifier)
-    end
-
-    def verify_eligibility(patient_identifier, resource_type)
-      @inner.verify_eligibility(patient_identifier, resource_type)
-    end
-
-    def add_coverage(patient_identifier, attrs = {}, **extra)
-      @inner.add_coverage(patient_identifier, attrs, **extra)
-    end
-
-    def add_patient(patient_identifier, **attrs)
-      @inner.add_patient(patient_identifier, **attrs)
-    end
-
-    def find_patient(patient_identifier)
-      @inner.find_patient(patient_identifier)
-    end
-
-    def respond_to_missing?(method, include_private = false)
-      @inner.respond_to?(method, include_private) || super
-    end
-
-    def method_missing(method, *args, **kwargs, &block)
-      @inner.public_send(method, *args, **kwargs, &block)
     end
   end
 
@@ -491,20 +472,12 @@ class Corvid::MedicaidEligibilityGroupAsOfTest < ActiveSupport::TestCase
   end
 
   def create_referral(patient_id:)
-    kase = Corvid::Case.create!(
-      patient_identifier: patient_id,
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
-    Corvid::PrcReferral.create!(case: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
+    kase = create_case_row(patient_identifier: patient_id, lifecycle_status: "intake", facility_identifier: "fac_test")
+    create_prc_referral_row(kase: kase, referral_identifier: "ref_#{SecureRandom.hex(4)}")
   end
 
   def create_medicaid_check!
-    Corvid::AlternateResourceCheck.create!(
-      prc_referral: create_referral(patient_id: PATIENT_ID),
-      resource_type: "medicaid",
-      status: "not_checked"
-    )
+    super(prc_referral: create_referral(patient_id: PATIENT_ID), status: "not_checked")
   end
 
   def register_patient!(patient_id:, dob:)

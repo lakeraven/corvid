@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/alternate_resource_check_builders"
 
 module Corvid
   class PrcReferralAuthorizationGuardTest < ActiveSupport::TestCase
+    include AlternateResourceCheckBuilders
+
     TENANT = "tnt_auth_guard"
     FACILITY = "fac_test"
     PATIENT = "pt_test_001"
@@ -20,7 +23,7 @@ module Corvid
 
         refute referral.alternate_resources_exhausted?
         refute referral.may_verify_alternate_resources?
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
 
         assert_equal "alternate_resource_review", referral.status
       end
@@ -33,7 +36,7 @@ module Corvid
           referral.alternate_resource_checks.create!(resource_type: type, status: "not_enrolled")
         end
 
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
         assert_equal "alternate_resource_review", referral.status
       end
     end
@@ -45,7 +48,7 @@ module Corvid
 
         blockers = referral.authorization_blockers
         assert_includes blockers, "medicaid: enrolled (coordination of benefits not complete)"
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
         assert_equal "alternate_resource_review", referral.status
       end
     end
@@ -79,7 +82,7 @@ module Corvid
           "charity_care" => "not_checked"
         )
 
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
         assert_equal "alternate_resource_review", referral.status
 
         blockers = referral.authorization_blockers
@@ -98,7 +101,7 @@ module Corvid
 
         blockers = referral.authorization_blockers
         assert_includes blockers, "charity_care: not checked"
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
       end
     end
 
@@ -133,8 +136,8 @@ module Corvid
         referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(status: "enrolled")
 
         refute referral.may_authorize?
-        refute referral.authorize!
-        refute referral.complete_priority_assignment!
+        assert_raises(AASM::InvalidTransition) { referral.authorize! }
+        assert_raises(AASM::InvalidTransition) { referral.complete_priority_assignment! }
         assert_equal "priority_assignment", referral.status
       end
     end
@@ -186,7 +189,7 @@ module Corvid
         referral.update!(medical_priority: 1, emergency_flag: true)
         seed_adapter(referral, emergent: true)
 
-        refute referral.verify_alternate_resources!
+        assert_raises(AASM::InvalidTransition) { referral.verify_alternate_resources! }
         assert_equal "alternate_resource_review", referral.status
 
         create_all_determined_checks(referral)
@@ -318,17 +321,6 @@ module Corvid
       referral.approve_management!
       assert_equal "alternate_resource_review", referral.status
       referral
-    end
-
-    def create_all_determined_checks(referral, status_overrides = {})
-      AlternateResourceCheck::RESOURCE_TYPES.each do |type|
-        check = referral.alternate_resource_checks.find_or_initialize_by(resource_type: type)
-        check.status = status_overrides.fetch(type, "not_enrolled")
-        check.save!
-        # Issue #668: authorization gates require current determinations, not any-age rows.
-        stamp_alternate_resource_check_current!(check) unless check.not_checked? || check.checking?
-      end
-      referral.alternate_resource_checks.reload
     end
   end
 end

@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "../../support/case_referral_builders"
 
 class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
+  include CaseReferralBuilders
   TENANT = "tnt_budget_test"
 
   setup do
@@ -238,18 +240,10 @@ class Corvid::BudgetAvailabilityServiceTest < ActiveSupport::TestCase
   private
 
   def create_case
-    Corvid::Case.create!(
-      patient_identifier: "pt_budget_test",
-      lifecycle_status: "intake",
-      facility_identifier: "fac_test"
-    )
+    create_case_row(patient_identifier: "pt_budget_test", lifecycle_status: "intake", facility_identifier: "fac_test")
   end
 
   def create_referral(estimated_cost: 5_000)
-    Corvid::PrcReferral.create!(
-      case: create_case,
-      referral_identifier: "ref_#{SecureRandom.hex(4)}",
-      estimated_cost: estimated_cost
-    )
+    create_prc_referral_row(kase: create_case, referral_identifier: "ref_#{SecureRandom.hex(4)}", estimated_cost: estimated_cost)
   end
 end

@@ -6,7 +6,7 @@ module Corvid
   # and on what basis it can claim the AIR outside its four walls.
   # Effective-dated so classification by date of service sees the
   # authority the facility actually held at the time.
-  class FacilityAuthority < ::ActiveRecord::Base
+  class FacilityAuthority < Corvid::ApplicationRecord
     self.table_name = "corvid_facility_authorities"
 
     include TenantScoped

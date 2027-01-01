@@ -12,7 +12,7 @@ module Corvid
   #   5. enrollment_verified
   #   6. clinical_necessity_documented
   #   7. management_approved
-  class EligibilityChecklist < ::ActiveRecord::Base
+  class EligibilityChecklist < Corvid::ApplicationRecord
     self.table_name = "corvid_eligibility_checklists"
 
     include TenantScoped
@@ -110,6 +110,9 @@ module Corvid
 
       if fields.key?(:by)
         raise ArgumentError, "#{item} requires by:" if by.nil?
+        if item == :management_approved && ApproverIdentity.normalize(by).nil?
+          raise ArgumentError, "#{item} requires a non-blank by:"
+        end
       elsif !by.nil?
         raise ArgumentError, "#{item} does not support by:"
       end

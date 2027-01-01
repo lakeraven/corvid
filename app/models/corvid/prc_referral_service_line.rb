@@ -10,7 +10,7 @@ module Corvid
   #
   # A line belongs to the tenant of its referral. A line whose tenant
   # differs from its referral's is refused rather than silently moved.
-  class PrcReferralServiceLine < ::ActiveRecord::Base
+  class PrcReferralServiceLine < Corvid::ApplicationRecord
     self.table_name = "corvid_prc_referral_service_lines"
 
     include TenantScoped
