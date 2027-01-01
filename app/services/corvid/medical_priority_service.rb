@@ -51,9 +51,11 @@ module Corvid
         return :unknown unless sr
 
         priority = compute_priority(sr)
-        attrs = { medical_priority: priority, priority_system: "corvid_v1" }
-        attrs[:automatic_medical_priority] = priority if prc_referral.automatic_medical_priority.nil?
-        prc_referral.update!(attrs)
+        prc_referral.update!(
+          medical_priority: priority,
+          priority_system: "corvid_v1",
+          automatic_medical_priority: priority
+        )
         priority
       end
 
@@ -83,6 +85,8 @@ module Corvid
       private
 
       def refuse_unless_reviewable!(referral, priority, reviewer, rationale)
+        raise ReviewRefused if referral.has_changes_to_save?
+
         tenant = Corvid::TenantContext.current_tenant_identifier
         raise ReviewRefused if tenant.blank? || referral.tenant_identifier != tenant
         raise ReviewRefused unless priority.is_a?(Integer) && priority.between?(1, 3)
@@ -94,12 +98,25 @@ module Corvid
         raise ReviewRefused unless REVIEWABLE_STATUSES.include?(row.status)
       end
 
+      # Lock a fresh row rather than the caller's instance. with_lock reloads
+      # that instance and drops cached associations; outside a tenant context
+      # those then load nil and re-verification is skipped. After the write,
+      # copy only the written keys onto the caller and clear those changes.
       def persist_priority_review!(referral, priority, reviewer, token)
-        referral.with_lock do
-          raise ReviewRefused unless REVIEWABLE_STATUSES.include?(referral.status)
+        PrcReferral.transaction do
+          row = PrcReferral.lock.find(referral.id)
+          raise ReviewRefused unless REVIEWABLE_STATUSES.include?(row.status)
 
-          referral.update!(review_attributes(referral, priority, reviewer, token))
+          attrs = review_attributes(row, priority, reviewer, token)
+          row.update!(attrs)
+          copy_written_review_attributes!(referral, row, attrs.keys)
         end
+      end
+
+      def copy_written_review_attributes!(referral, row, keys)
+        written = keys.map(&:to_s)
+        written.each { |key| referral[key] = row[key] }
+        referral.clear_attribute_changes(written)
       end
 
       def review_attributes(row, priority, reviewer, token)

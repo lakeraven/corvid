@@ -820,7 +820,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | id | bigint | no |  | identifier | Primary key. |
 | authorization_number | character varying | yes |  | value | Authorization number cached from the EHR. |
 | authorization_number_cached_at | timestamp(6) without time zone | yes |  | value | When authorization_number was last refreshed from the EHR. |
-| automatic_medical_priority | integer | yes |  | value | Medical priority first assigned automatically; null until assigned, and never overwritten by a later review. |
+| automatic_medical_priority | integer | yes |  | value | Latest medical priority assigned automatically; null until assigned, and never overwritten by a later review. |
 | case_id | bigint | no | corvid_cases.id | identifier | The case the referral belongs to. |
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |

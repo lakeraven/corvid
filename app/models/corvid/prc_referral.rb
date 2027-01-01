@@ -268,18 +268,18 @@ module Corvid
       return [] if authorized?
       return [ "referral: #{status}" ] unless event_can_leave_state?(:authorize)
 
-      blockers = authorization_blockers
-      return blockers if blockers.any?
+      return authorization_blockers unless alternate_resources_exhausted? && priority_review_current?
       return [] if may_authorize?
 
       [ "referral: #{status}" ]
     end
 
-    # Review is current only when the locked database row has a complete
+    # Review is current only when the database row has a complete
     # review whose priority matches both the row and this instance.
-    # Locking holds the row until the enclosing AASM transaction commits.
-    def priority_review_current?
-      row = locked_prc_referral_row
+    # Transition guards pass lock: true so the row stays locked until the
+    # enclosing AASM transaction commits. Reads leave lock false.
+    def priority_review_current?(lock: false)
+      row = prc_referral_row(lock: lock)
       return false unless row && review_fields_complete?(row)
       return false unless row.reviewed_medical_priority == row.medical_priority
 
@@ -303,11 +303,11 @@ module Corvid
     end
 
     def reviewed_requires_committee?
-      priority_review_current? && requires_committee?
+      priority_review_current?(lock: true) && requires_committee?
     end
 
     def reviewed_resources_exhausted?
-      priority_review_current? && alternate_resources_exhausted?
+      priority_review_current?(lock: true) && alternate_resources_exhausted?
     end
 
     # Transient attribute for the manager who approved. Set before
@@ -1030,10 +1030,12 @@ module Corvid
       !priority_review_current?
     end
 
-    def locked_prc_referral_row
+    def prc_referral_row(lock:)
       return if new_record? || id.nil?
 
-      self.class.unscoped.lock.find_by(id: id)
+      relation = self.class.unscoped
+      relation = relation.lock if lock
+      relation.find_by(id: id)
     end
 
     def review_fields_complete?(row)
