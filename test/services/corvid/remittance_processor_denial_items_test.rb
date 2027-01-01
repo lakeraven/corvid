@@ -633,6 +633,105 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "partial pay with patient_responsibility and CO code money that over-counts billed routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-13", billed: 100.0)
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-13",
+        paid_amount: 80,
+        patient_responsibility: 20,
+        adjustment_codes: [ "CO-97:$20.00", "PR-1" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "partial pay with adjustment_amount explained only by PR-coded money routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-14", billed: 100.0)
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-14",
+        paid_amount: 80,
+        adjustment_amount: 20,
+        adjustment_codes: [ "PR-1:$20.00", "CO-45" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "denial adjustment_amount not fully explained by non-PR code amounts routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-15", billed: 80.0)
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-15",
+        paid_amount: 0,
+        adjustment_amount: 80,
+        adjustment_codes: [ "PR-1:$20.00", "CO-97" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "denied line with adjustment_amount partly unexplained by non-PR codes routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-16")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-16",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_amount: 400.0,
+        adjustment_codes: [ "CO-197:$200.00", "PR-1" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "thousands of oversized per-code amounts process without raising and route to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-17")
+      codes = Array.new(9300) { "CO-97:$9999999999999.00" }
+      assert_nothing_raised do
+        process_denial(
+          claim_identifier: claim.claim_identifier,
+          remittance_identifier: "REM-DWI-REVFIND-17",
+          paid_amount: 0,
+          status: "denied",
+          adjustment_codes: codes
+        )
+      end
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
   private
 
   def call_processor(remittances, adapter:)
