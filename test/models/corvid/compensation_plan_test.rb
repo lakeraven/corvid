@@ -148,6 +148,21 @@ class Corvid::CompensationPlanTest < ActiveSupport::TestCase
     end
   end
 
+  test "money can only be set in integer cents" do
+    refused = assert_raises(StandardError) do
+      Corvid::CompensationPlanComponent.new(kind: "per_shift", amount: 10.5)
+    end
+    assert_includes [ NoMethodError, ActiveModel::UnknownAttributeError ], refused.class
+
+    component = Corvid::CompensationPlanComponent.new(kind: "per_shift", amount_cents: 1050, currency_iso: "USD")
+    assert_equal Money.new(1050, "USD"), component.amount
+
+    refused = assert_raises(StandardError) do
+      component.amount = Money.new(1050, "USD")
+    end
+    assert_includes [ NoMethodError, ActiveModel::UnknownAttributeError ], refused.class
+  end
+
   test "at most one component per kind except fixed_adjustment" do
     with_tenant(TENANT) do
       components = [
