@@ -17,6 +17,8 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
   OBL_EXISTING_TOKEN = "OBL-2001-MIG-PTOK"
   FHIR_PATIENT_REF = "demo-patient-1"
   EXISTING_VAULT_TOKEN = "pt_01ARZ3NDEKTSV4RRFFQ69S5FAV"
+  BIGINT_OBLIGATION_ROW_ID = 2_147_483_648
+  OBL_BIGINT_ID = "OBL-2001-MIG-BIGINT-ID"
 
   MIGRATION_GLOB = File.join(
     Corvid::Engine.root.to_s,
@@ -460,6 +462,126 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
       Corvid::PrcObligation.reset_column_information
       assert_includes Corvid::PrcObligation.column_names, "patient_dfn"
       assert_equal "12345", Corvid::PrcObligation.find_by!(obligation_id: OBL_FHIR_PREFIX_ONLY).patient_dfn
+    end
+  end
+
+  test "up locks corvid_prc_obligations before reading patient_dfn rows" do
+    migration = require_migration!
+    adapter = Corvid::Adapters::MockAdapter.new
+    Corvid.configure { |c| c.adapter = adapter }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: FACILITY,
+        obligation_id: OBL_WITH_DFN,
+        patient_dfn: "12345",
+        vendor_id: "VEND-MIG",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 20_000,
+        paid_amount_cents: 18_000,
+        savings_cents: 2_000,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "migrate_lock_order.prc",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+    end
+
+    statements = []
+    callback = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql]
+      statements << sql if sql
+    end
+
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+    end
+
+    lock_idx = statements.index { |sql| sql.match?(/LOCK TABLE corvid_prc_obligations IN ACCESS EXCLUSIVE MODE/i) }
+    select_idx = statements.index { |sql| sql.match?(/SELECT/i) && sql.match?(/patient_dfn/i) }
+
+    refute_nil lock_idx, "expected LOCK TABLE corvid_prc_obligations IN ACCESS EXCLUSIVE MODE"
+    refute_nil select_idx, "expected SELECT mentioning patient_dfn"
+    assert lock_idx < select_idx,
+           "LOCK TABLE must precede the first SELECT that mentions patient_dfn"
+  end
+
+  test "up without vault leaves digit-only fhir overlay patient_dfn ambiguous and reports overlay count" do
+    migration = require_migration!
+    Corvid.configure { |c| c.adapter = nil }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: FACILITY,
+        obligation_id: OBL_FHIR_OVERLAY,
+        patient_dfn: "12345",
+        vendor_id: "VEND-MIG-FHIR",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 12_000,
+        paid_amount_cents: 12_000,
+        savings_cents: 0,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "fhir:#{FHIR_OVERLAY_CLAIM}",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      messages = []
+      migration.singleton_class.define_method(:say) { |msg, _subitem = false| messages << msg }
+
+      assert_nothing_raised do
+        ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      end
+      Corvid::PrcObligation.reset_column_information
+
+      row = Corvid::PrcObligation.find_by!(obligation_id: OBL_FHIR_OVERLAY)
+      assert_nil row.patient_identifier
+
+      joined = messages.join("\n")
+      assert joined.match?(/\b1 obligation row.*overlay/i),
+             "expected migration to report ambiguous overlay count via say"
+      refute_includes joined, "12345"
+    end
+  end
+
+  test "up tokenizes a row whose id exceeds 32-bit integer max" do
+    migration = require_migration!
+    adapter = Corvid::Adapters::MockAdapter.new
+    Corvid.configure { |c| c.adapter = adapter }
+
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        id: BIGINT_OBLIGATION_ROW_ID,
+        facility_identifier: FACILITY,
+        obligation_id: OBL_BIGINT_ID,
+        patient_dfn: "67890",
+        vendor_id: "VEND-MIG",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: Date.new(2001, 3, 17),
+        status: "A",
+        billed_amount_cents: 20_000,
+        paid_amount_cents: 18_000,
+        savings_cents: 2_000,
+        balance_cents: 0,
+        currency_iso: "USD",
+        fiscal_year: 2001,
+        source_file: "migrate_bigint_id.prc",
+        imported_at: Time.zone.local(2001, 3, 17, 12, 0, 0)
+      )
+
+      expected_token = adapter.resolve_patient(facility: FACILITY, local_id: "67890")
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      Corvid::PrcObligation.reset_column_information
+
+      row = Corvid::PrcObligation.unscoped.find(BIGINT_OBLIGATION_ROW_ID)
+      assert_equal expected_token, row.patient_identifier
     end
   end
 end
