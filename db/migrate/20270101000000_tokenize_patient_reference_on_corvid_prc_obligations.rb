@@ -6,29 +6,10 @@ require "corvid/patient_tokenizer"
 # patient number. Irreversible: the plain number cannot be restored.
 class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8.1]
   def up
-    adapter = Corvid.adapter
-    rows = obligation_rows
-    if rows.any? { |row| needs_vault?(row) } && !Corvid::PatientTokenizer.vault?(adapter)
-      raise Corvid::PatientTokenizer::NoVaultError, "no vault configured"
-    end
-
-    had_patient_numbers = rows.any? { |row| patient_number?(row["patient_dfn"]) }
-
     # Atomic even when run outside the migrator's own DDL transaction.
     connection.transaction(requires_new: true) do
-      add_column :corvid_prc_obligations, :patient_identifier, :string
-      carried = carry_over_rows(rows)
-      say "#{carried} obligation row(s) carried over unchanged"
-      unresolved = tokenize_rows(rows, adapter)
-      say "#{unresolved} obligation row(s) left without a patient reference because unresolvable"
-      remove_column :corvid_prc_obligations, :patient_dfn
-      # Postgres DROP COLUMN does not rewrite the table: old patient numbers
-      # remain in table storage until VACUUM FULL, and backups and WAL taken
-      # earlier still hold them.
-      if had_patient_numbers
-        say "old patient numbers remain in table storage until VACUUM FULL corvid_prc_obligations " \
-            "(Postgres DROP COLUMN does not rewrite the table); backups and WAL taken earlier still hold them"
-      end
+      lock_obligations_table
+      rewrite_locked_rows
     end
   end
 
@@ -37,6 +18,47 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   end
 
   private
+
+  def lock_obligations_table
+    connection.execute("LOCK TABLE corvid_prc_obligations IN ACCESS EXCLUSIVE MODE")
+  end
+
+  def rewrite_locked_rows
+    adapter = Corvid.adapter
+    rows = obligation_rows
+    require_vault_when_needed!(rows, adapter)
+    had_patient_numbers = rows.any? { |row| patient_number?(row["patient_dfn"]) }
+
+    add_column :corvid_prc_obligations, :patient_identifier, :string
+    report_rewrites(rows, adapter)
+    remove_column :corvid_prc_obligations, :patient_dfn
+    report_storage_rewrite(had_patient_numbers)
+  end
+
+  def require_vault_when_needed!(rows, adapter)
+    return unless rows.any? { |row| needs_vault?(row) }
+    return if Corvid::PatientTokenizer.vault?(adapter)
+
+    raise Corvid::PatientTokenizer::NoVaultError, "no vault configured"
+  end
+
+  def report_rewrites(rows, adapter)
+    say "#{carry_over_rows(rows)} obligation row(s) carried over unchanged"
+    skipped = rows.count { |row| digit_only_overlay?(row) }
+    say "#{skipped} obligation row(s) left without a reference: digit-only overlay value (re-run the FHIR overlay ingest)"
+    unresolved = tokenize_rows(rows, adapter)
+    say "#{unresolved} obligation row(s) left without a patient reference because unresolvable"
+  end
+
+  def report_storage_rewrite(had_patient_numbers)
+    return unless had_patient_numbers
+
+    # Postgres DROP COLUMN does not rewrite the table: old patient numbers
+    # remain in table storage until VACUUM FULL, and backups and WAL taken
+    # earlier still hold them.
+    say "old patient numbers remain in table storage until VACUUM FULL corvid_prc_obligations " \
+        "(Postgres DROP COLUMN does not rewrite the table); backups and WAL taken earlier still hold them"
+  end
 
   def carry_over_rows(rows)
     carried = 0
@@ -53,7 +75,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
     tokens = {}
     unresolved = 0
     rows.each do |row|
-      next if carry_over?(row)
+      next if carry_over?(row) || digit_only_overlay?(row)
 
       dfn = row["patient_dfn"]
       next unless patient_number?(dfn)
@@ -73,7 +95,17 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   end
 
   def carry_over?(row)
+    return false if digit_only_overlay?(row)
+
     Corvid::PatientTokenizer.token?(row["patient_dfn"]) || fhir_overlay_provenance?(row)
+  end
+
+  def digit_only_overlay?(row)
+    fhir_overlay_provenance?(row) && digit_only?(row["patient_dfn"])
+  end
+
+  def digit_only?(dfn)
+    dfn.to_s.strip.match?(/\A\d+\z/)
   end
 
   def fhir_overlay_provenance?(row)
@@ -85,7 +117,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
   end
 
   def needs_vault?(row)
-    patient_number?(row["patient_dfn"]) && !carry_over?(row)
+    patient_number?(row["patient_dfn"]) && !carry_over?(row) && !digit_only_overlay?(row)
   end
 
   def patient_number?(dfn)
@@ -107,7 +139,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
     connection.exec_update(
       "UPDATE corvid_prc_obligations SET patient_identifier = patient_dfn WHERE id = $1",
       "TokenizePatientReference",
-      [ integer_bind("id", id) ]
+      [ bigint_bind("id", id) ]
     )
   end
 
@@ -115,7 +147,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
     connection.exec_update(
       "UPDATE corvid_prc_obligations SET patient_identifier = $1 WHERE id = $2",
       "TokenizePatientReference",
-      [ string_bind("patient_identifier", token), integer_bind("id", id) ]
+      [ string_bind("patient_identifier", token), bigint_bind("id", id) ]
     )
   end
 
@@ -123,7 +155,7 @@ class TokenizePatientReferenceOnCorvidPrcObligations < ActiveRecord::Migration[8
     ActiveRecord::Relation::QueryAttribute.new(name, value, ActiveRecord::Type::String.new)
   end
 
-  def integer_bind(name, value)
-    ActiveRecord::Relation::QueryAttribute.new(name, value, ActiveRecord::Type::Integer.new)
+  def bigint_bind(name, value)
+    ActiveRecord::Relation::QueryAttribute.new(name, value, ActiveRecord::Type::BigInteger.new)
   end
 end
