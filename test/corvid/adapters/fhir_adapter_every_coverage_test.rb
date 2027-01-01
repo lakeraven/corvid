@@ -118,6 +118,19 @@ class Corvid::Adapters::FhirAdapterEveryCoverageTest < Minitest::Test
     assert_equal true, result[:eligible]
   end
 
+  # entered-in-error was never valid, so no other field of it is read.
+  { "missing" => nil, "malformed" => { "coding" => [ { "code" => nil } ] } }.each do |label, type|
+    define_method("test_verify_eligibility_entered_in_error_with_#{label}_type_beside_cancelled_is_ineligible") do
+      erroneous = medicaid_coverage("cov_eie", status: "entered-in-error", period: IN_PERIOD)
+      type ? erroneous["type"] = type : erroneous.delete("type")
+      cancelled = medicaid_coverage("cov_cancelled", status: "cancelled", period: IN_PERIOD)
+
+      result = verify(bundle_for(erroneous, cancelled))
+
+      assert_equal false, result[:eligible]
+    end
+  end
+
   def test_verify_eligibility_prefers_in_period_active_with_period_start_when_several_qualify
     bundle = bundle_for(
       medicaid_coverage("cov_no_start", status: "active", period: { "end" => "2999-03-17" },
