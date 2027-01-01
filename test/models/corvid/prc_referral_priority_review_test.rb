@@ -922,6 +922,99 @@ module Corvid
       end
     end
 
+    test "save refused after rolled-back authorize when row medical priority diverges from review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(referral)
+
+          PrcReferral.transaction(requires_new: true) do
+            referral.authorize!
+            raise ActiveRecord::Rollback
+          end
+
+          PrcReferral.find(referral.id).update_columns(medical_priority: 1)
+
+          refute referral.save
+
+          row = PrcReferral.unscoped.find(referral.id)
+          assert_equal "priority_assignment", row.status
+          assert_equal 1, row.medical_priority
+          assert_equal 2, row.reviewed_medical_priority
+        end
+      end
+    end
+
+    test "save refused when committee_review mark rewritten to authorized after row medical priority diverges" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: true, estimated_cost: 75_000)
+          exhaust_alternate_resources!(referral)
+
+          assert referral.complete_priority_assignment
+          PrcReferral.find(referral.id).update_columns(medical_priority: 1)
+
+          referral.status = "authorized"
+          assert_raises(ActiveRecord::RecordNotSaved) { referral.save! }
+
+          row = PrcReferral.unscoped.find(referral.id)
+          refute_equal "authorized", row.status
+          assert_equal 1, row.medical_priority
+          assert_equal 2, row.reviewed_medical_priority
+        end
+      end
+    end
+
+    test "authorization_blockers still names priority review after refused authorize save when row diverges" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(referral)
+
+          assert referral.authorize
+          PrcReferral.find(referral.id).update_columns(medical_priority: 1)
+
+          refute referral.save
+          assert_includes referral.authorization_blockers, BLOCKER
+
+          row = PrcReferral.unscoped.find(referral.id)
+          refute_equal "authorized", row.status
+        end
+      end
+    end
+
+    test "stale instance refuses authorize after another instance marks denied" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          stale = PrcReferral.find(referral.id)
+          stale.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(stale)
+          assert priority_review_current?(stale)
+
+          fresh = PrcReferral.find(referral.id)
+          assert fresh.mark_denied!
+          assert_equal "denied", PrcReferral.find(referral.id).status
+          assert_equal "priority_assignment", stale.status
+
+          assert_raises(AASM::InvalidTransition) { stale.authorize! }
+
+          assert_equal "denied", PrcReferral.unscoped.find(referral.id).status
+        end
+      end
+    end
+
     test "non-bang authorize save succeeds when review still matches row" do
       with_vault(@recording_vault) do
         with_tenant(TENANT) do
