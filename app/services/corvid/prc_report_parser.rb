@@ -31,12 +31,12 @@ module Corvid
       keyword_init: true
     )
 
-    Report = Struct.new(:header, :obligations, :payments, :trailer, keyword_init: true)
+    Report = Struct.new(:header, :headers, :obligations, :payments, :trailer, keyword_init: true)
 
     class << self
       def parse(io_or_string)
         io = io_or_string.respond_to?(:each_line) ? io_or_string : StringIO.new(io_or_string.to_s)
-        report = Report.new(header: nil, obligations: [], payments: [], trailer: nil)
+        report = Report.new(header: nil, headers: [], obligations: [], payments: [], trailer: nil)
 
         io.each_line do |raw|
           line = raw.chomp
@@ -45,7 +45,9 @@ module Corvid
           fields = line.split("^")
           case fields.first
           when "H"
-            report.header = parse_header(fields)
+            header = parse_header(fields)
+            report.headers << header
+            report.header = header
           when "O"
             report.obligations << parse_obligation(fields)
           when "P"

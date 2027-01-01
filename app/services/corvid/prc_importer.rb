@@ -27,9 +27,10 @@ module Corvid
   #
   # ADR 0003: import never persists the RPMS patient number. A configured
   # vault adapter must implement resolve_patient; import is refused without
-  # one. Each distinct patient number of the last-record-wins obligations
-  # is resolved before any write. Unresolved numbers store a nil
-  # patient_identifier and are counted; blank numbers skip the vault.
+  # one. Each distinct stripped patient number of the last-record-wins
+  # obligations is resolved before any write. Unresolved stored rows with a
+  # patient number store a nil patient_identifier and are counted; blank
+  # numbers skip the vault. Conflicting header facilities are malformed.
   module PrcImporter
     ANALYZER_VERSION = "phase_1.5"
 
@@ -43,6 +44,9 @@ module Corvid
       def import(io_or_string, source_file:, adapter: Corvid.adapter)
         report = Corvid::PrcReportParser.parse(io_or_string)
         raise MalformedExportError, "PRC export missing header (source: #{source_file})" if report.header.nil?
+        if conflicting_header_facilities?(report)
+          raise MalformedExportError, "PRC export conflicting facility (source: #{source_file})"
+        end
 
         facility = report.header.facility
         raise MalformedExportError, "PRC export missing facility (source: #{source_file})" if facility.to_s.strip.empty?
@@ -248,9 +252,13 @@ module Corvid
         value.nil? || value.to_s.strip.empty?
       end
 
+      def conflicting_header_facilities?(report)
+        report.headers.map(&:facility).uniq.size > 1
+      end
+
       def resolve_patient_tokens(obligations, adapter:, facility:)
         tokens = {}
-        unresolved = {}
+        unresolved_patients = 0
         missing = 0
         obligations.each do |obligation|
           dfn = obligation.patient_dfn
@@ -258,17 +266,13 @@ module Corvid
             missing += 1
             next
           end
-          key = dfn.to_s
-          next if tokens.key?(key) || unresolved.key?(key)
-
-          token = Corvid::PatientTokenizer.resolve(adapter, facility: facility, local_id: key)
-          if token.nil?
-            unresolved[key] = true
-          else
-            tokens[key] = token
+          key = dfn.to_s.strip
+          unless tokens.key?(key)
+            tokens[key] = Corvid::PatientTokenizer.resolve(adapter, facility: facility, local_id: key)
           end
+          unresolved_patients += 1 if tokens[key].nil?
         end
-        [ tokens, unresolved.size, missing ]
+        [ tokens, unresolved_patients, missing ]
       end
 
       def log_patient_token_signals(unresolved_patients, rows_missing_patient_number, source_file:)
@@ -283,7 +287,7 @@ module Corvid
       def patient_identifier_for(dfn, patient_tokens)
         return nil if blank_patient_number?(dfn)
 
-        patient_tokens[dfn.to_s]
+        patient_tokens[dfn.to_s.strip]
       end
 
       # Bulk-upsert obligations in a single round trip. Callers pass the

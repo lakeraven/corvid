@@ -11,6 +11,9 @@ module Corvid
     class NoVaultError < StandardError; end
     class VaultError < StandardError; end
 
+    # ADR 0003 prefixed ULID: pt_ plus 26 Crockford characters.
+    TOKEN_PATTERN = /\Apt_[0-9A-HJKMNP-TV-Z]{26}\z/
+
     module_function
 
     def vault?(adapter)
@@ -26,8 +29,9 @@ module Corvid
 
     def resolve(adapter, facility:, local_id:)
       require_vault!(adapter)
-      answer = call_vault(adapter, facility: facility, local_id: local_id)
-      validate_token!(answer, local_id)
+      stripped = local_id.to_s.strip
+      answer = call_vault(adapter, facility: facility, local_id: stripped)
+      validate_token!(answer)
       answer
     end
 
@@ -39,16 +43,16 @@ module Corvid
       raise VaultError.new("vault could not resolve patient"), cause: nil
     end
 
-    def validate_token!(answer, local_id)
+    def validate_token!(answer)
       return if answer.nil?
-      raise VaultError, "vault returned an invalid patient token" unless valid_token?(answer, local_id)
+      raise VaultError, "vault returned an invalid patient token" unless token?(answer)
     end
 
-    def valid_token?(answer, local_id)
-      return false unless answer.is_a?(String) && answer.start_with?("pt_")
+    def token?(value)
+      return false unless value.is_a?(String) && TOKEN_PATTERN.match?(value)
 
-      remainder = answer[3..]
-      remainder && !remainder.empty? && remainder != local_id.to_s
+      remainder = value.delete_prefix("pt_")
+      remainder !~ /\A\d+\z/
     end
   end
 end
