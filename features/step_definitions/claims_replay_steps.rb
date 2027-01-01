@@ -6,10 +6,12 @@ require "digest"
 
 Before("@claims_replay") do
   Corvid::CahFacility.unscoped.delete_all
+  Corvid::NpiCcnCrosswalk.delete_all
 end
 
 After("@claims_replay") do
   Corvid::CahFacility.unscoped.delete_all
+  Corvid::NpiCcnCrosswalk.delete_all
   Corvid::FeeScheduleEntry.delete_all
 end
 
@@ -24,7 +26,7 @@ end
 
 Given("claims replay has an unrelated synthetic CAH registry row effective {word}") do |iso_date|
   Corvid::CahFacility.create!(
-    ccn: "CAH-UNRELATED-001",
+    ccn: "991399",
     facility_name: "Unrelated synthetic CAH",
     effective_date: Date.parse(iso_date)
   )
@@ -38,6 +40,24 @@ Given("claims replay CAH facility {string} is effective from {word}") do |ccn, i
   Corvid::CahFacility.create!(
     ccn: ccn,
     facility_name: "Synthetic CAH",
+    effective_date: Date.parse(iso_date)
+  )
+end
+
+Given("claims replay CAH facility NPI {string} is effective from {word}") do |npi, iso_date|
+  Corvid::CahFacility.create!(
+    npi: npi,
+    facility_name: "Synthetic NPI-only CAH",
+    effective_date: Date.parse(iso_date)
+  )
+end
+
+Given(
+  "claims replay NPI CCN crosswalk from NPI {string} to CCN {string} is effective from {word}"
+) do |npi, ccn, iso_date|
+  Corvid::NpiCcnCrosswalk.create!(
+    npi: npi,
+    ccn: ccn,
     effective_date: Date.parse(iso_date)
   )
 end
@@ -113,7 +133,7 @@ Given(
       facility_identifier: @claims_replay_facility,
       obligation_id: obligation_id,
       patient_dfn: "SYNTHDFN",
-      vendor_id: "VEND-REPLAY",
+      vendor_id: "990001",
       procedure_code: procedure,
       service_date: service_date,
       billed_amount_cents: cents,

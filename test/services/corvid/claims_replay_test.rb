@@ -14,8 +14,18 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
   SERVICE_DATE = Date.new(2001, 3, 17)
   FY2001 = 2001
   CMS_RELEASE = "cms_pfs_fy2001_example"
+  DEFAULT_VENDOR_CCN = "990001"
+  CAH_UNRELATED_CCN = "991399"
+  CAH_REPLAY_CCN = "991001"
+  CAH_DEFECT_CCN = "451399"
+  CAH_NPI_ONLY = "1888888881"
   NPI_VENDOR_CROSSWALK = "1999999984"
-  NON_CAH_CCN_CROSSWALK = "451399"
+  NON_CAH_CCN_CROSSWALK = "452301"
+  CAH_MISSING_VENDOR = "CAH status unknown: missing vendor_id"
+  CAH_MISSING_REGISTRY = "CAH status unknown: missing CAH registry"
+  CAH_MISSING_VENDOR_NPI_CCN = "CAH status unknown: missing CCN for vendor NPI"
+  CAH_MISSING_LISTING_NPI_CCN = "CAH status unknown: missing CCN for an NPI-only CAH listing"
+  CAH_BAD_VENDOR_SHAPE = "CAH status unknown: vendor_id is not a CCN or NPI"
 
   FORBIDDEN_ROW_KEYS = %i[
     patient_dfn vendor_id vendor_name procedure_code service_date
@@ -217,7 +227,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
   end
 
   test "clear real ASC is not reported as allowed and does not add to total_allowed" do
-    vendor_id = "ASC-REPLAY-VENDOR"
+    vendor_id = "13G001"
     seed_real_asc(vendor_id: vendor_id, release: "cms_asc_2001_example")
     seed_obligation_with_payment(
       obligation_id: "OB-ASC-REAL",
@@ -236,12 +246,12 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   test "CAH vendor on service date is not adjudication-grade for replay allowed" do
     Corvid::CahFacility.create!(
-      ccn: "CAH-REPLAY-001", facility_name: "Synthetic CAH",
+      ccn: CAH_REPLAY_CCN, facility_name: "Synthetic CAH",
       effective_date: Date.new(2000, 1, 1)
     )
     seed_obligation_with_payment(
       obligation_id: "OB-CAH",
-      vendor_id: "CAH-REPLAY-001",
+      vendor_id: CAH_REPLAY_CCN,
       paid_cents: 18_000,
       payment_id: "PMT-CAH"
     )
@@ -276,11 +286,11 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
       row = row_for(report, obligation_id)
 
       assert_nil row[:allowed]
-      assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+      assert_equal CAH_MISSING_VENDOR, row[:allowed_unavailable_reason]
       assert_pricing_check(
         row,
         status: "could_not_determine",
-        missing: "CAH status unknown"
+        missing: CAH_MISSING_VENDOR
       )
       assert_equal 1, report.summary[:not_priced]
       assert_equal({}, report.summary[:total_allowed])
@@ -300,11 +310,33 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     row = row_for(report, "OB-CAH-EMPTY-REG")
 
     assert_nil row[:allowed]
-    assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+    assert_equal CAH_MISSING_REGISTRY, row[:allowed_unavailable_reason]
     assert_pricing_check(
       row,
       status: "could_not_determine",
-      missing: "CAH status unknown"
+      missing: CAH_MISSING_REGISTRY
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
+  test "vendor_id with neither CCN nor NPI shape and no direct CAH listing is not priced" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-BAD-SHAPE",
+      vendor_id: "BADSHAPE",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-BAD-SHAPE"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-BAD-SHAPE")
+
+    assert_nil row[:allowed]
+    assert_equal CAH_BAD_VENDOR_SHAPE, row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: CAH_BAD_VENDOR_SHAPE
     )
     assert_equal 1, report.summary[:not_priced]
     assert_equal({}, report.summary[:total_allowed])
@@ -312,12 +344,12 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   test "vendor_id with surrounding whitespace matching a CAH row is not adjudication-grade" do
     Corvid::CahFacility.create!(
-      ccn: "CAH-REPLAY-001", facility_name: "Synthetic CAH",
+      ccn: CAH_REPLAY_CCN, facility_name: "Synthetic CAH",
       effective_date: Date.new(2000, 1, 1)
     )
     seed_obligation_with_payment(
       obligation_id: "OB-CAH-WS",
-      vendor_id: " CAH-REPLAY-001 ",
+      vendor_id: " #{CAH_REPLAY_CCN} ",
       paid_cents: 18_000,
       payment_id: "PMT-CAH-WS"
     )
@@ -348,11 +380,11 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     row = row_for(report, "OB-CAH-NPI-NO-XW")
 
     assert_nil row[:allowed]
-    assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+    assert_equal CAH_MISSING_VENDOR_NPI_CCN, row[:allowed_unavailable_reason]
     assert_pricing_check(
       row,
       status: "could_not_determine",
-      missing: "CAH status unknown"
+      missing: CAH_MISSING_VENDOR_NPI_CCN
     )
     assert_equal 1, report.summary[:not_priced]
     assert_equal({}, report.summary[:total_allowed])
@@ -384,7 +416,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   test "ten-digit NPI vendor_id crosswalk to CAH CCN is not adjudication-grade" do
     Corvid::NpiCcnCrosswalk.create!(
-      npi: NPI_VENDOR_CROSSWALK, ccn: "CAH-UNRELATED-001",
+      npi: NPI_VENDOR_CROSSWALK, ccn: CAH_UNRELATED_CCN,
       effective_date: Date.new(2000, 1, 1)
     )
     seed_obligation_with_payment(
@@ -407,6 +439,233 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     assert_equal 1, report.summary[:not_priced]
     assert_equal({}, report.summary[:total_allowed])
     refute report.summary[:total_allowed].key?("USD")
+  end
+
+  test "CCN claim matches NPI-only CAH listing through crosswalk and is not priced" do
+    Corvid::CahFacility.create!(
+      npi: CAH_NPI_ONLY, facility_name: "Synthetic NPI-only CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: CAH_NPI_ONLY, ccn: CAH_DEFECT_CCN,
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-CCN-VIA-NPI-LISTING",
+      vendor_id: CAH_DEFECT_CCN,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-CCN-VIA-NPI-LISTING"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-CCN-VIA-NPI-LISTING")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+    refute report.summary[:total_allowed].key?("USD")
+  end
+
+  test "claim NPI and distinct NPI-only CAH listing sharing a crosswalk CCN is not adjudication-grade" do
+    Corvid::CahFacility.create!(
+      npi: CAH_NPI_ONLY, facility_name: "Synthetic NPI-only CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: CAH_NPI_ONLY, ccn: CAH_DEFECT_CCN,
+      effective_date: Date.new(2000, 1, 1)
+    )
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: CAH_DEFECT_CCN,
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-NPI-PEER-CCN",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-NPI-PEER-CCN"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-NPI-PEER-CCN")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+  end
+
+  test "NPI-only CAH listing without crosswalk CCN blocks pricing for unrelated CCN claim" do
+    Corvid::CahFacility.create!(
+      npi: "1666666661", facility_name: "Synthetic NPI-only CAH without crosswalk",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-LISTING-NO-XW",
+      vendor_id: DEFAULT_VENDOR_CCN,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-LISTING-NO-XW"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-LISTING-NO-XW")
+
+    assert_nil row[:allowed]
+    assert_equal CAH_MISSING_LISTING_NPI_CCN, row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: CAH_MISSING_LISTING_NPI_CCN
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
+  test "NPI-only CAH listing crosswalk to non-CAH CCN does not block pricing" do
+    Corvid::CahFacility.create!(
+      npi: "1555555552", facility_name: "Synthetic NPI-only CAH mapped elsewhere",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: "1555555552", ccn: NON_CAH_CCN_CROSSWALK,
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-LISTING-OTHER-CCN",
+      vendor_id: DEFAULT_VENDOR_CCN,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-LISTING-OTHER-CCN"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-LISTING-OTHER-CCN")
+
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+    assert_equal 0, report.summary[:not_priced]
+  end
+
+  test "CAH listing ended before service date neither matches nor blocks pricing" do
+    Corvid::CahFacility.create!(
+      ccn: "991888", facility_name: "Expired synthetic CAH",
+      effective_date: Date.new(1999, 1, 1), end_date: Date.new(2000, 12, 31)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-ENDED-LISTING",
+      vendor_id: "991888",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-ENDED-LISTING"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-ENDED-LISTING")
+
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+  end
+
+  test "CAH listing not yet effective on service date neither matches nor blocks pricing" do
+    Corvid::CahFacility.create!(
+      ccn: "991777", facility_name: "Future synthetic CAH",
+      effective_date: Date.new(2002, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-FUTURE-LISTING",
+      vendor_id: "991777",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-FUTURE-LISTING"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-FUTURE-LISTING")
+
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+  end
+
+  test "superseded NPI crosswalk snapshot does not route claim NPI to an older CAH CCN" do
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: CAH_UNRELATED_CCN,
+      effective_date: Date.new(2000, 1, 1), source_release: "nppes_2000_q4"
+    )
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: NON_CAH_CCN_CROSSWALK,
+      effective_date: Date.new(2000, 1, 1), source_release: "nppes_2001_q1"
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-STALE-XW",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-STALE-XW"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-STALE-XW")
+
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+  end
+
+  test "CCN identifiers compare ignoring letter case between registry and claim" do
+    Corvid::CahFacility.create!(
+      ccn: "13f999", facility_name: "Synthetic letter CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-CCN-CASE",
+      vendor_id: "13F999",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-CCN-CASE"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-CCN-CASE")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+  end
+
+  test "crosswalk row outside service date does not satisfy NPI claim CCN lookup" do
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: NON_CAH_CCN_CROSSWALK,
+      effective_date: Date.new(2000, 1, 1), end_date: Date.new(2000, 12, 31)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-XW-EXPIRED",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-XW-EXPIRED"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-XW-EXPIRED")
+
+    assert_nil row[:allowed]
+    assert_equal CAH_MISSING_VENDOR_NPI_CCN, row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: CAH_MISSING_VENDOR_NPI_CCN
+    )
   end
 
   test "PFS entry with zero computed rate is not priced" do
@@ -1042,7 +1301,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
 
   def seed_unrelated_cah_registry!
     Corvid::CahFacility.create!(
-      ccn: "CAH-UNRELATED-001",
+      ccn: CAH_UNRELATED_CCN,
       facility_name: "Unrelated synthetic CAH",
       effective_date: Date.new(2000, 1, 1)
     )
@@ -1069,7 +1328,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     procedure: "OFFICE_VISIT_EST",
     service_date: SERVICE_DATE,
     facility: "SEA",
-    vendor_id: "VEND-SPEC",
+    vendor_id: DEFAULT_VENDOR_CCN,
     paid_cents: 18_000,
     obligation_paid_cents: nil,
     omit_obligation_paid_amount: false,

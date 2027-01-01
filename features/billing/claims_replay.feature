@@ -44,19 +44,35 @@ Feature: PRC claims replay
   Scenario: Blank vendor_id cannot price because CAH status is unknown
     Given claims replay obligation "OB-CAH-BLANK-VENDOR" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id ""
     When I run claims replay for tenant "tnt_example" federal fiscal year 2001
-    Then the claims replay row for "OB-CAH-BLANK-VENDOR" cannot determine allowed with reason "CAH status unknown"
+    Then the claims replay row for "OB-CAH-BLANK-VENDOR" cannot determine allowed with reason "CAH status unknown: missing vendor_id"
     And the claims replay summary lists 1 claim as not priced
 
   Scenario: Empty CAH registry cannot price because CAH status is unknown
     Given claims replay CAH registry is empty
     And claims replay obligation "OB-CAH-EMPTY-REG" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17
     When I run claims replay for tenant "tnt_example" federal fiscal year 2001
-    Then the claims replay row for "OB-CAH-EMPTY-REG" cannot determine allowed with reason "CAH status unknown"
+    Then the claims replay row for "OB-CAH-EMPTY-REG" cannot determine allowed with reason "CAH status unknown: missing CAH registry"
     And the claims replay summary lists 1 claim as not priced
 
   Scenario: Whitespace-padded CAH vendor_id is not adjudication-grade
-    Given claims replay CAH facility "CAH-REPLAY-001" is effective from 2000-01-01
-    And claims replay obligation "OB-CAH-WS" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id " CAH-REPLAY-001 "
+    Given claims replay CAH facility "991001" is effective from 2000-01-01
+    And claims replay obligation "OB-CAH-WS" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id " 991001 "
     When I run claims replay for tenant "tnt_example" federal fiscal year 2001
     Then the claims replay row for "OB-CAH-WS" cannot determine allowed with reason "pricing not adjudication-grade"
+    And the claims replay summary lists 1 claim as not priced
+
+  Scenario: CCN claim matches NPI-only CAH listing via crosswalk and is not priced
+    Given claims replay CAH facility NPI "1888888881" is effective from 2000-01-01
+    And claims replay NPI CCN crosswalk from NPI "1888888881" to CCN "451399" is effective from 2000-01-01
+    And claims replay obligation "OB-CAH-NPI-ONLY" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id "451399"
+    When I run claims replay for tenant "tnt_example" federal fiscal year 2001
+    Then the claims replay row for "OB-CAH-NPI-ONLY" cannot determine allowed with reason "pricing not adjudication-grade"
+    And the claims replay summary lists 1 claim as not priced
+    And the claims replay summary total allowed is empty
+
+  Scenario: NPI-only CAH listing without crosswalk blocks unrelated claims
+    Given claims replay CAH facility NPI "1666666661" is effective from 2000-01-01
+    And claims replay obligation "OB-CAH-LISTING-BLOCK" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id "990001"
+    When I run claims replay for tenant "tnt_example" federal fiscal year 2001
+    Then the claims replay row for "OB-CAH-LISTING-BLOCK" cannot determine allowed with reason "CAH status unknown: missing CCN for an NPI-only CAH listing"
     And the claims replay summary lists 1 claim as not priced
