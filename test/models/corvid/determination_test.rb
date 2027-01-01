@@ -318,13 +318,51 @@ class Corvid::DeterminationTest < ActiveSupport::TestCase
   test "record_determination! refuses automated denial through Determinable" do
     with_tenant(TENANT) do
       kase = create_case_row(patient_identifier: "pt_det_rec_auto", facility_identifier: "fac_example")
-      assert_raises(ActiveRecord::RecordInvalid) do
-        kase.record_determination!(
-          outcome: "denied",
-          decision_method: "automated",
-          reasons: [ DENIAL_REASON ]
-        )
+      assert_no_difference -> { Corvid::Determination.count } do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          kase.record_determination!(
+            outcome: "denied",
+            decision_method: "automated",
+            reasons: [ DENIAL_REASON ]
+          )
+        end
       end
+      assert_empty @recording_gateway.calls,
+                   "refused denial must not write to the vault text gateway"
+    end
+  end
+
+  test "record_determination! refuses staff_review denial with nil reviewer without vault writes" do
+    with_tenant(TENANT) do
+      kase = create_case_row(patient_identifier: "pt_det_rec_nil_reviewer", facility_identifier: "fac_example")
+      assert_no_difference -> { Corvid::Determination.count } do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          kase.record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: nil,
+            reasons: [ DENIAL_REASON ]
+          )
+        end
+      end
+      assert_empty @recording_gateway.calls
+    end
+  end
+
+  test "record_determination! refuses staff_review denial with blank reviewer without vault writes" do
+    with_tenant(TENANT) do
+      kase = create_case_row(patient_identifier: "pt_det_rec_blank_reviewer", facility_identifier: "fac_example")
+      assert_no_difference -> { Corvid::Determination.count } do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          kase.record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: "  ",
+            reasons: [ DENIAL_REASON ]
+          )
+        end
+      end
+      assert_empty @recording_gateway.calls
     end
   end
 

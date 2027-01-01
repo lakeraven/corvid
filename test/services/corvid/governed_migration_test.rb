@@ -6,6 +6,35 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
   TENANT = "tnt_gov_mig_spec"
   FACILITY = "fac_example"
   PATIENT = "pt_gov_mig_example"
+  REASON_CONSENT_NOT_GRANTED = "Data Governance Board consent not granted"
+  REASON_NO_RESOURCE_TYPES = "No resource types consented for release"
+  NAMED_ACTOR = "pr_example_1"
+
+  class RecordingVaultTextGateway
+    attr_reader :calls, :tokens
+
+    def initialize
+      @calls = []
+      @tokens = {}
+      @seq = 0
+    end
+
+    def store(case_token:, kind:, text:)
+      @calls << { case_token: case_token, kind: kind, text: text }
+      @seq += 1
+      token = "nt_gov_mig_spec_#{@seq}"
+      @tokens[token] = text
+      token
+    end
+
+    def fetch(token)
+      @tokens[token]
+    end
+
+    def dereference(token)
+      fetch(token)
+    end
+  end
 
   class RecordingTarget
     attr_reader :calls
@@ -21,7 +50,16 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
   end
 
   setup do
-    Corvid.configure { |c| c.adapter = Corvid::Adapters::MockAdapter.new }
+    @original_vault_gateway = Corvid.configuration.vault_text_gateway
+    @recording_gateway = RecordingVaultTextGateway.new
+    Corvid.configure do |c|
+      c.adapter = Corvid::Adapters::MockAdapter.new
+      c.vault_text_gateway = @recording_gateway
+    end
+  end
+
+  teardown do
+    Corvid.configure { |c| c.vault_text_gateway = @original_vault_gateway }
   end
 
   test "missing consent with no actor records pending_review automated and does not deny" do
@@ -47,6 +85,71 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
       assert_equal "pending_review", det.outcome
       assert_equal "automated", det.decision_method
       assert_nil det.determined_by_identifier
+      assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
+    end
+  end
+
+  test "granted true with empty consented types and named actor halts as pending_review not denial" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(
+        patient_identifier: "pt_gov_mig_empty_types",
+        facility_identifier: FACILITY
+      )
+      consent = Corvid::Migration::BoardConsent.new(
+        granted: true,
+        consented_resource_types: [],
+        actor_identifier: NAMED_ACTOR
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: "pt_gov_mig_empty_types",
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      result = Corvid::GovernedMigration.new(target: target).run(
+        case_record: kase, consent: consent, bundle: bundle
+      )
+
+      assert result.halted?
+      assert_empty target.calls
+
+      det = kase.reload.latest_determination
+      assert_equal "pending_review", det.outcome
+      assert_equal "automated", det.decision_method
+      assert_nil det.determined_by_identifier
+      assert_refusal_reason_preserved!(det, REASON_NO_RESOURCE_TYPES)
+    end
+  end
+
+  test "unset granted with consented types and named actor halts as pending_review not denial" do
+    target = RecordingTarget.new
+    with_tenant(TENANT) do
+      kase = Corvid::Case.create!(
+        patient_identifier: "pt_gov_mig_unset_granted",
+        facility_identifier: FACILITY
+      )
+      consent = Corvid::Migration::BoardConsent.new(
+        granted: nil,
+        consented_resource_types: [ "Condition" ],
+        actor_identifier: NAMED_ACTOR
+      )
+      bundle = Corvid::MigrationBundle.new(
+        patient_ref: "pt_gov_mig_unset_granted",
+        entries: [ { resource_type: "Condition", data: { "resourceType" => "Condition" } } ]
+      )
+
+      result = Corvid::GovernedMigration.new(target: target).run(
+        case_record: kase, consent: consent, bundle: bundle
+      )
+
+      assert result.halted?
+      assert_empty target.calls
+
+      det = kase.reload.latest_determination
+      assert_equal "pending_review", det.outcome
+      assert_equal "automated", det.decision_method
+      assert_nil det.determined_by_identifier
+      assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
     end
   end
 
@@ -77,8 +180,8 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
       det = kase.reload.latest_determination
       assert_equal "denied", det.outcome
       assert_equal "staff_review", det.decision_method
-      assert_equal "pr_example_1", det.determined_by_identifier
-      assert det.reasons_token.present?
+      assert_equal NAMED_ACTOR, det.determined_by_identifier
+      assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
     end
   end
 
@@ -108,6 +211,23 @@ class Corvid::GovernedMigrationTest < ActiveSupport::TestCase
       det = kase.reload.latest_determination
       assert_equal "pending_review", det.outcome
       assert_equal "automated", det.decision_method
+      assert_nil det.determined_by_identifier
+      assert_empty target.calls
+      assert_refusal_reason_preserved!(det, REASON_CONSENT_NOT_GRANTED)
     end
+  end
+
+  private
+
+  def assert_refusal_reason_preserved!(determination, expected_reason)
+    assert determination.reasons_token.present?,
+           "refusal audit must persist the gate reason token"
+
+    resolved = @recording_gateway.fetch(determination.reasons_token)
+    resolved ||= Corvid.adapter.fetch_text(determination.reasons_token)
+    resolved ||= Corvid.vault_text_gateway.fetch(determination.reasons_token)
+
+    assert_equal expected_reason, resolved,
+                 "gate reason must round-trip through the configured text gateway"
   end
 end
