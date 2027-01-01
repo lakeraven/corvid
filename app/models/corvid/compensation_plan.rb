@@ -15,8 +15,7 @@ module Corvid
     has_many :components, class_name: "Corvid::CompensationPlanComponent", inverse_of: :compensation_plan
     validates_associated :components
     validates :provider_token, :version, :effective_on, presence: true
-    validates :version, uniqueness: { scope: [ :tenant_identifier, :provider_token ] },
-              if: :version_in_storage_range?
+    validates :version, uniqueness: { scope: [ :tenant_identifier, :provider_token ] }, if: :version_in_storage_range?
     validate :provider_token_well_formed, :version_is_positive_integer, :effective_on_is_date_or_iso,
              :tenant_matches_context, :at_least_one_component, :unique_component_kinds,
              :currency_iso_three_uppercase_letters
@@ -30,7 +29,13 @@ module Corvid
         raise ArgumentError, "provider_token must match PROVIDER_TOKEN"
       end
 
-      latest_in_force_plan(Corvid::TenantContext.require_tenant!, provider_token, on)
+      plans = unscoped.where(tenant_identifier: Corvid::TenantContext.require_tenant!,
+                             provider_token: provider_token, effective_on: ..on)
+                      .order(effective_on: :desc).limit(2).to_a
+      return :none_in_force if plans.empty?
+      return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
+
+      plans.first
     end
 
     def self.calendar_date(value)
@@ -41,23 +46,8 @@ module Corvid
       ::Date.new(year, month, day) if ::Date.valid_date?(year, month, day)
     end
 
-    def self.latest_in_force_plan(tenant, provider_token, on)
-      plans = unscoped.where(tenant_identifier: tenant, provider_token: provider_token, effective_on: ..on)
-                      .order(effective_on: :desc).limit(2).to_a
-      return :none_in_force if plans.empty?
-      return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
-
-      plans.first
-    end
-    private_class_method :latest_in_force_plan
-
-    def destroy
-      owned_by_current_tenant? && super
-    end
-
-    def delete
-      owned_by_current_tenant? && super
-    end
+    def destroy = owned_by_current_tenant? && super
+    def delete = owned_by_current_tenant? && super
 
     private
 
@@ -108,8 +98,7 @@ module Corvid
 
     def currency_iso_three_uppercase_letters
       raw = currency_iso_before_type_cast
-      return if raw.blank?
-      return if raw.is_a?(::String) && CURRENCY_ISO.match?(raw)
+      return if raw.blank? || (raw.is_a?(::String) && CURRENCY_ISO.match?(raw))
 
       errors.add(:currency_iso, "must be three uppercase letters")
     end

@@ -36,15 +36,11 @@ module Corvid
     validate { DECIMAL_SCALES.each_key { |field| validate_decimal(field) } }
     validate :currency_iso_three_uppercase_letters
     before_validation { Corvid::TenantContext.require_tenant! }
-    before_validation :copy_plan_currency
+    before_validation { self.currency_iso = compensation_plan.currency_iso if currency_iso.blank? && compensation_plan }
     before_save { Corvid::TenantContext.require_tenant! }
     before_update { throw(:abort) }
 
     private
-
-    def copy_plan_currency
-      self.currency_iso = compensation_plan.currency_iso if currency_iso.blank? && compensation_plan
-    end
 
     def tenant_matches_context
       context = Corvid::TenantContext.current_tenant_identifier
@@ -55,8 +51,7 @@ module Corvid
 
     def currency_iso_three_uppercase_letters
       raw = currency_iso_before_type_cast
-      return if raw.blank?
-      return if raw.is_a?(::String) && CompensationPlan::CURRENCY_ISO.match?(raw)
+      return if raw.blank? || (raw.is_a?(::String) && CompensationPlan::CURRENCY_ISO.match?(raw))
 
       errors.add(:currency_iso, "must be three uppercase letters")
     end
@@ -93,8 +88,7 @@ module Corvid
 
     def amount_cents_is_integer
       raw = amount_cents_before_type_cast
-      return if raw.nil?
-      return if raw.instance_of?(::Integer) && raw.between?(MIN_AMOUNT_CENTS, MAX_AMOUNT_CENTS)
+      return if raw.nil? || (raw.instance_of?(::Integer) && raw.between?(MIN_AMOUNT_CENTS, MAX_AMOUNT_CENTS))
 
       errors.add(:amount_cents, "must be an Integer number of cents")
     end
@@ -114,9 +108,8 @@ module Corvid
     def parse_decimal(raw)
       return BigDecimal(raw) if raw.instance_of?(::Integer)
       return raw if raw.instance_of?(::BigDecimal) && raw.finite?
-      return unless raw.instance_of?(::String) && DECIMAL_STRING.match?(raw)
 
-      BigDecimal(raw)
+      BigDecimal(raw) if raw.instance_of?(::String) && DECIMAL_STRING.match?(raw)
     end
   end
 end

@@ -73,7 +73,10 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
       [ :corvid_compensation_components_refuse_update, :corvid_compensation_plan_components, "BEFORE UPDATE", "corvid_compensation_refuse_update" ],
       [ :corvid_compensation_components_require_txn, :corvid_compensation_plan_components, "BEFORE INSERT", "corvid_compensation_components_require_txn" ],
       [ :corvid_compensation_components_refuse_delete, :corvid_compensation_plan_components, "BEFORE DELETE", "corvid_compensation_components_refuse_delete" ]
-    ].each { |name, table, timing, function| trigger(name, table, timing, function) }
+    ].each do |name, table, timing, function|
+      create_trigger name, on: table, sql_definition:
+        "CREATE TRIGGER #{name} #{timing} ON #{table} FOR EACH ROW EXECUTE FUNCTION #{function}();"
+    end
     create_trigger :corvid_compensation_plans_require_component, on: :corvid_compensation_plans,
                    sql_definition: <<~SQL.squish
                      CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component
@@ -140,13 +143,6 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
         END;
       SQL
     }
-  end
-
-  def trigger(name, table, timing, function)
-    create_trigger name, on: table, sql_definition: <<~SQL.squish
-      CREATE TRIGGER #{name} #{timing} ON #{table}
-      FOR EACH ROW EXECUTE FUNCTION #{function}();
-    SQL
   end
 
   def plpgsql_function(name, body)
