@@ -185,6 +185,8 @@ unavailable.
   expansions of allowlisted public value sets, by `url|version` (decision 5). The HAPI settings that
   do this are to verify against the pinned version. A paged or truncated expansion is
   `terminology_unavailable` for prepopulation.
+- A CQL `valueset` declaration's `version` clause selects that exact version of the expansion. If
+  the pinned engine rejects or ignores the clause, the adapter stays off (to verify).
 - Templates, tenant Libraries and tenant value sets are sent inline with each call, from Corvid's
   store. If the engine must resolve Libraries from its own store, loading is allowed only with a
   content hash that Corvid checks. That is a weaker posture. CQL engines identify and cache
@@ -264,7 +266,7 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
   `no-order-date`. It is never a bare 404 and never an empty Bundle.
 - `issue.code` uses the FHIR IssueType binding (for example `incomplete` for could-not-determine,
   `informational` for the information issues, `not-found` where nothing exists). The Corvid codes
-  (`could-not-determine` and its reasons, `no-documentation-required`,
+  (`could-not-determine` and its reasons, `no-documentation-required`, `version-unavailable`,
   `prepopulation-unavailable`) go in `issue.details.coding` with a Corvid code system.
 - *Determined no documentation needed* is an OperationOutcome information issue that names the
   order, with the Corvid code `no-documentation-required`. It is distinct from every could-not-determine code
@@ -272,8 +274,17 @@ no documentation needed" is produced only when `lookup` returns a single `not_re
 - `prepopulation-unavailable` is a warning (decision 1).
 - No outward code reveals why patient data was missing.
 
-**Requests without an order.** `$questionnaire-package` by questionnaire canonical only serves the
-current version of that tenant's form. It is never prepopulated. It makes no documentation
+**Requested versions.** A canonical may name an exact version (`url|version`). Corvid never
+substitutes another version for it. An unversioned canonical gets the current version. A versioned
+canonical gets exactly that version, and only when Corvid can serve it: it is current, and in the
+order flow it is the version `lookup` selects. Otherwise Corvid returns an OperationOutcome issue
+that names the requested canonical, with IssueType `not-found` and the Corvid code
+`version-unavailable`, and no package for that canonical. It answers the same way for a canonical it
+does not know and for another tenant's canonical. In the order flow this does not change the
+documentation answer for the order.
+
+**Requests without an order.** `$questionnaire-package` by questionnaire canonical only serves that
+tenant's form, by the version rule above. It is never prepopulated. It makes no documentation
 decision, and says so in an OperationOutcome information issue. It still gets an issuance record
 (decision 4). A `changedSince` query with nothing newer returns the DTR-defined empty result for
 that query type only. That is not a documentation answer. A response from this flow has no order or
@@ -296,11 +307,28 @@ issuance record (decision 6), the response is *could not determine*. The checks 
   for the person to redo, never re-mapped;
 - the response's subject matches the PA request's patient token, and the PA request's order matches
   the issuance's order token when the issuance has one;
+- when the issuance was made for an order, its patient token matches the PA request's patient token.
+  An order-bound issuance that records no patient token gives *could not determine*. So an issuance
+  made for one patient is never used for another. Only a canonical-only issuance has no patient
+  token;
+- the issuance is not already bound to a different PA request (decision 4, "One PA request per
+  issuance");
 - a canonical-only issuance has no order or patient token. A response from that flow is accepted
   only when the PA request's own lookup selects that same rule row and template version, and its
   subject matches the PA request's patient. Otherwise it is *could not determine*;
+- every answer conforms to the issued Questionnaire (below);
 - every required item is answered, with the enablement rules below;
 - the response status.
+
+**Answer conformance.** Each answer must belong to a `linkId` in the issued Questionnaire and have a
+type that item allows. Where the item lists `answerOption` or an `answerValueSet`, the answer must be
+one of those values, matching system and code for a coding. The one exception is a free-text string
+on an `open-choice` item ("Free text", below). A coding that is not listed is refused on `choice` and
+`open-choice` alike. Corvid tests membership itself, against the issued `answerOption`, the
+enumerated codes of a tenant value set, or the pinned public expansion that matches the hash recorded
+at publish (decision 5). A returned code is never sent to the terminology server or the engine for
+this check. If membership cannot be tested, or any answer does not conform, the whole response is
+*could not determine* and kept for the person to redo.
 
 **Enablement and gates.** Corvid never evaluates `enableWhen` or `enableWhenExpression` against its
 own partial data to decide that a required item is disabled. A required item gated by
@@ -371,9 +399,13 @@ version.
   none, because a value list cannot classify free text. They are always treated as needing a
   person's answer. `display` and `group` items take no answer and need none. Adjudication keys on
   it (decision 3, "Answer origin").
-- **Versioned canonicals.** A published Questionnaire's library references (`cqf-library`) and
-  every value-set reference (`answerValueSet`, CQL `valueset` declarations) must be versioned
-  canonicals (`url|version`). Publish refuses an unversioned one. So a returned response's
+- **Versioned references.** A published Questionnaire's library references (`cqf-library`) and
+  value-set references (`answerValueSet`) are FHIR canonicals and must carry a version
+  (`url|version`). A CQL `valueset` declaration does not use that form. Its identifier is the
+  canonical URL without a suffix, and the version goes in the separate `version` clause
+  (`valueset "Name": '<url>' version '<version>'`). Publish refuses a FHIR canonical with no version,
+  a CQL declaration with no `version` clause or with `|` in its identifier, and a URL and version
+  pair that does not match a value set pinned by the template. So a returned response's
   `Questionnaire.url|version` fixes the Library and value-set versions Corvid served. It does not
   show what a client engine ran.
 - **Lifecycle metadata.** Status and the end of `effectivePeriod` are held by Corvid outside the
@@ -399,7 +431,8 @@ version.
   needs no reference tracking. A version can be retired (not served) but never removed.
 
 **Issuance record.** When Corvid serves a package, with or without an order, it records an
-issuance. What it keeps in clear columns is in the table in decision 6 ("Linkage at rest").
+issuance, one for each Questionnaire served for each order (or for each canonical, without an
+order). What it keeps in clear columns is in the table in decision 6 ("Linkage at rest").
 Everything that ties a patient or PA request to a template is stored as one vault blob
 token (`dti_`, decision 6), which Corvid dereferences at receipt: the patient token and order token,
 the rule row id and the row's version or updated-at as issued (audit only), the template id and
@@ -413,6 +446,15 @@ uses the PA request's own lookup as it is now and requires it to agree with the 
 3), so a row edited after issue in a way that changes the lookup result gives *could not
 determine*. A response for a version Corvid did not issue for that context is rejected for
 adjudication. It is kept for the person to redo, never silently re-mapped.
+
+**One PA request per issuance.** An issuance supports at most one PA request. The first time a
+response passes the checks that tie it to a PA request (tenant, questionnaire version, lookup,
+patient, order), Corvid binds the issuance to that request. The binding sets the PA request reference
+only if it is empty, as one atomic update, so of two concurrent PA requests only one can win. The
+same PA request may present it again, for example to complete an incomplete response. Any other PA
+request gets *could not determine*, and the person fetches a new package. A response that fails those
+checks binds nothing. The response is not accepted until the vault has acknowledged that the blob is
+attached (decision 6); until then it is *could not determine*.
 
 **Adaptive forms.** Adaptive design is not decided. As the DTR server, Corvid would serve
 `$next-question`. Whether HAPI's module can back it is not established. The same fail-closed
@@ -432,8 +474,9 @@ decision). Requirements layered on that:
   expansion size and hash. At serve time Corvid requests the expansion by `url|version`. An
   expansion that is empty, truncated or paged, or whose hash differs, means *could not determine*
   with reason `template-unavailable`.
-- **Tenant-authored value sets** (payer- or tenant-authored) are tenant template content. They carry
-  a tenant segment in their canonical. They are stored and versioned in Corvid with the template and
+- **Tenant-authored value sets** (payer- or tenant-authored) are tenant template content. They list
+  their codes explicitly, so Corvid can test membership without a terminology server; publish refuses
+  one that does not. They carry a tenant segment in their canonical. They are stored and versioned in Corvid with the template and
   are included in the hashed template content. Corvid sends them to the engine with the call, and
   includes them in the package, from Corvid's store. They never go to the shared terminology server
   and never into Corvid's terminology registry, which is not tenant-scoped.
@@ -458,7 +501,7 @@ QuestionnaireResponses and the data sent to the engine are PHI.
 
   | Stored record | Clear columns |
   |---|---|
-  | Issuance record (decision 4) | tenant, context id, timestamps (including the date served), the `dti_` token, and the PA request reference once a PA request arrives that the issuance's response supports |
+  | Issuance record (decision 4) | tenant, context id, timestamps (including the date served), the `dti_` token, and the reference of the one PA request it is bound to (decision 4), empty until bound |
   | Stored QuestionnaireResponse | tenant, status, timestamps, the PA request reference, the `qr_` token |
 
   Everything else is inside the vault blob: the patient token, the order token, the rule row id, the
@@ -490,18 +533,22 @@ QuestionnaireResponses and the data sent to the engine are PHI.
 - **Issuance blobs.** Each issuance blob has its own owning token with a new `dti_` prefix.
   `dti_` extends the prefix list of ADR 0003 decision 4, as `qr_` does. It needs the same port
   change as `qr_`: a store that does not need a PA request owner (the issuance is written before
-  any PA request exists), and a delete operation. It needs one more change. When a PA request
-  arrives that the issuance's response supports, Corvid tells the vault through the port, so the
+  any PA request exists), and a delete operation. It needs one more change. When Corvid binds an
+  issuance to its one PA request (decision 4), Corvid tells the vault through the port, so the
   vault's retention sweep can tell an orphaned blob from an attached one (the clear PA request
-  reference is in the table above). An attached blob is then deleted with that PA request's
+  reference is in the table above). An attached blob has exactly that one PA request as owner and
+  is deleted with that PA request's
   responses, under the same retention as `qr_`. **The vault's retention sweep is the component that
   deletes a `dti_` blob that never becomes part of a PA request**, once the retention window has
   passed. The window is an owner decision (Open question 6). Corvid runs no purge timeline of its
   own. **Issuance storage is not enabled until the vault delete operation exists, the vault's
   retention sweep for `dti_` blobs exists, and the owner has set the window.** Without an issuance
   record Corvid cannot check a returned response. So until then every returned response is *could
-  not determine* for adjudication, and Corvid does not serve `$questionnaire-package` for orders,
-  because it would create links it cannot delete.
+  not determine* for adjudication, and Corvid serves no package, with or without an order, because
+  each served package needs an issuance record that it could not delete. `$questionnaire-package`
+  still answers with an OperationOutcome: `no-documentation-required` or *could not determine* as in
+  decision 3, and *could not determine* (`template-unavailable`) for an order that would otherwise
+  get a package. A canonical-only request gets IssueType `not-supported`.
 
 ### 7. Tenancy
 
@@ -531,7 +578,8 @@ reading of failure paths.
   (decision 6).
 - **Locking and concurrency around any of the above.** Publishing a template version is a guarded
   single transaction that refuses overlap, refuses a retroactive end, and narrows lifecycle
-  metadata (decision 4). It needs no issuance data.
+  metadata (decision 4). It needs no issuance data. Binding an issuance to one PA request is an
+  atomic set-if-empty update (decision 4).
 
 **Also reviewed as strictly** (not CLAUDE.md items):
 
@@ -580,7 +628,9 @@ reading of failure paths.
   needs a retention sweep that deletes orphaned `dti_` blobs.
 - Issuance storage is not enabled until the vault delete operation exists, the vault's retention
   sweep for `dti_` blobs exists, and the owner sets the retention window. Until then every returned
-  response is *could not determine*, and no `$questionnaire-package` is served for orders.
+  response is *could not determine*, and no package is served, with or without an order.
+- A form reused for a second PA request is *could not determine*; the person fetches a new package.
+- A request that names a superseded version gets no package for it.
 - One extra vault dereference at receipt, and one extra `lookup` for the PA request.
 - A person must confirm every gate answer that disables a required item.
 - Every answerable item other than `string` and `text` needs an absence classification, so authors
@@ -671,7 +721,7 @@ fallback.
    - Fail-closed default until answered: issuance storage is not enabled until the vault delete
      operation exists, the vault's retention sweep for `dti_` blobs exists, and the owner has set
      the window. Until then every returned response is *could not determine* for adjudication, and
-     Corvid does not serve `$questionnaire-package` for orders.
+     Corvid serves no package, with or without an order.
 
 ## References
 
