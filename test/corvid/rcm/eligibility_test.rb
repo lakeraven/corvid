@@ -249,23 +249,55 @@ class Corvid::Rcm::EligibilityTest < Minitest::Test
     assert_equal Date.new(2026, 12, 31), Corvid::Rcm::EligibilityDates.parse("2026-12-31")
   end
 
-  def test_a_placeholder_end_date_is_nil_never_a_real_date
+  def test_a_placeholder_end_date_is_open_ended_never_a_real_date
+    open_ended = Corvid::Rcm::EligibilityDates::OPEN_ENDED
     %w[99991231 9999-12-31 99990101].each do |placeholder|
-      assert_nil Corvid::Rcm::EligibilityDates.parse(placeholder), "#{placeholder} is a placeholder"
+      assert_same open_ended, Corvid::Rcm::EligibilityDates.parse(placeholder), "#{placeholder} is open-ended"
     end
   end
 
-  def test_no_date_is_nil
-    assert_nil Corvid::Rcm::EligibilityDates.parse(nil)
-    assert_nil Corvid::Rcm::EligibilityDates.parse("")
+  def test_a_real_compact_date_parses_including_2001_03_17
+    assert_equal Date.new(2001, 3, 17), Corvid::Rcm::EligibilityDates.parse("20010317")
+    assert_equal Date.new(2001, 3, 17), Corvid::Rcm::EligibilityDates.parse("2001-03-17")
   end
 
-  def test_an_unparseable_date_raises_and_is_never_silently_nil
-    %w[20261345 abc 2026-02-30].each do |garbage|
-      error = assert_raises(ArgumentError, "#{garbage} is not a date") do
+  def test_an_absent_end_date_is_refused_not_open_ended
+    [ nil, "" ].each do |absent|
+      assert_raises(Corvid::Rcm::EligibilityDates::UndeterminedDate) do
+        Corvid::Rcm::EligibilityDates.parse(absent)
+      end
+    end
+  end
+
+  def test_whitespace_only_end_date_is_refused_not_open_ended
+    error = assert_raises(Corvid::Rcm::EligibilityDates::UndeterminedDate) do
+      Corvid::Rcm::EligibilityDates.parse("   ")
+    end
+    refute_includes error.message, "   "
+  end
+
+  def test_a_non_string_end_date_is_refused_not_open_ended
+    assert_raises(Corvid::Rcm::EligibilityDates::UndeterminedDate) do
+      Corvid::Rcm::EligibilityDates.parse(20_271_231)
+    end
+  end
+
+  def test_an_unparseable_date_raises_undetermined_and_is_never_silently_nil
+    %w[20261345 abc 2026-02-30 2027-13-01].each do |garbage|
+      error = assert_raises(Corvid::Rcm::EligibilityDates::UndeterminedDate, "#{garbage} is not a date") do
         Corvid::Rcm::EligibilityDates.parse(garbage)
       end
       refute_includes error.message, garbage
+    end
+  end
+
+  def test_refused_end_dates_never_return_the_open_ended_marker
+    open_ended = Corvid::Rcm::EligibilityDates::OPEN_ENDED
+    [ nil, "", "   " ].each do |absent|
+      assert_raises(Corvid::Rcm::EligibilityDates::UndeterminedDate) do
+        result = Corvid::Rcm::EligibilityDates.parse(absent)
+        refute_same open_ended, result
+      end
     end
   end
 

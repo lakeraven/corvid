@@ -21,27 +21,29 @@ module Corvid
     # values are member and patient identifiers.
 
     # Reads a 271 date (DTP segment). Two shapes only: `CCYYMMDD` and
-    # `CCYY-MM-DD`. A blank date is nil. Anything else, including an impossible
-    # calendar date, raises — it is never quietly nil, because a nil end date
-    # means "open-ended". A year of 9999 is the payer's placeholder for
-    # open-ended coverage and reads as nil, never as a real date.
+    # `CCYY-MM-DD`. Returns a Date, or OPEN_ENDED for any readable year-9999
+    # date. Never returns nil: nil, blank, whitespace-only, a non-String, a
+    # wrong format, or an impossible calendar date raises UndeterminedDate.
+    # Messages are fixed and never echo the value. OPEN_ENDED is not a Date
+    # and does not compare with one.
     module EligibilityDates
       COMPACT = /\A([0-9]{4})([0-9]{2})([0-9]{2})\z/
       DASHED = /\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/
       PLACEHOLDER_YEAR = 9999
+      OPEN_ENDED = Object.new.freeze
+      UndeterminedDate = Class.new(ArgumentError)
 
       module_function
 
       def parse(value)
-        return nil if value.nil? || value == ""
-        raise ArgumentError, "eligibility date must be a String" unless value.is_a?(String)
+        raise UndeterminedDate, "eligibility date is undetermined" if !value.is_a?(String) || value.strip.empty?
 
         match = COMPACT.match(value) || DASHED.match(value)
-        raise ArgumentError, "eligibility date is not CCYYMMDD or CCYY-MM-DD" if match.nil?
+        raise UndeterminedDate, "eligibility date is not CCYYMMDD or CCYY-MM-DD" if match.nil?
 
         year, month, day = match.captures.map { |part| Integer(part, 10) }
-        raise ArgumentError, "eligibility date is not a calendar date" unless Date.valid_date?(year, month, day)
-        return nil if year == PLACEHOLDER_YEAR
+        raise UndeterminedDate, "eligibility date is not a calendar date" unless Date.valid_date?(year, month, day)
+        return OPEN_ENDED if year == PLACEHOLDER_YEAR
 
         Date.new(year, month, day)
       end
@@ -107,7 +109,8 @@ module Corvid
       end
     end
 
-    # One plan on a 271. A nil `coverage_end` is open-ended; a nil
+    # One plan on a 271. `coverage_end` is a Date, EligibilityDates::OPEN_ENDED,
+    # or nil. A nil `coverage_end` is unknown, never open-ended. A nil
     # `coverage_start` covers no date at all.
     EligibilityPlan = Data.define(
       :payer_identifier,
