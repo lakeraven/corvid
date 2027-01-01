@@ -55,10 +55,33 @@ class Corvid::Claims::InboundClaimLineTest < Minitest::Test
     assert build(place_of_service: "11")
   end
 
-  def test_procedure_code_shape_rejects_non_cpt_like_values_without_echoing
-    rejected = "TEST PATIENT"
-    error = assert_raises(ArgumentError) { build(procedure_code: rejected) }
-    refute_includes error.message, rejected
+  def test_procedure_code_accepts_cpt_hcpcs_shapes
+    assert build(procedure_code: "99213")
+    assert build(procedure_code: "J1100")
+    assert build(procedure_code: "0001U")
+  end
+
+  def test_procedure_code_rejects_invalid_shapes_without_echoing
+    %w[SMITH ABCDE].each do |rejected|
+      error = assert_raises(ArgumentError) { build(procedure_code: rejected) }
+      refute_includes error.message, rejected
+    end
+  end
+
+  def test_procedure_code_and_modifiers_are_frozen_and_isolated_from_caller_mutation
+    procedure_code = "99213"
+    modifier = "25"
+    line = build(procedure_code: procedure_code, modifiers: [ modifier ])
+
+    assert_predicate line.procedure_code, :frozen?
+    assert_predicate line.modifiers, :frozen?
+    assert_predicate line.modifiers.first, :frozen?
+
+    procedure_code << "x"
+    modifier.replace("99")
+
+    assert_equal "99213", line.procedure_code
+    assert_equal "25", line.modifiers.first
   end
 
   def test_revenue_code_shape_enforced_without_echoing_rejected_value

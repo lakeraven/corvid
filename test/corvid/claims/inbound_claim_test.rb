@@ -126,4 +126,28 @@ class Corvid::Claims::InboundClaimTest < Minitest::Test
     assert build(bill_type: "131")
     assert build(drg: "470")
   end
+
+  def test_tenant_identifier_and_tokens_are_frozen_and_isolated_from_caller_mutation
+    tenant_identifier = "tnt_claim_test"
+    source_file_token = "sf_01SYNTHETIC001"
+    claim_control_token = "cc_01SYNTHETIC001"
+
+    claim = build(
+      tenant_identifier: tenant_identifier,
+      source_file_token: source_file_token,
+      claim_control_token: claim_control_token
+    )
+
+    assert_predicate claim.tenant_identifier, :frozen?
+    assert_predicate claim.source_file_token, :frozen?
+    assert_predicate claim.claim_control_token, :frozen?
+
+    tenant_identifier << "x"
+    source_file_token.replace("mutated")
+    claim_control_token << "y"
+
+    assert_equal "tnt_claim_test", claim.tenant_identifier
+    assert_equal "sf_01SYNTHETIC001", claim.source_file_token
+    assert_equal "cc_01SYNTHETIC001", claim.claim_control_token
+  end
 end

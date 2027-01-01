@@ -111,6 +111,17 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     end
   end
 
+  def test_claims_intake_send_acknowledgment_on_bare_class_raises_unsupported_operation
+    probe = Class.new { include Corvid::Adapters::Ports::ClaimsIntake }.new
+
+    error = assert_raises(Corvid::Adapters::UnsupportedOperation) do
+      probe.send_acknowledgment(Object.new, :accepted)
+    end
+
+    assert_equal :claims_intake, error.port
+    assert_equal :send_acknowledgment, error.operation
+  end
+
   def test_all_maps_each_port_symbol_to_its_module
     all = Corvid::Adapters::Ports::ALL
     assert_instance_of Hash, all
