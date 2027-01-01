@@ -1,0 +1,636 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "csv"
+require "json"
+require "digest"
+
+# Spec for Corvid::Claims::Replay (issue #1255). Implementation is absent;
+# failures here should be NameError/uninitialized constant only.
+class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
+  TENANT = "tnt_example"
+  OTHER_TENANT = "tnt_other_example"
+  LOCALITY = "02"
+  SERVICE_DATE = Date.new(2001, 3, 17)
+  FY2001 = 2001
+  CMS_RELEASE = "cms_pfs_fy2001_example"
+
+  FORBIDDEN_ROW_KEYS = %i[
+    patient_dfn vendor_id vendor_name procedure_code service_date
+  ].freeze
+
+  PAYMENT_TABLES = %w[
+    corvid_prc_obligations
+    corvid_prc_payments
+    corvid_prc_overpayment_analyses
+    corvid_payments
+    corvid_billing_transactions
+  ].freeze
+
+  setup do
+    Corvid::PrcProcedureDictionary.reset!
+    Corvid::PrcFacilityDictionary.reset!
+    Corvid::FeeScheduleEntry.delete_all
+    seed_pfs_99213_at_120(release: CMS_RELEASE, effective_date: SERVICE_DATE)
+  end
+
+  teardown do
+    Corvid::Claims::Check.reset! if defined?(Corvid::Claims::Check)
+    Corvid::PrcProcedureDictionary.reset!
+    Corvid::PrcFacilityDictionary.reset!
+  end
+
+  # -- Argument validation ----------------------------------------------------
+
+  test "run requires fiscal_year or an inclusive from/to pair" do
+    seed_single_replay_fixture!
+
+    assert_raises(ArgumentError) { run_replay(tenant: TENANT) }
+    assert_raises(ArgumentError) { run_replay(tenant: TENANT, fiscal_year: FY2001, from: SERVICE_DATE) }
+    assert_raises(ArgumentError) { run_replay(tenant: TENANT, from: SERVICE_DATE) }
+    assert_raises(ArgumentError) { run_replay(tenant: TENANT, to: SERVICE_DATE) }
+    assert_raises(ArgumentError) do
+      run_replay(tenant: TENANT, from: SERVICE_DATE + 1, to: SERVICE_DATE)
+    end
+    assert_raises(ArgumentError) { run_replay(tenant: "   ") }
+    assert_raises(ArgumentError) { run_replay(tenant: nil, fiscal_year: FY2001) }
+  end
+
+  test "run accepts fiscal_year alone" do
+    seed_single_replay_fixture!
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    assert report.summary[:replay]
+    assert_equal 1, report.summary[:claims_replayed]
+  end
+
+  test "run accepts inclusive from and to without fiscal_year" do
+    seed_single_replay_fixture!
+    report = run_replay(
+      tenant: TENANT,
+      from: Date.new(2000, 10, 1),
+      to: Date.new(2001, 9, 30)
+    )
+    assert_equal 1, report.summary[:claims_replayed]
+  end
+
+  # -- Issue scenarios (OB-0001 .. OB-0003) -----------------------------------
+
+  test "OB-0001 paid above clear PFS allowed shows difference and cites release" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-0001",
+      paid_cents: 18_000,
+      payment_id: "PMT-OB-0001"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-0001")
+
+    assert row[:replay]
+    assert_equal "OB-0001", row[:obligation_id]
+    assert_equal "USD", row[:currency]
+    assert_equal "180.00", row[:paid]
+    assert_nil row[:paid_unavailable_reason]
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_equal "60.00", row[:difference]
+    assert_equal "real", row[:rate_source]
+    assert_equal "clear", row[:recovery_confidence]
+    assert_equal CMS_RELEASE, row[:rate_source_release]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+
+    assert_equal 1, report.summary[:claims_with_difference]
+    assert_equal({ "USD" => "180.00" }, report.summary[:total_paid])
+    assert_equal({ "USD" => "120.00" }, report.summary[:total_allowed])
+    assert_equal 0, report.summary[:not_priced]
+    refute row_includes_forbidden_keys?(row)
+  end
+
+  test "no FeeScheduleEntry for 99213 yields no rate for year" do
+    Corvid::FeeScheduleEntry.delete_all
+
+    seed_obligation_with_payment(
+      obligation_id: "OB-NO-ENTRY",
+      paid_cents: 18_000,
+      payment_id: "PMT-NO-ENTRY"
+    )
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-NO-ENTRY")
+    assert_nil row[:allowed]
+    assert_equal "no rate for year", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "no rate for year"
+    )
+  end
+
+  test "OB-0002 procedure with no rate for service calendar year is not priced" do
+    Corvid::FeeScheduleEntry.delete_all
+    seed_pfs_99213_at_120(release: CMS_RELEASE, effective_date: Date.new(2000, 1, 1))
+
+    seed_obligation_with_payment(
+      obligation_id: "OB-0002",
+      paid_cents: 18_000,
+      payment_id: "PMT-OB-0002"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-0002")
+
+    assert_nil row[:allowed]
+    assert_equal "no rate for year", row[:allowed_unavailable_reason]
+    assert_nil row[:difference]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "no rate for year"
+    )
+
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+    refute report.summary[:total_allowed].key?("USD")
+  end
+
+  test "OB-0003 inpatient stay with stub-only IPPS is not adjudication-grade" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-0003",
+      procedure: "HIP_REPLACE_THR",
+      paid_cents: 4_200_000,
+      payment_id: "PMT-OB-0003"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-0003")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+  end
+
+  test "FFY claim in calendar 2000 is priced when PFS exists for that calendar year only" do
+    fy2001_in_cal2000 = Date.new(2000, 11, 17)
+    Corvid::FeeScheduleEntry.delete_all
+    seed_pfs_99213_at_120(release: CMS_RELEASE, effective_date: Date.new(2000, 1, 1))
+
+    seed_obligation_with_payment(
+      obligation_id: "OB-FY-CAL",
+      service_date: fy2001_in_cal2000,
+      paid_cents: 12_000,
+      payment_id: "PMT-FY-CAL"
+    )
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-FY-CAL")
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_equal "0.00", row[:difference]
+    assert_pricing_check(row, status: "pass")
+  end
+
+  # -- Historical paid unavailable reasons ------------------------------------
+
+  test "paid is nil with no payment records" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-NOPMT",
+      with_payment: false
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-NOPMT")
+    assert_nil row[:paid]
+    assert_equal "no payment records", row[:paid_unavailable_reason]
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:difference]
+    assert_pricing_check(row, status: "could_not_determine", missing: "no payment records")
+    assert_equal 1, report.summary[:paid_unknown]
+  end
+
+  test "paid is nil when any payment amount is missing" do
+    ob = seed_obligation_with_payment(obligation_id: "OB-NOAMT", payment_id: "PMT-NOAMT")
+    with_tenant(TENANT) do
+      Corvid::PrcPayment.where(prc_obligation_id: ob.id).update_all(amount_cents: nil)
+    end
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-NOAMT")
+    assert_nil row[:paid]
+    assert_equal "payment amount missing", row[:paid_unavailable_reason]
+    assert_pricing_check(row, status: "could_not_determine", missing: "payment amount missing")
+  end
+
+  test "paid is nil on payment currency mismatch" do
+    ob = seed_obligation_with_payment(obligation_id: "OB-CUR", payment_id: "PMT-CUR")
+    with_tenant(TENANT) do
+      Corvid::PrcPayment.where(prc_obligation_id: ob.id).update_all(currency_iso: "EUR")
+    end
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-CUR")
+    assert_nil row[:paid]
+    assert_equal "payment currency mismatch", row[:paid_unavailable_reason]
+  end
+
+  test "paid is nil when payment sum disagrees with obligation paid_amount" do
+    ob = seed_obligation_with_payment(
+      obligation_id: "OB-DISAGREE",
+      paid_cents: 18_000,
+      obligation_paid_cents: 17_000,
+      payment_id: "PMT-DIS"
+    )
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-DISAGREE")
+    assert_nil row[:paid]
+    assert_equal "payment records disagree with obligation paid amount", row[:paid_unavailable_reason]
+  end
+
+  # -- Allowed unavailable reasons --------------------------------------------
+
+  %w[unmapped_procedure unmapped_facility no\ cited\ release currency\ not\ priced].each do |reason|
+    test "allowed unavailable reason #{reason}" do
+      obligation_id = seed_for_allowed_reason(reason)
+      report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+      row = row_for(report, obligation_id)
+      assert_nil row[:allowed], reason
+      assert_equal reason, row[:allowed_unavailable_reason], reason
+      assert_pricing_check(row, status: "could_not_determine", missing: reason)
+    end
+  end
+
+  test "clear rate with non-real source is not adjudication-grade" do
+    Corvid::FeeScheduleEntry.delete_all
+    seed_pfs_99213_at_120(
+      release: "stub_v1_example",
+      effective_date: SERVICE_DATE
+    )
+
+    seed_obligation_with_payment(obligation_id: "OB-STUB-LABEL", payment_id: "PMT-STUB-L")
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-STUB-LABEL")
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+  end
+
+  test "pricing check passes when paid equals allowed" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-PASS",
+      paid_cents: 12_000,
+      payment_id: "PMT-PASS"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-PASS")
+    assert_equal "120.00", row[:paid]
+    assert_equal "120.00", row[:allowed]
+    assert_equal "0.00", row[:difference]
+    assert_pricing_check(row, status: "pass")
+    assert_equal 0, report.summary[:claims_with_difference]
+  end
+
+  # -- Summary and row shape --------------------------------------------------
+
+  test "rows are ordered by obligation_id and omit patient identifiers" do
+    %w[OB-ZZZ OB-AAA OB-MMM].each do |id|
+      seed_obligation_with_payment(obligation_id: id, payment_id: "PMT-#{id}")
+    end
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    ids = report.rows.map { |r| r[:obligation_id] }
+    assert_equal %w[OB-AAA OB-MMM OB-ZZZ], ids
+
+    report.rows.each do |row|
+      assert row[:replay]
+      refute row_includes_forbidden_keys?(row)
+    end
+  end
+
+  test "summary counts obligations without service date separately from replay rows" do
+    seed_obligation_with_payment(obligation_id: "OB-DATED", payment_id: "PMT-DATED")
+    with_tenant(TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: "SEA",
+        obligation_id: "OB-NOSD",
+        patient_dfn: "SYNTHDFN",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: nil,
+        billed_amount_cents: 100,
+        paid_amount_cents: 100,
+        fiscal_year: FY2001,
+        imported_at: Time.current
+      )
+    end
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    assert_equal 1, report.summary[:claims_replayed]
+    assert_equal 1, report.summary[:not_replayed_missing_service_date]
+    refute report.rows.any? { |r| r[:obligation_id] == "OB-NOSD" }
+  end
+
+  test "replay is tenant isolated and restores TenantContext" do
+    seed_obligation_with_payment(obligation_id: "OB-HOME", payment_id: "PMT-HOME")
+    with_tenant(OTHER_TENANT) do
+      Corvid::PrcObligation.create!(
+        facility_identifier: "SEA",
+        obligation_id: "OB-OTHER",
+        procedure_code: "OFFICE_VISIT_EST",
+        service_date: SERVICE_DATE,
+        billed_amount_cents: 100,
+        paid_amount_cents: 100,
+        fiscal_year: FY2001,
+        imported_at: Time.current
+      )
+      Corvid::PrcPayment.create!(
+        prc_obligation: Corvid::PrcObligation.find_by!(obligation_id: "OB-OTHER"),
+        payment_id: "PMT-OTHER",
+        amount_cents: 100,
+        paid_date: SERVICE_DATE
+      )
+    end
+
+    ambient = TENANT
+    Corvid::TenantContext.current_tenant_identifier = ambient
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    assert_equal 1, report.rows.size
+    assert_equal "OB-HOME", report.rows.first[:obligation_id]
+    assert_equal ambient, Corvid::TenantContext.current_tenant_identifier
+  end
+
+  # -- CSV / JSON -------------------------------------------------------------
+
+  test "to_csv includes replay columns and pricing check encoding" do
+    seed_single_replay_fixture!
+    csv = run_replay(tenant: TENANT, fiscal_year: FY2001).to_csv
+    table = CSV.parse(csv, headers: true)
+
+    %w[
+      replay obligation_id currency paid paid_unavailable_reason allowed
+      allowed_unavailable_reason difference rate_source recovery_confidence
+      rate_source_release check_pricing
+    ].each { |col| assert_includes table.headers, col }
+
+    table.each do |row|
+      assert_equal "true", row["replay"]
+    end
+
+    hold_row = table.find { |r| r["obligation_id"] == "OB-0001" }
+    assert_match(/\Ahold: paid_above_allowed\z/, hold_row["check_pricing"]) if hold_row
+  end
+
+  test "to_json export bundles replay metadata and string keys" do
+    seed_single_replay_fixture!
+    parsed = JSON.parse(run_replay(tenant: TENANT, fiscal_year: FY2001).to_json)
+
+    assert_equal true, parsed["replay"]
+    assert_equal TENANT, parsed["tenant"]
+    refute_nil parsed["generated_at"]
+    assert parsed["filters"].is_a?(Hash)
+    assert parsed["summary"].is_a?(Hash)
+    assert_equal true, parsed["summary"]["replay"]
+    assert parsed["claims"].is_a?(Array)
+    assert parsed["claims"].first.key?("obligation_id")
+  end
+
+  # -- Check interface --------------------------------------------------------
+
+  test "CheckResult enforces hold and could_not_determine invariants" do
+    pass = Corvid::Claims::CheckResult.pass
+    assert pass.pass?
+    assert_equal :pass, pass.status
+
+    hold = Corvid::Claims::CheckResult.hold("paid_above_allowed")
+    assert hold.hold?
+    assert_equal "paid_above_allowed", hold.reason_code
+
+    indet = Corvid::Claims::CheckResult.could_not_determine("no rate for year")
+    assert indet.could_not_determine?
+    assert_equal "no rate for year", indet.missing
+
+    assert_raises(ArgumentError) { Corvid::Claims::CheckResult.hold(nil) }
+    assert_raises(ArgumentError) { Corvid::Claims::CheckResult.could_not_determine(nil) }
+    assert_raises(ArgumentError) { Corvid::Claims::CheckResult.hold("") }
+    assert_raises(ArgumentError) { Corvid::Claims::CheckResult.could_not_determine("") }
+  end
+
+  test "Check registry defaults to Pricing and reset restores defaults" do
+    assert_includes Corvid::Claims::Check.registered.map(&:name), "pricing"
+
+    bogus = Class.new do
+      def name = "bogus"
+      def call(_ctx) = Corvid::Claims::CheckResult.pass
+    end.new
+    Corvid::Claims::Check.register(bogus)
+    assert_includes Corvid::Claims::Check.registered.map(&:name), "bogus"
+
+    Corvid::Claims::Check.reset!
+    names = Corvid::Claims::Check.registered.map(&:name)
+    assert_includes names, "pricing"
+    refute_includes names, "bogus"
+  end
+
+  test "a check that raises yields could_not_determine without leaking the exception" do
+    seed_single_replay_fixture!
+    explosive = Class.new do
+      def name = "explodes"
+      def call(_ctx)
+        raise "sensitive internal detail"
+      end
+    end.new
+    Corvid::Claims::Check.register(explosive)
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-0001")
+    check = row[:checks]["explodes"]
+    assert_equal "could_not_determine", check[:status]
+    refute_includes check[:missing].to_s, "sensitive internal detail"
+  ensure
+    Corvid::Claims::Check.reset!
+  end
+
+  test "a check returning a non-CheckResult yields could_not_determine" do
+    seed_single_replay_fixture!
+    bad = Class.new do
+      def name = "not_a_result"
+      def call(_ctx) = :nope
+    end.new
+    Corvid::Claims::Check.register(bad)
+
+    row = row_for(run_replay(tenant: TENANT, fiscal_year: FY2001), "OB-0001")
+    check = row[:checks]["not_a_result"]
+    assert_equal "could_not_determine", check[:status]
+    refute_includes check[:missing].to_s, "nope"
+  ensure
+    Corvid::Claims::Check.reset!
+  end
+
+  # -- Replay mutates nothing -------------------------------------------------
+
+  test "replay changes no obligations payments analyses or billing tables" do
+    seed_obligation_with_payment(obligation_id: "OB-IMMUTABLE", payment_id: "PMT-IMM")
+    with_tenant(TENANT) do
+      Corvid::Payment.create!(
+        tenant_identifier: TENANT,
+        facility_identifier: "SEA",
+        patient_identifier: "pt_syn_replay_spec",
+        payment_identifier: "pay-spec-001",
+        amount_cents: 500,
+        status: "succeeded"
+      )
+      Corvid::BillingTransaction.create!(
+        tenant_identifier: TENANT,
+        facility_identifier: "SEA",
+        transaction_type: "payment",
+        status: "completed"
+      )
+    end
+
+    before = payment_surface_snapshot
+
+    run_replay(tenant: TENANT, fiscal_year: FY2001)
+
+    after = payment_surface_snapshot
+    PAYMENT_TABLES.each do |table|
+      assert_equal before[table][:count], after[table][:count], "#{table} row count changed"
+      assert_equal before[table][:digest], after[table][:digest], "#{table} contents changed"
+    end
+  end
+
+  private
+
+  def run_replay(**kwargs)
+    Corvid::Claims::Replay.run(**kwargs)
+  end
+
+  def row_for(report, obligation_id)
+    row = report.rows.find { |r| r[:obligation_id] == obligation_id }
+    refute_nil row, "expected row for #{obligation_id}"
+    row
+  end
+
+  def assert_pricing_check(row, status:, reason: nil, missing: nil)
+    check = row[:checks]["pricing"]
+    refute_nil check, "expected pricing check"
+    assert_equal status, check[:status]
+    if status == "hold"
+      assert_equal reason, check[:reason]
+    elsif status == "could_not_determine"
+      assert_equal missing, check[:missing]
+    end
+  end
+
+  def row_includes_forbidden_keys?(row)
+    keys = row.keys + row.fetch(:checks, {}).values.flat_map(&:keys)
+    FORBIDDEN_ROW_KEYS.any? { |k| keys.include?(k) }
+  end
+
+  def seed_single_replay_fixture!
+    seed_obligation_with_payment(
+      obligation_id: "OB-0001",
+      paid_cents: 18_000,
+      payment_id: "PMT-OB-0001"
+    )
+  end
+
+  def seed_pfs_99213_at_120(release:, effective_date:)
+    Corvid::FeeScheduleEntry.create!(
+      cpt_code: "99213",
+      locality: LOCALITY,
+      effective_date: effective_date,
+      work_rvu: 1.0,
+      pe_rvu: 0,
+      mp_rvu: 0,
+      work_gpci: 1.0,
+      pe_gpci: 1.0,
+      mp_gpci: 1.0,
+      conversion_factor: 120.0,
+      release_label: release
+    )
+  end
+
+  def seed_obligation_with_payment(
+    obligation_id:,
+    procedure: "OFFICE_VISIT_EST",
+    service_date: SERVICE_DATE,
+    facility: "SEA",
+    paid_cents: 18_000,
+    obligation_paid_cents: nil,
+    currency: "USD",
+    with_payment: true,
+    payment_id: nil
+  )
+    obligation_paid_cents ||= paid_cents
+    with_tenant(TENANT) do
+      ob = Corvid::PrcObligation.create!(
+        facility_identifier: facility,
+        obligation_id: obligation_id,
+        patient_dfn: "SYNTHDFN",
+        vendor_id: "VEND-SPEC",
+        procedure_code: procedure,
+        service_date: service_date,
+        billed_amount_cents: paid_cents,
+        paid_amount_cents: obligation_paid_cents,
+        currency_iso: currency,
+        fiscal_year: FY2001,
+        source_file: "fy01.prc",
+        imported_at: Time.current
+      )
+      if with_payment
+        Corvid::PrcPayment.create!(
+          prc_obligation: ob,
+          payment_id: payment_id || "PMT-#{obligation_id}",
+          amount_cents: paid_cents,
+          currency_iso: currency,
+          paid_date: service_date
+        )
+      end
+      ob
+    end
+  end
+
+  def seed_for_allowed_reason(reason)
+    case reason
+    when "unmapped_procedure"
+      seed_obligation_with_payment(
+        obligation_id: "OB-UNMAPPED-PROC",
+        procedure: "UNKNOWN_PROC_CODE",
+        payment_id: "PMT-UNMAPPED-P"
+      )
+      "OB-UNMAPPED-PROC"
+    when "unmapped_facility"
+      seed_obligation_with_payment(
+        obligation_id: "OB-UNMAPPED-FAC",
+        facility: "XYZ",
+        payment_id: "PMT-UNMAPPED-F"
+      )
+      "OB-UNMAPPED-FAC"
+    when "no cited release"
+      Corvid::FeeScheduleEntry.delete_all
+      seed_pfs_99213_at_120(release: "", effective_date: SERVICE_DATE)
+      seed_obligation_with_payment(obligation_id: "OB-NO-RELEASE", payment_id: "PMT-NOREL")
+      "OB-NO-RELEASE"
+    when "currency not priced"
+      seed_obligation_with_payment(
+        obligation_id: "OB-EUR",
+        currency: "EUR",
+        paid_cents: 10_000,
+        payment_id: "PMT-EUR"
+      )
+      "OB-EUR"
+    else
+      flunk "unknown reason #{reason}"
+    end
+  end
+
+  def payment_surface_snapshot
+    PAYMENT_TABLES.index_with { |table| table_digest(table) }
+  end
+
+  def table_digest(table_name)
+    conn = ActiveRecord::Base.connection
+    columns = conn.columns(table_name).map(&:name).sort
+    sql = "SELECT #{columns.map { |c| conn.quote_column_name(c) }.join(', ')} FROM #{table_name} ORDER BY id"
+    payload = conn.select_rows(sql).map { |row| row.join("\t") }.join("\n")
+    { count: conn.select_value("SELECT COUNT(*) FROM #{table_name}").to_i, digest: Digest::SHA256.hexdigest(payload) }
+  end
+end
