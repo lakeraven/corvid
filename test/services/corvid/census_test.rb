@@ -375,4 +375,67 @@ class Corvid::CensusTest < ActiveSupport::TestCase
       assert_equal 1, Corvid::Census.for_provider(PROVIDER, on: ADMITTED_ON).size
     end
   end
+
+  test "for_provider and apply stay on current tenant inside CensusEntry.unscoped" do
+    apply_in_tenant(admit_event(stay_identifier: OTHER_STAY), tenant: OTHER_TENANT)
+    b_row = Corvid::CensusEntry.unscoped.find_by!(tenant_identifier: OTHER_TENANT, stay_identifier: OTHER_STAY)
+    b_snapshot = b_row.attributes.slice("discharged_on", "updated_at")
+
+    rel = nil
+    with_tenant(TENANT) do
+      Corvid::CensusEntry.unscoped do
+        assert_empty Corvid::Census.for_provider(PROVIDER, on: ADMITTED_ON)
+        count_before = census_count
+        assert_refused(apply(discharge_event(stay_identifier: OTHER_STAY)), :unknown_stay, count_before)
+        rel = Corvid::Census.for_provider(PROVIDER, on: ADMITTED_ON)
+      end
+    end
+    assert_empty rel.load
+
+    b_row.reload
+    assert_equal b_snapshot, b_row.attributes.slice("discharged_on", "updated_at")
+  end
+
+  test "apply under CensusEntry.unscoped foreign-tenant scoping writes current tenant only" do
+    apply_in_tenant(admit_event(stay_identifier: OTHER_STAY), tenant: OTHER_TENANT)
+    b_count = Corvid::CensusEntry.unscoped.where(tenant_identifier: OTHER_TENANT).count
+
+    with_tenant(TENANT) do
+      Corvid::CensusEntry.unscoped.where(tenant_identifier: OTHER_TENANT).scoping do
+        rows_before = census_count
+        first = assert_applied(apply(admit_event), count_after: rows_before + 1)
+        assert_equal TENANT, first.entry.tenant_identifier
+        second = assert_applied(apply(admit_event), count_after: rows_before + 1)
+        assert_equal first.entry.id, second.entry.id
+        assert_applied(apply(discharge_event), count_after: rows_before + 1)
+      end
+    end
+
+    assert_equal b_count, Corvid::CensusEntry.unscoped.where(tenant_identifier: OTHER_TENANT).count
+    refute Corvid::CensusEntry.unscoped.exists?(tenant_identifier: OTHER_TENANT, stay_identifier: STAY)
+  end
+
+  test "fractional or non-ITALY calendar dates are refused on events and for_provider on" do
+    bad_dates = [
+      Date.new(2001, 3, 17) + Rational(1, 2),
+      Date.new(2001, 3, 4, Date::JULIAN),
+      Date.new(2001, 3, 4, Date::GREGORIAN)
+    ]
+    count_before = census_count
+    with_tenant(TENANT) do
+      bad_dates.each { |bad| assert_refused(apply(admit_event(admitted_on: bad)), :invalid_admitted_on, count_before) }
+      assert_applied(apply(admit_event), count_after: count_before + 1)
+      locked = census_count
+      bad_dates.each { |bad| assert_refused(apply(discharge_event(discharged_on: bad)), :invalid_discharged_on, locked) }
+      bad_dates.each { |bad| assert_raises(ArgumentError) { Corvid::Census.for_provider(PROVIDER, on: bad) } }
+    end
+  end
+
+  test "apply and for_provider raise MissingTenantContextError for unicode whitespace tenant" do
+    Corvid::TenantContext.current_tenant_identifier = "\u2003"
+    count_before = census_count
+    assert_raises(Corvid::MissingTenantContextError) { apply(admit_event) }
+    assert_equal count_before, census_count
+    assert_raises(Corvid::MissingTenantContextError) { Corvid::Census.for_provider(PROVIDER, on: ADMITTED_ON) }
+  end
 end

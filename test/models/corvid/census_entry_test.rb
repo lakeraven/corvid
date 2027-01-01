@@ -216,6 +216,22 @@ class Corvid::CensusEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "admitted_on and discharged_on refuse fractional or non-ITALY calendar Dates" do
+    bad_dates = [
+      Date.new(2001, 3, 17) + Rational(1, 2),
+      Date.new(2001, 3, 4, Date::JULIAN),
+      Date.new(2001, 3, 4, Date::GREGORIAN)
+    ]
+    with_tenant(TENANT) do
+      bad_dates.each_with_index do |bad, idx|
+        assert_refused(:admitted_on, admitted_on: bad, stay_identifier: "stay-cal-a#{idx}")
+      end
+      bad_dates.each_with_index do |bad, idx|
+        assert_refused(:discharged_on, discharged_on: bad, stay_identifier: "stay-cal-d#{idx}")
+      end
+    end
+  end
+
   test "invalid UTF-8 and non-String token fields are refused without raising" do
     with_tenant(TENANT) do
       refute INVALID_UTF8.valid_encoding?
