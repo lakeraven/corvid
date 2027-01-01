@@ -1,0 +1,346 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
+  TENANT = "tnt_example"
+  OTHER_TENANT = "tnt_other"
+  PAYMENT_DATE = Date.new(2001, 3, 17)
+
+  class HistoryAdapter < Struct.new(:history, keyword_init: true)
+    def fetch_remittances(date_range: nil)
+      history
+    end
+  end
+
+  class UnknownHistoryAdapter
+    def fetch_remittances(date_range: nil)
+      nil
+    end
+  end
+
+  test "balanced denial with CO-197 opens one authorization queue item on the claim" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-197")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-197",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "authorization", item.work_queue
+      assert_equal "denied", item.outcome
+      assert_equal "open", item.status
+      assert_equal %w[CO-197], item.adjustment_codes
+      assert_equal 40_000, item.billed_amount_cents
+      assert_equal 0, item.paid_amount_cents
+      assert_equal 40_000, item.adjustment_amount_cents
+    end
+  end
+
+  test "unmapped CO-999 routes to human_review with needs_human_review outcome" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-999")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-999",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-999:$400.00" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+      assert_equal "open", item.status
+    end
+  end
+
+  test "the same remittance twice in one processor call creates one work item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-DUPCALL")
+      remittance = denial_remittance(
+        remittance_identifier: "REM-DWI-DUPCALL",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      call_processor([ remittance, remittance.deep_dup ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "a remittance without identifier is idempotent by its content" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-NOID")
+      remittance = denial_remittance(
+        remittance_identifier: "REM-IGNORED",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      ).except(:remittance_identifier)
+      duplicate = remittance.deep_dup
+
+      call_processor([ remittance, duplicate ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "processing the same remittance twice creates exactly one work item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-IDEM")
+      remittance = denial_remittance(
+        remittance_identifier: "REM-DWI-IDEM",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "two remittances denying the same claim create two work items" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-TWO")
+      call_processor([
+        denial_remittance(remittance_identifier: "REM-DWI-A", claim_identifier: claim.claim_identifier,
+                          paid_amount: 0, status: "denied", adjustment_codes: [ "CO-197:$400.00" ]),
+        denial_remittance(remittance_identifier: "REM-DWI-B", claim_identifier: claim.claim_identifier,
+                          payment_date: Date.new(2001, 3, 18),
+                          paid_amount: 0, status: "denied", adjustment_codes: [ "CO-197:$400.00" ])
+      ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 2, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "paid in full and contractual-adjustment payments open no denial work items" do
+    with_tenant(TENANT) do
+      paid_full = create_claim("CLM-DWI-PIF")
+      contractual = create_claim("CLM-DWI-CO45")
+
+      call_processor([
+        denial_remittance(remittance_identifier: "REM-PIF", claim_identifier: paid_full.claim_identifier,
+                          paid_amount: 400.0),
+        denial_remittance(remittance_identifier: "REM-CO45", claim_identifier: contractual.claim_identifier,
+                          paid_amount: 300.0, adjustment_codes: [ "CO-45:$100.00" ])
+      ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 0, Corvid::DenialWorkItem.count
+    end
+  end
+
+  test "denial that does not balance billed amount routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-UNBAL")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-UNBAL",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "claim without billed_amount routes unmapped denial money to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-NOBILL", billed: nil)
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-NOBILL",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "line without paid_amount cannot be determined and routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-NOPAID")
+      remittance = {
+        remittance_identifier: "REM-DWI-NOPAID",
+        payer_name: "Test Payer",
+        payment_date: PAYMENT_DATE,
+        total_paid: 0,
+        line_items: [
+          { claim_identifier: claim.claim_identifier, status: "denied",
+            adjustment_codes: [ "CO-197:$400.00" ] }
+        ]
+      }
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "free-text adjustment codes are not stored and route to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-FREETEXT")
+      note = "see note for member"
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-FREETEXT",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "#{note}:$400.00" ],
+        denial_reason: "MOCK PAYER NARRATIVE 001"
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+      refute_includes item.adjustment_codes, note
+      refute item.attributes.values.any? { |value| value.to_s.include?(note) }
+      refute item.attributes.values.any? { |value| value.to_s.include?("MOCK PAYER NARRATIVE") }
+    end
+  end
+
+  test "denial for a claim in another tenant opens no work item" do
+    with_tenant(OTHER_TENANT) { create_claim("CLM-DWI-FOREIGN") }
+
+    with_tenant(TENANT) do
+      call_processor([
+        denial_remittance(remittance_identifier: "REM-DWI-FOREIGN", claim_identifier: "CLM-DWI-FOREIGN",
+                          paid_amount: 0, status: "denied", adjustment_codes: [ "CO-197:$400.00" ])
+      ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 0, Corvid::DenialWorkItem.count
+    end
+  end
+
+  test "unknown remittance history writes no denial work items" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-UNKNOWN")
+      call_processor([
+        denial_remittance(remittance_identifier: "REM-DWI-UNKNOWN", claim_identifier: claim.claim_identifier,
+                          paid_amount: 0, status: "denied", adjustment_codes: [ "CO-197:$400.00" ])
+      ], adapter: UnknownHistoryAdapter.new)
+
+      assert_equal 0, Corvid::DenialWorkItem.count
+    end
+  end
+
+  test "invalid amount in the batch raises and creates no denial work items" do
+    with_tenant(TENANT) do
+      ok_claim = create_claim("CLM-DWI-OK")
+      bad_claim = create_claim("CLM-DWI-BAD")
+
+      error = assert_raises(ArgumentError) do
+        call_processor([
+          denial_remittance(remittance_identifier: "REM-DWI-OK", claim_identifier: ok_claim.claim_identifier,
+                            paid_amount: 10.0),
+          denial_remittance(remittance_identifier: "REM-DWI-BAD", claim_identifier: bad_claim.claim_identifier,
+                            paid_amount: "n/a")
+        ], adapter: HistoryAdapter.new(history: []))
+      end
+
+      assert_match(/CLM-DWI-BAD/, error.message)
+      assert_equal 0, Corvid::DenialWorkItem.count
+    end
+  end
+
+  test "multiple lines for one claim in one remittance open a single work item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-MULTI")
+      remittance = {
+        remittance_identifier: "REM-DWI-MULTI",
+        payer_name: "Test Payer",
+        payment_date: PAYMENT_DATE,
+        total_paid: 0,
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_codes: [ "CO-197:$200.00" ] },
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_codes: [ "CO-197:$200.00" ] }
+        ]
+      }
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
+  test "reprocessing does not reopen a closed denial work item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-CLOSED")
+      remittance = denial_remittance(
+        remittance_identifier: "REM-DWI-CLOSED",
+        claim_identifier: claim.claim_identifier,
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      item.update!(status: "closed")
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      assert_equal 1, Corvid::DenialWorkItem.where(claim_submission: claim).count
+      assert_equal "closed", item.reload.status
+    end
+  end
+
+  private
+
+  def call_processor(remittances, adapter:)
+    Corvid::RemittanceProcessor.call(remittances, adapter: adapter)
+  end
+
+  def process_denial(**line_overrides)
+    remittance = denial_remittance(**line_overrides)
+    call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+  end
+
+  def create_claim(claim_identifier, billed: 400.0)
+    Corvid::ClaimSubmission.create!(
+      patient_identifier: "pt_example_1",
+      claim_type: "professional",
+      claim_identifier: claim_identifier,
+      service_date: Date.new(2001, 3, 17),
+      status: "accepted",
+      submitted_at: 2.days.ago,
+      billed_amount: billed
+    )
+  end
+
+  def denial_remittance(remittance_identifier:, claim_identifier:, payment_date: PAYMENT_DATE, **line_item)
+    {
+      remittance_identifier: remittance_identifier,
+      payer_name: "Test Payer",
+      payment_date: payment_date,
+      total_paid: line_item[:paid_amount],
+      line_items: [ { claim_identifier: claim_identifier, **line_item } ]
+    }
+  end
+end
