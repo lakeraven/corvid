@@ -845,6 +845,119 @@ module Corvid
       end
     end
 
+    # -- spec: unsaved review invalidation blocks authorization ---------------
+
+    test "authorize refused when instance holds unsaved review invalidation after failed return_to_eligibility_review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          original_identifier = referral.referral_identifier
+          referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(referral)
+
+          referral.referral_identifier = ""
+          refute referral.return_to_eligibility_review!
+          referral.referral_identifier = original_identifier
+
+          assert_nil referral.reviewed_medical_priority
+          assert_equal 2, PrcReferral.unscoped.find(referral.id).reviewed_medical_priority
+
+          assert_raises(AASM::InvalidTransition) { referral.authorize! }
+
+          row = PrcReferral.unscoped.find(referral.id)
+          refute_equal "authorized", row.status
+          refute_nil row.reviewed_medical_priority
+        end
+      end
+    end
+
+    # -- spec: non-bang transition save re-checks review against row ----------
+
+    test "non-bang authorize save refused when row medical priority diverges from review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(referral)
+
+          assert referral.authorize
+          PrcReferral.find(referral.id).update_columns(medical_priority: 1)
+
+          refute referral.save
+          assert_raises(ActiveRecord::RecordNotSaved) { referral.save! }
+
+          row = PrcReferral.unscoped.find(referral.id)
+          refute_equal "authorized", row.status
+          assert_equal 1, row.medical_priority
+          assert_equal 2, row.reviewed_medical_priority
+        end
+      end
+    end
+
+    test "non-bang complete_priority_assignment save refused when row medical priority diverges from review" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: true, estimated_cost: 75_000)
+          exhaust_alternate_resources!(referral)
+
+          assert referral.complete_priority_assignment
+          PrcReferral.find(referral.id).update_columns(medical_priority: 1)
+
+          refute referral.save
+          assert_raises(ActiveRecord::RecordNotSaved) { referral.save! }
+
+          row = PrcReferral.unscoped.find(referral.id)
+          refute_equal "committee_review", row.status
+          assert_equal "priority_assignment", row.status
+          assert_equal 1, row.medical_priority
+          assert_equal 2, row.reviewed_medical_priority
+        end
+      end
+    end
+
+    test "non-bang authorize save succeeds when review still matches row" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+          referral.update!(flagged_for_review: false, estimated_cost: 5_000)
+          exhaust_alternate_resources!(referral)
+
+          assert referral.authorize
+          assert referral.save
+
+          assert_equal "authorized", PrcReferral.unscoped.find(referral.id).status
+        end
+      end
+    end
+
+    # -- spec: priority_review_current? tenant scope ----------------------------
+
+    test "model priority_review_current? is false under wrong or missing tenant" do
+      with_vault(@recording_vault) do
+        referral = nil
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          review_priority!(referral, priority: 2)
+          referral.reload
+        end
+
+        with_tenant(OTHER_TENANT) { refute referral.priority_review_current? }
+
+        refute referral.priority_review_current?
+
+        with_tenant(TENANT) { assert referral.priority_review_current? }
+      end
+    end
+
     private
 
     def with_vault(gateway)
