@@ -24,16 +24,24 @@ module Corvid
     end
 
     def call
-      @claims.each { |claim| @batch.each { |remittance| open_for(claim, remittance) } }
+      indexed = @batch.map { |remittance| [ remittance, lines_by_claim(remittance) ] }
+      @claims.each { |claim|
+        identifier = claim.claim_identifier.to_s.strip
+        indexed.each { |remittance, groups| open_for(claim, remittance, groups[identifier]) }
+      }
     end
 
     private
 
-    def open_for(claim, remittance)
-      raw = Array(remittance[:line_items]).select { |line|
+    def lines_by_claim(remittance)
+      Array(remittance[:line_items]).each_with_object({}) { |line, groups|
         identifier = line[:claim_identifier].to_s.strip
-        identifier.present? && identifier == claim.claim_identifier.to_s.strip
+        (groups[identifier] ||= []) << line if identifier.present?
       }
+    end
+
+    def open_for(claim, remittance, raw)
+      raw = Array(raw)
       return if raw.empty?
 
       lines = raw.map { |line| parse_line(line, claim) }
@@ -214,9 +222,9 @@ module Corvid
     end
 
     def canonical_line(line)
-      codes = line.codes.select { |code| CODE_SHAPE.match?(code.token) }
-                    .map { |code| [ code.token, code.cents ] }
-                    .sort_by { |token, cents| "#{token}:#{cents}" }
+      codes = line.codes.map { |code|
+        [ CODE_SHAPE.match?(code.token) ? code.token : "?", code.cents, code.unreadable ]
+      }.sort_by { |token, cents, unreadable| "#{token}:#{cents}:#{unreadable}" }
       { "codes" => codes, "status" => line.status,
         "amounts" => LINE_AMOUNTS.to_h { |field| [ field.to_s, line.amounts[field] ] } }.to_json
     end
