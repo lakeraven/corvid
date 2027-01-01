@@ -72,4 +72,20 @@ def clean_corvid_tables!
   # No foreign keys. Deleted with the other tenant tables so a row left by
   # one example is not visible to the next.
   Corvid::NetworkProvider.unscoped.delete_all
+  truncate_compensation_plans!
+end
+
+# Effective compensation plans refuse DELETE (row triggers). TRUNCATE is
+# not blocked, so components and plans are cleared together when any row
+# remains.
+def truncate_compensation_plans!
+  return unless ActiveRecord::Base.connection.data_source_exists?("corvid_compensation_plans")
+
+  plans = Corvid::CompensationPlan.unscoped
+  components = Corvid::CompensationPlanComponent.unscoped
+  return unless plans.exists? || components.exists?
+
+  ActiveRecord::Base.connection.execute(
+    "TRUNCATE corvid_compensation_plan_components, corvid_compensation_plans"
+  )
 end
