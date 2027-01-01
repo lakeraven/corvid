@@ -27,7 +27,7 @@ module Corvid
         raise ArgumentError, "malformed" unless CensusEntry.query_date?(on)
 
         date = parse_date(on)
-        CensusEntry.where(provider_token: provider_token).where(admitted_on: ..date)
+        tenant_entries.where(provider_token: provider_token).where(admitted_on: ..date)
           .where("discharged_on IS NULL OR discharged_on >= ?", date)
       end
 
@@ -35,9 +35,14 @@ module Corvid
 
       def require_present_tenant!
         tenant = Corvid.current_tenant_identifier
-        return if CensusEntry.ascii_text?(tenant) && !tenant.strip.empty?
+        return if CensusEntry.ascii_text?(tenant) && !tenant.blank?
 
         raise MissingTenantContextError, "current_tenant_identifier not set"
+      end
+
+      # Explicit tenant filter, independent of ambient unscoped or scoping.
+      def tenant_entries
+        CensusEntry.unscoped.where(tenant_identifier: Corvid.current_tenant_identifier)
       end
 
       def event_reason(event)
@@ -87,7 +92,7 @@ module Corvid
       end
 
       def persist_admit(attrs)
-        existing = CensusEntry.find_by(stay_identifier: attrs[:stay_identifier])
+        existing = tenant_entries.find_by(stay_identifier: attrs[:stay_identifier])
         return reconcile_admit(existing, attrs) if existing
 
         create_admit(attrs)
@@ -95,10 +100,13 @@ module Corvid
 
       def create_admit(attrs)
         entry = nil
-        CensusEntry.transaction(requires_new: true) { entry = CensusEntry.create!(attrs) }
+        tenant = Corvid.current_tenant_identifier
+        CensusEntry.transaction(requires_new: true) do
+          CensusEntry.unscoped { entry = CensusEntry.create!(attrs.merge(tenant_identifier: tenant)) }
+        end
         applied(entry)
       rescue ActiveRecord::RecordNotUnique
-        existing = CensusEntry.find_by(stay_identifier: attrs[:stay_identifier])
+        existing = tenant_entries.find_by(stay_identifier: attrs[:stay_identifier])
         existing ? reconcile_admit(existing, attrs) : refuse(:stay_undetermined)
       end
 
@@ -119,7 +127,7 @@ module Corvid
       # nothing is recorded, so the caller must redeliver it after the admit.
       def persist_discharge(stay, discharged_on, facility)
         CensusEntry.transaction do
-          entry = CensusEntry.lock.find_by(stay_identifier: stay)
+          entry = tenant_entries.lock.find_by(stay_identifier: stay)
           next refuse(:unknown_stay) unless entry
 
           discharge_locked(entry, discharged_on, facility)
@@ -136,10 +144,7 @@ module Corvid
         applied(entry)
       end
 
-      def parse_date(value)
-        return value if value.instance_of?(::Date)
-        ::Date.iso8601(value) if CensusEntry.iso_date_string?(value)
-      end
+      def parse_date(value) = CensusEntry.coerce_date(value)
 
       def applied(entry) = Result.new(applied: true, reason: nil, entry: entry)
       def refuse(reason) = Result.new(applied: false, reason: reason, entry: nil)

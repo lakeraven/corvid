@@ -5,9 +5,11 @@ require "active_record/connection_adapters/postgresql_adapter"
 module Corvid
   # Tenant-scoped census row per stay (corvid#1163). Tokens only. Inputs
   # fail closed: raw and saved values are both checked; a non-String or
-  # invalid encoding is refused and never raises. Dates are Date or ISO-8601
-  # from 1900-01-01 through tomorrow. tenant_identifier needs presence
-  # (TenantScoped) and valid encoding only.
+  # invalid encoding is refused and never raises. Dates are a Date whose
+  # start is Date::ITALY or Date::GREGORIAN with no fractional day, or
+  # ISO-8601, from 1900-01-01 through tomorrow. Julian and fractional
+  # Dates are refused. tenant_identifier needs presence (TenantScoped)
+  # and valid encoding only.
   class CensusEntry < Corvid::ApplicationRecord
     self.table_name = "corvid_census_entries"
     include TenantScoped
@@ -46,7 +48,7 @@ module Corvid
         matches?(PROVIDER_TOKEN, value) && value.match?(/\d/) && !value.match?(TEN_DIGIT_PROVIDER)
       end
 
-      def date_input?(value) = value.instance_of?(::Date) || iso_date_string?(value)
+      def date_input?(value) = !coerce_date(value).nil?
 
       def date_in_range?(value, from, to)
         date = coerce_date(value)
@@ -56,9 +58,20 @@ module Corvid
       def event_date?(value) = date_in_range?(value, DATE_FLOOR, ::Date.current.next_day)
       def query_date?(value) = date_in_range?(value, DATE_FLOOR, QUERY_DATE_CEILING)
 
+      # A Date whose start is Date::ITALY or Date::GREGORIAN with no
+      # fractional day, or a real ISO calendar date. Julian and
+      # fractional Dates are refused. Stored rows come back from the
+      # database as proleptic Gregorian.
       def coerce_date(value)
-        return value if value.instance_of?(::Date)
+        return value if calendar_day?(value)
+
         ::Date.iso8601(value) if iso_date_string?(value)
+      end
+
+      def calendar_day?(value)
+        value.instance_of?(::Date) &&
+          (value.start == ::Date::ITALY || value.start == ::Date::GREGORIAN) &&
+          value.day_fraction.zero?
       end
 
       def iso_date_string?(value)
