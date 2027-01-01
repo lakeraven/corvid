@@ -117,6 +117,14 @@ module Corvid
     attr_accessor :verification_snapshot_keys, :verification_snapshot_key_version
     attr_accessor :vault_text_gateway
     attr_accessor :terminology_registry
+    # Provider notice email (corvid#1275). nil leaves the feature off.
+    # When set, a Hash with:
+    #   from: sender address String
+    #   sending_program: single-line String used as the mail subject
+    #   contact: ->(referral) returning one plain address, or nil
+    #   link_url: ->(token:, tenant:) returning an https URL that contains the token
+    #   link_ttl: positive ActiveSupport::Duration
+    attr_accessor :provider_notice
     # FHIR base URL of the terminology server behind Terminology::Translator.
     # Unset leaves every translation undetermined.
     attr_accessor :terminology_translate_url, :terminology_translate_timeout
@@ -144,6 +152,7 @@ module Corvid
       @terminology_registry = Terminology::Registry.new
       @terminology_translate_url = nil
       @terminology_translate_timeout = 10
+      @provider_notice = nil
     end
 
     def inspect

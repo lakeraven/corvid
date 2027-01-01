@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -872,6 +872,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.check_constraint "outcome::text = ANY (ARRAY['reached'::character varying, 'reached_declined'::character varying, 'not_reached'::character varying, 'wrong_number'::character varying]::text[])", name: "corvid_contact_attempts_outcome_check"
   end
 
+  create_table "corvid_referral_deliveries", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "channel", null: false
+    t.string "status", null: false
+    t.string "failure_code"
+    t.string "message_id"
+    t.string "token_digest"
+    t.string "recipient_digest"
+    t.datetime "expires_at"
+    t.datetime "sent_at"
+    t.datetime "used_at"
+    t.datetime "bounced_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id", "channel"], name: "idx_corvid_referral_deliveries_pending", unique: true, where: "(status = 'pending')"
+    t.index ["prc_referral_id"], name: "index_corvid_referral_deliveries_on_prc_referral_id"
+    t.index ["tenant_identifier", "message_id"], name: "idx_corvid_referral_deliveries_tenant_message"
+    t.index ["token_digest"], name: "idx_corvid_referral_deliveries_token_digest", unique: true
+    t.check_constraint "channel::text = ANY (ARRAY['email'::character varying]::text[])", name: "corvid_referral_deliveries_channel_check"
+    t.check_constraint "failure_code IS NULL OR failure_code::text = ANY (ARRAY['no_contact'::character varying, 'invalid_contact'::character varying, 'contact_lookup_failed'::character varying, 'invalid_configuration'::character varying, 'invalid_link'::character varying, 'unsafe_reference'::character varying, 'deliveries_disabled'::character varying, 'send_error'::character varying, 'interrupted'::character varying, 'enqueue_failed'::character varying]::text[])", name: "corvid_referral_deliveries_failure_code_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying, 'bounced'::character varying]::text[])", name: "corvid_referral_deliveries_status_check"
+  end
+
   create_table "corvid_referral_follow_up_requests", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier", null: false
@@ -1057,6 +1082,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"
+  add_foreign_key "corvid_referral_deliveries", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_follow_up_requests", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_follow_ups", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_fulfilment_reports", "corvid_prc_referrals", column: "prc_referral_id"
