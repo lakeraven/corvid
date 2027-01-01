@@ -21,11 +21,18 @@ end
 
 Given("the case has {int} determinations") do |count|
   count.times do |i|
-    @case.record_determination!(
-      outcome: %w[approved denied deferred][i % 3],
+    outcome = %w[approved denied deferred][i % 3]
+    attrs = {
+      outcome: outcome,
       decision_method: "automated",
       determined_at: (count - i).days.ago
-    )
+    }
+    if outcome == "denied"
+      attrs[:decision_method] = "staff_review"
+      attrs[:determined_by_identifier] = "pr_example_1"
+      attrs[:reasons] = [ "Synthetic audit denial reason #{i}" ]
+    end
+    @case.record_determination!(**attrs)
   end
 end
 

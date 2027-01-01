@@ -21,15 +21,18 @@ module Corvid
     class RecordingVaultTextGateway
       attr_reader :calls
 
-      def initialize(store_token: RETURNED_TOKEN, raise_on_store: nil)
+      def initialize(store_token: RETURNED_TOKEN, raise_on_store: nil, blank_reason_token: false)
         @calls = []
         @store_token = store_token
         @raise_on_store = raise_on_store
+        @blank_reason_token = blank_reason_token
       end
 
       def store(case_token:, kind:, text:)
         @calls << [ :store, case_token, kind, text ]
         raise @raise_on_store if @raise_on_store
+
+        return "" if @blank_reason_token && kind == :reason
 
         @store_token
       end
@@ -65,6 +68,11 @@ module Corvid
     end
 
     test "deny savepoint rolls back referral update when caller rescues in outer transaction" do
+      denied_by = "pr_example_1"
+      rationale = "SYNTHETIC_RATIONALE_SP"
+      @recording = RecordingVaultTextGateway.new(blank_reason_token: true)
+      Corvid.configure { |c| c.vault_text_gateway = @recording }
+
       with_tenant(TENANT) do
         ref = build_exception_review_referral!
         ref.reload
@@ -81,7 +89,7 @@ module Corvid
 
         ActiveRecord::Base.transaction do
           begin
-            ref.deny_exception_review!(rationale: "SYNTHETIC_RATIONALE_SP", denied_by: nil)
+            ref.deny_exception_review!(rationale: rationale, denied_by: denied_by)
           rescue ActiveRecord::RecordInvalid
             caught = true
           end
@@ -94,7 +102,8 @@ module Corvid
           @created_case_ids << outer_case.id
         end
 
-        assert caught, "expected RecordInvalid from record_determination! with denied_by: nil"
+        assert caught,
+               "expected RecordInvalid from record_determination! after referral update when reason token is blank"
 
         db_ref = PrcReferral.unscoped.find(ref.id)
         assert_unchanged before["exception_approved"], db_ref.exception_approved, "exception_approved"
@@ -114,6 +123,104 @@ module Corvid
 
         assert Case.unscoped.exists?(outer_case_id),
                "outer transaction must commit unrelated writes after rescuing deny failure"
+      end
+    end
+
+    test "deny_exception_review! with nil or blank denied_by raises without vault writes or determination" do
+      rationale = "SYNTHETIC text"
+
+      with_tenant(TENANT) do
+        [ nil, "  " ].each do |denied_by|
+          ref = build_exception_review_referral!
+          ref.reload
+          before = ref.slice(
+            :exception_approved,
+            :exception_rationale_token,
+            :exception_reviewed_at,
+            :exception_reviewed_by_identifier,
+            :status
+          )
+          @recording.calls.clear
+
+          assert_raises(ActiveRecord::RecordInvalid) do
+            ref.deny_exception_review!(rationale: rationale, denied_by: denied_by)
+          end
+
+          db_ref = PrcReferral.unscoped.find(ref.id)
+          assert_unchanged before["exception_approved"], db_ref.exception_approved, "exception_approved"
+          assert_unchanged before["exception_rationale_token"], db_ref.exception_rationale_token,
+                           "exception_rationale_token"
+          assert_unchanged before["exception_reviewed_at"], db_ref.exception_reviewed_at, "exception_reviewed_at"
+          assert_unchanged before["exception_reviewed_by_identifier"], db_ref.exception_reviewed_by_identifier,
+                           "exception_reviewed_by_identifier"
+          assert_unchanged before["status"], db_ref.status, "status"
+
+          determination_count = Determination.unscoped.where(
+            determinable_type: "Corvid::PrcReferral",
+            determinable_id: ref.id
+          ).count
+          assert_equal 0, determination_count,
+                       "deny with denied_by #{denied_by.inspect} must not record a determination"
+          assert_empty @recording.calls,
+                       "deny with denied_by #{denied_by.inspect} must not write to the vault text gateway"
+        end
+      end
+    end
+
+    test "deny_exception_review! with blank rationale leaves referral unchanged and records no determination" do
+      with_tenant(TENANT) do
+        ref = build_exception_review_referral!
+        ref.reload
+        before = ref.slice(
+          :exception_approved,
+          :exception_rationale_token,
+          :exception_reviewed_at,
+          :exception_reviewed_by_identifier,
+          :status
+        )
+
+        assert_raises(ActiveRecord::RecordInvalid) do
+          ref.deny_exception_review!(rationale: "   ", denied_by: "pr_example_1")
+        end
+
+        db_ref = PrcReferral.unscoped.find(ref.id)
+        assert_unchanged before["exception_approved"], db_ref.exception_approved, "exception_approved"
+        assert_unchanged before["exception_rationale_token"], db_ref.exception_rationale_token,
+                         "exception_rationale_token"
+        assert_unchanged before["exception_reviewed_at"], db_ref.exception_reviewed_at, "exception_reviewed_at"
+        assert_unchanged before["exception_reviewed_by_identifier"], db_ref.exception_reviewed_by_identifier,
+                         "exception_reviewed_by_identifier"
+        assert_unchanged before["status"], db_ref.status, "status"
+
+        determination_count = Determination.unscoped.where(
+          determinable_type: "Corvid::PrcReferral",
+          determinable_id: ref.id
+        ).count
+        assert_equal 0, determination_count
+        assert_empty @recording.calls, "blank rationale must not write to the vault text gateway"
+      end
+    end
+
+    test "deny_exception_review! stores rationale text as denial reason in vault" do
+      rationale = "SYNTHETIC_RATIONALE_REASON_VAULT"
+      denied_by = "pr_example_1"
+
+      with_tenant(TENANT) do
+        ref = build_exception_review_referral!
+        ref.deny_exception_review!(rationale: rationale, denied_by: denied_by)
+
+        reason_stores = @recording.calls.select { |_op, _tok, kind, _text| kind == :reason }
+        assert_equal 1, reason_stores.size
+        assert_equal rationale, reason_stores.first[3]
+
+        det = Determination.unscoped.find_by!(
+          determinable_type: "Corvid::PrcReferral",
+          determinable_id: ref.id,
+          outcome: "denied"
+        )
+        assert_equal RETURNED_TOKEN, det.reasons_token
+        refute @recording.calls.any? { |_op, _tok, _kind, text| text == "Denied" },
+               'denial reason must not be the placeholder "Denied"'
       end
     end
 

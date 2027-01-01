@@ -5,7 +5,7 @@ require "test_helper"
 # Red-first spec for the reusable PRC governed-migration demo (seed +
 # orchestration). Proves the sovereignty gate is real: the consented hero
 # migrates and the INJECTED target actually receives the consented entries;
-# the non-consented hero HALTS with a "denied" audit Determination and NOTHING
+# the non-consented hero HALTS with a pending_review audit Determination and NOTHING
 # reaches the target. Uses the in-process StubMigrationTarget so it runs offline.
 class Corvid::Demo::MigrationTest < ActiveSupport::TestCase
   TENANT = "tnt_broken_rock_demo_test"
@@ -34,7 +34,7 @@ class Corvid::Demo::MigrationTest < ActiveSupport::TestCase
                  "the target must receive exactly the consented entries"
   end
 
-  test "non-consented hero halts and records a denied determination" do
+  test "non-consented hero halts and records pending_review when consent is absent" do
     target = Corvid::Demo::StubMigrationTarget.new
     outcomes = Corvid::Demo::Migration.run!(tenant: TENANT, target: target)
 
@@ -43,7 +43,9 @@ class Corvid::Demo::MigrationTest < ActiveSupport::TestCase
 
     with_tenant(TENANT) do
       kase = Corvid::Case.find_by!(patient_identifier: hero2.patient_ref)
-      assert_equal "denied", kase.reload.latest_determination.outcome
+      det = kase.reload.latest_determination
+      assert_equal "pending_review", det.outcome
+      assert_equal "automated", det.decision_method
     end
 
     assert target.calls.none? { |c| c[:patient_ref] == hero2.patient_ref },

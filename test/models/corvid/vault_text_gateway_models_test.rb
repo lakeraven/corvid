@@ -138,7 +138,12 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     kase = build_case
     with_vault_text_gateway(@recording) do
     with_tenant(TENANT) do
-      kase.record_determination!(outcome: "denied", reasons: [ "First", "Second" ])
+      kase.record_determination!(
+        outcome: "denied",
+        decision_method: "staff_review",
+        determined_by_identifier: "pr_example_1",
+        reasons: [ "First", "Second" ]
+      )
 
       store_calls = @recording.calls.select { |c| c.first == :store }
       assert_equal 1, store_calls.size
@@ -154,17 +159,22 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     end
   end
 
-  test "denied determination with no reasons stores Denied via vault_text_gateway" do
+  test "denied determination with no reasons refuses and does not call vault_text_gateway" do
     kase = build_case
     with_vault_text_gateway(@recording) do
     with_tenant(TENANT) do
-      kase.record_determination!(outcome: "denied", reasons: [])
+      assert_no_difference -> { Corvid::Determination.count } do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          kase.record_determination!(
+            outcome: "denied",
+            decision_method: "staff_review",
+            determined_by_identifier: "pr_example_1",
+            reasons: []
+          )
+        end
+      end
 
-      _op, _case_token, kind, text = @recording.calls.first
-      assert_equal :reason, kind
-      assert_equal "Denied", text
-
-      assert_equal RETURNED_TOKEN, kase.determinations.last.reasons_token
+      assert_empty @recording.calls.select { |c| c.first == :store }
     end
     end
   end
@@ -179,7 +189,12 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       with_tenant(TENANT) do
         assert_no_difference -> { Corvid::Determination.count } do
           assert_raises(Corvid::VaultTextGateway::StoreError) do
-            kase.record_determination!(outcome: "denied", reasons: [ SYNTHETIC_REASON_TEXT ])
+            kase.record_determination!(
+              outcome: "denied",
+              decision_method: "staff_review",
+              determined_by_identifier: "pr_example_1",
+              reasons: [ SYNTHETIC_REASON_TEXT ]
+            )
           end
         end
       end
@@ -288,7 +303,7 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
       store_calls = @recording.calls.select { |c| c.first == :store }
       assert_equal [
         [ :store, ref.case.id.to_s, :rationale, rationale ],
-        [ :store, ref.id.to_s, :reason, "Denied" ]
+        [ :store, ref.id.to_s, :reason, rationale ]
       ], store_calls
       rationale_calls = store_calls.select { |_op, _case_token, kind, _text| kind == :rationale }
       assert_equal 1, rationale_calls.size, "expected exactly one :rationale store call"
@@ -386,7 +401,7 @@ class Corvid::VaultTextGatewayModelsTest < ActiveSupport::TestCase
     end
   end
 
-  test "deny_exception_review! leaves referral and determinations unchanged when Denied store fails after rationale store succeeded" do
+  test "deny_exception_review! leaves referral and determinations unchanged when reason store fails after rationale store succeeded" do
     ref = build_referral(
       emergency: true,
       notification_date: 100.hours.ago,
