@@ -1512,11 +1512,12 @@ module Corvid
       end
 
       def classify_eligibility_coverage(resource, resource_type)
+        status = resource["status"]
+        return if status == "entered-in-error"
+
         return :unreadable if resource["resourceType"] == "Coverage" && !coverage_type_readable?(resource)
         return unless coverage_type_matches?(resource, resource_type)
 
-        status = resource["status"]
-        return if status == "entered-in-error"
         return :unreadable unless %w[active cancelled draft].include?(status)
 
         matching_coverage_row(resource, status)
