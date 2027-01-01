@@ -41,10 +41,10 @@ module Corvid
     end
 
     def check_tenant_and_facility
-      errors.add(:tenant_identifier, :invalid) unless self.class.identifier?(raw(:tenant_identifier) || tenant_identifier)
+      tenant_raw = raw(:tenant_identifier)
+      errors.add(:tenant_identifier, :invalid) unless self.class.identifier?(tenant_raw.nil? ? tenant_identifier : tenant_raw)
       errors.add(:tenant_identifier, :invalid) if tenant_identifier != TenantContext.current_tenant_identifier
-      facility = raw(:facility_identifier)
-      errors.add(:facility_identifier, :invalid) if facility && !self.class.identifier?(facility)
+      errors.add(:facility_identifier, :invalid) unless raw(:facility_identifier).nil? || self.class.identifier?(raw(:facility_identifier))
     end
   end
 end
