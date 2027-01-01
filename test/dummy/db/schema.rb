@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_31_140963) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -787,6 +787,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.index ["tenant_identifier", "payment_id"], name: "idx_corvid_prc_payments_tenant_pmt", unique: true
   end
 
+  create_table "corvid_prc_referral_service_lines", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier"
+    t.bigint "prc_referral_id", null: false
+    t.string "service_code", null: false
+    t.date "service_from", null: false
+    t.date "service_through", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["prc_referral_id"], name: "index_corvid_prc_referral_service_lines_on_prc_referral_id"
+    t.index ["tenant_identifier", "prc_referral_id"], name: "idx_corvid_prc_service_lines_tenant_referral"
+    t.index ["tenant_identifier", "service_code"], name: "idx_corvid_prc_service_lines_tenant_service_code"
+    t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_prc_service_lines_tenant_present_check"
+    t.check_constraint "service_from >= '1900-01-01'::date AND service_from <= '2199-12-31'::date AND service_through >= '1900-01-01'::date AND service_through <= '2199-12-31'::date", name: "corvid_prc_service_lines_date_range_check"
+    t.check_constraint "service_code::text ~ '^[A-Z0-9][A-Z0-9.-]{0,15}$'::text", name: "corvid_prc_service_lines_service_code_shape_check"
+    t.check_constraint "service_through >= service_from", name: "corvid_prc_service_lines_span_check"
+  end
+
   create_table "corvid_prc_referrals", force: :cascade do |t|
     t.string "tenant_identifier", null: false
     t.string "facility_identifier"
@@ -822,6 +840,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.datetime "decided_at"
     t.index ["case_id"], name: "index_corvid_prc_referrals_on_case_id"
     t.index ["tenant_identifier", "facility_identifier", "referral_identifier"], name: "idx_corvid_prc_referrals_tenant_referral", unique: true
+    t.index ["tenant_identifier", "id"], name: "idx_corvid_prc_referrals_tenant_id", unique: true
     t.index ["tenant_identifier", "status"], name: "index_corvid_prc_referrals_on_tenant_identifier_and_status"
     t.check_constraint "priority_system IS NULL OR priority_system::text = 'corvid_v1'::text", name: "corvid_prc_referrals_priority_system_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'submitted'::character varying, 'eligibility_review'::character varying, 'management_approval'::character varying, 'alternate_resource_review'::character varying, 'priority_assignment'::character varying, 'committee_review'::character varying, 'exception_review'::character varying, 'authorized'::character varying, 'denied'::character varying, 'deferred'::character varying, 'cancelled'::character varying]::text[])", name: "corvid_prc_referrals_status_check"
@@ -1054,6 +1073,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
   add_foreign_key "corvid_patient_notifications", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_prc_overpayment_analyses", "corvid_prc_obligations", column: "prc_obligation_id"
   add_foreign_key "corvid_prc_payments", "corvid_prc_obligations", column: "prc_obligation_id"
+  add_foreign_key "corvid_prc_referral_service_lines", "corvid_prc_referrals", column: ["tenant_identifier", "prc_referral_id"], primary_key: ["tenant_identifier", "id"], name: "fk_corvid_prc_service_lines_same_tenant_referral"
   add_foreign_key "corvid_prc_referrals", "corvid_cases", column: "case_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_prc_referrals", column: "prc_referral_id"
   add_foreign_key "corvid_referral_contact_attempts", "corvid_referral_contact_attempts", column: "corrects_attempt_id"

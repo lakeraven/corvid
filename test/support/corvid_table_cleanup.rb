@@ -60,6 +60,10 @@ def clean_corvid_tables!
   if Corvid.const_defined?(:PatientNotification, false)
     Corvid::PatientNotification.unscoped.delete_all
   end
+  # corvid#963: service lines reference referrals, so they go before them.
+  if Corvid.const_defined?(:PrcReferralServiceLine, false)
+    Corvid::PrcReferralServiceLine.unscoped.delete_all
+  end
   Corvid::PrcReferral.unscoped.delete_all
   # Before case programs and cases: outcomes reference corvid_cases (corvid#332).
   if Corvid.const_defined?(:CaseOutcome, false)
