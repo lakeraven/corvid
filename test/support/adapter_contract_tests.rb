@@ -1201,7 +1201,7 @@ module AdapterContractTests
              "verified_at must be Time, ActiveSupport::TimeWithZone, or DateTime, got #{value.class}"
     end
 
-    VAULT_BLOB_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
+    VAULT_BLOB_TOKEN = /\A[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}\z/
 
     def assert_vault_blob_token(value)
       assert_instance_of String, value

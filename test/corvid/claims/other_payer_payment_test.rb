@@ -5,7 +5,7 @@ require "money"
 require "corvid/claims/other_payer_payment"
 
 class Corvid::Claims::OtherPayerPaymentTest < Minitest::Test
-  PAYER_TOKEN = "py_01SYNTHETIC001"
+  PAYER_TOKEN = "py_01SYNTHET1C000000000000001"
 
   def test_paid_amount_rejects_negative_money
     assert_raises(ArgumentError) do
