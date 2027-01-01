@@ -21,15 +21,15 @@ module Corvid
       def unavailable_reason(vendor_id, on)
         vendor = norm(vendor_id)
         return "CAH status unknown: missing vendor_id" if vendor.empty?
-        return "CAH status unknown: missing CAH registry" if @listings.empty?
 
         snap = snapshot(on)
+        return "CAH status unknown: missing CAH registry" if snap[:active].empty?
         return "pricing not adjudication-grade" if ids_for_claim(vendor, on).any? { |id| snap[:ids][id] }
 
         npi = vendor.match?(NPI)
         return "CAH status unknown: vendor_id is not a CCN or NPI" unless npi || vendor.match?(CCN)
-        return "CAH status unknown: missing CCN for vendor NPI" if npi && ccns_for(vendor, on).empty?
-        "CAH status unknown: missing CCN for an NPI-only CAH listing" if snap[:unmapped]
+        return "CAH status unknown: missing CCN for vendor NPI" if npi && !ccn_shaped?(ccns_for(vendor, on))
+        snap[:blocked]
       end
 
       private
@@ -39,9 +39,27 @@ module Corvid
           active = @listings.select { |row| row.effective_date <= on && (row.end_date.nil? || row.end_date >= on) }
           ids = {}
           active.each { |row| ids_for_listing(row, on).each { |id| ids[id] = true } }
-          unmapped = active.any? { |row| norm(row.ccn).empty? && !(npi = norm(row.npi)).empty? && ccns_for(npi, on).empty? }
-          { ids: ids, unmapped: unmapped }
+          { ids: ids, active: active, blocked: blocked_reason(active, on) }
         end
+      end
+
+      def blocked_reason(active, on)
+        bad = active.reject { |row| comparable?(row, on) }
+        return if bad.empty?
+        return "CAH status unknown: CAH listing CCN is not a CCN" if bad.any? { |row| !norm(row.ccn).empty? }
+
+        "CAH status unknown: missing CCN for an NPI-only CAH listing"
+      end
+
+      def comparable?(row, on)
+        return true if norm(row.ccn).match?(CCN)
+
+        npi = norm(row.npi)
+        npi.match?(NPI) && ccn_shaped?(ccns_for(npi, on))
+      end
+
+      def ccn_shaped?(ccns)
+        ccns.any? && ccns.all? { |ccn| ccn.match?(CCN) }
       end
 
       def ids_for_claim(vendor, on)
