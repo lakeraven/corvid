@@ -386,6 +386,110 @@ class Corvid::AuthorizationWizardEligibilityTest < ActiveSupport::TestCase
     end
   end
 
+  test "verify_all_enrollment! keeps coverage dates on not_enrolled when active coverage ended yesterday" do
+    travel_to Time.zone.parse("2026-03-20 12:00:00 UTC") do
+      today = Date.current
+      coverage_start = today - 90
+      coverage_end = today - 1
+      date_of_service = today - 10
+
+      Corvid.configure do |c|
+        c.adapter = EligibilityControllingAdapter.new(
+          default: { eligible: true },
+          eligibility_by_type: {
+            "medicaid" => {
+              eligible: false,
+              coverage_start: coverage_start,
+              coverage_end: coverage_end
+            }
+          }
+        )
+      end
+
+      with_tenant(TENANT) do
+        wizard = build_wizard
+        wizard.verify_all_enrollment!
+
+        medicaid = wizard.alternate_resources["medicaid"]
+        assert_equal :not_enrolled, medicaid[:status]
+        assert_equal coverage_start, medicaid[:coverage_start]
+        assert_equal coverage_end, medicaid[:coverage_end]
+
+        result = wizard.submit!
+        assert result[:success], result[:errors]&.join(", ")
+        check = result[:referral].alternate_resource_checks.find_by!(resource_type: "medicaid")
+        assert_equal coverage_start, check.coverage_start
+        assert_equal coverage_end, check.coverage_end
+        refute check.current_for?(date_of_service)
+      end
+    end
+  end
+
+  test "verify_all_enrollment! keeps coverage dates on not_enrolled when active coverage starts in ten days" do
+    travel_to Time.zone.parse("2026-03-20 12:00:00 UTC") do
+      today = Date.current
+      coverage_start = today + 10
+      coverage_end = today + 365
+      date_of_service = today + 11
+
+      Corvid.configure do |c|
+        c.adapter = EligibilityControllingAdapter.new(
+          default: { eligible: true },
+          eligibility_by_type: {
+            "medicaid" => {
+              eligible: false,
+              coverage_start: coverage_start,
+              coverage_end: coverage_end
+            }
+          }
+        )
+      end
+
+      with_tenant(TENANT) do
+        wizard = build_wizard
+        wizard.verify_all_enrollment!
+
+        medicaid = wizard.alternate_resources["medicaid"]
+        assert_equal :not_enrolled, medicaid[:status]
+        assert_equal coverage_start, medicaid[:coverage_start]
+        assert_equal coverage_end, medicaid[:coverage_end]
+
+        result = wizard.submit!
+        assert result[:success], result[:errors]&.join(", ")
+        check = result[:referral].alternate_resource_checks.find_by!(resource_type: "medicaid")
+        assert_equal coverage_start, check.coverage_start
+        assert_equal coverage_end, check.coverage_end
+        refute check.current_for?(date_of_service)
+      end
+    end
+  end
+
+  test "verify_all_enrollment! leaves resource not_checked when eligible false has non-Date coverage bounds" do
+    Corvid.configure do |c|
+      c.adapter = EligibilityControllingAdapter.new(
+        default: { eligible: true },
+        eligibility_by_type: {
+          "medicaid" => {
+            eligible: false,
+            coverage_start: "2026-01-01",
+            coverage_end: nil
+          }
+        }
+      )
+    end
+
+    with_tenant(TENANT) do
+      wizard = build_wizard
+      wizard.verify_all_enrollment!
+
+      medicaid = wizard.alternate_resources["medicaid"]
+      assert_equal :not_checked, medicaid[:status]
+      assert_nil medicaid[:checked_at]
+      assert_nil medicaid[:coverage_start]
+      assert_nil medicaid[:coverage_end]
+    end
+  end
+
   private
 
   def build_wizard

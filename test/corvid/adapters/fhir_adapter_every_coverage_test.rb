@@ -356,6 +356,49 @@ class Corvid::Adapters::FhirAdapterEveryCoverageTest < Minitest::Test
     assert_nil result[:payer_name]
   end
 
+  def test_verify_eligibility_cancelled_medicaid_then_active_matching_mcdsc_in_later_coding_is_eligible
+    active_dual_type = medicaid_coverage("cov_active_dual_type", status: "active", period: IN_PERIOD,
+                                             payer: "TEST CURRENT PAYER", policy: "TEST-POLICY-CURRENT")
+    active_dual_type["type"] = { "coding" => [ { "code" => "LOCAL-PLAN" }, { "code" => "MCDSC" } ] }
+    bundle = bundle_for(
+      medicaid_coverage("cov_cancelled_first", status: "cancelled", period: IN_PERIOD),
+      active_dual_type
+    )
+    result = verify(bundle)
+    assert_equal true, result[:eligible]
+    assert_equal "TEST CURRENT PAYER", result[:payer_name]
+    assert_equal "TEST-POLICY-CURRENT", result[:policy_number]
+  end
+
+  def test_verify_eligibility_cancelled_medicaid_plus_bundle_entry_missing_resource_is_nil
+    bundle = {
+      "resourceType" => "Bundle",
+      "entry" => [
+        { "resource" => medicaid_coverage("cov_cancelled_only", status: "cancelled", period: IN_PERIOD) },
+        { "fullUrl" => "Coverage/cov-ref" }
+      ]
+    }
+    @adapter.stub(:fhir_search, bundle) do
+      assert_nil @adapter.verify_eligibility(PATIENT, "medicaid")
+    end
+  end
+
+  def test_verify_eligibility_active_medicaid_plus_bundle_entry_missing_resource_is_eligible
+    bundle = {
+      "resourceType" => "Bundle",
+      "entry" => [
+        { "resource" => medicaid_coverage("cov_active", status: "active", period: IN_PERIOD,
+                                           payer: "TEST CURRENT PAYER", policy: "TEST-POLICY-CURRENT") },
+        { "fullUrl" => "Coverage/cov-ref" }
+      ]
+    }
+    @adapter.stub(:fhir_search, bundle) do
+      result = @adapter.verify_eligibility(PATIENT, "medicaid")
+      assert_equal true, result[:eligible]
+      assert_equal "TEST CURRENT PAYER", result[:payer_name]
+    end
+  end
+
   private
 
   def verify(bundle, patient: PATIENT, type: "medicaid")
