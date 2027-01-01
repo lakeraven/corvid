@@ -415,11 +415,10 @@ class Corvid::CensusTest < ActiveSupport::TestCase
     refute Corvid::CensusEntry.unscoped.exists?(tenant_identifier: OTHER_TENANT, stay_identifier: STAY)
   end
 
-  test "fractional or non-ITALY calendar dates are refused on events and for_provider on" do
+  test "fractional or Julian calendar dates are refused on events and for_provider on" do
     bad_dates = [
       Date.new(2001, 3, 17) + Rational(1, 2),
-      Date.new(2001, 3, 4, Date::JULIAN),
-      Date.new(2001, 3, 4, Date::GREGORIAN)
+      Date.new(2001, 3, 4, Date::JULIAN)
     ]
     count_before = census_count
     with_tenant(TENANT) do
@@ -428,6 +427,21 @@ class Corvid::CensusTest < ActiveSupport::TestCase
       locked = census_count
       bad_dates.each { |bad| assert_refused(apply(discharge_event(discharged_on: bad)), :invalid_discharged_on, locked) }
       bad_dates.each { |bad| assert_raises(ArgumentError) { Corvid::Census.for_provider(PROVIDER, on: bad) } }
+    end
+  end
+
+  test "proleptic Gregorian Dates are accepted on apply discharge for_provider and from a stored row" do
+    greg_admit = Date.new(2001, 3, 17, Date::GREGORIAN)
+    greg_discharge = Date.new(2001, 3, 20, Date::GREGORIAN)
+    stay = "stay-greg-1163"
+    with_tenant(TENANT) do
+      count_before = census_count
+      assert_applied(apply(admit_event(stay_identifier: stay, admitted_on: greg_admit)), count_after: count_before + 1)
+      stored = Corvid::CensusEntry.find_by!(stay_identifier: stay).admitted_on
+      assert_equal Date::GREGORIAN, stored.start
+      assert_equal 1, Corvid::Census.for_provider(PROVIDER, on: stored).size
+      assert_equal 1, Corvid::Census.for_provider(PROVIDER, on: greg_admit).size
+      assert_applied(apply(discharge_event(stay_identifier: stay, discharged_on: greg_discharge)), count_after: count_before + 1)
     end
   end
 

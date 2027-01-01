@@ -216,11 +216,10 @@ class Corvid::CensusEntryTest < ActiveSupport::TestCase
     end
   end
 
-  test "admitted_on and discharged_on refuse fractional or non-ITALY calendar Dates" do
+  test "admitted_on and discharged_on refuse fractional or Julian calendar Dates" do
     bad_dates = [
       Date.new(2001, 3, 17) + Rational(1, 2),
-      Date.new(2001, 3, 4, Date::JULIAN),
-      Date.new(2001, 3, 4, Date::GREGORIAN)
+      Date.new(2001, 3, 4, Date::JULIAN)
     ]
     with_tenant(TENANT) do
       bad_dates.each_with_index do |bad, idx|
@@ -229,6 +228,19 @@ class Corvid::CensusEntryTest < ActiveSupport::TestCase
       bad_dates.each_with_index do |bad, idx|
         assert_refused(:discharged_on, discharged_on: bad, stay_identifier: "stay-cal-d#{idx}")
       end
+    end
+  end
+
+  test "admitted_on and discharged_on accept proleptic Gregorian Dates including from a stored row" do
+    greg_admit = Date.new(2001, 3, 17, Date::GREGORIAN)
+    greg_discharge = Date.new(2001, 3, 20, Date::GREGORIAN)
+    with_tenant(TENANT) do
+      stored = create_entry(stay_identifier: "stay-greg", admitted_on: greg_admit).reload.admitted_on
+      assert_equal Date::GREGORIAN, stored.start
+      assert build_entry(stay_identifier: "stay-greg-in", admitted_on: greg_admit).valid?
+      discharge = build_entry(stay_identifier: "stay-greg-dc", admitted_on: stored, discharged_on: greg_discharge)
+      assert discharge.valid?, discharge.errors.full_messages.inspect
+      assert discharge.save
     end
   end
 
