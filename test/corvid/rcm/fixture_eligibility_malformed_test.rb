@@ -102,6 +102,65 @@ class Corvid::Rcm::FixtureEligibilityMalformedTest < Minitest::Test
     assert_equal :undetermined, check(active_entry("plans" => [ IN_WINDOW_PLAN.except("coverage_start") ])).outcome
   end
 
+  def test_absent_nil_or_blank_start_yields_a_readable_plan_with_nil_start_never_active
+    service_date = Date.new(2001, 3, 17)
+    plan_specs = [
+      IN_WINDOW_PLAN.merge("coverage_start" => nil, "coverage_end" => "20011231"),
+      IN_WINDOW_PLAN.except("coverage_start").merge("coverage_end" => "20011231"),
+      IN_WINDOW_PLAN.merge("coverage_start" => "", "coverage_end" => "20011231")
+    ]
+    plan_specs.each do |plan_hash|
+      response = check(active_entry("plans" => [ plan_hash ]), service_date: service_date)
+
+      assert_equal :undetermined, response.outcome, plan_hash.inspect
+      assert_equal 1, response.plans.size, plan_hash.inspect
+      assert_nil response.plans.first.coverage_start, plan_hash.inspect
+      assert_instance_of Date, response.plans.first.coverage_end, plan_hash.inspect
+      refute_predicate response, :active?
+    end
+  end
+
+  def test_a_placeholder_start_yields_nil_start_on_a_readable_plan
+    response = check(active_entry("plans" => [
+                                 IN_WINDOW_PLAN.merge("coverage_start" => "99990101", "coverage_end" => "20011231")
+                               ]))
+
+    assert_equal :undetermined, response.outcome
+    assert_equal 1, response.plans.size
+    assert_nil response.plans.first.coverage_start
+  end
+
+  def test_garbage_or_whitespace_start_is_undetermined_with_no_plans
+    [
+      IN_WINDOW_PLAN.merge("coverage_start" => "   "),
+      IN_WINDOW_PLAN.merge("coverage_start" => "not-a-date")
+    ].each do |plan|
+      response = check(active_entry("plans" => [ plan ]))
+
+      assert_equal :undetermined, response.outcome, plan.inspect
+      assert_empty response.plans, plan.inspect
+    end
+  end
+
+  def test_a_plan_whose_coverage_end_is_unknown_never_reads_as_active_or_inactive
+    client = TableClient.new({ "members" => {} })
+    counting = Corvid::Rcm::EligibilityPlan.new(
+      payer_identifier: "PAYER-SYN-COMM",
+      plan_name: "Synthetic Plan",
+      group_number: "GRP-SYN-0099",
+      coverage_start: Date.new(2001, 3, 17),
+      coverage_end: nil,
+      benefits: []
+    )
+    service_date = Date.new(2001, 3, 17)
+
+    %w[active inactive].each do |coverage|
+      outcome = client.send(:eligibility_outcome, coverage, [ counting ], service_date)
+
+      assert_equal :undetermined, outcome, "nil coverage_end must not answer #{coverage}"
+    end
+  end
+
   def test_coverage_must_be_exactly_active
     [ "Active", "ACTIVE", " active", true, :active ].each do |coverage|
       assert_equal :undetermined, check(active_entry("coverage" => coverage)).outcome, coverage.inspect
@@ -120,7 +179,14 @@ class Corvid::Rcm::FixtureEligibilityMalformedTest < Minitest::Test
     response = check(active_entry("plans" => [ IN_WINDOW_PLAN.merge("coverage_end" => "99991231") ]))
 
     assert_equal :active, response.outcome
-    assert_nil response.plans.first.coverage_end
+    assert_same Corvid::Rcm::EligibilityDates::OPEN_ENDED, response.plans.first.coverage_end
+  end
+
+  def test_whitespace_only_end_date_is_undetermined_with_no_plans
+    response = check(active_entry("plans" => [ IN_WINDOW_PLAN.merge("coverage_end" => "   ") ]))
+
+    assert_equal :undetermined, response.outcome
+    assert_empty response.plans
   end
 
   def test_a_plan_with_no_end_date_is_unreadable_not_open_ended

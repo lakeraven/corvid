@@ -170,7 +170,8 @@ class Corvid::Rcm::FixtureEligibilityTest < Minitest::Test
     assert_equal "PAYER-SYN-MCD", plan.payer_identifier
     assert_equal "Synthetic State Medicaid", plan.plan_name
     assert_equal Date.new(2026, 1, 1), plan.coverage_start
-    assert_nil plan.coverage_end, "a 9999 end date is a placeholder, never a real date"
+    assert_same Corvid::Rcm::EligibilityDates::OPEN_ENDED, plan.coverage_end,
+                "a 9999 end date is open-ended, never a real date"
   end
 
   def test_open_ended_coverage_is_active_far_in_the_future
