@@ -428,7 +428,7 @@ class TokenizePatientReferenceOnCorvidPrcObligationsTest < ActiveSupport::TestCa
     end
 
     restore_pre_migration_shape!
-    Corvid::PrcObligation.delete_all
+    Corvid::PrcObligation.unscoped.delete_all
 
     migration = require_migration!
     Corvid.configure { |c| c.adapter = nil }
