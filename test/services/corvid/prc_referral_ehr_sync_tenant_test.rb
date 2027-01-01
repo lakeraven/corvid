@@ -100,6 +100,7 @@ class Corvid::PrcReferralEhrSyncTenantTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 3, estimated_cost: 75_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     assert referral.committee_review?
     referral.reload

@@ -84,6 +84,7 @@ class Corvid::ServicesTest < ActiveSupport::TestCase
         estimated_cost: 75_000
       )
       exhaust_alternate_resources!(pr)
+      record_priority_review!(pr)
       review = Corvid::CommitteeReview.create!(prc_referral: pr, committee_date: Date.current, decision: "approved", approved_amount: 75_000, reviewer_identifier: "pr_svc_001")
 
       result = Corvid::CommitteeReviewSyncService.sync_decision(review)

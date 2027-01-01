@@ -766,6 +766,7 @@ class Corvid::ClaimReferralLinkTest < ActiveSupport::TestCase
     referral.verify_alternate_resources!
     referral.reload
     exhaust_alternate_resources!(referral)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.reload
     # complete_priority_assignment lands on :authorized directly, or on

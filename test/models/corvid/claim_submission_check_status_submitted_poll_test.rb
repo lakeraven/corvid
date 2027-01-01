@@ -68,6 +68,7 @@ class Corvid::ClaimSubmissionCheckStatusSubmittedPollTest < ActiveSupport::TestC
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.authorize! if referral.may_authorize?
     referral.reload

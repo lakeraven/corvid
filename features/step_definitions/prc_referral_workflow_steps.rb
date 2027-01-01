@@ -80,12 +80,14 @@ end
 
 When("the Referral Specialist completes priority assignment") do
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.complete_priority_assignment!
   @referral.reload
 end
 
 When("the committee authorizes the referral") do
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.authorize!
   @referral.reload
 end

@@ -163,6 +163,7 @@ module Corvid
     test "fire! authorize refused from priority_assignment when alternate resources not exhausted" do
       with_tenant(TENANT) do
         referral = referral_in_priority_assignment
+        record_priority_review!(referral)
         referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(status: "enrolled")
         refute referral.alternate_resources_exhausted?
         workflow = ReferralWorkflow.new(referral)
@@ -176,6 +177,7 @@ module Corvid
       with_tenant(TENANT) do
         referral = referral_in_priority_assignment
         create_all_determined_checks(referral)
+        record_priority_review!(referral)
         workflow = ReferralWorkflow.new(referral)
 
         assert workflow.fire!(:authorize)
@@ -190,6 +192,7 @@ module Corvid
         referral = referral_in_priority_assignment
         create_all_determined_checks(referral)
         referral.update!(medical_priority: 2, flagged_for_review: true)
+        record_priority_review!(referral)
         workflow = ReferralWorkflow.new(referral)
 
         assert workflow.fire!(:complete_priority_assignment)
@@ -211,6 +214,7 @@ module Corvid
         assert referral.verify_alternate_resources!
         assert_equal "priority_assignment", referral.status
         referral.update!(medical_priority: 2, flagged_for_review: false)
+        record_priority_review!(referral)
         workflow = ReferralWorkflow.new(referral)
 
         assert workflow.fire!(:complete_priority_assignment)
@@ -223,6 +227,7 @@ module Corvid
         referral = referral_in_priority_assignment
         create_all_determined_checks(referral)
         referral.update!(estimated_cost: 100, medical_priority: 2, flagged_for_review: false)
+        record_priority_review!(referral)
         workflow = ReferralWorkflow.new(referral)
 
         assert workflow.fire!(:complete_priority_assignment)
@@ -259,6 +264,7 @@ module Corvid
         referral = referral_in_priority_assignment
         create_all_determined_checks(referral)
         referral.update!(estimated_cost: 100, medical_priority: 2, flagged_for_review: false)
+        record_priority_review!(referral)
         assert referral.complete_priority_assignment!
         assert_equal "authorized", referral.status
 
@@ -362,6 +368,7 @@ module Corvid
       referral = referral_in_priority_assignment
       create_all_determined_checks(referral)
       referral.update!(flagged_for_review: true)
+      record_priority_review!(referral)
       assert referral.complete_priority_assignment!
       assert_equal "committee_review", referral.status
       referral

@@ -10,6 +10,7 @@ require "active_job"
 require "active_job/test_helper"
 require "minitest/assertions"
 require_relative "alternate_resource_exhaustion_helper"
+require_relative "priority_review_helper"
 require_relative "../../test/support/corvid_table_cleanup"
 
 World(Minitest::Assertions)

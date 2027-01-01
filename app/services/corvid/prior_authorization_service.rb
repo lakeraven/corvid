@@ -54,7 +54,9 @@ module Corvid
       end
 
       def auto_authorizable?(prc_referral)
-        !required?(prc_referral) && prc_referral.alternate_resources_exhausted?
+        !required?(prc_referral) &&
+          prc_referral.alternate_resources_exhausted? &&
+          prc_referral.priority_review_current?
       end
 
       def check(service_request)

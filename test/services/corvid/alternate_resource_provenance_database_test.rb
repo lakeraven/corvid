@@ -46,6 +46,7 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
     with_tenant(TENANT) do
       travel_to Time.zone.parse("2025-06-15 12:00:00 UTC") do
         referral = referral_ready_for_priority_completion!
+        record_priority_review!(referral)
         configure_db_failing_provenance!
 
         logged = []
@@ -283,6 +284,7 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 3, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     assert_equal "committee_review", referral.status
     exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
@@ -321,6 +323,7 @@ class Corvid::AlternateResourceProvenanceDatabaseTest < ActiveSupport::TestCase
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.update_column(:status, "priority_assignment")
     referral.reload

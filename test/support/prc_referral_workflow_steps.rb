@@ -61,6 +61,7 @@ module PrcReferralWorkflowSteps
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 3, estimated_cost: 75_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     assert referral.committee_review?, "expected committee_review before authorize"
     exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
@@ -78,6 +79,7 @@ module PrcReferralWorkflowSteps
     exhaust_alternate_resources!(referral)
     referral.verify_alternate_resources!
     referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+    record_priority_review!(referral)
     referral.complete_priority_assignment!
     referral.authorize! if referral.may_authorize?
     referral.reload

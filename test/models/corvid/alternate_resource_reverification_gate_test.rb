@@ -96,6 +96,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert_equal "priority_assignment", referral.status
 
           referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
@@ -187,6 +188,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
 
           referral.alternate_resource_checks.find_by!(resource_type: "medicare_a").update!(checked_at: 91.days.ago)
           @verify_calls.clear
@@ -205,6 +207,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert referral.complete_priority_assignment!
           referral.update_column(:status, "priority_assignment")
 
@@ -224,6 +227,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 3, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert referral.complete_priority_assignment!
           assert_equal "committee_review", referral.status
 
@@ -380,6 +384,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 3, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert referral.complete_priority_assignment!
           assert_equal "committee_review", referral.status
 
@@ -405,6 +410,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 3, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert referral.complete_priority_assignment!
           exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
           referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
@@ -583,6 +589,7 @@ module Corvid
           create_all_determined_checks(referral)
           assert referral.verify_alternate_resources!
           referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+          record_priority_review!(referral)
           assert referral.complete_priority_assignment!
           assert_equal "authorized", referral.status
           referral.alternate_resource_checks.find_by!(resource_type: "medicaid").update!(checked_at: 31.days.ago)
@@ -604,6 +611,7 @@ module Corvid
         create_all_determined_checks(referral)
         assert referral.verify_alternate_resources!
         referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+        record_priority_review!(referral)
         assert referral.complete_priority_assignment!
         assert_equal "authorized", referral.status
         before = alternate_resource_check_snapshot(referral)
@@ -798,6 +806,7 @@ module Corvid
       create_all_determined_checks(referral)
       assert referral.verify_alternate_resources!
       referral.update!(medical_priority: 3, estimated_cost: 5_000)
+      record_priority_review!(referral)
       assert referral.complete_priority_assignment!
       assert_equal "committee_review", referral.status
       exhaust_alternate_resources!(referral, date_of_service: Date.current, as_of: Time.current)
@@ -854,6 +863,7 @@ module Corvid
       exhaust_alternate_resources!(referral)
       referral.verify_alternate_resources!
       referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+      record_priority_review!(referral)
       referral.complete_priority_assignment!
       referral.authorize! if referral.may_authorize?
       referral.reload

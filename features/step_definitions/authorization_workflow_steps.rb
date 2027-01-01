@@ -8,6 +8,7 @@ end
 
 Given("the referral has been authorized") do
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.authorize!
 end
 
@@ -76,6 +77,7 @@ end
 
 When("the referral is authorized") do
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.authorize!
 end
 
@@ -85,6 +87,7 @@ end
 
 When("priority assignment completes") do
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.complete_priority_assignment!
 end
 

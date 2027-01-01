@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -820,6 +820,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.string "management_rejection_reason_token"
     t.datetime "submitted_at"
     t.datetime "decided_at"
+    t.integer "automatic_medical_priority"
+    t.integer "reviewed_medical_priority"
+    t.string "priority_reviewed_by_identifier"
+    t.datetime "priority_reviewed_at"
+    t.string "priority_review_rationale_token"
     t.index ["case_id"], name: "index_corvid_prc_referrals_on_case_id"
     t.index ["tenant_identifier", "facility_identifier", "referral_identifier"], name: "idx_corvid_prc_referrals_tenant_referral", unique: true
     t.index ["tenant_identifier", "status"], name: "index_corvid_prc_referrals_on_tenant_identifier_and_status"

@@ -28,6 +28,7 @@ Given("a service request in {string} workflow state") do |state|
     @referral.verify_alternate_resources!
     @referral.update!(estimated_cost: 100_000)
     exhaust_alternate_resources!(@referral)
+    record_priority_review!(@referral)
     @referral.complete_priority_assignment!
   end
   assert_equal state, @referral.status
@@ -51,6 +52,7 @@ Given("an authorized service request from {int} days ago") do |days|
   exhaust_alternate_resources!(@referral)
   @referral.verify_alternate_resources!
   exhaust_alternate_resources!(@referral)
+  record_priority_review!(@referral)
   @referral.complete_priority_assignment!
   @referral.update!(authorization_number: "AUTH-001", updated_at: days.days.ago)
 end
@@ -77,6 +79,7 @@ When("the request workflow state changes to {string}") do |state|
   case state
   when "authorized"
     exhaust_alternate_resources!(@referral)
+    record_priority_review!(@referral)
     @referral.authorize!
   when "denied"
     @referral.mark_denied!

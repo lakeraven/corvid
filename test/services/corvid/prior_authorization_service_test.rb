@@ -362,6 +362,8 @@ class Corvid::PriorAuthorizationServiceTest < ActiveSupport::TestCase
         "medicaid" => "denied",
         "private_insurance" => "exhausted"
       )
+      referral.update!(status: "priority_assignment")
+      record_priority_review!(referral)
 
       assert Corvid::PriorAuthorizationService.auto_authorizable?(referral)
     end

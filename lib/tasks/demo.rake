@@ -204,6 +204,14 @@ namespace :demo do
         if reservation.success?
           beat("Funds reserved: obligation #{reservation.id} (adapter-side CHS obligation)", real: false)
 
+          Corvid::MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: "usr-demo-priority-reviewer",
+            rationale: "SYNTHETIC_DEMO_PRIORITY_REVIEW_RATIONALE"
+          )
+          beat("Medical priority 2 reviewed by usr-demo-priority-reviewer", real: true)
+
           priority_assigned = advance_or_report_blockers(referral) { referral.complete_priority_assignment! }
           if priority_assigned
             beat("referral.complete_priority_assignment! -> status=#{referral.status}", real: true)

@@ -60,10 +60,19 @@ module Corvid
     validates :referral_identifier, presence: true
     validates :referral_identifier, uniqueness: { scope: [ :tenant_identifier, :facility_identifier ] }
 
-    # MedicalPriorityService writes only this. Null until a priority is assigned.
+    # MedicalPriorityService writes this. Null until a priority is assigned.
     # Same set as corvid_prc_referrals_priority_system_check (ADR 0002).
     PRIORITY_SYSTEMS = %w[corvid_v1].freeze
     validates :priority_system, inclusion: { in: PRIORITY_SYSTEMS }, allow_nil: true
+    PRIORITY_REVIEW_BLOCKER = "medical priority not reviewed"
+    PRIORITY_REVIEW_STATUSES = %w[priority_assignment committee_review].freeze
+    PRIORITY_REVIEW_COLUMNS = %i[
+      reviewed_medical_priority
+      priority_reviewed_by_identifier
+      priority_reviewed_at
+      priority_review_rationale_token
+    ].freeze
+    PRIORITY_REVIEW_SAVE_STATUSES = %w[authorized committee_review].freeze
 
     # Referrals for a given patient. Joins the parent Case since the
     # patient_identifier lives there (the referral is case-scoped).
@@ -93,6 +102,7 @@ module Corvid
       # reload, restore_attributes, and dup drop it too.
       after_all_transitions :mark_pending_referral_publication
       after_all_transitions :mark_decision_clock
+      after_all_transitions :mark_priority_review_authorization
 
       event :submit do
         transitions from: :draft, to: :submitted
@@ -123,9 +133,13 @@ module Corvid
       # An eligibility item edited after approval invalidates that approval —
       # the referral drops back to eligibility_review and must be re-approved
       # before it can advance toward authorization (approve-then-alter guard).
+      # A recorded medical-priority review is current only for this stay in
+      # assignment/committee. Clear reviewed_medical_priority on the same
+      # persist as the status change so a rolled-back return keeps the review.
       event :return_to_eligibility_review do
         transitions from: [ :alternate_resource_review, :priority_assignment, :committee_review, :exception_review ],
-                    to: :eligibility_review
+                    to: :eligibility_review,
+                    after: :invalidate_reviewed_medical_priority
       end
 
       # Re-verify in the event callback, not the guard. Guards are pure and
@@ -154,8 +168,8 @@ module Corvid
             before_transaction: -> { mark_and_reverify(:complete_priority_assignment) },
             before: -> { reverify_unless_marked(:complete_priority_assignment) },
             after_transaction: -> { clear_reverification_mark(:complete_priority_assignment) } do
-        transitions from: :priority_assignment, to: :committee_review, guard: :requires_committee?
-        transitions from: :priority_assignment, to: :authorized, guard: :alternate_resources_exhausted?
+        transitions from: :priority_assignment, to: :committee_review, guard: :reviewed_requires_committee?
+        transitions from: :priority_assignment, to: :authorized, guard: :reviewed_resources_exhausted?
       end
 
       event :authorize,
@@ -163,7 +177,7 @@ module Corvid
             before: -> { reverify_unless_marked(:authorize) },
             after_transaction: -> { clear_reverification_mark(:authorize) } do
         transitions from: [ :priority_assignment, :committee_review ], to: :authorized,
-                    guard: :alternate_resources_exhausted?
+                    guard: :reviewed_resources_exhausted?
       end
 
       event :mark_denied do
@@ -200,6 +214,12 @@ module Corvid
     # sticky until a status write drops them; timestamps are written
     # after the row save, and a rolled-back save restores only the marks
     # that save consumed.
+    # A sticky flag is set when an AASM event targets authorized or
+    # committee_review. before_save re-checks the locked review whenever
+    # that flag is set and this save changes status to authorized or
+    # committee_review, and aborts when the review is not current.
+    # Direct update!(status:) is not an event and skips this check.
+    before_save :enforce_priority_review_for_authorization_save
     before_save :capture_referral_publication
     after_save :register_referral_publication
     after_save :stamp_decision_clock
@@ -248,9 +268,11 @@ module Corvid
     # patient, payer, and policy data never appear here (ADR 0003).
     def authorization_blockers
       by_type = alternate_resource_checks.reload.index_by(&:resource_type)
-      AlternateResourceCheck::RESOURCE_TYPES.filter_map do |type|
+      blockers = AlternateResourceCheck::RESOURCE_TYPES.filter_map do |type|
         blocker_for(type, by_type[type])
-      end.sort
+      end
+      blockers << PRIORITY_REVIEW_BLOCKER if priority_review_missing_for_authorization?
+      blockers.sort
     end
 
     # Why a committee approval must not authorize. An authorized
@@ -263,10 +285,34 @@ module Corvid
     def committee_approval_blockers
       return [] if authorized?
       return [ "referral: #{status}" ] unless event_can_leave_state?(:authorize)
-      return authorization_blockers unless alternate_resources_exhausted?
+
+      return authorization_blockers unless alternate_resources_exhausted? && priority_review_current?
       return [] if may_authorize?
 
       [ "referral: #{status}" ]
+    end
+
+    # Review is current only when the database row has a complete
+    # review whose priority matches both the row and this instance.
+    # Unsaved changes to any review column make the review not current.
+    # A current tenant that differs from this referral, or a missing
+    # tenant_identifier, fails closed without reading another tenant's
+    # row. With no current tenant the lookup uses this instance's
+    # tenant_identifier. Transition guards pass lock: true so the
+    # row stays locked until the enclosing AASM transaction commits.
+    # Reads leave lock false. A locked read is also not current when
+    # the row's status is no longer priority_assignment or
+    # committee_review, so a stale instance cannot authorize a row
+    # another writer has already decided.
+    def priority_review_current?(lock: false)
+      return false if unsaved_priority_review_change?
+
+      row = prc_referral_row(lock: lock)
+      return false unless row && review_fields_complete?(row)
+      return false if lock && !PRIORITY_REVIEW_STATUSES.include?(row.status.to_s)
+      return false unless row.reviewed_medical_priority == row.medical_priority
+
+      medical_priority == row.reviewed_medical_priority
     end
 
     def requires_committee?
@@ -283,6 +329,14 @@ module Corvid
 
     def committee_threshold
       CommitteeEligibilityPolicy.site_threshold
+    end
+
+    def reviewed_requires_committee?
+      priority_review_current?(lock: true) && requires_committee?
+    end
+
+    def reviewed_resources_exhausted?
+      priority_review_current?(lock: true) && alternate_resources_exhausted?
     end
 
     # Transient attribute for the manager who approved. Set before
@@ -556,6 +610,7 @@ module Corvid
       super.tap do
         reset_referral_publication_mark
         clear_decision_clock_marks
+        @priority_review_authorization_pending = false
       end
     end
 
@@ -566,8 +621,10 @@ module Corvid
       super
       reset_referral_publication_mark
       clear_decision_clock_marks
+      @priority_review_authorization_pending = false
       self.submitted_at = nil
       self.decided_at = nil
+      clear_priority_review_columns
     end
 
     def restore_attributes(...)
@@ -577,6 +634,14 @@ module Corvid
     end
 
     private
+
+    # Transition after-callback: AASM persist has not run yet, so this
+    # assignment is written with the status change. Reviewer, time, and
+    # rationale token stay as the history of the invalidated review.
+    def invalidate_reviewed_medical_priority
+      self.reviewed_medical_priority = nil
+      true
+    end
 
     def capture_referral_publication
       discard_pending_referral_publication_unless_current
@@ -687,6 +752,12 @@ module Corvid
       new_status = aasm.to_state.to_s
       @submit_mark = true if new_status == "submitted"
       @decide_mark = new_status if decision_clock_decided_status?(new_status)
+      true
+    end
+
+    def mark_priority_review_authorization
+      new_status = aasm.to_state.to_s
+      @priority_review_authorization_pending = true if PRIORITY_REVIEW_SAVE_STATUSES.include?(new_status)
       true
     end
 
@@ -996,6 +1067,65 @@ module Corvid
 
     def record_deferred_determination
       record_determination!(outcome: "deferred", decision_method: "automated")
+    end
+
+    def priority_review_missing_for_authorization?
+      return false unless PRIORITY_REVIEW_STATUSES.include?(status_in_database.to_s)
+
+      !priority_review_current?
+    end
+
+    def unsaved_priority_review_change?
+      PRIORITY_REVIEW_COLUMNS.any? { |column| attribute_changed?(column) }
+    end
+
+    def enforce_priority_review_for_authorization_save
+      return unless persisting_priority_review_authorization?
+
+      throw :abort unless priority_review_current?(lock: true)
+    end
+
+    def persisting_priority_review_authorization?
+      @priority_review_authorization_pending &&
+        will_save_change_to_status? &&
+        PRIORITY_REVIEW_SAVE_STATUSES.include?(status.to_s)
+    end
+
+    # Return nil when a current tenant is set and differs from this
+    # referral, or when this referral has no tenant_identifier.
+    # Otherwise read the row by id and this instance's tenant. With
+    # no tenant context, bypass the default scope that would raise
+    # and still filter by that tenant.
+    def prc_referral_row(lock:)
+      return if new_record? || id.nil?
+      return if tenant_identifier.blank?
+
+      current_tenant = Corvid::TenantContext.current_tenant_identifier
+      return if current_tenant && current_tenant != tenant_identifier
+
+      relation =
+        if current_tenant
+          self.class.where(id: id, tenant_identifier: tenant_identifier)
+        else
+          self.class.unscoped.where(id: id, tenant_identifier: tenant_identifier)
+        end
+      relation = relation.lock if lock
+      relation.first
+    end
+
+    def review_fields_complete?(row)
+      ApproverIdentity.normalize(row.priority_reviewed_by_identifier).present? &&
+        row.priority_reviewed_at.present? &&
+        row.priority_review_rationale_token.present? &&
+        row.reviewed_medical_priority.present?
+    end
+
+    def clear_priority_review_columns
+      self.automatic_medical_priority = nil
+      self.reviewed_medical_priority = nil
+      self.priority_reviewed_by_identifier = nil
+      self.priority_reviewed_at = nil
+      self.priority_review_rationale_token = nil
     end
   end
 end

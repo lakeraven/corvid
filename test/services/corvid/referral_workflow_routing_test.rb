@@ -252,6 +252,7 @@ module Corvid
       create_all_determined_checks(referral)
       assert referral.verify_alternate_resources!
       referral.update!(flagged_for_review: true)
+      record_priority_review!(referral)
       assert referral.complete_priority_assignment!
       assert_equal "committee_review", referral.status
       referral

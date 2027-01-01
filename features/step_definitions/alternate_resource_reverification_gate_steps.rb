@@ -69,6 +69,7 @@ Given("an authorized PRC referral {string} for patient {string}") do |identifier
   exhaust_alternate_resources!(@referral)
   @referral.verify_alternate_resources!
   @referral.update!(medical_priority: 2, flagged_for_review: false, estimated_cost: 5_000)
+  record_priority_review!(@referral)
   exhaust_alternate_resources!(@referral)
   @referral.complete_priority_assignment!
   @referral.authorize! if @referral.may_authorize?

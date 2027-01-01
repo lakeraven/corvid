@@ -160,8 +160,10 @@ class Corvid::CommitteeReviewSyncServiceInjectionTest < ActiveSupport::TestCase
         # after-callback; with whiny_transitions a refused authorize!
         # raises AASM::InvalidTransition so blocked paths are explicit
         # instead of returning false silently.
-        status: "committee_review"
+        status: "committee_review",
+        medical_priority: 3
       )
+      record_priority_review!(ref)
       exhaust_alternate_resources!(ref)
       Corvid::CommitteeReview.create!(
         prc_referral: ref,

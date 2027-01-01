@@ -242,6 +242,7 @@ module Corvid
     def referral_ready_to_authorize!
       referral = referral_in_priority_assignment_for_deferral!
       referral.update!(medical_priority: 3, estimated_cost: 75_000)
+      record_priority_review!(referral)
       referral.complete_priority_assignment!
       assert referral.committee_review?, "expected committee_review before authorize"
       referral.reload

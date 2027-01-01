@@ -111,6 +111,7 @@ module Corvid
       when :committee_review
         r.update!(medical_priority: 3) # priority >= 3 routes to committee
         exhaust_alternate_resources!(r)
+        record_priority_review!(r)
         r.complete_priority_assignment!
         assert_equal "committee_review", r.status
         r
@@ -121,6 +122,7 @@ module Corvid
         r
       when :authorized
         exhaust_alternate_resources!(r)
+        record_priority_review!(r)
         r.complete_priority_assignment! # low cost → authorized directly
         r
       when :denied

@@ -852,6 +852,11 @@ corvid_prc_referrals:
     current_activity: Short label of the current workflow activity.
     authorization_number: Authorization number cached from the EHR.
     medical_priority: Medical priority level cached from the EHR.
+    automatic_medical_priority: Latest medical priority assigned automatically; null until assigned, and never overwritten by a later review.
+    reviewed_medical_priority: Medical priority confirmed by a reviewer; null until a review is recorded and after an eligibility return.
+    priority_reviewed_by_identifier: Opaque token of the reviewer who confirmed medical priority; null until reviewed. After an eligibility return it stays as history while reviewed_medical_priority is null.
+    priority_reviewed_at: When medical priority was reviewed; null means no review is recorded. After an eligibility return it stays as history while reviewed_medical_priority is null.
+    priority_review_rationale_token: Vault token for the reviewer's rationale; null until a review is recorded. After an eligibility return it stays as history while reviewed_medical_priority is null.
     priority_system:
       description: Priority scheme used (corvid_v1); null until a priority is assigned.
       code: true
