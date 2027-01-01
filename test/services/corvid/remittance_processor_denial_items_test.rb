@@ -554,6 +554,85 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "denied_amount explained only by a patient-responsibility code routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-9")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-9",
+        paid_amount: 0,
+        denied_amount: 400.0,
+        adjustment_codes: [ "PR-1" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "patient_responsibility explained only by a non-PR code routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-10")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-REVFIND-10",
+        paid_amount: 0,
+        patient_responsibility: 400.0,
+        status: "denied",
+        adjustment_codes: [ "CO-197" ]
+      )
+
+      item = Corvid::DenialWorkItem.find_by!(claim_submission: claim)
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "identifier-less remittance with non-finite total_paid opens one authorization item without raising" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-11")
+      remittance = {
+        payer_name: "Test Payer",
+        payment_date: PAYMENT_DATE,
+        total_paid: Float::NAN,
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_codes: [ "CO-197:$400.00" ] }
+        ]
+      }
+
+      assert_nothing_raised { call_processor([ remittance ], adapter: HistoryAdapter.new(history: [])) }
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "authorization", item.work_queue
+      assert_equal "denied", item.outcome
+    end
+  end
+
+  test "string-keyed junk line is ignored so a paid symbol-keyed line opens no denial work item" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-REVFIND-12")
+      remittance = {
+        remittance_identifier: "REM-DWI-REVFIND-12",
+        payer_name: "Test Payer",
+        payment_date: PAYMENT_DATE,
+        total_paid: 400,
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 400, status: "paid" },
+          { "claim_identifier" => claim.claim_identifier, "paid_amount" => "abc" }
+        ]
+      }
+
+      assert_nothing_raised { call_processor([ remittance ], adapter: HistoryAdapter.new(history: [])) }
+
+      assert_equal "paid", claim.reload.status
+      assert_equal 0, Corvid::DenialWorkItem.where(claim_submission: claim).count
+    end
+  end
+
   private
 
   def call_processor(remittances, adapter:)
