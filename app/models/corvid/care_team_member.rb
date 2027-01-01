@@ -21,8 +21,8 @@ module Corvid
       !active?
     end
 
-    def practitioner
-      Corvid.adapter.find_practitioner(practitioner_identifier)
+    def practitioner(adapter: Corvid.adapter)
+      adapter.find_practitioner(practitioner_identifier)
     end
   end
 end
