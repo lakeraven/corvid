@@ -30,8 +30,8 @@ module Corvid
     private
 
     def open_for(claim, remittance)
-      raw = Array(value(remittance, :line_items)).select { |line|
-        identifier = utf8(value(line, :claim_identifier)).strip
+      raw = Array(remittance[:line_items]).select { |line|
+        identifier = line[:claim_identifier].to_s.strip
         identifier.present? && identifier == claim.claim_identifier.to_s.strip
       }
       return if raw.empty?
@@ -46,11 +46,11 @@ module Corvid
 
     def parse_line(line, claim)
       amounts = LINE_AMOUNTS.to_h { |field|
-        raw = value(line, field)
+        raw = line[field]
         [ field, stated?(raw) ? cents(raw, claim, field) : nil ]
       }
-      codes = Array(value(line, :adjustment_codes)).map { |raw| parse_code(raw, claim) }
-      ParsedLine.new(codes: codes, status: utf8(value(line, :status)), amounts: amounts)
+      codes = Array(line[:adjustment_codes]).map { |raw| parse_code(raw, claim) }
+      ParsedLine.new(codes: codes, status: utf8(line[:status]), amounts: amounts)
     end
 
     def parse_code(raw, claim)
@@ -91,7 +91,7 @@ module Corvid
       codes = carcs(line)
       return false if line.codes.any? && codes.empty?
       return false if missing_money?(line, codes) || stated_over_line?(line, codes)
-      return true unless codes.all? { |code| !code.cents.nil? }
+      return explained_kinds?(line, codes) unless codes.all? { |code| !code.cents.nil? }
 
       stated_adj = !line.amounts[:adjustment_amount].nil? || !line.amounts[:denied_amount].nil?
       adj_ok = !stated_adj || non_pr_cents(line) == adj_denied_cents(line)
@@ -108,6 +108,12 @@ module Corvid
       return false if stated.empty? || stated.size == codes.size || !line_money?(line)
 
       stated.sum(&:cents) > line_total_cents(line)
+    end
+
+    def explained_kinds?(line, codes)
+      adj_ok = !adj_denied_cents(line).nonzero? || codes.any? { |code| !pr?(code) }
+      pr = line.amounts[:patient_responsibility] || 0
+      adj_ok && (!pr.nonzero? || codes.any? { |code| pr?(code) })
     end
 
     def line_money?(line) = LINE_MONEY.any? { |field| !line.amounts[field].nil? }
@@ -130,8 +136,19 @@ module Corvid
       return [] if codes.empty?
       return codes.map { |code| adjustment(code, code.cents, claim) } if codes.all? { |c| !c.cents.nil? }
 
-      explained = LINE_MONEY.sum { |field| line.amounts[field] || 0 }
-      codes.each_with_index.map { |code, i| adjustment(code, i.zero? ? explained : 0, claim) }
+      cents = attributed_cents(line, codes)
+      codes.each_with_index.map { |code, i| adjustment(code, cents[i], claim) }
+    end
+
+    def attributed_cents(line, codes)
+      cents = Array.new(codes.size, 0)
+      if (i = codes.index { |code| !pr?(code) })
+        cents[i] += adj_denied_cents(line)
+      end
+      if (i = codes.index { |code| pr?(code) })
+        cents[i] += line.amounts[:patient_responsibility] || 0
+      end
+      cents
     end
 
     def adjustment(code, amount_cents, claim)
@@ -185,16 +202,16 @@ module Corvid
       return Digest::SHA256.hexdigest(identifier) if identifier
 
       payload = JSON.generate(
-        "payment_date" => canonical_date(value(remittance, :payment_date)),
-        "payer_name" => utf8(value(remittance, :payer_name)),
-        "total_paid" => hashed_scalar(value(remittance, :total_paid)),
+        "payment_date" => canonical_date(remittance[:payment_date]),
+        "payer_name" => utf8(remittance[:payer_name]),
+        "total_paid" => utf8(remittance[:total_paid]),
         "lines" => lines.map { |line| canonical_line(line) }.sort
       )
       Digest::SHA256.hexdigest(payload)
     end
 
     def remittance_id(remittance)
-      raw = value(remittance, :remittance_identifier)
+      raw = remittance[:remittance_identifier]
       raw = utf8(raw) if raw.is_a?(String)
       raw.presence&.to_s
     end
@@ -215,8 +232,6 @@ module Corvid
     rescue Date::Error, ArgumentError, EncodingError
       utf8(value)
     end
-
-    def hashed_scalar(value) = value.is_a?(String) ? utf8(value) : value
 
     def cents(amount, claim, field)
       RemittanceAmounts.cents(amount, claim.currency_iso, claim_identifier: claim.claim_identifier, field: field)
