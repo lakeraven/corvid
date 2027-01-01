@@ -19,6 +19,8 @@ module Corvid
     PHI_DIAGNOSIS = "XYZZY_NOTICE_DX_MALARIA_SYNTH"
     PHI_SERVICE = "XYZZY_NOTICE_SVC_SYNTH"
     RECEIVING_CONTACT = "receiving@example.test"
+    KATE_CONTACT = "kate@example.test"
+    KELVIN_LOCAL_CONTACT = "\u212Aate@example.test"
     SENDING_PROGRAM = "Synthetic Tribal PRC Program"
 
     class RaisingDeliveryMethod
@@ -379,6 +381,55 @@ module Corvid
       ActionMailer::Base.unregister_interceptor(DisablingDeliveriesInterceptor)
     end
 
+    test "deliver! failure_code deliveries_disabled when before_deliver throws abort" do
+      configure_provider_notice!
+      ProviderNoticeMailer.before_deliver { throw :abort }
+      with_tenant(TENANT) do
+        delivery = ReferralDeliveryPort.deliver!(authorized_referral!)
+        assert_equal "failed", delivery.status
+        assert_equal "deliveries_disabled", delivery.failure_code
+        assert_nil delivery.token_digest
+        assert_empty ActionMailer::Base.deliveries
+      end
+    ensure
+      restore_provider_notice_mailer_deliver_callbacks!
+    end
+
+    test "deliver! failure_code deliveries_disabled when around_deliver never yields" do
+      configure_provider_notice!
+      ProviderNoticeMailer.around_deliver do
+        # Do not yield; delivery must not reach the mail transport.
+      end
+      with_tenant(TENANT) do
+        delivery = ReferralDeliveryPort.deliver!(authorized_referral!)
+        assert_equal "failed", delivery.status
+        assert_equal "deliveries_disabled", delivery.failure_code
+        assert_nil delivery.token_digest
+        assert_empty ActionMailer::Base.deliveries
+      end
+    ensure
+      restore_provider_notice_mailer_deliver_callbacks!
+    end
+
+    test "deliver! failure_code send_error when building the message raises" do
+      configure_provider_notice!
+      prior = ActionMailer::Base.default_params
+      raising_header = proc { raise StandardError, "synthetic header build failure" }
+      ActionMailer::Base.default("X-Corvid-Synthetic-Raise" => raising_header)
+      with_tenant(TENANT) do
+        assert_nothing_raised do
+          delivery = ReferralDeliveryPort.deliver!(authorized_referral!)
+          assert_equal "failed", delivery.status
+          assert_equal "send_error", delivery.failure_code
+        end
+        assert_equal 1, ReferralDelivery.count
+        refute_equal "pending", ReferralDelivery.last.status
+        assert_empty ActionMailer::Base.deliveries
+      end
+    ensure
+      ActionMailer::Base.default_params = prior if defined?(prior)
+    end
+
     test "deliver! failure_code send_error when delivery raises even if raise_delivery_errors is false" do
       configure_provider_notice!
       ActionMailer::Base.add_delivery_method :raising_smtp, RaisingDeliveryMethod
@@ -681,6 +732,58 @@ module Corvid
       end
     end
 
+    test "ReferralDeliveryJob perform_now records enqueue_failed when retry_job returns false" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      with_tenant(TENANT) do
+        young = ReferralDelivery.create!(
+          prc_referral: referral,
+          facility_identifier: referral.facility_identifier,
+          channel: "email",
+          status: "pending"
+        )
+        young.update_column(:created_at, 5.minutes.ago)
+
+        job = ReferralDeliveryJob.new(TENANT, referral.id)
+        assert_nothing_raised do
+          job.stub(:retry_job, ->(*) { false }) { job.perform_now }
+        end
+
+        delivery = ReferralDelivery.find_by!(prc_referral_id: referral.id)
+        assert_equal "failed", delivery.status
+        assert_equal "enqueue_failed", delivery.failure_code
+        assert_empty ActionMailer::Base.deliveries
+      end
+    end
+
+    test "ReferralDeliveryJob perform_now records enqueue_failed when retry_job raises NotImplementedError" do
+      configure_provider_notice!
+      referral = with_tenant(TENANT) { authorized_referral! }
+      clear_enqueued_jobs
+
+      with_tenant(TENANT) do
+        young = ReferralDelivery.create!(
+          prc_referral: referral,
+          facility_identifier: referral.facility_identifier,
+          channel: "email",
+          status: "pending"
+        )
+        young.update_column(:created_at, 5.minutes.ago)
+
+        job = ReferralDeliveryJob.new(TENANT, referral.id)
+        assert_nothing_raised do
+          job.stub(:retry_job, ->(*) { raise NotImplementedError, "inline adapter" }) { job.perform_now }
+        end
+
+        delivery = ReferralDelivery.find_by!(prc_referral_id: referral.id)
+        assert_equal "failed", delivery.status
+        assert_equal "enqueue_failed", delivery.failure_code
+        assert_empty ActionMailer::Base.deliveries
+      end
+    end
+
     test "authorize! succeeds with enqueue_failed delivery when ReferralDeliveryJob perform_later raises" do
       configure_provider_notice!
       referral = with_tenant(TENANT) { referral_ready_to_authorize! }
@@ -795,6 +898,21 @@ module Corvid
       end
 
       assert_equal 1, messages.uniq.size, "expected identical Refused messages, got: #{messages.inspect}"
+    end
+
+    test "redeem! refuses kelvin-sign local part that only matches after Unicode case folding" do
+      configure_provider_notice!(contact: ->(_referral) { KATE_CONTACT })
+      with_tenant(TENANT) do
+        referral = authorized_referral!
+        ReferralDeliveryPort.deliver!(referral)
+        token = extract_link(mail_body_text(ActionMailer::Base.deliveries.last)).split("/").last
+        delivery = ReferralDelivery.find_by!(prc_referral_id: referral.id, status: "sent")
+
+        assert_raises(ReferralDeliveryPort::Refused) {
+          ReferralDeliveryPort.redeem!(token: token, email: KELVIN_LOCAL_CONTACT)
+        }
+        assert_nil delivery.reload.used_at
+      end
     end
 
     test "wrong redeem address does not consume the link" do
@@ -942,6 +1060,10 @@ module Corvid
       flunk "expected ReferralDeliveryPort::Refused"
     rescue ReferralDeliveryPort::Refused => error
       error.message
+    end
+
+    def restore_provider_notice_mailer_deliver_callbacks!
+      ProviderNoticeMailer.reset_callbacks(:deliver)
     end
 
     def phi_forbidden_strings
