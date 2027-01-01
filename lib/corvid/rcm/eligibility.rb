@@ -108,7 +108,10 @@ module Corvid
     end
 
     # One plan on a 271. A nil `coverage_end` is open-ended; a nil
-    # `coverage_start` covers no date at all.
+    # `coverage_start` covers no date at all. A String `payer_identifier` is
+    # stored as a frozen copy so later mutation of the caller's String cannot
+    # rewrite the evidence an `:active` response already accepted. Anything
+    # else, including nil, is stored as given.
     EligibilityPlan = Data.define(
       :payer_identifier,
       :plan_name,
@@ -120,7 +123,8 @@ module Corvid
       def initialize(payer_identifier:, plan_name:, group_number:, coverage_start:, coverage_end:, benefits: [])
         raise ArgumentError, "benefits must be an Array" unless benefits.is_a?(Array)
 
-        super(payer_identifier: payer_identifier, plan_name: plan_name, group_number: group_number,
+        stored_payer = payer_identifier.is_a?(String) ? payer_identifier.dup.freeze : payer_identifier
+        super(payer_identifier: stored_payer, plan_name: plan_name, group_number: group_number,
               coverage_start: coverage_start, coverage_end: coverage_end, benefits: benefits.dup.freeze)
       end
     end
@@ -171,7 +175,10 @@ module Corvid
       def refuse_active_without_evidence
         return unless outcome == :active
 
-        unless plans.all?(EligibilityPlan) && plans.any? { |plan| active_plan_evidence?(plan) }
+        unless plans.all?(EligibilityPlan)
+          raise ArgumentError, "outcome :active requires every plans entry to be an EligibilityPlan"
+        end
+        unless plans.any? { |plan| active_plan_evidence?(plan) }
           raise ArgumentError,
                 "outcome :active is missing a plan with a coverage_start Date and a non-blank payer_identifier"
         end
