@@ -762,7 +762,7 @@ One PRC obligation imported from an RPMS PRC export file (the O-record) with sou
 | imported_at | timestamp(6) without time zone | no |  | value | When the row was imported. |
 | obligation_id | character varying | no |  | identifier | Obligation number from the export; unique per tenant. |
 | paid_amount_cents | bigint | yes |  | value | Paid amount in integer cents. |
-| patient_dfn | character varying | yes |  | value | RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token. |
+| patient_identifier | character varying | yes |  | identifier | Vault token from PRC import, or the adapter's patient reference for FHIR overlay rows; null when unresolved or absent. |
 | procedure_code | character varying | yes |  | code | Procedure code from the export, mapped through PrcProcedureDictionary. |
 | savings_cents | bigint | yes |  | value | Savings amount in integer cents. |
 | service_date | date | yes |  | value | Date of service. |
@@ -1045,4 +1045,4 @@ Columns that carry a disclosed ADR 0003 exception, with the reason.
 - `corvid_care_teams.name`: Team label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fee_schedules.name`: Schedule label written by the host app, not by the engine; the row has no patient key, but the code does not constrain the text, so it does not show the column is PHI-free.
 - `corvid_fmap_rules.notes`: Global reference data with no tenant or patient key; FmapRuleLoader fills it from lib/corvid/data/fmap_rules.yml with statutory explanation, so no patient is linked to a row.
-- `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.
+- `corvid_prc_overpayment_analyses.notes`: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient identifier; may hold PHI; violates ADR 0003 until removed or tokenized.

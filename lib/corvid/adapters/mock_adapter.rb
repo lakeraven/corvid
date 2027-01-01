@@ -4,6 +4,7 @@ require "date"
 require "active_support/time"
 require "ulid"
 require "corvid/adapters/base"
+require "corvid/tenant_context"
 require "corvid/value_objects"
 
 module Corvid
@@ -176,6 +177,20 @@ module Corvid
           value = dereference(token)
           records[token] = value unless value.nil?
         end
+      end
+
+      def resolve_patient(facility:, local_id:)
+        return nil if local_id.nil? || local_id.to_s.strip.empty?
+
+        id = local_id.to_s
+        return nil if @unresolvable_local_ids[id]
+
+        key = [ Corvid::TenantContext.current_tenant_identifier, facility.to_s, id ]
+        @resolved_patients[key] ||= "pt_#{ULID.generate}"
+      end
+
+      def mark_unresolvable(local_id)
+        @unresolvable_local_ids[local_id.to_s] = true
       end
 
       # ----------------------------------------------------------------------
@@ -532,6 +547,8 @@ module Corvid
         @claims = {}
         @remittances = {}
         @payments_store = {}
+        @resolved_patients = {}
+        @unresolvable_local_ids = {}
       end
 
       private

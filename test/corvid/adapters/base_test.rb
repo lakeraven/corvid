@@ -149,9 +149,9 @@ class Corvid::Adapters::BaseTest < Minitest::Test
     end
   end
 
-  def test_port_operations_lists_all_forty_operations
+  def test_port_operations_lists_all_forty_one_operations
     operations = Corvid::Adapters::Base.port_operations
-    assert_equal 40, operations.size
+    assert_equal 41, operations.size
     assert_equal operations.size, operations.uniq.size
     assert operations.all?(Symbol), "Base.port_operations must hold Symbols only"
   end

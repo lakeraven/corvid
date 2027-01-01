@@ -97,7 +97,8 @@ module AdapterContractTests
     create_obligation: "adapters keep no referral registry; the host owns referrals (same as create_referral)",
     create_referral: "adapters do not hold a patient registry for referral writes",
     process_payment: "adapters do not hold a patient registry for payment writes",
-    store_text: "adapters do not hold a case registry for vault writes"
+    store_text: "adapters do not hold a case registry for vault writes",
+    resolve_patient: "the mock vault mints a stable token for any non-blank local_id"
   }.freeze
 
   UNKNOWN_IDENTIFIER_RULES = {
@@ -176,6 +177,7 @@ module AdapterContractTests
       ]
     end,
     refund_payment: ->(seed) { [ [ seed[:payment_identifier] ], {} ] },
+    resolve_patient: ->(_seed) { [ [], { facility: "SEA", local_id: "contract_local_001" } ] },
     release_obligation: ->(seed) { [ [ seed[:obligation_identifier] ], {} ] },
     search_patients: ->(seed) { [ [ seed[:patient_search_query] ], {} ] },
     search_payers: ->(seed) { [ [ seed[:payer_search_query] ], {} ] },
@@ -940,8 +942,9 @@ module AdapterContractTests
         assert_array_of(result, Corvid::ReferralReference)
       when :list_claims
         assert_array_of(result, Corvid::ClaimLineReference)
-      when :create_referral, :store_text
+      when :create_referral, :store_text, :resolve_patient
         assert_token(result)
+        assert result.start_with?("pt_"), "resolve_patient must return a pt_ token" if method_name == :resolve_patient
       when :update_referral
         assert_boolean(result)
       when :fetch_text

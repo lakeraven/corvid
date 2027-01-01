@@ -12,6 +12,8 @@ namespace :prc do
         puts "Imported #{result[:obligations_imported]} obligations " \
              "(#{result[:obligations_inserted]} new, #{result[:obligations_updated]} updated) " \
              "and #{result[:payments_imported]} payments for tenant #{args[:tenant]}"
+        puts "unresolved_patients=#{result[:unresolved_patients]} " \
+             "rows_missing_patient_number=#{result[:rows_missing_patient_number]}"
       end
     end
   end

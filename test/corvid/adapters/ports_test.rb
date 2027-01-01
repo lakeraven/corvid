@@ -17,7 +17,7 @@ class Corvid::Adapters::PortsTest < Minitest::Test
       get_coverages list_claims verify_eligibility verify_tribal_enrollment
       verify_identity_documents verify_residency
     ],
-    vault: %i[store_text fetch_text dereference dereference_many],
+    vault: %i[store_text fetch_text dereference dereference_many resolve_patient],
     clearinghouse: %i[
       submit_claim check_claim_status fetch_remittances
       check_eligibility_detailed search_payers
@@ -39,7 +39,7 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     budget: :Budget
   }.freeze
 
-  EXPECTED_OPERATION_COUNT = 40
+  EXPECTED_OPERATION_COUNT = 41
 
   # One operation per port whose Ports default raises, with the arguments
   # to call it with.
@@ -53,7 +53,7 @@ class Corvid::Adapters::PortsTest < Minitest::Test
 
   LIB_DIR = File.expand_path("../../../lib", __dir__)
 
-  def test_expected_operations_table_has_forty_distinct_operations
+  def test_expected_operations_table_has_forty_one_distinct_operations
     all = EXPECTED_OPERATIONS.values.flatten
     assert_equal EXPECTED_OPERATION_COUNT, all.size
     assert_equal all.size, all.uniq.size
@@ -118,7 +118,7 @@ class Corvid::Adapters::PortsTest < Minitest::Test
     end
   end
 
-  def test_operations_is_the_sorted_list_of_all_forty
+  def test_operations_is_the_sorted_list_of_all_forty_one
     operations = Corvid::Adapters::Ports.operations
     assert_instance_of Array, operations
     assert_equal EXPECTED_OPERATION_COUNT, operations.size

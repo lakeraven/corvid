@@ -775,7 +775,7 @@ corvid_prc_obligations:
     tenant_identifier: Tenant the obligation belongs to.
     facility_identifier: Facility code from the export.
     obligation_id: Obligation number from the export; unique per tenant.
-    patient_dfn: RPMS patient record number (DFN) copied from the export; a raw host patient number, not a vault token.
+    patient_identifier: Vault token from PRC import, or the adapter's patient reference for FHIR overlay rows; null when unresolved or absent.
     vendor_id: Vendor key from the export (a CCN or an NPI, depending on the source).
     procedure_code:
       description: Procedure code from the export, mapped through PrcProcedureDictionary.
@@ -817,7 +817,7 @@ corvid_prc_overpayment_analyses:
       code: true
     notes:
       description: Explanation of how the obligation was priced or why it could not be.
-      adr_0003_exception: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient DFN; may hold PHI; violates ADR 0003 until removed or tokenized.
+      adr_0003_exception: Unconstrained free text. PrcOverpaymentAnalyzer writes it from templates that embed the obligation's procedure code, DRG or APC, locality and service date, on a row linked to an obligation carrying a patient identifier; may hold PHI; violates ADR 0003 until removed or tokenized.
     analyzed_at: When the analysis ran.
     created_at: Row creation time.
     updated_at: Row last-update time.

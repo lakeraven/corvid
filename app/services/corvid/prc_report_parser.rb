@@ -15,7 +15,7 @@ module Corvid
   module PrcReportParser
     Header = Struct.new(:type, :facility, :export_date, :version, keyword_init: true)
     Obligation = Struct.new(
-      :obligation_id, :patient_dfn, :vendor_id,
+      :obligation_id, :patient_dfn, :patient_identifier, :vendor_id,
       :procedure_code, :service_date, :status,
       :billed_amount, :paid_amount, :savings, :balance, :fiscal_year,
       keyword_init: true
@@ -31,12 +31,12 @@ module Corvid
       keyword_init: true
     )
 
-    Report = Struct.new(:header, :obligations, :payments, :trailer, keyword_init: true)
+    Report = Struct.new(:header, :headers, :obligations, :payments, :trailer, keyword_init: true)
 
     class << self
       def parse(io_or_string)
         io = io_or_string.respond_to?(:each_line) ? io_or_string : StringIO.new(io_or_string.to_s)
-        report = Report.new(header: nil, obligations: [], payments: [], trailer: nil)
+        report = Report.new(header: nil, headers: [], obligations: [], payments: [], trailer: nil)
 
         io.each_line do |raw|
           line = raw.chomp
@@ -45,7 +45,9 @@ module Corvid
           fields = line.split("^")
           case fields.first
           when "H"
-            report.header = parse_header(fields)
+            header = parse_header(fields)
+            report.headers << header
+            report.header = header
           when "O"
             report.obligations << parse_obligation(fields)
           when "P"

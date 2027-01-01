@@ -175,6 +175,7 @@ FHIR_ADAPTER_CONTRACT_UNSUPPORTED = {
   fetch_text: "Stock FHIR has no vault; production must wire fetch_text separately",
   dereference: "Stock FHIR has no vault; production must wire dereference separately",
   dereference_many: "Stock FHIR has no vault; production must wire dereference_many separately",
+  resolve_patient: "Stock FHIR has no vault; production must wire resolve_patient separately",
   create_obligation: "Stock FHIR cannot encumber CHS funds without a budget backend",
   release_obligation: "Stock FHIR has no obligation release API on Base/FhirAdapter",
   record_payment: "Stock FHIR has no obligation payment API on Base/FhirAdapter",
