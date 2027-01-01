@@ -77,6 +77,12 @@ If your change introduces a substantive design decision, add an ADR:
   cases — this is done automatically in `test_helper.rb`
 - Use `with_tenant("tnt_test") { ... }` to scope test bodies
 
+## License of contributions
+
+Corvid is licensed under AGPL-3.0-only. Before we can merge a contribution from
+anyone outside Lakeraven, LLC, the contributor signs a contributor license
+agreement. Open an issue and we will send it.
+
 ## Reviewing a PR
 
 Reviewers check:
