@@ -14,6 +14,8 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
   SERVICE_DATE = Date.new(2001, 3, 17)
   FY2001 = 2001
   CMS_RELEASE = "cms_pfs_fy2001_example"
+  NPI_VENDOR_CROSSWALK = "1999999984"
+  NON_CAH_CCN_CROSSWALK = "451399"
 
   FORBIDDEN_ROW_KEYS = %i[
     patient_dfn vendor_id vendor_name procedure_code service_date
@@ -47,6 +49,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     Corvid::AscConversionFactor.delete_all
     Corvid::AscFacility.unscoped.delete_all
     Corvid::CahFacility.unscoped.delete_all
+    Corvid::NpiCcnCrosswalk.delete_all
   end
 
   # -- Argument validation ----------------------------------------------------
@@ -331,6 +334,79 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     )
     assert_equal 1, report.summary[:not_priced]
     assert_equal({}, report.summary[:total_allowed])
+  end
+
+  test "ten-digit NPI vendor_id with no crosswalk mapping yields CAH status unknown and is not priced" do
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-NPI-NO-XW",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-NPI-NO-XW"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-NPI-NO-XW")
+
+    assert_nil row[:allowed]
+    assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "CAH status unknown"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+    refute report.summary[:total_allowed].key?("USD")
+  end
+
+  test "ten-digit NPI vendor_id crosswalk to non-CAH CCN is priced as usual" do
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: NON_CAH_CCN_CROSSWALK,
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-NPI-NON-CAH",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-NPI-NON-CAH"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-NPI-NON-CAH")
+
+    assert_equal "120.00", row[:allowed]
+    assert_nil row[:allowed_unavailable_reason]
+    assert_equal "60.00", row[:difference]
+    assert_pricing_check(row, status: "hold", reason: "paid_above_allowed")
+    assert_equal 0, report.summary[:not_priced]
+    assert_equal({ "USD" => "120.00" }, report.summary[:total_allowed])
+  end
+
+  test "ten-digit NPI vendor_id crosswalk to CAH CCN is not adjudication-grade" do
+    Corvid::NpiCcnCrosswalk.create!(
+      npi: NPI_VENDOR_CROSSWALK, ccn: "CAH-UNRELATED-001",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-NPI-CAH",
+      vendor_id: NPI_VENDOR_CROSSWALK,
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-NPI-CAH"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-NPI-CAH")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+    refute report.summary[:total_allowed].key?("USD")
   end
 
   test "PFS entry with zero computed rate is not priced" do
