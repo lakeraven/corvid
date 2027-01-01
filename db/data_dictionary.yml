@@ -935,7 +935,7 @@ corvid_referral_deliveries:
       description: Delivery state (pending, sent, failed, bounced).
       code: true
     failure_code:
-      description: Why a failed delivery did not send (no_contact, invalid_contact, contact_lookup_failed, invalid_configuration, invalid_link, unsafe_reference, deliveries_disabled, send_error); null unless status is failed.
+      description: Why a failed delivery did not send (no_contact, invalid_contact, contact_lookup_failed, invalid_configuration, invalid_link, unsafe_reference, deliveries_disabled, send_error, interrupted); null unless status is failed.
       code: true
     message_id: Mail Message-ID recorded after a successful send, used to match a bounce.
     token_digest: SHA-256 hex of the single-use invitation token; the token itself is not stored.

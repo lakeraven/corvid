@@ -9,7 +9,7 @@ class CreateCorvidReferralDeliveries < ActiveRecord::Migration[8.1]
   STATUSES = %w[pending sent failed bounced].freeze
   FAILURE_CODES = %w[
     no_contact invalid_contact contact_lookup_failed invalid_configuration
-    invalid_link unsafe_reference deliveries_disabled send_error
+    invalid_link unsafe_reference deliveries_disabled send_error interrupted
   ].freeze
 
   def change

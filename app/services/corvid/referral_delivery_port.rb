@@ -2,6 +2,7 @@
 
 require "digest"
 require "uri"
+require "uri/mailto"
 
 module Corvid
   class ReferralDeliveryPort
@@ -9,32 +10,38 @@ module Corvid
 
     REFUSED = "refused"
     REQUIRED_KEYS = %i[from sending_program contact link_url link_ttl].freeze
-    PLAIN_ADDRESS = /\A[^\s,<>\r\n@]+@[^\s,<>\r\n@]+\z/
+    PLAIN_ADDRESS = URI::MailTo::EMAIL_REGEXP
     REFERENCE = /\A[A-Za-z0-9_-]{1,64}\z/
     SINGLE_LINE = /\A[^\r\n]+\z/
+    STALE_PENDING = 15.minutes
 
     class << self
       def deliver!(referral, channel: "email")
         Corvid::TenantContext.require_tenant!
         return if Corvid.configuration.provider_notice.nil?
 
-        refuse! unless channel.to_s == "email" && authorized?(referral)
-        delivery, created = claim!(referral)
-        created ? complete!(delivery, referral) : delivery
+        refuse! unless channel.to_s == "email"
+        refuse! if PrcReferral.connection.current_transaction.joinable?
+        delivery, created, persisted = claim!(referral)
+        created ? complete!(delivery, persisted) : delivery
       end
 
       def redeem!(token:, email:)
         Corvid::TenantContext.require_tenant!
-        refuse! if token.to_s.strip.empty? || email.to_s.strip.empty?
+        token_value = encoded_string(token)
+        email_value = encoded_string(email)
+        refuse! if token_value.nil? || email_value.nil?
+        refuse! if token_value.strip.empty? || email_value.strip.empty?
 
-        delivery = ReferralDelivery.find_by(token_digest: digest(token.to_s))
+        delivery = ReferralDelivery.find_by(token_digest: digest(token_value))
         refuse! if delivery.nil? || !authorized?(delivery.prc_referral)
-        consume!(delivery, email)
+        consume!(delivery, email_value)
       end
 
       def record_bounce!(message_id:)
         Corvid::TenantContext.require_tenant!
-        delivery = ReferralDelivery.find_by(message_id: message_id.to_s) if message_id.present?
+        normalized = normalize_message_id(message_id)
+        delivery = ReferralDelivery.find_by(message_id: normalized) if normalized.present?
         return if delivery.nil?
 
         now = Time.current
@@ -48,18 +55,25 @@ module Corvid
       def claim!(referral)
         created = false
         delivery = nil
-        referral.with_lock do
-          refuse! unless authorized?(referral.reload)
-          delivery = active_delivery(referral)
+        persisted = nil
+        PrcReferral.transaction do
+          persisted = PrcReferral.lock.find_by(id: referral.respond_to?(:id) ? referral.id : nil)
+          refuse! if persisted.nil?
+          refuse! unless authorized?(persisted)
+          delivery = active_delivery(persisted)
+          if stale_pending?(delivery)
+            interrupt!(delivery)
+            delivery = nil
+          end
           next if delivery
 
           delivery = ReferralDelivery.create!(
-            prc_referral: referral, facility_identifier: referral.facility_identifier,
+            prc_referral: persisted, facility_identifier: persisted.facility_identifier,
             channel: "email", status: "pending"
           )
           created = true
         end
-        [ delivery, created ]
+        [ delivery, created, persisted ]
       end
 
       def complete!(delivery, referral)
@@ -85,22 +99,33 @@ module Corvid
           to: contact, from: config[:from], sending_program: config[:sending_program],
           reference: reference, link: link
         ).notice
+        mail.raise_delivery_errors = true
         begin
           mail.deliver_now
         rescue StandardError
           return fail!(delivery, "send_error")
         end
+        return fail!(delivery, "deliveries_disabled") unless mail.perform_deliveries
+
         now = Time.current
-        delivery.update!(
+        ReferralDelivery.where(id: delivery.id, status: "pending").update_all(
           status: "sent", message_id: mail.message_id, token_digest: digest(token),
-          recipient_digest: recipient_digest(contact), expires_at: now + config[:link_ttl], sent_at: now
+          recipient_digest: recipient_digest(contact), expires_at: now + config[:link_ttl],
+          sent_at: now, updated_at: now
         )
-        delivery
+        delivery.reload
       end
 
       def fail!(delivery, code)
-        delivery.update!(status: "failed", failure_code: code)
-        delivery
+        now = Time.current
+        ReferralDelivery.where(id: delivery.id, status: "pending").update_all(
+          status: "failed", failure_code: code, updated_at: now
+        )
+        delivery.reload
+      end
+
+      def interrupt!(delivery)
+        fail!(delivery, "interrupted")
       end
 
       def notice_config
@@ -155,8 +180,28 @@ module Corvid
           .order(:id).last
       end
 
+      def stale_pending?(delivery)
+        delivery.present? && delivery.status == "pending" && delivery.created_at < STALE_PENDING.ago
+      end
+
       def authorized?(referral)
         referral.present? && referral.status.to_s == "authorized"
+      end
+
+      def encoded_string(value)
+        text = value.is_a?(String) ? value : value.to_s
+        return unless text.encoding.ascii_compatible? && text.valid_encoding?
+
+        text
+      rescue ArgumentError, EncodingError
+        nil
+      end
+
+      def normalize_message_id(message_id)
+        value = message_id.to_s
+        return value[1..-2] if value.start_with?("<") && value.end_with?(">") && value.length >= 2
+
+        value
       end
 
       def digest(value) = Digest::SHA256.hexdigest(value)

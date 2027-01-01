@@ -12,7 +12,7 @@ module Corvid
     STATUSES = %w[pending sent failed bounced].freeze
     FAILURE_CODES = %w[
       no_contact invalid_contact contact_lookup_failed invalid_configuration
-      invalid_link unsafe_reference deliveries_disabled send_error
+      invalid_link unsafe_reference deliveries_disabled send_error interrupted
     ].freeze
 
     belongs_to :prc_referral, class_name: "Corvid::PrcReferral"

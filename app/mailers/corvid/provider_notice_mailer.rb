@@ -7,17 +7,11 @@ module Corvid
   class ProviderNoticeMailer < ActionMailer::Base
     layout false
 
+    self.raise_delivery_errors = true
+
     class << self
       def deliver_mail(_mail)
         yield
-      end
-
-      def raise_delivery_errors
-        true
-      end
-
-      def raise_delivery_errors=(_value)
-        true
       end
     end
 
