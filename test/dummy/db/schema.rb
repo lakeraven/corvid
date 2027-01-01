@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -179,6 +179,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_140000) do
     t.datetime "updated_at", null: false
     t.index ["ccn", "effective_date"], name: "idx_corvid_cah_ccn_effective", unique: true, where: "(ccn IS NOT NULL)"
     t.index ["npi", "effective_date"], name: "idx_corvid_cah_npi_effective", unique: true, where: "(npi IS NOT NULL)"
+  end
+
+  create_table "corvid_census_entries", force: :cascade do |t|
+    t.string "tenant_identifier", null: false
+    t.string "facility_identifier", null: false
+    t.string "unit"
+    t.string "stay_identifier", null: false
+    t.string "provider_token", null: false
+    t.string "role", null: false
+    t.string "patient_token", null: false
+    t.string "coverage_token"
+    t.date "admitted_on", null: false
+    t.date "discharged_on"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tenant_identifier", "provider_token"], name: "idx_corvid_census_entries_tenant_provider"
+    t.index ["tenant_identifier", "stay_identifier"], name: "idx_corvid_census_entries_tenant_stay", unique: true
+    t.check_constraint "coverage_token IS NULL OR coverage_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_census_entries_coverage_token_shape_check"
+    t.check_constraint "discharged_on IS NULL OR discharged_on >= admitted_on", name: "corvid_census_entries_discharge_on_or_after_admit_check"
+    t.check_constraint "patient_token::text ~ '^[a-z]{2,4}_[A-Za-z0-9-]{1,128}$'::text", name: "corvid_census_entries_patient_token_shape_check"
+    t.check_constraint "provider_token::text ~ '^[a-z]{2,4}[_-][A-Za-z0-9_-]{1,128}$'::text AND provider_token::text ~ '[0-9]'::text", name: "corvid_census_entries_provider_token_shape_check"
+    t.check_constraint "role::text = ANY (ARRAY['attending'::character varying, 'consulting'::character varying]::text[])", name: "corvid_census_entries_role_check"
   end
 
   create_table "corvid_care_team_members", force: :cascade do |t|

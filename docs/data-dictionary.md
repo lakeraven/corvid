@@ -278,6 +278,26 @@ The core Case record holding workflow state for one person's authorization lifec
 | tenant_identifier | character varying | no |  | identifier | Tenant the case belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_census_entries
+
+One tenant-scoped census row per patient stay; patient, coverage and provider references are vault tokens and no ADT payload is stored.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| admitted_on | date | no |  | value | Date the stay was admitted. |
+| coverage_token | character varying | yes |  | token | Vault token for the coverage on the stay, when set. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| discharged_on | date | yes |  | value | Date the stay was discharged, when discharged; on or after admitted_on. |
+| facility_identifier | character varying | no |  | identifier | Facility where the stay was admitted. |
+| patient_token | character varying | no |  | token | Vault token for the patient on the stay. |
+| provider_token | character varying | no |  | token | Vault token for the provider responsible for the stay. |
+| role | character varying | no |  | code | Provider role on the stay (attending, consulting). |
+| stay_identifier | character varying | no |  | identifier | Opaque identifier of the stay; unique within the tenant. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the stay belongs to. |
+| unit | character varying | yes |  | value | Unit of the stay, when set. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
 ## corvid_claim_submissions
 
 An 837 professional, institutional or dental claim tracked from draft through payer adjudication.

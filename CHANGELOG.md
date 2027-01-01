@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of `denial_reason_token`.
 
 ### Added
+- Provider census (#1163). `corvid_census_entries` holds one tenant-scoped
+  row per stay, vault tokens only. `Corvid::Census.apply` records admit and
+  discharge events; `for_provider` lists stays for a provider on a date.
+  Redelivery is idempotent and never stores an ADT payload.
 - PRC referral decision clock (#1238). `corvid_prc_referrals` records
   nullable `submitted_at` (set on `submit`) and `decided_at` (set when an
   AASM event lands in authorized, denied, or deferred). Stored values are
