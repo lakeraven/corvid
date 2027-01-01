@@ -4,6 +4,15 @@ require "csv"
 require "json"
 require "digest"
 
+Before("@claims_replay") do
+  Corvid::CahFacility.unscoped.delete_all
+end
+
+After("@claims_replay") do
+  Corvid::CahFacility.unscoped.delete_all
+  Corvid::FeeScheduleEntry.delete_all
+end
+
 Given("claims replay tenant {string} with facility {string}") do |tenant, facility|
   @claims_replay_tenant = tenant
   @claims_replay_facility = facility
@@ -11,6 +20,26 @@ Given("claims replay tenant {string} with facility {string}") do |tenant, facili
   Corvid::PrcProcedureDictionary.reset!
   Corvid::PrcFacilityDictionary.reset!
   Corvid::FeeScheduleEntry.delete_all
+end
+
+Given("claims replay has an unrelated synthetic CAH registry row effective {word}") do |iso_date|
+  Corvid::CahFacility.create!(
+    ccn: "CAH-UNRELATED-001",
+    facility_name: "Unrelated synthetic CAH",
+    effective_date: Date.parse(iso_date)
+  )
+end
+
+Given("claims replay CAH registry is empty") do
+  Corvid::CahFacility.unscoped.delete_all
+end
+
+Given("claims replay CAH facility {string} is effective from {word}") do |ccn, iso_date|
+  Corvid::CahFacility.create!(
+    ccn: ccn,
+    facility_name: "Synthetic CAH",
+    effective_date: Date.parse(iso_date)
+  )
 end
 
 Given("the claims replay PFS rate for CPT 99213 is prepared for service date {word}") do |iso_date|
@@ -44,6 +73,34 @@ Given("claims replay has no PFS rate for calendar year {int} for CPT 99213") do 
     conversion_factor: 120.0,
     release_label: "cms_pfs_fy2000_example"
   )
+end
+
+Given(
+  "claims replay obligation {string} was paid {float} for procedure {word} on {word} with vendor_id {string}"
+) do |obligation_id, paid_amount, procedure, iso_date, vendor_id|
+  service_date = Date.parse(iso_date)
+  cents = (paid_amount * 100).round
+  Corvid::TenantContext.with_tenant(@claims_replay_tenant) do
+    ob = Corvid::PrcObligation.create!(
+      facility_identifier: @claims_replay_facility,
+      obligation_id: obligation_id,
+      patient_dfn: "SYNTHDFN",
+      vendor_id: vendor_id,
+      procedure_code: procedure,
+      service_date: service_date,
+      billed_amount_cents: cents,
+      paid_amount_cents: cents,
+      fiscal_year: 2001,
+      source_file: "fy01.prc",
+      imported_at: Time.current
+    )
+    Corvid::PrcPayment.create!(
+      prc_obligation: ob,
+      payment_id: "PMT-#{obligation_id}",
+      amount_cents: cents,
+      paid_date: service_date
+    )
+  end
 end
 
 Given(

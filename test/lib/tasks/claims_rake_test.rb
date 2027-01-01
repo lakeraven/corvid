@@ -27,7 +27,16 @@ class ClaimsRakeTest < ActiveSupport::TestCase
       conversion_factor: 120.0,
       release_label: "cms_pfs_fy2001_example"
     )
+    Corvid::CahFacility.create!(
+      ccn: "CAH-UNRELATED-001",
+      facility_name: "Unrelated synthetic CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
     seed_minimal_obligation!
+  end
+
+  teardown do
+    Corvid::CahFacility.unscoped.delete_all
   end
 
   def load_replay_task!
@@ -103,6 +112,7 @@ class ClaimsRakeTest < ActiveSupport::TestCase
       ob = Corvid::PrcObligation.create!(
         facility_identifier: "SEA",
         obligation_id: "OB-RAKE-001",
+        vendor_id: "VEND-RAKE",
         procedure_code: "OFFICE_VISIT_EST",
         service_date: Date.new(2001, 3, 17),
         billed_amount_cents: 18_000,

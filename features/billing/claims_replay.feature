@@ -5,6 +5,7 @@ Feature: PRC claims replay
   Background:
     Given claims replay tenant "tnt_example" with facility "SEA"
     And the claims replay PFS rate for CPT 99213 is prepared for service date 2001-03-17
+    And claims replay has an unrelated synthetic CAH registry row effective 2000-01-01
 
   Scenario: OB-0001 paid above Corvid allowed cites the CMS release
     Given claims replay obligation "OB-0001" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17
@@ -39,3 +40,23 @@ Feature: PRC claims replay
     When I run claims replay for tenant "tnt_example" federal fiscal year 2001
     Then the claims replay CSV export has no patient identifier columns
     And the claims replay JSON export has no patient identifier fields
+
+  Scenario: Blank vendor_id cannot price because CAH status is unknown
+    Given claims replay obligation "OB-CAH-BLANK-VENDOR" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id ""
+    When I run claims replay for tenant "tnt_example" federal fiscal year 2001
+    Then the claims replay row for "OB-CAH-BLANK-VENDOR" cannot determine allowed with reason "CAH status unknown"
+    And the claims replay summary lists 1 claim as not priced
+
+  Scenario: Empty CAH registry cannot price because CAH status is unknown
+    Given claims replay CAH registry is empty
+    And claims replay obligation "OB-CAH-EMPTY-REG" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17
+    When I run claims replay for tenant "tnt_example" federal fiscal year 2001
+    Then the claims replay row for "OB-CAH-EMPTY-REG" cannot determine allowed with reason "CAH status unknown"
+    And the claims replay summary lists 1 claim as not priced
+
+  Scenario: Whitespace-padded CAH vendor_id is not adjudication-grade
+    Given claims replay CAH facility "CAH-REPLAY-001" is effective from 2000-01-01
+    And claims replay obligation "OB-CAH-WS" was paid 180.00 for procedure OFFICE_VISIT_EST on 2001-03-17 with vendor_id " CAH-REPLAY-001 "
+    When I run claims replay for tenant "tnt_example" federal fiscal year 2001
+    Then the claims replay row for "OB-CAH-WS" cannot determine allowed with reason "pricing not adjudication-grade"
+    And the claims replay summary lists 1 claim as not priced

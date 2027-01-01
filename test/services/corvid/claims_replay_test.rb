@@ -32,6 +32,7 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     Corvid::PrcFacilityDictionary.reset!
     Corvid::FeeScheduleEntry.delete_all
     seed_pfs_99213_at_120(release: CMS_RELEASE, effective_date: SERVICE_DATE)
+    seed_unrelated_cah_registry!
   end
 
   teardown do
@@ -249,6 +250,80 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
     assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
     assert_equal "real", row[:rate_source]
     assert_equal "clear", row[:recovery_confidence]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "pricing not adjudication-grade"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
+  [ nil, "" ].each do |blank_vendor|
+    test "vendor_id #{blank_vendor.inspect} yields CAH status unknown and is not priced" do
+      seed_obligation_with_payment(
+        obligation_id: "OB-CAH-VENDOR-#{blank_vendor.nil? ? 'NIL' : 'EMPTY'}",
+        vendor_id: blank_vendor,
+        paid_cents: 18_000,
+        payment_id: "PMT-CAH-VENDOR-#{blank_vendor.nil? ? 'NIL' : 'EMPTY'}"
+      )
+
+      report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+      obligation_id = blank_vendor.nil? ? "OB-CAH-VENDOR-NIL" : "OB-CAH-VENDOR-EMPTY"
+      row = row_for(report, obligation_id)
+
+      assert_nil row[:allowed]
+      assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+      assert_pricing_check(
+        row,
+        status: "could_not_determine",
+        missing: "CAH status unknown"
+      )
+      assert_equal 1, report.summary[:not_priced]
+      assert_equal({}, report.summary[:total_allowed])
+    end
+  end
+
+  test "empty CAH registry yields CAH status unknown and is not priced" do
+    Corvid::CahFacility.unscoped.delete_all
+
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-EMPTY-REG",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-EMPTY-REG"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-EMPTY-REG")
+
+    assert_nil row[:allowed]
+    assert_equal "CAH status unknown", row[:allowed_unavailable_reason]
+    assert_pricing_check(
+      row,
+      status: "could_not_determine",
+      missing: "CAH status unknown"
+    )
+    assert_equal 1, report.summary[:not_priced]
+    assert_equal({}, report.summary[:total_allowed])
+  end
+
+  test "vendor_id with surrounding whitespace matching a CAH row is not adjudication-grade" do
+    Corvid::CahFacility.create!(
+      ccn: "CAH-REPLAY-001", facility_name: "Synthetic CAH",
+      effective_date: Date.new(2000, 1, 1)
+    )
+    seed_obligation_with_payment(
+      obligation_id: "OB-CAH-WS",
+      vendor_id: " CAH-REPLAY-001 ",
+      paid_cents: 18_000,
+      payment_id: "PMT-CAH-WS"
+    )
+
+    report = run_replay(tenant: TENANT, fiscal_year: FY2001)
+    row = row_for(report, "OB-CAH-WS")
+
+    assert_nil row[:allowed]
+    assert_equal "pricing not adjudication-grade", row[:allowed_unavailable_reason]
     assert_pricing_check(
       row,
       status: "could_not_determine",
@@ -886,6 +961,14 @@ class Corvid::ClaimsReplayTest < ActiveSupport::TestCase
       obligation_id: "OB-0001",
       paid_cents: 18_000,
       payment_id: "PMT-OB-0001"
+    )
+  end
+
+  def seed_unrelated_cah_registry!
+    Corvid::CahFacility.create!(
+      ccn: "CAH-UNRELATED-001",
+      facility_name: "Unrelated synthetic CAH",
+      effective_date: Date.new(2000, 1, 1)
     )
   end
 
