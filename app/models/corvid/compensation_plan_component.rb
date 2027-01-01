@@ -32,7 +32,7 @@ module Corvid
     end
 
     validates :kind, inclusion: { in: KINDS }
-    validate :matches_plan, :kind_fields, :amount_cents_is_integer
+    validate :matches_plan, :kind_fields, :amount_cents_is_integer, :tenant_matches_context
     validate { DECIMAL_SCALES.each_key { |field| validate_decimal(field) } }
     validate :currency_iso_three_uppercase_letters
     before_validation { Corvid::TenantContext.require_tenant! }
@@ -44,6 +44,13 @@ module Corvid
 
     def copy_plan_currency
       self.currency_iso = compensation_plan.currency_iso if currency_iso.blank? && compensation_plan
+    end
+
+    def tenant_matches_context
+      context = Corvid::TenantContext.current_tenant_identifier
+      return if context.nil? || tenant_identifier == context
+
+      errors.add(:tenant_identifier, "must equal the current tenant context")
     end
 
     def currency_iso_three_uppercase_letters

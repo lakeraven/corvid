@@ -403,7 +403,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.index ["compensation_plan_id"], name: "idx_corvid_compensation_plan_components_plan"
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_compensation_plan_components_tenant_present"
     t.check_constraint "currency_iso::text ~ '^[A-Z]{3}$'::text", name: "corvid_compensation_plan_components_currency_iso_check"
-    t.check_constraint "kind::text = 'base_salary'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NOT NULL AND (period::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text, 'monthly'::character varying::text, 'annual'::character varying::text])) AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'wrvu_rate'::text AND rate_per_wrvu IS NOT NULL AND rate_per_wrvu >= 0::numeric AND wrvu_threshold IS NOT NULL AND wrvu_threshold >= 0::numeric AND amount_cents IS NULL AND period IS NULL AND collections_fraction IS NULL OR kind::text = 'collections_percentage'::text AND collections_fraction IS NOT NULL AND collections_fraction > 0::numeric AND collections_fraction <= 1::numeric AND amount_cents IS NULL AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL OR kind::text = 'per_encounter'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'per_shift'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'fixed_adjustment'::text AND amount_cents IS NOT NULL AND amount_cents <> 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL", name: "corvid_compensation_plan_components_kind_fields_check"
+    t.check_constraint "kind::text = 'base_salary'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NOT NULL AND (period::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text, 'monthly'::character varying::text, 'annual'::character varying::text])) AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'wrvu_rate'::text AND rate_per_wrvu IS NOT NULL AND rate_per_wrvu >= 0::numeric AND rate_per_wrvu <= 99999999.9999 AND wrvu_threshold IS NOT NULL AND wrvu_threshold >= 0::numeric AND wrvu_threshold <= 9999999999.99 AND amount_cents IS NULL AND period IS NULL AND collections_fraction IS NULL OR kind::text = 'collections_percentage'::text AND collections_fraction IS NOT NULL AND collections_fraction > 0::numeric AND collections_fraction <= 1::numeric AND amount_cents IS NULL AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL OR kind::text = 'per_encounter'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'per_shift'::text AND amount_cents IS NOT NULL AND amount_cents >= 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL OR kind::text = 'fixed_adjustment'::text AND amount_cents IS NOT NULL AND amount_cents <> 0 AND period IS NULL AND rate_per_wrvu IS NULL AND wrvu_threshold IS NULL AND collections_fraction IS NULL", name: "corvid_compensation_plan_components_kind_fields_check"
     t.check_constraint "kind::text = ANY (ARRAY['base_salary'::character varying::text, 'wrvu_rate'::character varying::text, 'collections_percentage'::character varying::text, 'per_encounter'::character varying::text, 'per_shift'::character varying::text, 'fixed_adjustment'::character varying::text])", name: "corvid_compensation_plan_components_kind_check"
   end
 
@@ -419,6 +419,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.index ["tenant_identifier", "provider_token", "version"], name: "idx_corvid_compensation_plans_tenant_provider_version", unique: true
     t.check_constraint "btrim(tenant_identifier::text) <> ''::text", name: "corvid_compensation_plans_tenant_present"
     t.check_constraint "currency_iso::text ~ '^[A-Z]{3}$'::text", name: "corvid_compensation_plans_currency_iso_check"
+    t.check_constraint "isfinite(effective_on)", name: "corvid_compensation_plans_effective_on_finite_check"
     t.check_constraint "provider_token::text ~ '^[A-Za-z0-9._-]{1,64}$'::text", name: "corvid_compensation_plans_provider_token_shape_check"
     t.check_constraint "version > 0", name: "corvid_compensation_plans_version_check"
   end
@@ -1189,31 +1190,31 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
       $function$
   SQL
 
-  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
+  create_trigger :corvid_compensation_components_refuse_update, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_refuse_update BEFORE UPDATE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
   SQL
 
   create_trigger :corvid_compensation_components_require_txn, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_components_require_txn BEFORE INSERT ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_require_txn()
   SQL
 
-  create_trigger :corvid_compensation_components_refuse_update, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_components_refuse_update BEFORE UPDATE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
+  create_trigger :corvid_compensation_components_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_components_refuse_delete BEFORE DELETE ON public.corvid_compensation_plan_components FOR EACH ROW EXECUTE FUNCTION corvid_compensation_components_refuse_delete()
+  SQL
+
+  create_trigger :corvid_compensation_plans_refuse_delete, sql_definition: <<-SQL
+      CREATE TRIGGER corvid_compensation_plans_refuse_delete BEFORE DELETE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_refuse_delete()
   SQL
 
   create_trigger :corvid_compensation_plans_set_created_at, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_plans_set_created_at BEFORE INSERT ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_set_created_at()
   SQL
 
-  create_trigger :corvid_compensation_plans_require_component, sql_definition: <<-SQL
-      CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component AFTER INSERT ON public.corvid_compensation_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_require_component()
-  SQL
-
   create_trigger :corvid_compensation_plans_refuse_update, sql_definition: <<-SQL
       CREATE TRIGGER corvid_compensation_plans_refuse_update BEFORE UPDATE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_refuse_update()
   SQL
 
-  create_trigger :corvid_compensation_plans_refuse_delete, sql_definition: <<-SQL
-      CREATE TRIGGER corvid_compensation_plans_refuse_delete BEFORE DELETE ON public.corvid_compensation_plans FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_refuse_delete()
+  create_trigger :corvid_compensation_plans_require_component, sql_definition: <<-SQL
+      CREATE CONSTRAINT TRIGGER corvid_compensation_plans_require_component AFTER INSERT ON public.corvid_compensation_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION corvid_compensation_plans_require_component()
   SQL
 end

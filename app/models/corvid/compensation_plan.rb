@@ -30,8 +30,7 @@ module Corvid
         raise ArgumentError, "provider_token must match PROVIDER_TOKEN"
       end
 
-      Corvid::TenantContext.require_tenant!
-      latest_in_force_plan(provider_token, on)
+      latest_in_force_plan(Corvid::TenantContext.require_tenant!, provider_token, on)
     end
 
     def self.calendar_date(value)
@@ -42,8 +41,9 @@ module Corvid
       ::Date.new(year, month, day) if ::Date.valid_date?(year, month, day)
     end
 
-    def self.latest_in_force_plan(provider_token, on)
-      plans = where(provider_token: provider_token, effective_on: ..on).order(effective_on: :desc).limit(2).to_a
+    def self.latest_in_force_plan(tenant, provider_token, on)
+      plans = unscoped.where(tenant_identifier: tenant, provider_token: provider_token, effective_on: ..on)
+                      .order(effective_on: :desc).limit(2).to_a
       return :none_in_force if plans.empty?
       return :ambiguous if plans.size == 2 && plans.first.effective_on == plans.second.effective_on
 
@@ -51,7 +51,19 @@ module Corvid
     end
     private_class_method :latest_in_force_plan
 
+    def destroy
+      owned_by_current_tenant? && super
+    end
+
+    def delete
+      owned_by_current_tenant? && super
+    end
+
     private
+
+    def owned_by_current_tenant?
+      Corvid::TenantContext.require_tenant! == attribute_in_database("tenant_identifier")
+    end
 
     def provider_token_well_formed
       raw = provider_token_before_type_cast

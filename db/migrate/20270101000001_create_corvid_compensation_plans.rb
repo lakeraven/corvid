@@ -46,6 +46,8 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
               unique: true, where: "kind <> 'fixed_adjustment'",
               name: "idx_corvid_compensation_plan_components_plan_kind"
     add_check_constraint :corvid_compensation_plans, "version > 0", name: "corvid_compensation_plans_version_check"
+    add_check_constraint :corvid_compensation_plans, "isfinite(effective_on)",
+                         name: "corvid_compensation_plans_effective_on_finite_check"
     add_check_constraint :corvid_compensation_plans, "provider_token ~ '#{TOKEN_PATTERN}'",
                          name: "corvid_compensation_plans_provider_token_shape_check"
     [ :corvid_compensation_plans, :corvid_compensation_plan_components ].each do |table|
@@ -156,7 +158,8 @@ class CreateCorvidCompensationPlans < ActiveRecord::Migration[8.1]
       "(kind = 'base_salary' AND amount_cents IS NOT NULL AND amount_cents >= 0 " \
         "AND period IS NOT NULL AND #{in_list('period', PERIODS)} AND #{unused_except(:amount_cents, :period)})",
       "(kind = 'wrvu_rate' AND rate_per_wrvu IS NOT NULL AND rate_per_wrvu >= 0 " \
-        "AND wrvu_threshold IS NOT NULL AND wrvu_threshold >= 0 " \
+        "AND rate_per_wrvu <= 99999999.9999 AND wrvu_threshold IS NOT NULL " \
+        "AND wrvu_threshold >= 0 AND wrvu_threshold <= 9999999999.99 " \
         "AND #{unused_except(:rate_per_wrvu, :wrvu_threshold)})",
       "(kind = 'collections_percentage' AND collections_fraction IS NOT NULL " \
         "AND collections_fraction > 0 AND collections_fraction <= 1 AND #{unused_except(:collections_fraction)})",

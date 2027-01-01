@@ -54,9 +54,9 @@ class Corvid::CompensationPlanDatabaseTest < ActiveSupport::TestCase
         compensation_plan_id: plan.id, tenant_identifier: TENANT, currency_iso: "USD",
         kind: "per_encounter", amount_cents: 50_00, created_at: Time.current, updated_at: Time.current
       }
-      insert_component!(attrs)
       assert_db_rejects { insert_component!(attrs.merge(tenant_identifier: OTHER_TENANT)) }
       assert_db_rejects { insert_component!(attrs.merge(kind: "per_shift", currency_iso: "EUR")) }
+      insert_component!(attrs)
     end
   end
 
@@ -69,20 +69,20 @@ class Corvid::CompensationPlanDatabaseTest < ActiveSupport::TestCase
       }
 
       salary = base.merge(kind: "base_salary", amount_cents: 1, period: "monthly")
-      insert_component!(salary)
       assert_db_rejects { insert_component!(salary.merge(period: nil)) }
+      insert_component!(salary)
 
       adjustment = base.merge(kind: "fixed_adjustment", amount_cents: 1)
-      insert_component!(adjustment)
       assert_db_rejects { insert_component!(adjustment.merge(amount_cents: 0)) }
+      insert_component!(adjustment)
 
       wrvu = base.merge(kind: "wrvu_rate", rate_per_wrvu: 1, wrvu_threshold: 0)
-      insert_component!(wrvu)
       assert_db_rejects { insert_component!(wrvu.merge(wrvu_threshold: nil)) }
+      insert_component!(wrvu)
 
       known_kind = base.merge(kind: "per_encounter", amount_cents: 1)
-      insert_component!(known_kind)
       assert_db_rejects { insert_component!(known_kind.merge(kind: "unknown_kind")) }
+      insert_component!(known_kind)
     end
   end
 
