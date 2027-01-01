@@ -392,6 +392,40 @@ A tenant-scoped referral to a community organisation, codes only; its status is 
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
+## corvid_compensation_plan_components
+
+One pay rule on a compensation plan. Kind selects which value fields are required; every other value field is null. Amounts are integer cents. A component may be inserted only in the plan's create transaction. A component cannot be deleted while its plan row still exists; destroying a not-yet-effective plan cascades to its components.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| amount_cents | bigint | yes |  | value | Amount in integer cents. Required for base_salary, per_encounter, per_shift and fixed_adjustment; null on other kinds. fixed_adjustment must be nonzero and may be negative. |
+| collections_fraction | numeric(7,6) | yes |  | value | Collections share as a fraction greater than 0 and at most 1, at most six decimal places; required for collections_percentage and null otherwise. |
+| compensation_plan_id | bigint | no |  | identifier | The compensation plan this component belongs to. The composite foreign key requires the same tenant and currency as the plan and cascades when the plan is deleted. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of amount_cents as three uppercase letters; copied from the plan when unset and must match the plan. |
+| kind | character varying | no |  | code | Pay-rule kind (base_salary, wrvu_rate, collections_percentage, per_encounter, per_shift, fixed_adjustment). |
+| period | character varying | yes |  | code | Pay period for base_salary (weekly, biweekly, semimonthly, monthly, annual); null on other kinds. |
+| rate_per_wrvu | numeric(12,4) | yes |  | value | Rate per work RVU in currency major units, at most four decimal places; required for wrvu_rate and null otherwise. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the component belongs to; must be non-blank and must match the plan. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| wrvu_threshold | numeric(12,2) | yes |  | value | Work RVU threshold, at most two decimal places; required for wrvu_rate and null otherwise. There is no default. |
+
+## corvid_compensation_plans
+
+A versioned provider compensation plan for one tenant. Rows are append-only. A plan cannot commit without at least one component. A plan whose effective_on has begun anywhere on earth cannot be deleted. in_force selects the latest plan effective on a date.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time, set by the database to the UTC transaction timestamp. |
+| currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the plan's amounts as three uppercase letters. |
+| effective_on | date | no |  | value | First calendar day the plan is in force. |
+| provider_token | character varying | no |  | token | Opaque provider token the plan applies to, matching the provider token pattern. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the plan belongs to; must be non-blank. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| version | integer | no |  | value | Positive integer version of the plan from 1 through 2147483647; unique per tenant and provider token. |
+
 ## corvid_determinations
 
 A recorded decision about a polymorphic record (a case or a referral), with method and outcome.
