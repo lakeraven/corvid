@@ -30,6 +30,12 @@ module Corvid
       end
     end
 
+    class DisablingDeliveriesInterceptor
+      def self.delivering_email(message)
+        message.perform_deliveries = false
+      end
+    end
+
     setup do
       @original_delivery_method = ActionMailer::Base.delivery_method
       @original_perform_deliveries = ActionMailer::Base.perform_deliveries
@@ -357,6 +363,20 @@ module Corvid
         assert_equal "deliveries_disabled", delivery.failure_code
         assert_empty ActionMailer::Base.deliveries
       end
+    end
+
+    test "deliver! failure_code deliveries_disabled when host interceptor sets message perform_deliveries false" do
+      configure_provider_notice!
+      ActionMailer::Base.register_interceptor(DisablingDeliveriesInterceptor)
+      with_tenant(TENANT) do
+        delivery = ReferralDeliveryPort.deliver!(authorized_referral!)
+        assert_equal "failed", delivery.status
+        assert_equal "deliveries_disabled", delivery.failure_code
+        assert_nil delivery.token_digest
+        assert_empty ActionMailer::Base.deliveries
+      end
+    ensure
+      ActionMailer::Base.unregister_interceptor(DisablingDeliveriesInterceptor)
     end
 
     test "deliver! failure_code send_error when delivery raises even if raise_delivery_errors is false" do

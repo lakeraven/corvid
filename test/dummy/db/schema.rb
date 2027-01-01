@@ -893,7 +893,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.index ["tenant_identifier", "message_id"], name: "idx_corvid_referral_deliveries_tenant_message"
     t.index ["token_digest"], name: "idx_corvid_referral_deliveries_token_digest", unique: true
     t.check_constraint "channel::text = ANY (ARRAY['email'::character varying]::text[])", name: "corvid_referral_deliveries_channel_check"
-    t.check_constraint "failure_code IS NULL OR failure_code::text = ANY (ARRAY['no_contact'::character varying, 'invalid_contact'::character varying, 'contact_lookup_failed'::character varying, 'invalid_configuration'::character varying, 'invalid_link'::character varying, 'unsafe_reference'::character varying, 'deliveries_disabled'::character varying, 'send_error'::character varying]::text[])", name: "corvid_referral_deliveries_failure_code_check"
+    t.check_constraint "failure_code IS NULL OR failure_code::text = ANY (ARRAY['no_contact'::character varying, 'invalid_contact'::character varying, 'contact_lookup_failed'::character varying, 'invalid_configuration'::character varying, 'invalid_link'::character varying, 'unsafe_reference'::character varying, 'deliveries_disabled'::character varying, 'send_error'::character varying, 'interrupted'::character varying]::text[])", name: "corvid_referral_deliveries_failure_code_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying, 'bounced'::character varying]::text[])", name: "corvid_referral_deliveries_status_check"
   end
 
