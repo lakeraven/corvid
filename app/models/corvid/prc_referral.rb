@@ -474,15 +474,21 @@ module Corvid
       )
     end
 
+    # A blank rationale is not a denial reason: raise before any vault write.
     # Both vault tokens are resolved before any database write, so a
     # StoreError cannot roll a savepoint back after this instance's
     # attributes were applied. The update and the denied determination
     # then share a savepoint; the determination is recorded with the
-    # token stored for a denied outcome that has no reasons.
+    # rationale stored as the denial reason.
     # mark_denied stays outside that savepoint so its own transition
     # transaction is unchanged. A raise inside the savepoint leaves the
     # in-memory record stale, so reload it and re-raise the original.
     def deny_exception_review!(rationale:, denied_by:)
+      if rationale.blank?
+        errors.add(:base, "a denial requires a specific reason")
+        raise ActiveRecord::RecordInvalid, self
+      end
+
       rationale_token = Corvid.vault_text_gateway.store(
         case_token: self.case&.id&.to_s || "unknown",
         kind: :rationale,
@@ -491,7 +497,7 @@ module Corvid
       denial_token = Corvid.vault_text_gateway.store(
         case_token: id.to_s,
         kind: :reason,
-        text: "Denied"
+        text: rationale
       )
       begin
         transaction(requires_new: true) do

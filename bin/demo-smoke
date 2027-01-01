@@ -79,7 +79,7 @@ check prc-migration bin/demo-prc-migration \
   "-> MIGRATED" \
   "-> HALTED    Data Governance Board consent not granted" \
   "determination approved" \
-  "determination denied"
+  "determination pending_review"
 
 if [ "$failures" -gt 0 ]; then
   printf '\ndemo-smoke: %d demo(s) failed\n' "$failures"

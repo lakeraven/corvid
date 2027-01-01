@@ -13,12 +13,14 @@ module Corvid
     end
 
     def record_determination!(outcome:, decision_method: "automated", reasons: [], determination_data: {}, determined_by_identifier: nil, determined_at: nil, reasons_token: nil)
-      # Auto-generate a reasons token for denied determinations if not provided
+      # Store a reasons token for a denial only when non-blank reasons remain.
+      # A missing reason is not filled in with a placeholder.
       token = reasons_token
-      if token.nil? && outcome.to_s == "denied" && reasons.any?
-        token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: reasons.join("; "))
-      elsif token.nil? && outcome.to_s == "denied"
-        token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: "Denied")
+      if token.nil? && outcome.to_s == "denied"
+        reason_texts = reasons.select(&:present?)
+        if reason_texts.any?
+          token = Corvid.vault_text_gateway.store(case_token: id.to_s, kind: :reason, text: reason_texts.join("; "))
+        end
       end
 
       determinations.create!(

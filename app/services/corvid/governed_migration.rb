@@ -4,7 +4,8 @@ module Corvid
   # Governs a patient-data migration source -> target WITHOUT storing PHI.
   # Enforces Data Governance Board consent BEFORE any data leaves, filters to
   # the consented minimum, records an audit Determination, then relays to the
-  # injected target. A consent-denied migration sends NOTHING. (#510 demo subset.)
+  # injected target. A consent refusal sends NOTHING. With no named actor the
+  # audit outcome is pending_review (a person still decides), never a denial.
   #
   # Target contract: any object responding to
   #   reconcile!(patient_ref:, bundle:) -> Hash
@@ -27,7 +28,11 @@ module Corvid
 
       decision = Corvid::Migration::TribalConsentGate.new.evaluate(case_record: case_record, consent: consent)
       unless decision.granted?
-        determination = record_audit(case_record, outcome: "denied", reason: decision.reason, actor: consent&.actor_identifier)
+        actor = consent&.actor_identifier
+        # No named actor: the system could not determine a denial. Record
+        # pending_review so a person still decides. Halt and send nothing.
+        outcome = actor.to_s.strip.empty? ? "pending_review" : "denied"
+        determination = record_audit(case_record, outcome: outcome, reason: decision.reason, actor: actor)
         return Result.new(migrated: false, determination: determination, reason: decision.reason)
       end
 
@@ -60,8 +65,9 @@ module Corvid
       raise PatientMismatchError, "bundle patient_ref does not match the case patient"
     end
 
-    # staff_review requires determined_by_identifier; fall back to automated
-    # when no actor is present so a missing actor never crashes the audit.
+    # staff_review requires determined_by_identifier. A blank actor uses
+    # automated so a missing actor never crashes the audit; a consent
+    # refusal without an actor is pending_review, not a denial.
     def record_audit(case_record, outcome:, reason:, actor:)
       method = actor.to_s.strip.empty? ? "automated" : "staff_review"
       case_record.record_determination!(outcome: outcome, decision_method: method,
