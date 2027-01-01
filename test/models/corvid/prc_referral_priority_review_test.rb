@@ -663,55 +663,55 @@ module Corvid
           assert_equal REVIEW_REFUSED_MESSAGES.fetch(:unsaved_changes), error.message
           refute_includes error.message, LEAKY_REVIEWER
           refute_includes error.message, LEAKY_RATIONALE
-        end
 
-        referral = referral_in_priority_assignment_automatic_urgent
-        error = assert_raises(MedicalPriorityService::ReviewRefused) do
-          MedicalPriorityService.review(
-            referral,
-            priority: 0,
-            reviewer: LEAKY_REVIEWER,
-            rationale: LEAKY_RATIONALE
-          )
-        end
-        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:invalid_priority), error.message
-        refute_includes error.message, LEAKY_REVIEWER
-        refute_includes error.message, LEAKY_RATIONALE
+          referral = referral_in_priority_assignment_automatic_urgent
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 0,
+              reviewer: LEAKY_REVIEWER,
+              rationale: LEAKY_RATIONALE
+            )
+          end
+          assert_equal REVIEW_REFUSED_MESSAGES.fetch(:invalid_priority), error.message
+          refute_includes error.message, LEAKY_REVIEWER
+          refute_includes error.message, LEAKY_RATIONALE
 
-        error = assert_raises(MedicalPriorityService::ReviewRefused) do
-          MedicalPriorityService.review(
-            referral,
-            priority: 2,
-            reviewer: nil,
-            rationale: LEAKY_RATIONALE
-          )
-        end
-        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_reviewer), error.message
-        refute_includes error.message, LEAKY_RATIONALE
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: nil,
+              rationale: LEAKY_RATIONALE
+            )
+          end
+          assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_reviewer), error.message
+          refute_includes error.message, LEAKY_RATIONALE
 
-        error = assert_raises(MedicalPriorityService::ReviewRefused) do
-          MedicalPriorityService.review(
-            referral,
-            priority: 2,
-            reviewer: LEAKY_REVIEWER,
-            rationale: nil
-          )
-        end
-        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_rationale), error.message
-        refute_includes error.message, LEAKY_REVIEWER
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: LEAKY_REVIEWER,
+              rationale: nil
+            )
+          end
+          assert_equal REVIEW_REFUSED_MESSAGES.fetch(:missing_rationale), error.message
+          refute_includes error.message, LEAKY_REVIEWER
 
-        draft = create_referral_record
-        error = assert_raises(MedicalPriorityService::ReviewRefused) do
-          MedicalPriorityService.review(
-            draft,
-            priority: 2,
-            reviewer: LEAKY_REVIEWER,
-            rationale: LEAKY_RATIONALE
-          )
+          draft = create_referral_record
+          error = assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              draft,
+              priority: 2,
+              reviewer: LEAKY_REVIEWER,
+              rationale: LEAKY_RATIONALE
+            )
+          end
+          assert_equal REVIEW_REFUSED_MESSAGES.fetch(:status_not_reviewable), error.message
+          refute_includes error.message, LEAKY_REVIEWER
+          refute_includes error.message, LEAKY_RATIONALE
         end
-        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:status_not_reviewable), error.message
-        refute_includes error.message, LEAKY_REVIEWER
-        refute_includes error.message, LEAKY_RATIONALE
       end
 
       referral = nil
@@ -727,6 +727,27 @@ module Corvid
           )
         end
         assert_equal REVIEW_REFUSED_MESSAGES.fetch(:tenant_mismatch), error.message
+        refute_includes error.message, LEAKY_REVIEWER
+        refute_includes error.message, LEAKY_RATIONALE
+      end
+
+      denied_referral = nil
+      with_tenant(TENANT) do
+        denied_referral = referral_in_priority_assignment_automatic_urgent
+        assert denied_referral.mark_denied!
+      end
+
+      with_tenant(OTHER_TENANT) do
+        error = assert_raises(MedicalPriorityService::ReviewRefused) do
+          MedicalPriorityService.review(
+            denied_referral,
+            priority: 2,
+            reviewer: LEAKY_REVIEWER,
+            rationale: LEAKY_RATIONALE
+          )
+        end
+        assert_equal REVIEW_REFUSED_MESSAGES.fetch(:tenant_mismatch), error.message
+        refute_equal REVIEW_REFUSED_MESSAGES.fetch(:status_not_reviewable), error.message
         refute_includes error.message, LEAKY_REVIEWER
         refute_includes error.message, LEAKY_RATIONALE
       end
