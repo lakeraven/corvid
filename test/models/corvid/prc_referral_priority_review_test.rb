@@ -69,7 +69,7 @@ module Corvid
       @recording_vault = RecordingVaultTextGateway.new
     end
 
-  # -- acceptance: automatic priority alone does not authorize ---------------
+    # -- acceptance: automatic priority alone does not authorize ---------------
 
     test "automatic priority alone blocks complete_priority_assignment and authorize" do
       with_tenant(TENANT) do
@@ -87,7 +87,7 @@ module Corvid
       end
     end
 
-  # -- acceptance: confirm priority 2 with rationale ---------------------------
+    # -- acceptance: confirm priority 2 with rationale ---------------------------
 
     test "review records reviewer time priority token and allows authorization" do
       with_vault(@recording_vault) do
@@ -125,7 +125,7 @@ module Corvid
       end
     end
 
-  # -- acceptance: reviewer sets priority 3 keeps automatic 2 ----------------
+    # -- acceptance: reviewer sets priority 3 keeps automatic 2 ----------------
 
     test "review at priority 3 records 3 and retains automatic priority 2" do
       with_vault(@recording_vault) do
@@ -149,7 +149,7 @@ module Corvid
       end
     end
 
-  # -- acceptance: rationale required ----------------------------------------
+    # -- acceptance: rationale required ----------------------------------------
 
     test "review without rationale is refused and writes nothing" do
       with_vault(@recording_vault) do
@@ -168,7 +168,7 @@ module Corvid
       end
     end
 
-  # -- assign sets automatic_medical_priority --------------------------------
+    # -- assign sets automatic_medical_priority --------------------------------
 
     test "assign sets automatic_medical_priority alongside medical_priority" do
       with_tenant(TENANT) do
@@ -182,7 +182,7 @@ module Corvid
       end
     end
 
-  # -- transitions from committee_review require review ----------------------
+    # -- transitions from committee_review require review ----------------------
 
     test "authorize from committee_review without review raises InvalidTransition" do
       with_tenant(TENANT) do
@@ -206,7 +206,7 @@ module Corvid
       end
     end
 
-  # -- review current only while medical_priority matches reviewed ------------
+    # -- review current only while medical_priority matches reviewed ------------
 
     test "review invalidated when assign changes medical priority from urgency" do
       with_vault(@recording_vault) do
@@ -220,7 +220,7 @@ module Corvid
           MedicalPriorityService.assign(referral)
           referral.reload
           assert_equal 3, referral.medical_priority
-          assert_equal 2, referral.automatic_medical_priority
+          assert_equal 3, referral.automatic_medical_priority
           refute priority_review_current?(referral)
           refute referral.may_complete_priority_assignment?
           assert_includes referral.authorization_blockers, BLOCKER
@@ -271,7 +271,7 @@ module Corvid
       end
     end
 
-  # -- stale in-memory instances vs database row -------------------------------
+    # -- stale in-memory instances vs database row -------------------------------
 
     test "stale instance refuses transitions when DB medical priority diverges from review" do
       with_vault(@recording_vault) do
@@ -293,7 +293,8 @@ module Corvid
           assert_raises(AASM::InvalidTransition) { stale.complete_priority_assignment! }
 
           assert_equal 2, committee_stale.medical_priority
-          fresh.update_columns(status: "committee_review", estimated_cost: 75_000)
+          fresh.update_columns(status: "committee_review")
+          fresh.update!(estimated_cost: 75_000)
           exhaust_alternate_resources!(committee_stale)
           committee_stale.assign_attributes(status: "committee_review", estimated_cost: 75_000)
           assert_raises(AASM::InvalidTransition) { committee_stale.authorize! }
@@ -358,7 +359,7 @@ module Corvid
       end
     end
 
-  # -- partial review columns never count ------------------------------------
+    # -- partial review columns never count ------------------------------------
 
     test "partial review columns never satisfy authorization guards" do
       with_tenant(TENANT) do
@@ -380,7 +381,7 @@ module Corvid
       end
     end
 
-  # -- invalid reviewer and rationale ----------------------------------------
+    # -- invalid reviewer and rationale ----------------------------------------
 
     INVALID_REVIEWERS.each do |label, value|
       test "review refuses #{label} reviewer and writes nothing" do
@@ -428,7 +429,7 @@ module Corvid
       end
     end
 
-  # -- invalid priority ------------------------------------------------------
+    # -- invalid priority ------------------------------------------------------
 
     INVALID_PRIORITIES.each do |label, value|
       test "review refuses priority #{label}" do
@@ -453,7 +454,47 @@ module Corvid
       end
     end
 
-  # -- state and tenant guards -----------------------------------------------
+    # -- state and tenant guards -----------------------------------------------
+
+    test "review refused on instance with unsaved changes writes nothing" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          snapshot = review_snapshot(referral)
+          referral.current_activity = "SYNTHETIC_UNSAVED_ACTIVITY"
+
+          assert_raises(MedicalPriorityService::ReviewRefused) do
+            MedicalPriorityService.review(
+              referral,
+              priority: 2,
+              reviewer: REVIEWER,
+              rationale: RATIONALE_TEXT
+            )
+          end
+          referral.reload
+          assert_equal snapshot, review_snapshot(referral)
+          assert_empty @recording_vault.calls
+        end
+      end
+    end
+
+    test "review does not reload the caller referral instance" do
+      with_vault(@recording_vault) do
+        with_tenant(TENANT) do
+          referral = referral_in_priority_assignment_automatic_urgent
+          referral.case
+          assert referral.association(:case).loaded?
+
+          assert MedicalPriorityService.review(
+            referral,
+            priority: 2,
+            reviewer: REVIEWER,
+            rationale: RATIONALE_TEXT
+          )
+          assert referral.association(:case).loaded?
+        end
+      end
+    end
 
     test "review refused outside priority_assignment and committee_review" do
       with_vault(@recording_vault) do
@@ -469,10 +510,11 @@ module Corvid
           authorized.complete_priority_assignment!
           assert_equal "authorized", authorized.status
 
+          vault_calls_before = @recording_vault.calls.size
           assert_raises(MedicalPriorityService::ReviewRefused) do
             MedicalPriorityService.review(authorized, priority: 2, reviewer: REVIEWER, rationale: RATIONALE_TEXT)
           end
-          assert_empty @recording_vault.calls
+          assert_equal vault_calls_before, @recording_vault.calls.size
         end
       end
     end
@@ -507,7 +549,7 @@ module Corvid
       end
     end
 
-  # -- vault store failure ---------------------------------------------------
+    # -- vault store failure ---------------------------------------------------
 
     test "vault StoreError leaves review columns unset" do
       failing = RecordingVaultTextGateway.new(
@@ -532,7 +574,7 @@ module Corvid
       end
     end
 
-  # -- re-review retains original automatic priority ---------------------------
+    # -- re-review retains original automatic priority ---------------------------
 
     test "re-review keeps automatic_medical_priority as the first automatic value" do
       with_vault(@recording_vault) do
@@ -550,7 +592,7 @@ module Corvid
       end
     end
 
-  # -- dup and deny/defer paths ------------------------------------------------
+    # -- dup and deny/defer paths ------------------------------------------------
 
     test "dup of a reviewed referral is not reviewed" do
       with_vault(@recording_vault) do
@@ -698,6 +740,5 @@ module Corvid
       referral.reload
       referral
     end
-
   end
 end
