@@ -155,7 +155,7 @@ class Corvid::DenialWorkItemTest < ActiveSupport::TestCase
     Corvid::DenialWorkItem.create!(
       {
         claim_submission: claim_submission,
-        tenant_identifier: attrs[:tenant_identifier] || TENANT,
+        tenant_identifier: attrs[:tenant_identifier] || Corvid::TenantContext.current_tenant_identifier,
         work_queue: "authorization",
         outcome: "denied",
         status: "open",

@@ -289,6 +289,92 @@ class Corvid::RemittanceProcessorDenialItemsTest < ActiveSupport::TestCase
     end
   end
 
+  test "denial line whose codes sum to billed but adjustment_amount disagrees routes to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-CODEADJ")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-CODEADJ",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_codes: [ "CO-197:$400.00" ],
+        adjustment_amount: 100.0
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "two claim lines in one remittance with coded and unexplained money route to human_review" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-MIXLINES")
+      remittance = {
+        remittance_identifier: "REM-DWI-MIXLINES",
+        payer_name: "Test Payer",
+        payment_date: PAYMENT_DATE,
+        total_paid: 0,
+        line_items: [
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, status: "denied",
+            adjustment_codes: [ "CO-197:$400.00" ] },
+          { claim_identifier: claim.claim_identifier, paid_amount: 0, adjustment_amount: 200.0 }
+        ]
+      }
+
+      call_processor([ remittance ], adapter: HistoryAdapter.new(history: []))
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "unreadable per-code amount routes to human_review without raising" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-BADCODEAMT")
+      assert_nothing_raised do
+        process_denial(
+          claim_identifier: claim.claim_identifier,
+          remittance_identifier: "REM-DWI-BADCODEAMT",
+          paid_amount: 0,
+          status: "denied",
+          adjustment_codes: [ "CO-197:abc" ]
+        )
+      end
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "human_review", item.work_queue
+      assert_equal "needs_human_review", item.outcome
+    end
+  end
+
+  test "balanced denial with explicit adjustment_amount and matching codes stays in authorization" do
+    with_tenant(TENANT) do
+      claim = create_claim("CLM-DWI-CONSIST")
+      process_denial(
+        claim_identifier: claim.claim_identifier,
+        remittance_identifier: "REM-DWI-CONSIST",
+        paid_amount: 0,
+        status: "denied",
+        adjustment_amount: 400.0,
+        adjustment_codes: [ "CO-197:$400.00" ]
+      )
+
+      items = Corvid::DenialWorkItem.where(claim_submission: claim)
+      assert_equal 1, items.count
+      item = items.first
+      assert_equal "authorization", item.work_queue
+      assert_equal "denied", item.outcome
+    end
+  end
+
   test "reprocessing does not reopen a closed denial work item" do
     with_tenant(TENANT) do
       claim = create_claim("CLM-DWI-CLOSED")
