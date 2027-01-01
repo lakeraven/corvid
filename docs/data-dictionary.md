@@ -824,6 +824,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
 | currency_iso | character varying(3) | no |  | code | ISO 4217 currency of the estimated cost. |
 | current_activity | character varying | yes |  | value | Short label of the current workflow activity. |
+| decided_at | timestamp(6) without time zone | yes |  | value | When the referral was authorized, denied, or deferred; null means the decision time is not recorded. |
 | deferred_reason_token | character varying | yes |  | token | Vault token for the deferral reason. |
 | emergency_flag | boolean | yes |  | value | Whether this is an emergency referral subject to the notification window. |
 | estimated_cost_cents | bigint | yes |  | value | Estimated cost in integer cents. |
@@ -845,6 +846,7 @@ The PRC authorization workflow for a service request that lives in the EHR; reas
 | priority_system | character varying | yes |  | code | Priority scheme used (corvid_v1); null until a priority is assigned. |
 | referral_identifier | character varying | no |  | identifier | Opaque referral token, resolved through the adapter; unique per tenant and facility. |
 | status | character varying | no |  | code | Workflow state (draft through authorized, denied, deferred or cancelled). |
+| submitted_at | timestamp(6) without time zone | yes |  | value | When the referral was submitted; null means the submit time is not recorded. |
 | submitted_by_identifier | character varying | yes |  | identifier | Opaque token of who submitted the referral. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the referral belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
@@ -885,6 +887,46 @@ Append-only attempts to reach a client about a PRC referral, codes only; a corre
 | outcome | character varying | no |  | code | What happened (reached, reached_declined, not_reached, wrong_number). |
 | prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the attempt is about. |
 | tenant_identifier | character varying | no |  | identifier | Tenant the attempt belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+
+## corvid_referral_follow_up_requests
+
+Append-only follow-up requests from a treating provider against a PRC referral, entered by staff; the code lists are vaulted and only their tokens are kept.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| diagnosis_codes_token | character varying | no |  | token | Vault token for the ICD-10-CM diagnosis codes supporting the request. |
+| entered_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who entered the request. |
+| facility_identifier | character varying | no |  | identifier | Facility the request belongs to, copied from the referral. |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the request is made against. |
+| requesting_provider_identifier | character varying | no |  | identifier | Opaque identifier of the treating provider making the request. |
+| service_codes_token | character varying | no |  | token | Vault token for the recommended CPT or HCPCS service codes. |
+| source | character varying | no |  | code | How the request arrived (staff_entry). |
+| submitted_at | timestamp(6) without time zone | no |  | value | When the provider submitted the request. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the request belongs to. |
+| updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
+| urgency | character varying | no |  | code | Requested urgency (routine, urgent, asap, stat). |
+
+## corvid_referral_follow_ups
+
+Append-only staff follow-ups on a PRC referral, codes only; recording one never changes the referral's status or fulfilment.
+
+| Column | Type | Null | Foreign key | Marking | Description |
+|---|---|---|---|---|---|
+| id | bigint | no |  | identifier | Primary key. |
+| appointment_on | date | yes |  | value | Appointment date arranged during the follow-up, when one was. |
+| barrier_codes | character varying[] | no |  | code | Barrier codes recorded on the follow-up (transport, cost, unaware, other); empty when none were named. The database refuses an unknown code or a NULL element. |
+| barrier_note_token | character varying | yes |  | token | Vault token for a barrier note, when one was recorded. |
+| channel | character varying | no |  | code | How contact was made (staff_call, outreach_app, portal). |
+| confirmed_by_identifier | character varying | no |  | identifier | Opaque identifier of the staff member who confirmed the follow-up. |
+| contacted_on | date | no |  | value | Day the follow-up contact was made. |
+| created_at | timestamp(6) without time zone | no |  | value | Row creation time. |
+| facility_identifier | character varying | yes |  | identifier | Facility the follow-up belongs to, when set; must match the referral's facility. |
+| outcome | character varying | no |  | code | What happened (reached, not_reached, declined). |
+| prc_referral_id | bigint | no | corvid_prc_referrals.id | identifier | The PRC referral the follow-up is about. |
+| tenant_identifier | character varying | no |  | identifier | Tenant the follow-up belongs to. |
 | updated_at | timestamp(6) without time zone | no |  | value | Row last-update time. |
 
 ## corvid_referral_fulfilment_reports
