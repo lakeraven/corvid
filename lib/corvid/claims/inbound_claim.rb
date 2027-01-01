@@ -23,7 +23,7 @@ module Corvid
         end
         Validation.token!(:source_file_token, source_file_token)
         Validation.token!(:claim_control_token, claim_control_token)
-        unless patient_token == :unmatched || Validation.token?(patient_token)
+        unless patient_token == :unmatched || Validation.patient_token?(patient_token)
           raise ArgumentError, "patient_token must be :unmatched or a vault token"
         end
         Validation.optional_shape!(:billing_provider_npi, billing_provider_npi, Validation::NPI)
@@ -64,6 +64,8 @@ module Corvid
         unless lines.all? { |line| line.instance_of?(InboundClaimLine) }
           raise ArgumentError, "lines must hold InboundClaimLine values"
         end
+        numbers = lines.map(&:line_number)
+        raise ArgumentError, "lines must have unique line_number" unless numbers.uniq.size == numbers.size
 
         lines.dup.freeze
       end

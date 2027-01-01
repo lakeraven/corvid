@@ -4,6 +4,7 @@ require "date"
 require "active_support/time"
 require "ulid"
 require "corvid/adapters/base"
+require "corvid/claims/validation"
 require "corvid/value_objects"
 
 module Corvid
@@ -44,8 +45,6 @@ module Corvid
         rendering_npi: "np",
         subscriber_identity: "si"
       }.freeze
-
-      VAULT_TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
 
       # Fixed directory. search_payers filters this; it does not invent a hit
       # whose name contains the query.
@@ -500,7 +499,7 @@ module Corvid
       # Stores a frozen copy so later mutation of the caller's Hash cannot
       # change what resolve_patient compares against.
       def register_patient_demographics(token, demographics)
-        raise ArgumentError, "token must be a vault token" unless vault_token?(token)
+        raise ArgumentError, "token must be a vault token" unless Corvid::Claims::Validation.patient_token?(token)
         raise ArgumentError, "demographics must be a non-empty Hash of non-blank Strings" unless complete_demographics?(demographics)
 
         @patient_demographics[token] = copied_demographics(demographics)
@@ -716,12 +715,8 @@ module Corvid
         copy.freeze
       end
 
-      def vault_token?(value)
-        value.is_a?(String) && VAULT_TOKEN.match?(value)
-      end
-
       def present_kind?(kind)
-        !kind.nil? && !kind.to_s.strip.empty?
+        kind.is_a?(Symbol) || (kind.is_a?(String) && !kind.strip.empty?)
       end
 
       def complete_demographics?(demographics)

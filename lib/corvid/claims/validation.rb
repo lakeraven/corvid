@@ -4,7 +4,7 @@ module Corvid
   module Claims
     # Shared shape and vault-token checks for inbound claim values.
     module Validation
-      TOKEN = /\A[a-z]{2,4}_[A-Za-z0-9-]{1,128}\z/
+      TOKEN = /\A[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}\z/
       NPI = /\A[0-9]{10}\z/
       BILL_TYPE = /\A[0-9]{3,4}\z/
       DRG = /\A[0-9]{3,4}\z/
@@ -18,6 +18,10 @@ module Corvid
 
       def token?(value)
         value.is_a?(String) && TOKEN.match?(value)
+      end
+
+      def patient_token?(value)
+        token?(value) && value.start_with?("pt_")
       end
 
       def frozen_string(value)
