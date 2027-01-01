@@ -128,9 +128,9 @@ class Corvid::Claims::InboundClaimTest < Minitest::Test
   end
 
   def test_tenant_identifier_and_tokens_are_frozen_and_isolated_from_caller_mutation
-    tenant_identifier = "tnt_claim_test"
-    source_file_token = "sf_01SYNTHETIC001"
-    claim_control_token = "cc_01SYNTHETIC001"
+    tenant_identifier = +"tnt_claim_test"
+    source_file_token = +"sf_01SYNTHETIC001"
+    claim_control_token = +"cc_01SYNTHETIC001"
 
     claim = build(
       tenant_identifier: tenant_identifier,

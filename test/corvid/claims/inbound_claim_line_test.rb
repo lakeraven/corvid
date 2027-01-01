@@ -69,8 +69,8 @@ class Corvid::Claims::InboundClaimLineTest < Minitest::Test
   end
 
   def test_procedure_code_and_modifiers_are_frozen_and_isolated_from_caller_mutation
-    procedure_code = "99213"
-    modifier = "25"
+    procedure_code = +"99213"
+    modifier = +"25"
     line = build(procedure_code: procedure_code, modifiers: [ modifier ])
 
     assert_predicate line.procedure_code, :frozen?
