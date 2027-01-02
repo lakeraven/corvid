@@ -28,3 +28,9 @@ Feature: Open work on an authorized referral
     Given that task is open
     When "S-1" completes the task
     Then the referral's status and care delivery status are unchanged
+
+  Scenario: An earlier-dated report recorded afterwards does not supersede
+    Given the specialist reported on 2001-03-18 that the care was not delivered
+    When a report dated 2001-03-17 saying the care was delivered is recorded afterwards
+    Then the care delivery status is not delivered
+    And the referral is not billable for delivered care

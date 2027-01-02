@@ -14,6 +14,11 @@ def open_referral_work_referral_from_db
   end
 end
 
+def open_referral_work_reported_at_for_date(iso_date)
+  year, month, day = iso_date.split("-").map(&:to_i)
+  Time.utc(year, month, day, 12, 0, 0)
+end
+
 def care_delivery_status_for(referral)
   Corvid::ReferralFulfilment.status(referral)
 end
@@ -21,7 +26,8 @@ end
 def capture_open_referral_work_snapshot
   referral = open_referral_work_referral_from_db
   {
-    status: referral.status,
+    attributes: referral.attributes,
+    fulfilment_report_count: Corvid::ReferralFulfilmentReport.where(prc_referral_id: referral.id).count,
     care_delivery: care_delivery_status_for(referral)
   }
 end
@@ -38,24 +44,42 @@ def record_receiving_specialist_report!(outcome:, reported_at:)
   end
 end
 
+def create_open_referral_work_authorized_referral!(patient_identifier)
+  kase = Corvid::Case.create!(
+    patient_identifier: patient_identifier,
+    facility_identifier: OPEN_REFERRAL_WORK_FACILITY
+  )
+  referral = Corvid::PrcReferral.create!(
+    case: kase,
+    referral_identifier: "ref_1335_#{patient_identifier}",
+    facility_identifier: OPEN_REFERRAL_WORK_FACILITY,
+    status: "priority_assignment"
+  )
+  exhaust_alternate_resources!(referral)
+  referral.authorize!
+  referral.reload
+end
+
 Given("an authorized referral for synthetic patient {string} to a receiving specialist") do |patient_identifier|
   @open_referral_work_tenant = OPEN_REFERRAL_WORK_TENANT
   Corvid::TenantContext.reset!
   Corvid::TenantContext.current_tenant_identifier = @open_referral_work_tenant
   Corvid::TenantContext.with_tenant(@open_referral_work_tenant) do
-    kase = Corvid::Case.create!(
-      patient_identifier: patient_identifier,
-      facility_identifier: OPEN_REFERRAL_WORK_FACILITY
-    )
-    @referral = Corvid::PrcReferral.create!(
-      case: kase,
-      referral_identifier: "ref_1335_#{patient_identifier}",
-      facility_identifier: OPEN_REFERRAL_WORK_FACILITY,
-      status: "authorized",
-      authorization_number: "AUTH-1335-#{patient_identifier}"
-    )
-    assert_equal "authorized", @referral.reload.status
+    @referral = create_open_referral_work_authorized_referral!(patient_identifier)
+    assert_equal "authorized", @referral.status
     assert_equal 0, Corvid::ReferralFulfilmentReport.where(prc_referral_id: @referral.id).count
+
+    refute_equal "P-2", patient_identifier
+    decoy = create_open_referral_work_authorized_referral!("P-2")
+    assert_equal "authorized", decoy.status
+    Corvid::ReferralFulfilment.record_external_report!(
+      decoy,
+      source: "receiving_specialist",
+      outcome: "delivered",
+      reported_at: OPEN_REFERRAL_WORK_SECOND_REPORTED_AT
+    )
+    assert_equal "delivered", care_delivery_status_for(decoy.reload)
+    assert_equal 1, Corvid::ReferralFulfilmentReport.where(prc_referral_id: decoy.id).count
   end
 end
 
@@ -74,7 +98,7 @@ end
 
 Then("the referral is not billable for delivered care") do
   referral = open_referral_work_referral_from_db
-  refute Corvid::ReferralFulfilment.billable_for_delivered_care?(referral)
+  assert_equal false, Corvid::ReferralFulfilment.billable_for_delivered_care?(referral)
 end
 
 When("the receiving specialist reports the care as delivered") do
@@ -87,6 +111,11 @@ end
 Then("the care delivery status is delivered") do
   referral = open_referral_work_referral_from_db
   assert_equal "delivered", care_delivery_status_for(referral)
+end
+
+Then("the care delivery status is not delivered") do
+  referral = open_referral_work_referral_from_db
+  assert_equal "not_delivered", care_delivery_status_for(referral)
 end
 
 Then("the referral is still authorized") do
@@ -103,10 +132,26 @@ Given("the specialist reported the care as not delivered") do
   assert_equal "not_delivered", care_delivery_status_for(referral)
 end
 
+Given("the specialist reported on {word} that the care was not delivered") do |iso_date|
+  record_receiving_specialist_report!(
+    outcome: "not_delivered",
+    reported_at: open_referral_work_reported_at_for_date(iso_date)
+  )
+  referral = open_referral_work_referral_from_db
+  assert_equal "not_delivered", care_delivery_status_for(referral)
+end
+
 When("the specialist later reports it as delivered") do
   record_receiving_specialist_report!(
     outcome: "delivered",
     reported_at: OPEN_REFERRAL_WORK_SECOND_REPORTED_AT
+  )
+end
+
+When("a report dated {word} saying the care was delivered is recorded afterwards") do |iso_date|
+  record_receiving_specialist_report!(
+    outcome: "delivered",
+    reported_at: open_referral_work_reported_at_for_date(iso_date)
   )
 end
 
@@ -115,7 +160,9 @@ Then("both reports are kept in order") do
   reports = referral.fulfilment_reports.chronological.to_a
   assert_equal 2, reports.size
   assert_equal %w[not_delivered delivered], reports.map(&:outcome)
-  assert_operator reports[0].reported_at, :<, reports[1].reported_at
+  assert_equal %w[receiving_specialist receiving_specialist], reports.map(&:source)
+  assert_equal OPEN_REFERRAL_WORK_FIRST_REPORTED_AT, reports[0].reported_at
+  assert_equal OPEN_REFERRAL_WORK_SECOND_REPORTED_AT, reports[1].reported_at
 end
 
 When("a task {string} is assigned to synthetic staff member {string} on the referral") do |description, assignee|
@@ -133,9 +180,11 @@ end
 
 Then("the referral shows an open task assigned to {string}") do |assignee|
   referral = open_referral_work_referral_from_db
-  open_tasks = referral.tasks.reload.select { |task| task.incomplete? && task.assignee_identifier == assignee }
-  assert_equal 1, open_tasks.size, "expected exactly one open task for #{assignee.inspect}"
-  assert_equal @referral_work_task.id, open_tasks.first.id if @referral_work_task
+  incomplete_tasks = referral.tasks.reload.select(&:incomplete?)
+  assert_equal 1, incomplete_tasks.size, "expected exactly one incomplete task on the referral"
+  task = incomplete_tasks.first
+  assert_equal assignee, task.assignee_identifier
+  assert_equal @referral_work_task.id, task.id
 end
 
 Then("the referral is still authorized with care awaiting report") do
@@ -171,8 +220,15 @@ end
 Then("the referral's status and care delivery status are unchanged") do
   after = capture_open_referral_work_snapshot
   refute_nil @open_referral_work_snapshot_before, "snapshot before action was not captured"
-  assert_equal @open_referral_work_snapshot_before[:status], after[:status]
+  assert_equal @open_referral_work_snapshot_before[:attributes], after[:attributes]
+  assert_equal @open_referral_work_snapshot_before[:fulfilment_report_count], after[:fulfilment_report_count]
   assert_equal @open_referral_work_snapshot_before[:care_delivery], after[:care_delivery]
+  referral = open_referral_work_referral_from_db
+  incomplete_for_assignee = referral.tasks.select do |task|
+    task.incomplete? && task.assignee_identifier == "S-1"
+  end
+  assert_empty incomplete_for_assignee,
+               "expected no incomplete task assigned to S-1 after completion"
   assert @referral_work_task.completed?, "expected the task to be completed so the scenario is not vacuous"
   refute_nil @referral_work_task.completed_at
 end
