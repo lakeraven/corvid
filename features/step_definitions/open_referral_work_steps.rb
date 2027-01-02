@@ -149,10 +149,22 @@ When("the specialist later reports it as delivered") do
 end
 
 When("a report dated {word} saying the care was delivered is recorded afterwards") do |iso_date|
+  reported_at = open_referral_work_reported_at_for_date(iso_date)
   record_receiving_specialist_report!(
     outcome: "delivered",
-    reported_at: open_referral_work_reported_at_for_date(iso_date)
+    reported_at: reported_at
   )
+  referral = open_referral_work_referral_from_db
+  reports = referral.fulfilment_reports.chronological.to_a
+  assert_equal 2, reports.size, "expected exactly two stored fulfilment reports on the referral"
+  assert_equal %w[delivered not_delivered], reports.map(&:outcome)
+  persisted = Corvid::ReferralFulfilmentReport.find_by(
+    prc_referral_id: referral.id,
+    outcome: "delivered",
+    reported_at: reported_at,
+    source: "receiving_specialist"
+  )
+  refute_nil persisted, "expected the delivered report to be persisted"
 end
 
 Then("both reports are kept in order") do
@@ -223,12 +235,15 @@ Then("the referral's status and care delivery status are unchanged") do
   assert_equal @open_referral_work_snapshot_before[:attributes], after[:attributes]
   assert_equal @open_referral_work_snapshot_before[:fulfilment_report_count], after[:fulfilment_report_count]
   assert_equal @open_referral_work_snapshot_before[:care_delivery], after[:care_delivery]
+  assignee_identifier = @referral_work_task.assignee_identifier
+  refute_nil assignee_identifier, "expected referral work task assignee to be present"
+  assert assignee_identifier.present?
   referral = open_referral_work_referral_from_db
   incomplete_for_assignee = referral.tasks.select do |task|
-    task.incomplete? && task.assignee_identifier == "S-1"
+    task.incomplete? && task.assignee_identifier == assignee_identifier
   end
   assert_empty incomplete_for_assignee,
-               "expected no incomplete task assigned to S-1 after completion"
+               "expected no incomplete task assigned to #{assignee_identifier} after completion"
   assert @referral_work_task.completed?, "expected the task to be completed so the scenario is not vacuous"
   refute_nil @referral_work_task.completed_at
 end
